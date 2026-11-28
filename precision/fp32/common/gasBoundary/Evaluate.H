@@ -1,5 +1,6 @@
 #pragma once
 #include "Definition.H"
+#include "gasBoundary/TotalStateDiagnostic.H"
 namespace ugkp { namespace boundary {
 template<class R> struct PrimitiveT {R rho,ux,uy,uz,p,T;};
 using Primitive=PrimitiveT<double>;
@@ -39,7 +40,7 @@ UGKP_RESIDENT_BOUNDARY_HD inline bool totalState(const Face& f,const R* values,
         } else out.p=values[Pressure]/(1+psi*pressureKinetic);
     } else if(f.rhoMode&& !f.pMode)out.p=values[Density]*gasConstant*out.T;
     out.rho=out.p/(gasConstant*out.T);
-    return out.p>0&&out.rho>0&&std::isfinite(out.p)&&std::isfinite(out.T)
+    return out.p>0&&out.rho>0&&std::isfinite(out.rho)&&std::isfinite(out.p)&&std::isfinite(out.T)
         &&std::isfinite(out.ux)&&std::isfinite(out.uy)&&std::isfinite(out.uz);
 }
 }}

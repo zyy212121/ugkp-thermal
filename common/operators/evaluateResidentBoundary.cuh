@@ -32,8 +32,7 @@ template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GP
         const double area=s.magSf[f];ugkp::boundary::Primitive result;
         if(!ugkp::boundary::totalState(b,value,{owner.rho,owner.ux,owner.uy,owner.uz,owner.p,owner.T},
             R,s.Sfx[f]/area,s.Sfy[f]/area,s.Sfz[f]/area,meshNormal,result)) {
-            using namespace ugkp::diagnostics;
-            recordFatal(s.diagnostics,makeRecord(Code::NonFinite,2603,26,0,EntityKind::Face,f,-1,result.T));
+            ugkp::boundary::reportInvalidTotalState(s.diagnostics,f,R,result);
             return true;
         }
 #define STORE(field,member) s.gasBoundary##field[f]=result.member;s.riemannBoundary##field[f]=result.member

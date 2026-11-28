@@ -845,6 +845,11 @@
       "downstream": "gpu-riemann-gkp-main"
     },
     {
+      "path": "common/gasBoundary/TotalStateDiagnostic.H",
+      "upstream": "ugkp-thermal",
+      "downstream": "gpu-riemann-gkp-main"
+    },
+    {
       "path": "common/gasBoundary/Wire.H",
       "upstream": "ugkp-thermal",
       "downstream": "gpu-riemann-gkp-main"

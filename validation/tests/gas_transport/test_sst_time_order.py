@@ -68,3 +68,28 @@ int main(){
  near(s.rhoOmega[0]*newV[0],initialOmega*oldV[0]+dt*oldV[0]*so,"RK moving omega source");
 }
 ''')
+
+
+@pytest.mark.parametrize('wall_treatment', [1, 4])
+def test_wall_function_euler_stiff_destruction(tmp_path, wall_treatment):
+    compile_probe(tmp_path, source_fixture()+r'''
+int main(){
+    State s;
+    initialise(s);
+    s.sstConfigured=1;
+    s.sstWallTreatment=WALL_TREATMENT;
+    s.cellPlaneCount[0]=0;
+    s.k[0]=Real(32);
+    s.omega[0]=Real(1e8);
+    s.sstF1[0]=s.sstF2[0]=Real(1);
+    const Real initialK=s.rhoK[0]=s.rho[0]*s.k[0];
+    const Real initialOmega=s.rhoOmega[0]=s.rho[0]*s.omega[0];
+    const Real dt=Real(3e-7);
+    Real kSource,omegaSource;
+    ck(sstSourcesForCell(s,0,Real(0),kSource,omegaSource),"SST source evaluation");
+    ck(initialK+dt*kSource<0 && initialOmega+dt*omegaSource<0,"explicit witness");
+    applySstFluxAndSourceKernel(&s,dt,false,true);
+    near(s.rhoK[0],initialK/(1+dt*s.sstCoefficients.betaStar*s.omega[0]),"Euler k decay");
+    near(s.rhoOmega[0],initialOmega/(1+dt*s.sstCoefficients.beta1*s.omega[0]),"Euler omega decay");
+}
+'''.replace('WALL_TREATMENT',str(wall_treatment)))

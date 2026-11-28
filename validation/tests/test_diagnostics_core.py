@@ -21,6 +21,18 @@ def run(command, **kwargs):
     return result
 
 
+@pytest.mark.parametrize('bits', [32, 64])
+def test_total_boundary_diagnostic(bits, tmp_path):
+    compiler = shutil.which('c++')
+    if not compiler:
+        pytest.skip('C++ compiler unavailable')
+    binary = tmp_path / 'total-boundary'
+    precision = ['-DBOUNDARY_TEST_FP32', '-I'+str(ROOT/'precision/fp32/common')] if bits == 32 else []
+    run([compiler, '-std=c++17', *precision, '-I'+str(ROOT/'common'),
+         str(SOURCES/'test_total_boundary.cpp'), '-o', str(binary)])
+    run([str(binary)])
+
+
 @pytest.mark.parametrize('name', ['core', 'view'])
 def test_portable_diagnostics(name, tmp_path):
     compiler = shutil.which('c++')

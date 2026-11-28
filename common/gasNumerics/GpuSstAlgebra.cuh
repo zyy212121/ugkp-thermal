@@ -381,12 +381,12 @@ UGKWP_SST_HD inline GpuReal sstOmegaProductionLimit
 )
 { return sstOmegaProductionLimit<GpuReal>(omega, s2, f2, coefficients); }
 
-template<class Real> struct SstLowReSources
+template<class Real> struct SstSplitSources
 {
     Real kProduction, omegaProduction, kDecay, omegaDecay;
 };
 
-template<class Real> UGKWP_SST_HD inline SstLowReSources<Real> sstLowReSources(
+template<class Real> UGKWP_SST_HD inline SstSplitSources<Real> sstSplitSources(
     Real rho, Real k, Real omega, Real divU, Real productionK, Real gByNu, Real s2,
     Real f1, Real f2, Real cdKOmega, const SstCoefficientsT<Real>& coefficients)
 {

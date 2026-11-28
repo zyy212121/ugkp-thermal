@@ -33,9 +33,9 @@ __device__ bool sstSourceTermsForCell
     );
     const GPU_OPERATOR_REAL kProduction = sstKProductionForCell(s, c, gByNu);
     if(!gasProducerScalarValid(s,c,kProduction,30025))return false;
-    if (s.sstWallTreatment == 0)
+    if (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
     {
-        const auto terms = ugkwp::sstLowReSources(
+        const auto terms = ugkwp::sstSplitSources(
             s.rho[c], s.k[c], s.omega[c], divU, kProduction, gByNu, s2, s.sstF1[c], s.sstF2[c], cd,
             s.sstCoefficients);
         sourceK = terms.kProduction;
@@ -85,11 +85,8 @@ __device__ bool sstSourcesForCell(const GasState& s,int c,GPU_OPERATOR_REAL divU
 {
     GPU_OPERATOR_REAL decayK=0,decayOmega=0;
     if(!sstSourceTermsForCell(s,c,divU,sourceK,sourceOmega,decayK,decayOmega))return false;
-    if(s.sstWallTreatment==0)
-    {
-        sourceK-=SourceReal(decayK)*s.rhoK[c];
-        sourceOmega-=SourceReal(decayOmega)*s.rhoOmega[c];
-    }
+    sourceK-=SourceReal(decayK)*s.rhoK[c];
+    sourceOmega-=SourceReal(decayOmega)*s.rhoOmega[c];
     return true;
 }
 
@@ -171,7 +168,7 @@ __global__ void applySstFluxAndSourceKernel
         volumeFlux -= sign*absoluteVolumeFlux;
         constrainedOmega = constrainedOmega ||
         (
-            (s.sstWallTreatment == 0 || s.sstWallTreatment == 1 || s.sstWallTreatment == 2)
+            (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment) || s.sstWallTreatment == 2)
          && f >= s.nInternalFaces
          && s.riemannBoundaryKind[f] == 2
         );
@@ -182,7 +179,8 @@ __global__ void applySstFluxAndSourceKernel
     GPU_OPERATOR_REAL decayK = GPU_OPERATOR_R(0), decayOmega = GPU_OPERATOR_R(0);
     if(!sstSourceTermsForCell(s, c, divU, sourceK, sourceOmega, decayK, decayOmega))return;
     const GPU_OPERATOR_REAL physicalDt = GPU_OPERATOR_R(dt);
-    const bool damped = s.sstWallTreatment == 0 && implicitDestruction;
+    const bool damped = implicitDestruction &&
+        (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment));
     if (!damped)
     {
         sourceK -= decayK*s.rhoK[c];
