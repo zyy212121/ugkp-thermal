@@ -1,0 +1,126 @@
+template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
+UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<R,N,TableReal>& in,
+ const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,WallWorkspace<R,N,M>& w,
+ R& norm,R& acceptedAlpha,const Team& team=Team{},int* sharedBudget=nullptr){
+    const R previous=norm;R alpha=1,bestNorm=0,bestAlpha=0;acceptedAlpha=0;
+    bool available=false;
+    int localBudget=c.numerics.maximumLineSearchIterations>0?c.numerics.maximumLineSearchIterations:1;
+    int& remaining=sharedBudget?*sharedBudget:localBudget;
+    const bool checkStorage=!ctx.trialStorageComplete;
+    auto candidateInput=in;candidateInput.diagnostics=nullptr;
+    candidateInput.model.thermo.diagnostics=nullptr;
+
+
+    for(int line=0;line<c.numerics.maximumLineSearchIterations&&remaining>0;++line){
+        --remaining;bool feasible=true;
+        for(int i=team.rank();i<c.nodes;i+=team.size()){
+            for(int j=0;j<N+4;++j)w.trial[i][j]=w.state[i][j]+alpha*w.delta[i][j];
+            feasible=feasibleLayerComposition<R,N>(w.trial[i])&&feasible;
+        }
+        team.sync();R next=0;bool storageAvailable=true;
+        const bool valid=allResidual(candidateInput,c,ctx,w.trial,w.y,w.residual,next,team,
+            checkStorage?&in:nullptr,&storageAvailable,feasible,w.upper);
+        if(!storageAvailable)return false;
+        if(valid&&gasFinite(next)){
+            if(next<previous){
+                for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.state[i][j]=w.trial[i][j];
+                team.sync();acceptedAlpha=alpha;norm=next;return true;
+            }
+            if(!available||next<bestNorm){
+                for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.lower[i][0][j]=w.trial[i][j];
+                team.sync();bestNorm=next;bestAlpha=alpha;available=true;
+            }
+        }
+        alpha*=c.numerics.lineSearchReduction;
+    }
+
+
+
+    if(available){
+        for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.state[i][j]=w.lower[i][0][j];
+        team.sync();acceptedAlpha=bestAlpha;
+    }
+    return allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team);
+}
+
+template<class R,int B,class Team> UGKWP_GAS_HD inline bool eliminateBlockTeam(
+ R (&a)[B][B],R (&upper)[B][B],R* rhs,int active,const Team& team){
+    for(int col=0;col<active;++col){
+        int pivot=col;
+        for(int row=col+1;row<active;++row)
+            if(abs(a[row][col])>abs(a[pivot][col]))pivot=row;
+        if(!gasFinite(a[pivot][col])||abs(a[pivot][col])<std::numeric_limits<R>::min()*R(100))return false;
+        team.sync();
+        if(pivot!=col){
+            for(int k=team.rank();k<active;k+=team.size()){
+                R value=a[col][k];a[col][k]=a[pivot][k];a[pivot][k]=value;
+                value=upper[col][k];upper[col][k]=upper[pivot][k];upper[pivot][k]=value;
+            }
+            if(team.leader()){R value=rhs[col];rhs[col]=rhs[pivot];rhs[pivot]=value;}
+        }
+        team.sync();
+        const R diagonal=a[col][col];
+
+        team.sync();
+        for(int k=team.rank();k<active;k+=team.size()){
+            a[col][k]/=diagonal;upper[col][k]/=diagonal;
+        }
+        if(team.leader())rhs[col]/=diagonal;
+        team.sync();
+        for(int row=team.rank();row<active;row+=team.size())if(row!=col){
+            const R factor=a[row][col];
+            for(int k=0;k<active;++k){
+                a[row][k]-=factor*a[col][k];upper[row][k]-=factor*upper[col][k];
+            }
+            rhs[row]-=factor*rhs[col];
+        }
+        team.sync();
+    }
+    return true;
+}
+
+template<class R,int N,int M,class Team> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
+ const WallModelConfig<R>& c,WallWorkspace<R,N,M>& w,const Team& team){
+    if constexpr(std::is_same<Team,SerialWallTeam>::value)return solveLayerNewtonSystem(c,w);
+    else{
+        constexpr int B=N+4;
+        const int active=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst?N+2:B;
+        for(int i=0;i<c.nodes;++i){
+            if(i>0){
+                const int columns = active + 1;
+                for (int entry = team.rank(); entry < active*columns; entry += team.size()) {
+                    const int row = entry / columns;
+                    const int column = entry % columns;
+                    R correction = 0;
+                    if (column == active) {
+                        for (int k = 0; k < active; ++k)
+                            correction += w.lower[i][row][k]*w.delta[i-1][k];
+                        w.delta[i][row] -= correction;
+                    } else {
+                        for (int k = 0; k < active; ++k)
+                            correction += w.lower[i][row][k]*w.upper[i-1][k][column];
+                        w.diagonal[i][row][column] -= correction;
+                    }
+                }
+            }
+            team.sync();
+            if(!eliminateBlockTeam(w.diagonal[i],w.upper[i],w.delta[i],active,team))return false;
+        }
+        for(int i=c.nodes-2;i>=0;--i){
+            for(int row=team.rank();row<active;row+=team.size()){
+                R sum=0;
+                for(int col=0;col<active;++col)sum+=w.upper[i][row][col]*w.delta[i+1][col];
+                w.delta[i][row]-=sum;
+            }
+            team.sync();
+        }
+        for(int i=team.rank();i<c.nodes;i+=team.size()){
+            R scale=1;
+            for(int j=3;j<N+2;++j)scale=max(scale,abs(w.delta[i][j]));
+            const R roundoff=R(16*N)*std::numeric_limits<R>::epsilon()*scale;
+            for(int j=3;j<N+2;++j)
+                if(w.state[i][j]==0&&w.delta[i][j]<0&&-w.delta[i][j]<=roundoff)w.delta[i][j]=0;
+        }
+        team.sync();return true;
+    }
+}

@@ -21,29 +21,6 @@ __global__ void evaluateGasBoundaryLayerKernel(GasState* state,const unsigned ch
 #if defined(__CUDACC__)
 #include "gasWall/WallCudaTeam.cuh"
 
-template<bool Capture,int Capacity,class GasState>
-__device__ inline void evaluateGasBoundaryLayerTeamWorker(GasState*,const unsigned char*,
-    std::false_type){}
-template<bool Capture,int Capacity,class GasState>
-__device__ inline void evaluateGasBoundaryLayerTeamWorker(GasState* state,const unsigned char* active,
-    std::true_type)
-{
-    const int worker=blockIdx.x,workers=state->gasBoundaryLayerModel.workspaceCount;
-    if(worker>=workers || !ugkwp::gasBoundaryLayerEnabled(*state))return;
-    const ugkwp::gaswall::detail::CudaWallTeam team{};
-    for(int slot=worker;slot<state->gasBoundaryLayer.count;slot+=workers)
-        if(!active||active[slot])ugkwp::evaluateGasBoundaryLayerSlot<Capture,Capacity>(*state,slot,worker,team);
-}
-
-template<bool Capture=false,int Capacity=0,class GasState>
-__global__ __launch_bounds__(ugkwp::gaswall::detail::wallWarpWidth) void evaluateGasBoundaryLayerTeamKernel(GasState* state,const unsigned char* active=nullptr)
-{
-    if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-    evaluateGasBoundaryLayerTeamWorker<Capture,Capacity>(state,active,
-        typename ugkwp::GasBoundaryLayerModelCapability<GasState>::type{});
-}
-
-
 inline __device__ unsigned long long wallLayerDeviceTime()
 {
     unsigned long long value;
@@ -66,23 +43,31 @@ inline __device__ void recordWallLayerBlock(ugkwp::WallKernelTiming& timing,unsi
     }
 }
 
-template<bool Capture=false,bool Measure=false,class GasState>
-__global__ void evaluateGasBoundaryLayerTile8Kernel(GasState* state,const unsigned char* active=nullptr)
+template<bool Capture=false,int Capacity=0,class GasState>
+__global__ void evaluateGasBoundaryLayerTeamKernel
+(
+    GasState* state,
+    const unsigned char* active=nullptr,
+    bool measure=false
+)
 {
-    const auto started=Measure&&threadIdx.x==0?wallLayerDeviceTime():0;
-    if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-    if constexpr(ugkwp::GasBoundaryLayerModelCapability<GasState>::value){
-        const int workersPerBlock=blockDim.x/8;
-        const int worker=workersPerBlock*blockIdx.x+threadIdx.x/8;
-        const int workers=state->gasBoundaryLayerModel.workspaceCount;
-        if(worker<workers&&ugkwp::gasBoundaryLayerEnabled(*state)){
-            const ugkwp::gaswall::detail::CudaWallTile8 team{};
-            for(int slot=worker;slot<state->gasBoundaryLayer.count;slot+=workers)
-                if(!active||active[slot])ugkwp::evaluateGasBoundaryLayerSlot<Capture,24>(*state,slot,worker,team);
+    if (!ugkp::diagnostics::blockMayProceed(state->diagnostics)) return;
+    if constexpr (ugkwp::GasBoundaryLayerModelCapability<GasState>::value) {
+        const bool timed = measure && state->gasBoundaryLayer.kernelTiming;
+        const auto started = timed && threadIdx.x == 0 ? wallLayerDeviceTime() : 0;
+        const int worker = blockIdx.x;
+        const int workers = state->gasBoundaryLayerModel.workspaceCount;
+        if (worker < workers && ugkwp::gasBoundaryLayerEnabled(*state)) {
+            const ugkwp::gaswall::detail::CudaWallTeam team{};
+            for (int slot = worker; slot < state->gasBoundaryLayer.count; slot += workers) {
+                if (!active || active[slot]) {
+                    ugkwp::evaluateGasBoundaryLayerSlot<Capture,Capacity>(*state, slot, worker, team);
+                }
+            }
         }
-        if constexpr(Measure){
+        if (timed) {
             __syncthreads();
-            if(threadIdx.x==0)recordWallLayerBlock(*state->gasBoundaryLayer.kernelTiming,started);
+            if (threadIdx.x == 0) recordWallLayerBlock(*state->gasBoundaryLayer.kernelTiming, started);
         }
     }
 }
@@ -96,30 +81,16 @@ inline cudaError_t launchGasBoundaryLayerPool(GasState* state,const Model& model
     if(workers<=0)return cudaErrorInvalidValue;
     if(analytic)
         evaluateGasBoundaryLayerKernel<Capture><<<(workers+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,active);
-    else if(model.config.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde
-        &&model.config.nodes==8&&model.workspaceCapacity==24&&!model.conservative.enabled)
-    {
-
-
-        const int block=ugkp::gpu::workPlan().faceBlockThreads;
-        const int workersPerBlock=block/8;
-        const int grid=(workers+workersPerBlock-1)/workersPerBlock;
-        if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount==1)
-            if(measure){
-                evaluateGasBoundaryLayerTile8Kernel<Capture,true><<<grid,block,0,stream>>>(state,active);
-                return cudaGetLastError();
-            }
-        evaluateGasBoundaryLayerTile8Kernel<Capture><<<grid,block,0,stream>>>(state,active);
-    }
     else
     {
-#define UGKWP_LAUNCH_WALL_CAPACITY(N) case N: evaluateGasBoundaryLayerTeamKernel<Capture,N><<<workers,ugkwp::gaswall::detail::wallWarpWidth,0,stream>>>(state,active);break
+        constexpr int width = ugkwp::gaswall::detail::wallWarpWidth;
+#define UGKWP_LAUNCH_WALL_CAPACITY(N) case N: evaluateGasBoundaryLayerTeamKernel<Capture,N><<<workers,width,0,stream>>>(state,active,measure);break
         switch(model.workspaceCapacity)
         {
             UGKWP_LAUNCH_WALL_CAPACITY(24);
             UGKWP_LAUNCH_WALL_CAPACITY(48);
             UGKWP_LAUNCH_WALL_CAPACITY(128);
-            default:evaluateGasBoundaryLayerTeamKernel<Capture><<<workers,ugkwp::gaswall::detail::wallWarpWidth,0,stream>>>(state,active);
+            default:evaluateGasBoundaryLayerTeamKernel<Capture><<<workers,width,0,stream>>>(state,active,measure);
         }
 #undef UGKWP_LAUNCH_WALL_CAPACITY
     }

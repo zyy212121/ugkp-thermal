@@ -1,4 +1,5 @@
 #pragma once
+#include <limits>
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/GasResidentInterval.H"
 
@@ -96,7 +97,7 @@ __global__ void enforcePeriodicGasFluxAntisymmetryKernel(GasState* sp, const boo
         if (ugkwp::mixtureGasActive(s))
         {
             constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-            constexpr GPU_OPERATOR_REAL eps=GPU_OPERATOR_REAL(0x1p-52);
+            constexpr GPU_OPERATOR_REAL eps=std::numeric_limits<GPU_OPERATOR_REAL>::epsilon();
             GPU_OPERATOR_REAL value[Ns],sumF=0,sumPair=0,magF=0,magPair=0,sum=0,mag=0;
             bool valid=ugkwp::gasFinite(originalMassF)&&ugkwp::gasFinite(originalMassPair);
             for(int k=0;k<Ns;++k)

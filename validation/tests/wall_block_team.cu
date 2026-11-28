@@ -15,9 +15,9 @@ __global__ void run(Input* inputs,int* result){
  bool ok=detail::solveLayerNewtonSystem(item.config,item.work,team);
  if(team.leader())result[blockIdx.x]=ok;
 }
-__global__ void runTiles(Input* inputs,int* result,int count){
- const int k=blockIdx.x*(blockDim.x/8)+threadIdx.x/8;if(k>=count)return;
- auto& item=inputs[k];detail::CudaWallTile8 team;
+__global__ void runWarps(Input* inputs,int* result,int count){
+ const int k=blockIdx.x*(blockDim.x/detail::wallWarpWidth)+threadIdx.x/detail::wallWarpWidth;if(k>=count)return;
+ auto& item=inputs[k];detail::CudaWallWarpGroup team;
  const bool ok=detail::solveLayerNewtonSystem(item.config,item.work,team);
  if(team.leader())result[k]=ok;
 }
@@ -52,7 +52,7 @@ int main(){
  for(int block:{0,32,64,96,128,256}){
  check(cudaMemcpy(device,inputs.data(),inputs.size()*sizeof(Input),cudaMemcpyHostToDevice));
  if(block==0)run<<<inputs.size(),32>>>(device,result);
- else runTiles<<<(inputs.size()+block/8-1)/(block/8),block>>>(device,result,int(inputs.size()));
+ else runWarps<<<(inputs.size()+block/detail::wallWarpWidth-1)/(block/detail::wallWarpWidth),block>>>(device,result,int(inputs.size()));
  auto output=inputs;std::vector<int> status(inputs.size());
  check(cudaMemcpy(output.data(),device,inputs.size()*sizeof(Input),cudaMemcpyDeviceToHost));check(cudaMemcpy(status.data(),result,status.size()*sizeof(int),cudaMemcpyDeviceToHost));
  for(size_t k=0;k<inputs.size();++k){
@@ -67,5 +67,5 @@ int main(){
  }
  }
  check(cudaFree(device));check(cudaFree(result));
- std::printf("PASS: %zu scaled, pivoted block systems and singular case; CPU/32-lane/8-lane CTA32/64/96/128/256 maximum difference %.17g\n",inputs.size(),maximum);
+ std::printf("PASS: %zu scaled, pivoted block systems and singular case; CPU/single-warp/multi-warp CTA32/64/96/128/256 maximum difference %.17g\n",inputs.size(),maximum);
 }

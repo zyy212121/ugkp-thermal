@@ -70,37 +70,40 @@ void checkProductionPipeline(cudaStream_t stream) {
     auto* projected=memory.make<WallProjectionView>();
     state.gasBoundaryLayerModel.conservative.enabled=true;
     state.gasBoundaryLayerModel.conservative.projectedState=projected;
-    state.gasBoundaryLayerModel.acceptedHistory=memory.make<double>(48);
-    state.gasFluxPositivityScale=memory.make<double>(state.nCells);
+    state.gasBoundaryLayerModel.acceptedHistory=memory.make<GpuReal>(48);
+    state.gasFluxPositivityScale=memory.make<GpuReal>(state.nCells);
 
 
     std::vector<int> cells(state.nCells,0),faces(state.nFaces,0);cells[193]=1;
-    std::vector<double> history(48,42),courant(state.nCells,19);
+    std::vector<GpuReal> history(48,42),courant(state.nCells,19);
     checked(cudaMemcpy(state.gasSpecies.cellStatus,cells.data(),cells.size()*sizeof(int),cudaMemcpyHostToDevice));
     checked(cudaMemcpy(state.gasSpecies.faceStatus,faces.data(),faces.size()*sizeof(int),cudaMemcpyHostToDevice));
-    checked(cudaMemcpy(state.gasBoundaryLayerModel.acceptedHistory,history.data(),history.size()*sizeof(double),cudaMemcpyHostToDevice));
-    checked(cudaMemcpy(state.gasFluxPositivityScale,courant.data(),courant.size()*sizeof(double),cudaMemcpyHostToDevice));
+    checked(cudaMemcpy(state.gasBoundaryLayerModel.acceptedHistory,history.data(),history.size()*sizeof(GpuReal),cudaMemcpyHostToDevice));
+    checked(cudaMemcpy(state.gasFluxPositivityScale,courant.data(),courant.size()*sizeof(GpuReal),cudaMemcpyHostToDevice));
     checked(cudaMemset(projected,0xa5,sizeof(*projected)));
     checked(cudaMemcpy(state.deviceState,&state,sizeof(state),cudaMemcpyHostToDevice));
 
 
 
     cudaGraph_t graph{};cudaGraphExec_t executable{};
+    state.gasGraphMode=0;
+    state.advanceRecording=true;
     checked(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));
     assert(SharedGasTrialPolicy::validate(&state)==0);
     const GasRequestedIntervalControls<double> controls{};
     assert(advanceGasRequestedInterval<SharedGasTrialPolicy>(&state,1e-6,0.,controls)==0);
     evaluateGasBoundaryLayerKernel<false><<<2,32,0,stream>>>(state.deviceState);
-    evaluateGasBoundaryLayerTile8Kernel<false><<<2,32,0,stream>>>(state.deviceState);
+    evaluateGasBoundaryLayerTeamKernel<false,24><<<2,32,0,stream>>>(state.deviceState);
     computeGasHllcAdcSensorKernel<<<3,128,0,stream>>>(state.deviceState);
     checked(cudaGetLastError());checked(cudaStreamEndCapture(stream,&graph));
+    state.advanceRecording=false;
     checked(cudaGraphInstantiate(&executable,graph,nullptr,nullptr,0));
     checked(cudaGraphLaunch(executable,stream));assert(SharedGasTrialPolicy::complete(&state)==1);
     Snapshot snapshot;checked(owner.finish(snapshot));
     assert(snapshot.hasFatal&&snapshot.fatal.entityIndex==193&&snapshot.fatal.sourceSiteId==2509);
     WallProjectionView view{};checked(cudaMemcpy(&view,projected,sizeof(view),cudaMemcpyDeviceToHost));
     assert(view.diagnostics==state.diagnostics);
-    std::vector<double> observed(48);checked(cudaMemcpy(observed.data(),state.gasBoundaryLayerModel.acceptedHistory,observed.size()*sizeof(double),cudaMemcpyDeviceToHost));
+    std::vector<GpuReal> observed(48);checked(cudaMemcpy(observed.data(),state.gasBoundaryLayerModel.acceptedHistory,observed.size()*sizeof(GpuReal),cudaMemcpyDeviceToHost));
     assert(observed==history);
 
 

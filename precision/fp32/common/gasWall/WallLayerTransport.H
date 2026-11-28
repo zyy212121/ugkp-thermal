@@ -456,9 +456,9 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool load
     }
     return true;
 }
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool layerRow(const WallInput<R,N,TableReal>& originalInput,
+template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool evaluateLayerRow(WallInput<R,N,TableReal>& in,
  const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const Rows& x,const R* y,int i,R* row,const R (*fluxes)[N+4][N+4]=nullptr){
-    auto in=originalInput;in.diagnosticNode=static_cast<std::uint32_t>(i);
+    in.diagnosticNode=static_cast<std::uint32_t>(i);
     constexpr int K=N+2,Z=N+3;
     for(int j=0;j<N+4;++j)row[j]=0;
     if(i==c.nodes-1){row[0]=x[i][0]-ctx.edgeU[0];row[1]=x[i][1]-ctx.edgeU[1];row[2]=x[i][2]-(in.matching.temperature-in.temperature);
@@ -500,6 +500,8 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD UGKWP_WALL_DEVIC
     return true;
 }
 
+
+#include "WallLayerRowEntry.inc"
 
 template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerTrialStorageAvailable(
  const WallInput<R,N,TableReal>& in,R temperature,int node=-1){
@@ -567,53 +569,7 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool laye
         if(!layerTrialStorageAvailable(owner,owner.temperature+rows[node][2],node))return false;
     return true;
 }
-template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
-UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const R (&x)[M][N+4],const R* y,
- R (&f)[M][N+4],R& norm,const Team& team=Team{},
- const WallInput<R,N,TableReal>* storageOwner=nullptr,bool* storageAvailable=nullptr,bool initialValid=true,R (*intervals)[N+4][N+4]=nullptr){
-    if(storageAvailable)*storageAvailable=true;
-
-
-    const bool reuseFlux=intervals&&!in.diagnostics&&!in.model.thermo.diagnostics&&!storageOwner;
-    if(reuseFlux){
-        if(!team.all(initialValid))return false;
-        bool valid=true;
-        for(int i=team.rank();i<c.nodes-1;i+=team.size()){
-            LayerFlux<R,N> flux;
-            if(!intervalFlux(in,c,ctx,x[i],x[i+1],y[i],y[i+1],flux)){valid=false;break;}
-            storeIntervalFlux(flux,intervals[i]);
-        }
-        if(!team.all(valid))return false;
-    }
-    const auto* cached=reuseFlux?intervals:nullptr;
-    if(std::is_same<Team,SerialWallTeam>::value){
-        if(!initialValid)return false;
-        norm=0;for(int i=0;i<c.nodes;++i){
-            if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i)){if(storageAvailable)*storageAvailable=false;return false;}
-            if(!layerRow(in,c,ctx,x,y,i,f[i],cached))return false;
-            for(int j=0;j<N+4;++j)norm=max(norm,abs(f[i][j]));}
-        return true;
-    }
-    bool valid=initialValid,storageValid=true;
-    for(int i=team.rank();valid&&i<c.nodes;i+=team.size()){
-        if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i)){storageValid=false;valid=false;break;}
-        if(!layerRow(in,c,ctx,x,y,i,f[i],cached)){valid=false;break;}
-    }
-    if(!team.all(valid)){
-
-
-        if(storageAvailable&&storageOwner)*storageAvailable=team.all(storageValid);
-        return false;
-    }
-
-    if(team.leader()){norm=0;for(int i=0;i<c.nodes;++i)
-        for(int j=0;j<N+4;++j)norm=max(norm,abs(f[i][j]));}
-    norm=team.broadcast(norm);return true;
-}
-
-
-
+#include "WallLayerResidual.inc"
 template<class R,int N> UGKWP_GAS_HD inline bool feasibleLayerComposition(R* state){
     if(N==1)return true;
     R largest=1,sum=0;bool feasible=true;
@@ -655,50 +611,6 @@ template<class R,int N> UGKWP_GAS_HD inline bool feasibleLayerComposition(R* sta
 
 
 
-template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
-UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,WallWorkspace<R,N,M>& w,
- R& norm,R& acceptedAlpha,const Team& team=Team{},int* sharedBudget=nullptr){
-    const R previous=norm;R alpha=1,bestNorm=0,bestAlpha=0;acceptedAlpha=0;
-    bool available=false;
-    int localBudget=c.numerics.maximumLineSearchIterations>0?c.numerics.maximumLineSearchIterations:1;
-    int& remaining=sharedBudget?*sharedBudget:localBudget;
-    const bool checkStorage=!ctx.trialStorageComplete;
-    auto candidateInput=in;candidateInput.diagnostics=nullptr;
-    candidateInput.model.thermo.diagnostics=nullptr;
-
-
-    for(int line=0;line<c.numerics.maximumLineSearchIterations&&remaining>0;++line){
-        --remaining;bool feasible=true;
-        for(int i=team.rank();i<c.nodes;i+=team.size()){
-            for(int j=0;j<N+4;++j)w.trial[i][j]=w.state[i][j]+alpha*w.delta[i][j];
-            feasible=feasibleLayerComposition<R,N>(w.trial[i])&&feasible;
-        }
-        team.sync();R next=0;bool storageAvailable=true;
-        const bool valid=allResidual(candidateInput,c,ctx,w.trial,w.y,w.residual,next,team,
-            checkStorage?&in:nullptr,&storageAvailable,feasible,w.upper);
-        if(!storageAvailable)return false;
-        if(valid&&gasFinite(next)){
-            if(!available||next<bestNorm){
-                for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.lower[i][0][j]=w.trial[i][j];
-                team.sync();bestNorm=next;bestAlpha=alpha;available=true;
-            }
-            if(next<previous){
-                for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.state[i][j]=w.trial[i][j];
-                team.sync();acceptedAlpha=alpha;norm=next;return true;
-            }
-        }
-        alpha*=c.numerics.lineSearchReduction;
-    }
-
-
-
-    if(available){
-        for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.state[i][j]=w.lower[i][0][j];
-        team.sync();acceptedAlpha=bestAlpha;
-    }
-    return allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team);
-}
 template<class R,int B> UGKWP_GAS_HD inline bool eliminateBlock(R (&a)[B][B],R (&upper)[B][B],R* rhs,int active=B){
     for(int col=0;col<active;++col){int pivot=col;for(int row=col+1;row<active;++row)if(abs(a[row][col])>abs(a[pivot][col]))pivot=row;
         if(!gasFinite(a[pivot][col])||abs(a[pivot][col])<std::numeric_limits<R>::min()*R(100))return false;
@@ -721,6 +633,9 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
  WallWorkspace<R,N,M>& w,int j,int firstPass=0,int lastPass=N+4){
     constexpr int B=N+4;PerturbedLayerState<R,N> perturbed(w.state,j);
     CachedLayerRows<R,N,PerturbedLayerState<R,N>> cached(perturbed,j);
+    auto derivativeInput=in;
+    derivativeInput.diagnostics=nullptr;
+    derivativeInput.model.thermo.diagnostics=nullptr;
 
 
 
@@ -745,8 +660,6 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
             R h=rootEpsilon*max(abs(old),variableScale);
             if(species){h=min(h,donorMass/R(4));if(col==donor)h=-h;}
             bool valid=false;R rows[3][B]{};const int start=j>0?j-1:0,end=j+1<c.nodes?j+1:c.nodes-1;
-            auto derivativeInput=in;derivativeInput.diagnostics=nullptr;
-            derivativeInput.model.thermo.diagnostics=nullptr;
             for(int attempt=0;attempt<2&&!valid;++attempt){
                 perturbed.row[col]=old+h;
                 if(transfer)perturbed.row[donor]=oldDonor-h;
@@ -754,7 +667,7 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
                     &&!layerTrialStorageAvailable(in,in.temperature+perturbed.row[2],j))return false;
                 cached.invalidate(j,algebraicSst&&col<2);valid=true;
                 for(int i=start;i<=end;++i)
-                    if(!layerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){valid=false;break;}
+                    if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){valid=false;break;}
                 if(!valid){
                     perturbed.row[col]=old;if(transfer)perturbed.row[donor]=oldDonor;
 
@@ -786,10 +699,10 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
                     *max(abs(old),::sqrtf(max(R(1),in.matching.k)));
                 perturbed.row[col]=old+h;const R plusStep=perturbed.row[col]-old;
                 cached.invalidate(j);bool resolved=true;
-                for(int i=start;i<=end;++i)if(!layerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){resolved=false;break;}
+                for(int i=start;i<=end;++i)if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){resolved=false;break;}
                 perturbed.row[col]=old-h;denominator=plusStep-(perturbed.row[col]-old);
                 cached.invalidate(j);
-                if(resolved)for(int i=start;i<=end;++i)if(!layerRow(derivativeInput,c,ctx,cached,w.y,i,opposite[i-start])){resolved=false;break;}
+                if(resolved)for(int i=start;i<=end;++i)if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,opposite[i-start])){resolved=false;break;}
                 perturbed.row[col]=old;
                 if(!resolved)return false;
             }
@@ -824,116 +737,8 @@ template<class R,int N,int M> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
 }
 
 
-template<class R,int B,class Team> UGKWP_GAS_HD inline bool eliminateBlockTeam(
- R (&a)[B][B],R (&upper)[B][B],R* rhs,int active,const Team& team){
-    for(int col=0;col<active;++col){
-        int pivot=col;
-        for(int row=col+1;row<active;++row)
-            if(abs(a[row][col])>abs(a[pivot][col]))pivot=row;
-        if(!gasFinite(a[pivot][col])||abs(a[pivot][col])<std::numeric_limits<R>::min()*R(100))return false;
-        team.sync();
-        if(pivot!=col){
-            for(int k=team.rank();k<active;k+=team.size()){
-                R value=a[col][k];a[col][k]=a[pivot][k];a[pivot][k]=value;
-                value=upper[col][k];upper[col][k]=upper[pivot][k];upper[pivot][k]=value;
-            }
-            if(team.leader()){R value=rhs[col];rhs[col]=rhs[pivot];rhs[pivot]=value;}
-        }
-        team.sync();
-        const R diagonal=a[col][col];
-
-        team.sync();
-        for(int k=team.rank();k<active;k+=team.size()){
-            a[col][k]/=diagonal;upper[col][k]/=diagonal;
-        }
-        if(team.leader())rhs[col]/=diagonal;
-        team.sync();
-        for(int row=team.rank();row<active;row+=team.size())if(row!=col){
-            const R factor=a[row][col];
-            for(int k=0;k<active;++k){
-                a[row][k]-=factor*a[col][k];upper[row][k]-=factor*upper[col][k];
-            }
-            rhs[row]-=factor*rhs[col];
-        }
-        team.sync();
-    }
-    return true;
-}
-template<class R,int N,int M,class Team> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
- const WallModelConfig<R>& c,WallWorkspace<R,N,M>& w,const Team& team){
-    if constexpr(std::is_same<Team,SerialWallTeam>::value)return solveLayerNewtonSystem(c,w);
-    else{
-        constexpr int B=N+4;
-        const int active=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst?N+2:B;
-        for(int i=0;i<c.nodes;++i){
-            if(i>0){
-                for(int row=team.rank();row<active;row+=team.size()){
-                    R correction=0;
-                    for(int k=0;k<active;++k)correction+=w.lower[i][row][k]*w.delta[i-1][k];
-                    w.delta[i][row]-=correction;
-                    for(int col=0;col<active;++col){
-                        R sum=0;
-                        for(int k=0;k<active;++k)sum+=w.lower[i][row][k]*w.upper[i-1][k][col];
-                        w.diagonal[i][row][col]-=sum;
-                    }
-                }
-            }
-            team.sync();
-            if(!eliminateBlockTeam(w.diagonal[i],w.upper[i],w.delta[i],active,team))return false;
-        }
-        for(int i=c.nodes-2;i>=0;--i){
-            for(int row=team.rank();row<active;row+=team.size()){
-                R sum=0;
-                for(int col=0;col<active;++col)sum+=w.upper[i][row][col]*w.delta[i+1][col];
-                w.delta[i][row]-=sum;
-            }
-            team.sync();
-        }
-        for(int i=team.rank();i<c.nodes;i+=team.size()){
-            R scale=1;
-            for(int j=3;j<N+2;++j)scale=max(scale,abs(w.delta[i][j]));
-            const R roundoff=R(16*N)*std::numeric_limits<R>::epsilon()*scale;
-            for(int j=3;j<N+2;++j)
-                if(w.state[i][j]==0&&w.delta[i][j]<0&&-w.delta[i][j]<=roundoff)w.delta[i][j]=0;
-        }
-        team.sync();return true;
-    }
-}
-template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
-UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,WallWorkspace<R,N,M>& w,const Team& team=Team{}){
-    constexpr int B=N+4;
-    for(int i=team.rank();i<c.nodes;i+=team.size())for(int row=0;row<B;++row){
-        w.delta[i][row]=-w.residual[i][row];
-        for(int col=0;col<B;++col)w.lower[i][row][col]=w.diagonal[i][row][col]=w.upper[i][row][col]=0;}
-    team.sync();bool valid=true;
-    if constexpr(std::is_same<Team,SerialWallTeam>::value){
-        for(int j=0;j<c.nodes;++j)if(!assembleJacobianNode(in,c,ctx,w,j)){valid=false;break;}
-        if(!team.all(valid))return false;
-    }else if(c.nodes>=team.size()){
-
-
-        for(int j=team.rank();j<c.nodes;j+=team.size())
-            if(!assembleJacobianNode(in,c,ctx,w,j)){valid=false;break;}
-        if(!team.all(valid))return false;
-    }else{
-        const int columns=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst?N+2:B;
-
-
-
-        const int first=columns<4?columns:4;
-        for(int stage=0;stage<2;++stage){
-            const int begin=stage?first:0,width=stage?columns-first:first;
-            for(int job=team.rank();job<c.nodes*width;job+=team.size()){
-                const int node=job/width,pass=begin+job%width;
-                if(!assembleJacobianNode(in,c,ctx,w,node,pass,pass+1)){valid=false;break;}
-            }
-            if(!team.all(valid))return false;
-        }
-    }
-
-    return solveLayerNewtonSystem(c,w,team);
-}
+#include "WallLayerNewtonSteps.inc"
+#include "WallLayerNewtonAssembly.inc"
 template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool makeContext(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,LayerContext<R,N>& ctx){
     if(!wallTangentBasis(in.normal,ctx.tangent))return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10013);
     R relative[3];for(int a=0;a<3;++a)relative[a]=in.matching.velocity[a]-in.velocity[a];
