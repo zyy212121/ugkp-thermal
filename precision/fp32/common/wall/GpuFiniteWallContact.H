@@ -4,7 +4,7 @@
 #ifndef GPU_THERMAL_GPU_FINITE_WALL_CONTACT_H
 #define GPU_THERMAL_GPU_FINITE_WALL_CONTACT_H
 
-#include "GpuAluminaProperties.H"
+#include "wall/FiniteWallContactImpact.H"
 #include "GpuWallInterfaceHeat.H"
 
 #include <cmath>
@@ -21,8 +21,6 @@ namespace Foam
 {
 namespace gpuThermal
 {
-constexpr GpuReal finiteContactPi =
-    GPU_R(3.141592653589793238462643383279502884f);
 constexpr int finiteContactTimeTableSize = 257;
 constexpr int finiteContactDamageTableSize = 65;
 constexpr int finiteContactPeakTableSize = 33;
@@ -47,25 +45,6 @@ GPU_FINITE_CONTACT_HD inline ReboundContactRelease reboundContactRelease
         frozenArea > GPU_R(0.0f)};
 }
 
-struct FiniteWallContactImpact
-{
-    bool valid;
-    GpuReal betaMax;
-    GpuReal maximumAreaM2;
-    GpuTime contactDurationS;
-    GpuReal peakTimeFraction;
-    GpuReal physicalMassKg;
-    GpuReal weber;
-    GpuReal ohnesorge;
-};
-
-template<class Real>
-GPU_FINITE_CONTACT_HD inline bool finiteContactValue(const Real x) noexcept
-{
-    return x == x && x >= -std::numeric_limits<Real>::max()
-        && x <= std::numeric_limits<Real>::max();
-}
-
 GPU_FINITE_CONTACT_HD inline GpuReal clampFiniteContact
 (
     const GpuReal x,
@@ -75,205 +54,6 @@ GPU_FINITE_CONTACT_HD inline GpuReal clampFiniteContact
 {
     return x < lo ? lo : (x > hi ? hi : x);
 }
-
-GPU_FINITE_CONTACT_HD inline GpuReal finiteContactPhi
-(
-    const GpuReal beta,
-    const GpuReal oneMinusCosContactAngle
-) noexcept
-{
-    return
-        GPU_R(2.0f)/(GPU_R(3.0f)*beta)
-      + GPU_R(0.25f)*beta*beta*oneMinusCosContactAngle
-      - GPU_R(1.0f);
-}
-
-GPU_FINITE_CONTACT_HD inline GpuReal correctedSpreadResidual
-(
-    const GpuReal beta,
-    const GpuReal weber,
-    const GpuReal ohnesorge,
-    const GpuReal oneMinusCosContactAngle
-) noexcept
-{
-    const GpuReal ratio = beta/GPU_R(0.61f);
-    const GpuReal ratio2 = ratio*ratio;
-    const GpuReal ratio6 = ratio2*ratio2*ratio2;
-    return
-        ohnesorge*(ratio6 - GPU_R(23.3f))
-      - weber
-      + GPU_R(12.0f)*finiteContactPhi(beta, oneMinusCosContactAngle);
-}
-
-GPU_FINITE_CONTACT_HD inline GpuReal correctedMaximumSpreadFactor
-(
-    const GpuReal weber,
-    const GpuReal ohnesorge,
-    const GpuReal contactAngleCosine
-) noexcept
-{
-    if (!finiteContactValue(weber) || !finiteContactValue(ohnesorge)
-        || !finiteContactValue(contactAngleCosine))
-    {
-        return std::numeric_limits<GpuReal>::quiet_NaN();
-    }
-    const GpuReal oneMinusCosContactAngle = GPU_R(1.0f) - contactAngleCosine;
-
-    const GpuReal uncorrected =
-        GPU_R(0.61f)*std::pow(GPU_R(23.3f) + weber/ohnesorge, GPU_R(1.0f)/GPU_R(6.0f));
-    if (!finiteContactValue(uncorrected))
-    {
-        return std::numeric_limits<GpuReal>::quiet_NaN();
-    }
-
-
-
-
-
-
-    if (uncorrected <= GPU_R(1.0f))
-    {
-        return GPU_R(1.0f);
-    }
-
-    GpuReal lower = GPU_R(1.0f);
-    GpuReal upper = uncorrected;
-    GpuReal lowerResidual = correctedSpreadResidual
-    (
-        lower, weber, ohnesorge, oneMinusCosContactAngle
-    );
-    GpuReal upperResidual = correctedSpreadResidual
-    (
-        upper, weber, ohnesorge, oneMinusCosContactAngle
-    );
-    if
-    (
-        !finiteContactValue(lowerResidual)
-     || !finiteContactValue(upperResidual)
-    )
-    {
-        return std::numeric_limits<GpuReal>::quiet_NaN();
-    }
-    if (lowerResidual >= GPU_R(0.0f))
-    {
-        return GPU_R(1.0f);
-    }
-
-    int expansion = 0;
-    while (!(upperResidual > GPU_R(0.0f)) && expansion < 40)
-    {
-        lower = upper;
-        lowerResidual = upperResidual;
-        upper *= GPU_R(2.0f);
-        if (!finiteContactValue(upper))
-        {
-            return std::numeric_limits<GpuReal>::quiet_NaN();
-        }
-        upperResidual = correctedSpreadResidual
-        (
-            upper, weber, ohnesorge, oneMinusCosContactAngle
-        );
-        if (!finiteContactValue(upperResidual))
-        {
-            return std::numeric_limits<GpuReal>::quiet_NaN();
-        }
-        ++expansion;
-    }
-    if (!(upperResidual > GPU_R(0.0f)))
-    {
-        return upper;
-    }
-
-    for (int iteration = 0; iteration < 40; ++iteration)
-    {
-        const GpuReal middle = GPU_R(0.5f)*(lower + upper);
-        const GpuReal middleResidual = correctedSpreadResidual
-        (
-            middle, weber, ohnesorge, oneMinusCosContactAngle
-        );
-        if (!finiteContactValue(middleResidual))
-        {
-            return std::numeric_limits<GpuReal>::quiet_NaN();
-        }
-        if (middleResidual <= GPU_R(0.0f))
-        {
-            lower = middle;
-            lowerResidual = middleResidual;
-        }
-        else
-        {
-            upper = middle;
-        }
-    }
-    const GpuReal beta = GPU_R(0.5f)*(lower + upper);
-    return beta;
-}
-
-GPU_FINITE_CONTACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactImpact
-(
-    const GpuReal particleTemperatureK,
-    const GpuReal diameterM,
-    const GpuReal normalSpeedMps,
-    const GpuReal contactAngleCosine
-) noexcept
-{
-    const AluminaLiquidProperties material =
-        liquidAluminaProperties(particleTemperatureK);
-
-    const GpuReal weber =
-        material.densityKgM3*normalSpeedMps*normalSpeedMps*diameterM
-       /material.surfaceTensionNM;
-    const GpuReal ohnesorge =
-        material.viscosityPaS
-       /std::sqrt(material.densityKgM3*material.surfaceTensionNM*diameterM);
-    const GpuReal beta = correctedMaximumSpreadFactor
-    (
-        weber, ohnesorge, contactAngleCosine
-    );
-    const GpuTime spreadingDuration =
-        GPU_R(0.5f)*beta*diameterM/normalSpeedMps;
-    const GpuTime capillaryTime = std::sqrt
-    (
-        material.densityKgM3*diameterM*diameterM*diameterM
-       /material.surfaceTensionNM
-    );
-    const GpuReal naturalFrequency = GPU_R(8.0f)/GpuReal(capillaryTime);
-    const GpuReal dampingRate =
-        GPU_R(20.0f)*material.viscosityPaS
-       /(material.densityKgM3*diameterM*diameterM);
-    const GpuReal dampedFrequencySquared =
-        naturalFrequency*naturalFrequency - dampingRate*dampingRate;
-
-    const GpuReal dampedFrequency = std::sqrt(dampedFrequencySquared);
-    const GpuTime recoilDuration =
-        (finiteContactPi - std::atan2(dampedFrequency, dampingRate))
-       /dampedFrequency;
-    const GpuTime duration = spreadingDuration + recoilDuration;
-    GpuReal peakTimeFraction = static_cast<GpuReal>(spreadingDuration/duration);
-    const GpuReal maximumArea =
-        (finiteContactPi/GPU_R(4.0f))*beta*beta*diameterM*diameterM;
-    const GpuReal physicalMass =
-        (finiteContactPi/GPU_R(6.0f))*material.densityKgM3
-       *diameterM*diameterM*diameterM;
-    const bool valid =
-        finiteContactValue(beta) && finiteContactValue(spreadingDuration)
-     && finiteContactValue(recoilDuration) && finiteContactValue(duration)
-     && finiteContactValue(physicalMass) && finiteContactValue(peakTimeFraction)
-     && finiteContactValue(maximumArea);
-    return
-    {
-        valid,
-        beta,
-        maximumArea,
-        duration,
-        peakTimeFraction,
-        physicalMass,
-        weber,
-        ohnesorge
-    };
-}
-
-
 
 GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
 (

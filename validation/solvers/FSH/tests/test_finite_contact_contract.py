@@ -13,6 +13,7 @@ _utils_spec.loader.exec_module(_utils)
 
 
 ROOT = (SOURCE_ROOT / 'applications/FSH')
+WALL = SOURCE_ROOT / 'common/wall'
 
 
 def source_text(path):
@@ -34,7 +35,9 @@ class UGKPFiniteContactContract(unittest.TestCase):
         return block[block.index("{")+1:-1]
 
     def test_model_and_states_are_declared(self) -> None:
-        text = source_text(ROOT / "thermal/GpuFiniteWallContact.H")
+        text = "\n".join(source_text(WALL / name) for name in (
+            "GpuFiniteWallContact.H", "FiniteWallContactImpact.H", "ParticleWallState.H"
+        ))
         for token in (
             "particleWallTransientRebound = 2",
             "particleWallTransientDeposit = 3",
@@ -107,26 +110,6 @@ class UGKPFiniteContactContract(unittest.TestCase):
         self.assertIn("effectiveContactArea", rebound)
         self.assertRegex(rebound, r"detach\s*=\s*!\(effectiveContactArea\s*>\s*0\.0\)")
         self.assertNotIn("age1 >= duration", rebound)
-
-    def test_contact_duration_uses_asymmetric_inertial_capillary_model(self) -> None:
-        finite = source_text(ROOT / "thermal/GpuFiniteWallContact.H")
-        body = self._function_body(finite, "evaluateFiniteWallContactImpact")
-        for required in (
-            "0.5*beta*diameterM/normalSpeedMps",
-            "naturalFrequency = 8.0/capillaryTime",
-            "20.0*material.viscosityPaS",
-            "peakTimeFraction = static_cast<double>(spreadingDuration/duration)",
-        ):
-            self.assertIn(required, body)
-        for removed in (
-            "speedMagnitudeMps",
-            "0.9311",
-            "1.4050",
-            "0.4764",
-            "spreadingTimeScale",
-            "recoilTimeScale",
-        ):
-            self.assertNotIn(removed, body)
 
     def test_host_device_state_mirror_is_not_scrubbed(self) -> None:
         text = source_text(ROOT / "private_backend/GpuResidentStrict.cu")
@@ -241,8 +224,8 @@ class UGKPFiniteContactContract(unittest.TestCase):
         )
 
     def test_all_contact_geometry_uses_runtime_constant_angle(self) -> None:
-        capillary = source_text(ROOT / "thermal/GpuCapillaryDetachment.H")
-        finite = source_text(ROOT / "thermal/GpuFiniteWallContact.H")
+        capillary = source_text(WALL / "GpuCapillaryDetachment.H")
+        finite = source_text(WALL / "FiniteWallContactImpact.H")
         self.assertIn("const double contactAngleCosine", capillary)
         self.assertNotIn("referenceContactAngleDegree", capillary)
         self.assertNotIn("50.90", capillary)
@@ -253,14 +236,6 @@ class UGKPFiniteContactContract(unittest.TestCase):
         impact = self._function_body(finite, "evaluateFiniteWallContactImpact")
         self.assertNotIn("::cos", spread)
         self.assertNotIn("::cos", impact)
-
-    def test_small_angle_spread_root_expands_upper_bracket(self) -> None:
-        finite = source_text(ROOT / "thermal/GpuFiniteWallContact.H")
-        body = self._function_body(finite, "correctedMaximumSpreadFactor")
-        self.assertIn("while (!(upperResidual > 0.0) && expansion < 40)", body)
-        self.assertIn("lower = upper;", body)
-        self.assertIn("upper *= 2.0;", body)
-        self.assertIn("if (!(upperResidual > 0.0))", body)
 
     def test_cold_wall_deposit_transition_is_recoil_only(self) -> None:
         cuda = source_text(ROOT / "private_backend/GpuResidentStrict.cu")
@@ -311,28 +286,23 @@ class UGKPFiniteContactContract(unittest.TestCase):
             r"s\.particleWallHeatTransferEnabled\s*!=\s*0",
         )
 
-    def test_finite_contact_spread_solver_accepts_captured_small_particle(self) -> None:
-        source = (VALIDATION_ROOT / 'solvers/FSH/tests/finite_contact_algebra_test.cpp')
+    def test_finite_contact_impact_algebra(self) -> None:
+        source = VALIDATION_ROOT / "solvers/FSH/tests/finite_contact_algebra_test.cpp"
+        common = SOURCE_ROOT / "common"
+        roots_by_profile = {"native": [common]}
+        overlay = SOURCE_ROOT / "precision/fp32/common"
+        if overlay.is_dir():
+            roots_by_profile["fp32"] = [overlay, common]
         with tempfile.TemporaryDirectory(prefix="fsh-contact-") as temporary:
-            executable = Path(temporary) / "finite_contact_algebra_test"
-            subprocess.run(
-                [
-                    "g++",
-                    "-std=c++17",
-                    "-O2",
-                    "-Wall",
-                    "-Wextra",
-                    "-pedantic",
-                    "-I",
-                    str(ROOT / "thermal"),
-                    "-I", str(ROOT.parents[1] / "common"),
-                    str(source),
-                    "-o",
-                    str(executable),
-                ],
-                check=True,
-            )
-            subprocess.run([str(executable)], check=True)
+            for profile, roots in roots_by_profile.items():
+                with self.subTest(profile=profile):
+                    includes = [f"-I{path}" for root in roots for path in (root / "wall", root)]
+                    executable = Path(temporary) / f"finite_contact_algebra_{profile}"
+                    subprocess.run(
+                        ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-pedantic",
+                         *includes, str(source), "-o", str(executable)], check=True,
+                    )
+                    subprocess.run([str(executable)], check=True)
 
 
 if __name__ == "__main__":

@@ -160,12 +160,7 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
             y = GPU_WALL_COORDINATE(yHit, eps, ny);
             z = GPU_WALL_COORDINATE(zHit, eps, nz);
             const GPU_OPERATOR_REAL restitution = s.cellFaceRestitution[plane];
-            s.puxOld[i] = vxStep - (GPU_OPERATOR_R(1.0) + restitution)*un*nx;
-            s.puyOld[i] = vyStep - (GPU_OPERATOR_R(1.0) + restitution)*un*ny;
-            s.puzOld[i] = vzStep - (GPU_OPERATOR_R(1.0) + restitution)*un*nz;
-            s.pux[i] = GPU_OPERATOR_R(0.0);
-            s.puy[i] = GPU_OPERATOR_R(0.0);
-            s.puz[i] = GPU_OPERATOR_R(0.0);
+#include "wall/ParticleWallImpactVelocity.inl"
             s.pStuck[i] = Foam::gpuThermal::particleWallTransientRebound;
             if constexpr (SommerfeldEnabled)
             {

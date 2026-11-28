@@ -1,6 +1,7 @@
 #include "GpuFiniteWallContact.H"
 #include "GpuParticleWallContactHeat.H"
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -8,6 +9,7 @@
 int main()
 {
     using namespace Foam::gpuThermal;
+    const double tolerance = std::max(1.0e-12, 16.0*GPU_REAL_EPSILON);
     const double cosine145 = std::cos(145.0*finiteContactPi/180.0);
 
                                                                         
@@ -21,7 +23,7 @@ int main()
         cosine145
     );
     assert(captured.valid);
-    assert(captured.betaMax >= 1.0);
+    assert(std::fabs(captured.betaMax - 0.96213468) < 1.0e-6);
     assert(captured.maximumAreaM2 > 0.0);
     assert(captured.contactDurationS > 0.0);
 
@@ -138,7 +140,7 @@ int main()
     assert
     (
         std::fabs(lowSpeed3.contactDurationS - expectedDuration)
-      <= 1.0e-12*expectedDuration
+      <= tolerance*expectedDuration
     );
     assert
     (
@@ -146,12 +148,78 @@ int main()
         (
             lowSpeed3.peakTimeFraction
           - expectedSpreading/expectedDuration
-        ) <= 1.0e-12
+        ) <= tolerance
     );
 
-    assert(std::fabs(normalizedKinematicArea(0.2, 0.2) - 1.0) < 1.0e-14);
-    assert(std::fabs(normalizedKinematicArea(0.1, 0.2) - 0.75) < 1.0e-14);
-    assert(std::fabs(normalizedKinematicArea(0.6, 0.2) - 0.5) < 1.0e-14);
+    const auto cap = evaluateCapillaryDetachmentState(3500.0, 120.0e-6, 1.0, cosine145);
+    const double expectedCapPeak = std::atan2(expectedDampedFrequency, expectedDampingRate)
+        /expectedDampedFrequency;
+    for (double speed : {1.0, 0.1, 0.01, 0.0})
+    {
+        const auto wet = evaluateFiniteWallContactImpact(3500.0, 120.0e-6, speed, cosine145);
+        assert(wet.valid && std::fabs(wet.maximumAreaM2/cap.equilibriumContactAreaM2 - 1) < tolerance);
+        assert(correctedMaximumSpreadFactor(wet.weber, wet.ohnesorge, cosine145) == 0);
+        assert(std::fabs(wet.contactDurationS*wet.peakTimeFraction/expectedCapPeak - 1) < tolerance);
+        assert(std::fabs(wet.contactDurationS/(expectedCapPeak + expectedRecoil) - 1) < tolerance);
+        assert(normalizedKinematicArea(0, wet.peakTimeFraction) == 0);
+        assert(normalizedKinematicArea(wet.peakTimeFraction, wet.peakTimeFraction) == 1);
+        assert(normalizedKinematicArea(1, wet.peakTimeFraction) == 0);
+    }
+
+    const auto subunit = evaluateFiniteWallContactImpact(3500.0, 120.0e-6, 1.5, cosine145);
+    assert(subunit.valid && std::fabs(subunit.betaMax - 0.970902335) < 1.0e-6);
+    const double subunitSpread = 0.5*subunit.betaMax*120.0e-6/1.5;
+    assert(std::fabs(subunit.contactDurationS*subunit.peakTimeFraction/subunitSpread - 1) < tolerance);
+    assert(std::fabs(subunit.contactDurationS/(subunitSpread + expectedRecoil) - 1) < tolerance);
+    const auto point = evaluateFiniteWallContactImpact(3500, 120.0e-6, 0.1, -1);
+    assert(point.valid && point.maximumAreaM2 == 0 && point.betaMax == 0);
+
+    const long double tangent = 0.875L;
+    const long double oh = 0.02L;
+    const long double viscous = oh/std::pow(0.61L, 6);
+    const long double surface = 4/std::pow(tangent, 3) - 3*viscous*std::pow(tangent, 4);
+    const GpuReal tangentCosine = static_cast<GpuReal>(1 - surface/3);
+    const double tangentWeber = viscous*std::pow(tangent, 6) + surface*tangent*tangent
+        + 8/tangent - 12 - 23.3L*oh;
+    assert(correctedMaximumSpreadFactor(tangentWeber - 1.0e-5, oh, tangentCosine) == 0);
+    const auto justAbove = correctedMaximumSpreadFactor(tangentWeber + 1.0e-5, oh, tangentCosine);
+    assert(justAbove > tangent && justAbove < 1);
+    if (sizeof(GpuReal) == sizeof(double))
+    {
+        const auto doubleRoot = correctedMaximumSpreadFactor(tangentWeber, oh, tangentCosine);
+        assert(std::fabs(doubleRoot - tangent) < 1.0e-7);
+    }
+
+    const double criticalTime = nonOscillatingRecoilDuration(0, 1);
+    const double criticalRadius = (1 + criticalTime)*std::exp(-criticalTime);
+    assert(std::fabs(criticalRadius*criticalRadius/FLT_EPSILON - 1) < tolerance);
+    const double diameter = 0.2e-6;
+    const auto damped = evaluateFiniteWallContactImpact(3500, diameter, 2.0, cosine145);
+    assert(damped.valid && damped.betaMax > 0 && damped.contactDurationS > 0);
+    const double damping = 2.5*damped.ohnesorge;
+    assert(damping > 1);
+    const double omega = 8/std::sqrt(lowSpeedMaterial.densityKgM3*std::pow(diameter, 3)
+        /lowSpeedMaterial.surfaceTensionNM);
+    const double gap = std::sqrt(damping*damping - 1);
+    const double recoil = damped.contactDurationS - 0.5*damped.betaMax*diameter/2.0;
+    const double fast = omega*(damping + gap);
+    const double slow = omega/(damping + gap);
+    const double radius = (fast*std::exp(-slow*recoil) - slow*std::exp(-fast*recoil))/(fast - slow);
+    assert(std::fabs(radius*radius/FLT_EPSILON - 1) < 8*tolerance);
+    for (auto impact : {subunit, damped})
+    {
+        const auto peak = impact.peakTimeFraction;
+        assert(peak > 0 && peak < 1);
+        const auto beforeEnd = impact.maximumAreaM2*normalizedKinematicArea((1 + peak)/2, peak);
+        const auto atEnd = impact.maximumAreaM2*normalizedKinematicArea(1, peak);
+        assert(!reboundContactRelease(beforeEnd, 0, 0).detach);
+        assert(reboundContactRelease(atEnd, 0, 0).detach);
+    }
+
+    const double areaTolerance = std::max(1.0e-14, 16.0*GPU_REAL_EPSILON);
+    assert(std::fabs(normalizedKinematicArea(0.2, 0.2) - 1.0) < areaTolerance);
+    assert(std::fabs(normalizedKinematicArea(0.1, 0.2) - 0.75) < areaTolerance);
+    assert(std::fabs(normalizedKinematicArea(0.6, 0.2) - 0.5) < areaTolerance);
 
     const double wallEffusivity = std::sqrt(1800.0*710.0*100.0);
     const double age0 = 0.0;
@@ -172,7 +240,7 @@ int main()
             ageMid, age1, resistance, wallEffusivity, true
         );
     assert(integralFull > 0.0);
-    assert(std::fabs(integralFull - integralSplit) <= 1.0e-12*integralFull);
+    assert(std::fabs(integralFull - integralSplit) <= tolerance*integralFull);
     const double zeroResistanceIntegral = wallInterfaceResistanceTimeIntegral
     (
         age0, age1, 0.0, wallEffusivity, true
@@ -182,7 +250,7 @@ int main()
     assert
     (
         std::fabs(zeroResistanceIntegral - zeroResistanceExpected)
-      <= 1.0e-12*zeroResistanceExpected
+      <= tolerance*zeroResistanceExpected
     );
 
     const double physicalMass = 2.0e-9;
@@ -208,7 +276,7 @@ int main()
     assert
     (
         std::fabs(lumped.wallEnergyJ - parcelEnergyFromEnthalpy)
-      <= 1.0e-12*parcelEnergyFromEnthalpy
+      <= tolerance*parcelEnergyFromEnthalpy
     );
     std::cout
         << "contact-angle betaMax: 30=" << angle30.betaMax
