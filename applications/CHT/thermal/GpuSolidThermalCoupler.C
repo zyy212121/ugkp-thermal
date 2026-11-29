@@ -5,6 +5,7 @@
 #include "FoamThermalDiscretization.H"
 #include "../../../common/thermal/radiation/RadiationControls.H"
 #include "../../../common/thermal/ThermalCouplingSchedule.H"
+#include "../../../common/thermal/SolidEnergyBalance.H"
 #include "GpuSolidThermalCoupler.H"
 #include "FrozenThermalOutput.H"
 #include "../../../common/PrecisionRestart.H"
@@ -419,7 +420,7 @@ void GpuSolidThermalCandidateSolver::publishResident(volScalarField& temperature
     OStringStream audit;audit.precision(17);
     audit<< "SOLID_BALANCE region=" << mesh_.name() << " time=" << mesh_.time().timeName()
         << " interval=" << report.interval << " iterations=" << report.iteration
-        << " valid=" << report.valid << " converged=" << report.converged
+        << " valid=" << report.valid << " converged=" << report.converged << " stagnated=" << report.stagnated
         << " enthalpyChange=" << report.convergence.enthalpyChange.binary64()
         << " interfaceEnergy=" << report.convergence.interfaceEnergy.binary64()
         << " externalEnergy=" << report.convergence.externalEnergy.binary64()
@@ -810,11 +811,11 @@ GpuSolidThermalCandidateSolver::solveCandidate
             const auto metrics=deviceProperties_->convergence(mesh_.nCells(),surfacePropertyCount,
                 residentDiffusion_->deviceVolume(),flux,residentDiffusion_->deviceBoundaryTemperature(),
                 residentDiffusion_->deviceBoundaryGradient(),residentDiffusion_->deviceBoundaryEnergy(),
-                residentDiffusion_->deviceBoundaryArea(),deltaTExchange,residentDiffusion_->deviceValues().readyStream);
+                residentDiffusion_->deviceBoundaryArea(),residentDiffusion_->deviceAppliedConductivity(),deltaTExchange,residentDiffusion_->deviceValues().readyStream);
             const auto enthalpy=auditEnergy(metrics.enthalpyChange);
             const auto external=auditEnergy(metrics.externalEnergy);
             using AuditReal=decltype(auditEnergy(metrics.enthalpyChange));
-            const auto energyResidual=enthalpy-AuditReal(totalInterfaceEnergyJ)-external;
+            const auto energyResidual=ugkp::thermal::energyBalance::residual(enthalpy,AuditReal(totalInterfaceEnergyJ),external);
             const auto energyScale=std::max(std::max(std::abs(enthalpy),std::abs(AuditReal(totalInterfaceEnergyJ))+std::abs(external)),AuditReal(1));
             const auto limit=AuditReal(controls_.energyAbsoluteTolerance)+AuditReal(controls_.energyRelativeTolerance)*energyScale;
             finalResidual=GpuReal(energyResidual);finalEnergyLimit=GpuReal(limit);
@@ -862,13 +863,12 @@ GpuSolidThermalCandidateSolver::solveCandidate
 
                 const GpuReal prescribedFlux = GpuReal(interfaceEnergyJ[coupledI][faceI])
                    /(GpuReal(area[faceI])*GpuReal(deltaTExchange));
-                const GpuReal surfaceFlux =
-                    propertyResults[propertyIndex++].conductivity*GpuReal(gradient[faceI]);
+                const GpuReal conductivity=propertyResults[propertyIndex++].conductivity;
+                const GpuReal appliedConductivity=kappa.boundaryField()[patchI][faceI];
                 finalSurfaceFluxResidual = max
                 (
                     finalSurfaceFluxResidual,
-                    mag(surfaceFlux - prescribedFlux)
-                   /max(max(mag(surfaceFlux), mag(prescribedFlux)), GpuReal(1))
+                    ugkp::gpu::prescribedHeatFluxChange(conductivity,appliedConductivity,GpuReal(gradient[faceI]),prescribedFlux)
                 );
                 previousPatchSurface[faceI] = surface;
             }
@@ -886,7 +886,10 @@ GpuSolidThermalCandidateSolver::solveCandidate
                 const scalar faceFluxW =
                     matrixFlux[patchI][faceI];
 
-                externalBoundaryEnergyIntoSolidJ -= GpuReal(deltaTExchange)*GpuReal(faceFluxW);
+                ugkp::thermal::energyBalance::addOutwardFlux
+                (
+                    externalBoundaryEnergyIntoSolidJ, GpuReal(deltaTExchange), GpuReal(faceFluxW)
+                );
             }
         }
 
@@ -895,13 +898,13 @@ GpuSolidThermalCandidateSolver::solveCandidate
         forAll(candidate->primitiveField(), cellI)
         {
             const auto& value=propertyResults[surfacePropertyCount+cellI];
-            enthalpyChangeJ += GpuReal(mesh_.V()[cellI])*value.energy;
+            ugkp::thermal::energyBalance::addProduct(enthalpyChangeJ,GpuReal(mesh_.V()[cellI]),value.energy);
             finalTemperatureResidual=max(finalTemperatureResidual, value.relativeChange);
         }
-        finalResidual =
-            enthalpyChangeJ
-          - totalInterfaceEnergyJ
-          - externalBoundaryEnergyIntoSolidJ;
+        finalResidual = ugkp::thermal::energyBalance::residual
+        (
+            enthalpyChangeJ, GpuReal(totalInterfaceEnergyJ), externalBoundaryEnergyIntoSolidJ
+        );
 
         const GpuReal energyScale = max
         (

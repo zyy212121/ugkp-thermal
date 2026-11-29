@@ -1,4 +1,6 @@
 #include "SparseConjugateGradient.H"
+#include "CompensatedArithmetic.H"
+#include <type_traits>
 #include "PhysicalDiffusionOperator.cuh"
 #include "ExecutionGraph.cuh"
 #include "GraphContinuationTask.cuh"
@@ -42,8 +44,10 @@ template<class T> struct DeviceArray {
         T* replacement=nullptr;checked(cudaMalloc(reinterpret_cast<void**>(&replacement),count*sizeof(T)));
         if(ptr)cudaFree(ptr);ptr=replacement;capacity=count;
     }
-    void upload(const T* host,std::size_t count,PinnedTransferQueue& queue){
-        reserve(count);queue.upload(ptr,host,count*sizeof(T));
+    template<class Host> void upload(const Host* host,std::size_t count,PinnedTransferQueue& queue){
+        reserve(count);
+        if constexpr(std::is_same_v<Host,T>)queue.upload(ptr,host,count*sizeof(T));
+        else queue.uploadConverted(ptr,host,count);
     }
 };
 
@@ -167,29 +171,32 @@ __global__ void vcFinishContinuation(int* progressing){if(!threadIdx.x)*progress
 struct MatrixOperator {
     VcPointer<const int> offsets;
     const int* columns;
-    const double* values;
-    const double* completedDiagonal;
+    const GpuReal* values;
+    const GpuReal* completedDiagonal;
     const int* entrySource;
     const int* entryKind;
-    const double* upper;
-    const double* lower;
-    const double* boundarySource;
+    const GpuReal* upper;
+    const GpuReal* lower;
+    const GpuReal* boundarySource;
     SparsePhysicalDiffusionValues diffusion{};
     const int* activeRows=nullptr;
     const int* refreshFlags=nullptr;
     const VcStorage* storage=nullptr;
     __device__ int column(int entry)const{return storage?storage->columns[entry]:columns[entry];}
-    __device__ double diagonal(int row)const{
+    __device__ GpuReal diagonal(int row)const{
         return completedDiagonal?completedDiagonal[row]:entryCoefficient(offsets[row]);
     }
-    __device__ double entryCoefficient(int entry)const{
-        if(!completedDiagonal)return storage?static_cast<const double*>(storage->values)[entry]:values[entry];
+    __device__ GpuReal entryCoefficient(int entry)const{
+        if(!completedDiagonal)return storage?static_cast<const GpuReal*>(storage->values)[entry]:values[entry];
         const int face=entrySource[entry],kind=entryKind[entry];
         if(diffusion.active)return kind==0?completedDiagonal[face]:kind==3?-physicalDiffusionDetail::boundarySource(diffusion,face):physicalDiffusionDetail::internal(diffusion,face);
         return kind==0?completedDiagonal[face]:kind==1?lower[face]:kind==2?upper[face]:-boundarySource[face];
     }
-    __device__ double product(int row,const double* input)const{
-        double value=(diffusion.active?physicalDiffusionDetail::completedDiagonal(diffusion,row):diagonal(row))*input[row];
+    __device__ GpuReal productDiagonal(int row)const{
+        return diffusion.active?physicalDiffusionDetail::completedDiagonal(diffusion,row):diagonal(row);
+    }
+    __device__ GpuReal product(int row,const GpuReal* input)const{
+        GpuReal value=productDiagonal(row)*input[row];
         for(int e=offsets[row]+1;e<offsets[row+1];++e)value+=entryCoefficient(e)*input[column(e)];
         return value;
     }
@@ -200,9 +207,9 @@ __global__ void initializeDispatch(int* state){if(!threadIdx.x)*state=2;}
 __global__ void classifyCoupling(int n,MatrixOperator matrix,int* state){
  if(matrix.refreshFlags&&(!matrix.refreshFlags[0]||matrix.refreshFlags[19]))return;
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
- double diagonal=matrix.diagonal(i),off=0;
+ GpuReal diagonal=matrix.diagonal(i),off=0;
  for(int e=matrix.offsets[i]+1;e<matrix.offsets[i+1];++e)off+=fabs(matrix.entryCoefficient(e));
- if(!(diagonal>double(0))||!isfinite(diagonal)||!isfinite(off)||!(off<diagonal)||!(off/diagonal<=double(.98)))atomicExch(state,1);
+ if(!(diagonal>GpuReal(0))||!isfinite(diagonal)||!isfinite(off)||!(off<diagonal)||!(off/diagonal<=GpuReal(.98)))atomicExch(state,1);
 }
 }
 __global__ void selectDispatch(const int* state,cudaGraphConditionalHandle diagonal,cudaGraphConditionalHandle multigrid){
@@ -446,7 +453,7 @@ __global__ void vcCoarseScanEnabled(int* flags,const int* valid){
 }
 __global__ void vcCoarseOffsets(int capacity,const int* groups,VcPointer<const int> scanned,VcPointer<int> counts,VcPointer<int> offsets,VcStorage* storage,const int* valid,const int* flags){
  if(*valid!=1||!flags[14]||flags[15]||!flags[1])return;
- int* columns=storage->columns;auto values=static_cast<double*>(storage->values);
+ int* columns=storage->columns;auto values=static_cast<GpuReal*>(storage->values);
  int nc=*groups;for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<=nc;i+=blockDim.x*gridDim.x){offsets[i]=scanned[i];
  if(i<nc){int start=scanned[i];counts[i]=start+1;columns[start]=i;values[start]=1;}
 }
@@ -907,38 +914,77 @@ vcHashExtent<<<1,1,0,stream>>>(matrix,l.flags.ptr,valid);
 
 };
 
-__global__ void multiply(int n,MatrixOperator matrix,const double* x,double* y,const double* stop){
+__global__ void multiply(int n,MatrixOperator matrix,const GpuReal* x,GpuReal* y,const GpuReal* stop){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n||(stop&&stop[7]))return;
-    double value=matrix.product(i,x);
+    GpuReal value=matrix.product(i,x);
     y[i]=value;
 }
 #include "ResidentLduRows.cuh"
 
 
 
-__global__ void addInitialAffine(int n,const double* affine,double* product){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)product[i]+=affine[i];
+// The search direction and recursive residual stay in the selected precision.
+__device__ void addSolutionStep(GpuReal& high,GpuReal& low,GpuReal alpha,GpuReal direction){
+    CompensatedValue<GpuReal> value{high,low};
+    value.addProduct(alpha,direction);
+    high=value.high;
+    low=value.low;
 }
-__global__ void initialResidual(int n,const double* source,const double* ax,double* r){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)r[i]=source[i]-ax[i];
+
+__device__ GpuReal trueRowResidual(int row,MatrixOperator matrix,const GpuReal* x,const GpuReal* low,
+    const GpuReal* b,const GpuReal* affine,const GpuReal* interfaceHigh,const GpuReal* interfaceLow,
+    GpuReal* product=nullptr){
+    CompensatedValue<GpuReal> ax;
+    const auto addEntry=[&](GpuReal coefficient,int column){
+        ax.addProduct(coefficient,x[column]);
+        if(low)ax.addProduct(coefficient,low[column]);
+    };
+    addEntry(matrix.productDiagonal(row),row);
+    for(int e=matrix.offsets[row]+1;e<matrix.offsets[row+1];++e)addEntry(matrix.entryCoefficient(e),matrix.column(e));
+    if(affine)ax.add(affine[row]);
+    if(interfaceHigh){ax.add(interfaceHigh[row]);ax.add(interfaceLow[row]);}
+    if(product)*product=ax.high;
+    CompensatedValue<GpuReal> residual{b[row],0};
+    residual.add(-ax.high);
+    residual.add(-ax.low);
+    return residual.high;
 }
-__global__ void precondition(int n,MatrixOperator matrix,const double* r,double* z,const double* stop){
+
+// Checkpoints and stagnation refer to the same two-part iterate as the residual.
+__device__ bool checkpoint(int i,const GpuReal* x,const GpuReal* low,GpuReal* saved,GpuReal* savedLow){
+    const bool changed=x[i]!=saved[i]||low[i]!=savedLow[i];
+    saved[i]=x[i];savedLow[i]=low[i];
+    return changed;
+}
+enum class ResidualPass { Evaluate, Initialize, Confirm };
+template<ResidualPass pass>
+__global__ void evaluateRows(int n,MatrixOperator matrix,const GpuReal* x,const GpuReal* low,
+    const GpuReal* b,const GpuReal* affine,const GpuReal* interfaceHigh,const GpuReal* interfaceLow,
+    GpuReal* residual,GpuReal* work,GpuReal* saved,GpuReal* savedLow){
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n)return;
+    residual[i]=trueRowResidual(i,matrix,x,low,b,affine,interfaceHigh,interfaceLow,
+        pass==ResidualPass::Initialize?work+i:nullptr);
+    if constexpr(pass==ResidualPass::Initialize){saved[i]=x[i];savedLow[i]=low[i];}
+    if constexpr(pass==ResidualPass::Confirm)work[i]=checkpoint(i,x,low,saved,savedLow)?GpuReal(1):GpuReal(0);
+}
+__global__ void precondition(int n,MatrixOperator matrix,const GpuReal* r,GpuReal* z,const GpuReal* stop){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n&&!(stop&&stop[7]))z[i]=r[i]/matrix.diagonal(i);
 }
 
 
-__global__ void exportPreconditioner(int n,MatrixOperator matrix,const double* z,double* result){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)result[i]=matrix.diagonal(i)==double(0)?double(0):z[i];
+__global__ void exportPreconditioner(int n,MatrixOperator matrix,const GpuReal* z,GpuReal* result){
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)result[i]=matrix.diagonal(i)==GpuReal(0)?GpuReal(0):z[i];
 }
 
-__global__ void direction(int n,const double* z,const double* recurrence,double* p){
+__global__ void direction(int n,const GpuReal* z,const GpuReal* recurrence,GpuReal* p){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i<n&&!recurrence[7])p[i]=(recurrence[6]==0||recurrence[9]!=0)?z[i]:z[i]+(recurrence[0]/recurrence[2])*p[i];
 }
-struct LocalSolveParameters {double norm,initial,mean;ConjugateGradientControls controls;};
-__device__ bool confirmTrueResidual(LocalSolveParameters* parameters,double* recurrence){
+struct LocalSolveParameters {GpuReal norm,initial,mean;ConjugateGradientControls controls;};
+__device__ bool confirmTrueResidual(LocalSolveParameters* parameters,GpuReal* recurrence){
     const auto& c=parameters->controls;
-    const double residual=recurrence[4]/parameters->norm;
+    const GpuReal residual=recurrence[4]/parameters->norm;
     const bool converged=residual<c.tolerance ||
         (c.relativeTolerance>c.normalizationSmall&&residual<c.relativeTolerance*parameters->initial);
     const bool exhausted=recurrence[6]>=c.maximumIterations;
@@ -949,23 +995,23 @@ __device__ bool confirmTrueResidual(LocalSolveParameters* parameters,double* rec
     if(!recurrence[7]){recurrence[9]=1;recurrence[10]+=1;}
     return recurrence[7]!=0;
 }
-__global__ void setConfirmationCondition(const double* recurrence,cudaGraphConditionalHandle handle){
+__global__ void setConfirmationCondition(const GpuReal* recurrence,cudaGraphConditionalHandle handle){
     if(!threadIdx.x&&!blockIdx.x)cudaGraphSetConditional(handle,recurrence[7]!=0);
 }
-__global__ void completeTrueResidualConfirmation(LocalSolveParameters* parameters,double* recurrence,
+__global__ void completeTrueResidualConfirmation(LocalSolveParameters* parameters,GpuReal* recurrence,
     cudaGraphConditionalHandle loop){
     if(!threadIdx.x&&!blockIdx.x)cudaGraphSetConditional(loop,confirmTrueResidual(parameters,recurrence)?0:1);
 }
 __global__ void initializeLocalParameters(int count,ConjugateGradientControls controls,
-    LocalSolveParameters* parameters,double* recurrence,const ConjugateGradientControls* deviceControls){
+    LocalSolveParameters* parameters,GpuReal* recurrence,const ConjugateGradientControls* deviceControls){
     if(blockIdx.x||threadIdx.x)return;
     *parameters={0,0,0,deviceControls?*deviceControls:controls};
     for(int i=0;i<12;++i)recurrence[i]=0;
 }
-__global__ void normalizeLocalMean(int count,double* mean){
+__global__ void normalizeLocalMean(int count,GpuReal* mean){
     if(!blockIdx.x&&!threadIdx.x)*mean/=count?count:1;
 }
-__global__ void initializeLocalCondition(LocalSolveParameters* parameters,double* recurrence,
+__global__ void initializeLocalCondition(LocalSolveParameters* parameters,GpuReal* recurrence,
     cudaGraphConditionalHandle handle){
     if(blockIdx.x||threadIdx.x)return;
     parameters->norm+=parameters->controls.normalizationSmall;
@@ -984,10 +1030,10 @@ __global__ void publishPreparedPreconditioner(ConjugateGradientReport* report,
     int count=0;if(!pending||!*pending)for(int i=0;i<blocks;++i)count+=valid[i]==0;
     report->preconditionerFallbackBlocks=count;
 }
-__global__ void publishLocalReport(const LocalSolveParameters* parameters,const double* recurrence,
+__global__ void publishLocalReport(const LocalSolveParameters* parameters,const GpuReal* recurrence,
     ConjugateGradientReport* report,const int* blockValid=nullptr,int hierarchyCount=0){
     if(blockIdx.x||threadIdx.x)return;
-    const auto& c=parameters->controls;const double residual=recurrence[4]/parameters->norm;
+    const auto& c=parameters->controls;const GpuReal residual=recurrence[4]/parameters->norm;
     report->preconditionerFallbackBlocks=0;
     for(int b=0;b<hierarchyCount;++b)report->preconditionerFallbackBlocks+=blockValid[b]==0;
     report->iterations=int(recurrence[6]);report->initialResidual=parameters->initial;report->finalResidual=residual;
@@ -999,54 +1045,53 @@ __global__ void publishLocalReport(const LocalSolveParameters* parameters,const 
     report->budgetExhausted=!report->converged&&report->iterations>=c.maximumIterations;
     report->targetResidual=c.tolerance;
     if(c.relativeTolerance>c.normalizationSmall)
-        report->targetResidual=fmax(report->targetResidual,c.relativeTolerance*parameters->initial);
+        report->targetResidual=std::fmax(report->targetResidual,c.relativeTolerance*parameters->initial);
 }
-__global__ void prepareStep(double* recurrence,double norm,double singularSmall,const LocalSolveParameters* parameters=nullptr){
+__global__ void prepareStep(GpuReal* recurrence,GpuReal norm,GpuReal singularSmall,const LocalSolveParameters* parameters=nullptr){
     if(blockIdx.x||threadIdx.x||recurrence[7])return;
     if(parameters){norm=parameters->norm;singularSmall=parameters->controls.singularSmall;}
-    recurrence[5]=fabs(recurrence[1])/norm<singularSmall;
+    recurrence[5]=std::fabs(recurrence[1])/norm<singularSmall;
     if(!recurrence[5]){recurrence[3]=recurrence[0]/recurrence[1];recurrence[6]+=1;}
     recurrence[2]=recurrence[0];recurrence[9]=0;
 }
-__global__ void update(int n,const double* recurrence,const double* p,const double* ap,double* x,double* r){
+__global__ void update(int n,const GpuReal* recurrence,const GpuReal* p,const GpuReal* ap,GpuReal* x,GpuReal* low,GpuReal* r){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
-    if(i<n&&!recurrence[5]&&!recurrence[7]){x[i]+=recurrence[3]*p[i];r[i]-=recurrence[3]*ap[i];}
+    if(i<n&&!recurrence[5]&&!recurrence[7]){addSolutionStep(x[i],low[i],recurrence[3],p[i]);r[i]-=recurrence[3]*ap[i];}
 }
 
 
-__global__ void partialReduction(int n,int mode,const double* a,const double* b,
-    const double* rowSum,double mean,double* partial,const double* stop,const double* residentMean=nullptr){
+__global__ void partialReduction(int n,int mode,const GpuReal* a,const GpuReal* b,
+    const GpuReal* rowSum,GpuReal mean,GpuReal* partial,const GpuReal* stop,const GpuReal* residentMean=nullptr){
     if(residentMean)mean=*residentMean;
     if(stop&&stop[7])return;
-    extern __shared__ double values[];double v=0;
+    extern __shared__ GpuReal values[];GpuReal v=0;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
         if(mode==0)v+=a[i];
-        else if(mode==1)v+=fabs(a[i]);
+        else if(mode==1)v+=std::fabs(a[i]);
         else if(mode==2)v+=a[i]*b[i];
-        else if(mode==4)v+=a[i]!=b[i]?1:0;
-        else {const double reference=rowSum[i]*mean;v+=fabs(a[i]-reference)+fabs(b[i]-reference);}
+        else {const GpuReal reference=rowSum[i]*mean;v+=std::fabs(a[i]-reference)+std::fabs(b[i]-reference);}
     }
     values[threadIdx.x]=v;__syncthreads();
     for(int active=threads;active>1;active=(active+1)/2){if(threadIdx.x<active/2)values[threadIdx.x]+=values[threadIdx.x+(active+1)/2];__syncthreads();}
     if(threadIdx.x==0)partial[blockIdx.x]=values[0];
 }
-__global__ void finishReduction(int n,const double* partial,double* result,const double* stop){
+__global__ void finishReduction(int n,const GpuReal* partial,GpuReal* result,const GpuReal* stop){
     if(stop&&stop[7])return;
-    extern __shared__ double values[];double v=0;
+    extern __shared__ GpuReal values[];GpuReal v=0;
     for(int i=threadIdx.x;i<n;i+=threads)v+=partial[i];
     values[threadIdx.x]=v;__syncthreads();
     for(int active=threads;active>1;active=(active+1)/2){if(threadIdx.x<active/2)values[threadIdx.x]+=values[threadIdx.x+(active+1)/2];__syncthreads();}
     if(threadIdx.x==0)*result=values[0];
 }
-__global__ void gatherInterface(int count,const int* cells,const double* x,const double* y,double* packed){
+__global__ void gatherInterface(int count,const int* cells,const GpuReal* x,const GpuReal* y,GpuReal* packed){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count){packed[i]=x[cells[i]];packed[count+i]=y[cells[i]];}
 }
-__global__ void scatterInterface(int count,const int* cells,const double* packed,double* y){
+__global__ void scatterInterface(int count,const int* cells,const GpuReal* packed,GpuReal* y){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count)y[cells[i]]=packed[i];
 }
 
 
-__device__ double localBlockSum(double value,double* scratch){
+__device__ GpuReal localBlockSum(GpuReal value,GpuReal* scratch){
     scratch[threadIdx.x]=value;__syncthreads();
     for(int active=threads;active>1;active=(active+1)/2){
         if(threadIdx.x<active/2)scratch[threadIdx.x]+=scratch[threadIdx.x+(active+1)/2];
@@ -1055,60 +1100,60 @@ __device__ double localBlockSum(double value,double* scratch){
     return scratch[0];
 }
 __global__ void preconditionAndDot(int n,MatrixOperator matrix,
-    const double* r,double* z,double* partial,const double* recurrence){
+    const GpuReal* r,GpuReal* z,GpuReal* partial,const GpuReal* recurrence){
     if(recurrence[7])return;
-    extern __shared__ double scratch[];double sum=0;
+    extern __shared__ GpuReal scratch[];GpuReal sum=0;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
-        const double value=r[i]/matrix.diagonal(i);z[i]=value;sum+=value*r[i];
+        const GpuReal value=r[i]/matrix.diagonal(i);z[i]=value;sum+=value*r[i];
     }
     sum=localBlockSum(sum,scratch);if(!threadIdx.x)partial[blockIdx.x]=sum;
 }
 __global__ void multiplyAndDot(int n,MatrixOperator matrix,
-    const double* p,double* ap,double* partial,const double* recurrence){
+    const GpuReal* p,GpuReal* ap,GpuReal* partial,const GpuReal* recurrence){
     if(recurrence[7])return;
-    extern __shared__ double scratch[];double sum=0;
+    extern __shared__ GpuReal scratch[];GpuReal sum=0;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
-        double value=matrix.product(i,p);
+        GpuReal value=matrix.product(i,p);
         ap[i]=value;sum+=value*p[i];
     }
     sum=localBlockSum(sum,scratch);if(!threadIdx.x)partial[blockIdx.x]=sum;
 }
 __global__ void updatePreconditionAndNorm(int n,MatrixOperator matrix,
-    const double* recurrence,const double* p,const double* ap,double* x,double* r,double* z,double* partial){
+    const GpuReal* recurrence,const GpuReal* p,const GpuReal* ap,GpuReal* x,GpuReal* low,GpuReal* r,GpuReal* z,GpuReal* partial){
     if(recurrence[7])return;
-    extern __shared__ double scratch[];double norm=0,rho=0;
+    extern __shared__ GpuReal scratch[];GpuReal norm=0,rho=0;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
-        double value=r[i];
-        if(!recurrence[5]){x[i]+=recurrence[3]*p[i];value-=recurrence[3]*ap[i];r[i]=value;}
-        const double preconditioned=value/matrix.diagonal(i);z[i]=preconditioned;
-        norm+=fabs(value);rho+=preconditioned*value;
+        GpuReal value=r[i];
+        if(!recurrence[5]){addSolutionStep(x[i],low[i],recurrence[3],p[i]);value-=recurrence[3]*ap[i];r[i]=value;}
+        const GpuReal preconditioned=value/matrix.diagonal(i);z[i]=preconditioned;
+        norm+=std::fabs(value);rho+=preconditioned*value;
     }
     norm=localBlockSum(norm,scratch);if(!threadIdx.x)partial[blockIdx.x]=norm;
     __syncthreads();
     rho=localBlockSum(rho,scratch);if(!threadIdx.x)partial[gridDim.x+blockIdx.x]=rho;
 }
 __global__ void blockNormAndRho(int n,MatrixOperator matrix,
-    const double* recurrence,const double* p,const double* ap,double* x,double* r,double* z,double* partial){
+    const GpuReal* recurrence,const GpuReal* p,const GpuReal* ap,GpuReal* x,GpuReal* r,GpuReal* z,GpuReal* partial){
     if(recurrence[7])return;
-    extern __shared__ double scratch[];double norm=0,rho=0;
+    extern __shared__ GpuReal scratch[];GpuReal norm=0,rho=0;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
-        double value=r[i];
+        GpuReal value=r[i];
 
-        const double preconditioned=z[i];
-        norm+=fabs(value);rho+=preconditioned*value;
+        const GpuReal preconditioned=z[i];
+        norm+=std::fabs(value);rho+=preconditioned*value;
     }
     norm=localBlockSum(norm,scratch);if(!threadIdx.x)partial[blockIdx.x]=norm;
     __syncthreads();
     rho=localBlockSum(rho,scratch);if(!threadIdx.x)partial[gridDim.x+blockIdx.x]=rho;
 }
 
-template<int Stage> __global__ void finishLocalReduction(int n,const double* partial,
-    double* recurrence,const LocalSolveParameters* parameters,cudaGraphConditionalHandle handle){
+template<int Stage> __global__ void finishLocalReduction(int n,const GpuReal* partial,
+    GpuReal* recurrence,const LocalSolveParameters* parameters,cudaGraphConditionalHandle handle){
     if(recurrence[7])return;
-    extern __shared__ double scratch[];double sum=0;
+    extern __shared__ GpuReal scratch[];GpuReal sum=0;
     for(int i=threadIdx.x;i<n;i+=threads)sum+=partial[i];
     sum=localBlockSum(sum,scratch);
-    double nextRho=0;
+    GpuReal nextRho=0;
     if constexpr(Stage==2){
         for(int i=threadIdx.x;i<n;i+=threads)nextRho+=partial[n+i];
         __syncthreads();
@@ -1118,13 +1163,13 @@ template<int Stage> __global__ void finishLocalReduction(int n,const double* par
     if constexpr(Stage==0)recurrence[0]=sum;
     else if constexpr(Stage==1){
         recurrence[1]=sum;
-        recurrence[5]=fabs(sum)/parameters->norm<parameters->controls.singularSmall;
+        recurrence[5]=std::fabs(sum)/parameters->norm<parameters->controls.singularSmall;
         if(!recurrence[5]){recurrence[3]=recurrence[0]/sum;recurrence[6]+=1;}
         recurrence[2]=recurrence[0];recurrence[9]=0;
     }else{
         recurrence[4]=sum;recurrence[0]=nextRho;
         const auto& controls=parameters->controls;
-        const double residual=sum/parameters->norm;
+        const GpuReal residual=sum/parameters->norm;
         const bool converged=residual<controls.tolerance ||
             (controls.relativeTolerance>controls.normalizationSmall&&residual<controls.relativeTolerance*parameters->initial);
         recurrence[7]=recurrence[5] ||
@@ -1138,28 +1183,27 @@ template<int Stage> __global__ void finishLocalReduction(int n,const double* par
 
 
 __global__ void solveLocalBlock(int n,MatrixOperator matrix,
-    const double* rowSum,const double* b,const double* affine,double* x,double* r,double* z,double* p,double* ap,double* confirmedX,
+    const GpuReal* rowSum,const GpuReal* b,const GpuReal* affine,GpuReal* x,GpuReal* low,GpuReal* r,GpuReal* z,GpuReal* p,GpuReal* ap,GpuReal* confirmedX,GpuReal* confirmedLow,
     ConjugateGradientControls settings,const ConjugateGradientControls* deviceSettings,
-    LocalSolveParameters* parameters,double* recurrence,ConjugateGradientReport* report){
-    extern __shared__ double scratch[];const int i=threadIdx.x;
+    LocalSolveParameters* parameters,GpuReal* recurrence,ConjugateGradientReport* report){
+    extern __shared__ GpuReal scratch[];const int i=threadIdx.x;
     if(!i){*parameters={0,0,0,deviceSettings?*deviceSettings:settings};for(int j=0;j<12;++j)recurrence[j]=0;}
     __syncthreads();
-    if(i<n)confirmedX[i]=x[i];
-    double sum=localBlockSum(i<n?x[i]:0.,scratch);
+    if(i<n){confirmedX[i]=x[i];confirmedLow[i]=low[i];}
+    GpuReal sum=localBlockSum(i<n?x[i]:GpuReal(0),scratch);
     if(!i)parameters->mean=sum/(n?n:1);
     __syncthreads();
-    double product=0,normTerm=0,residual=0;
+    GpuReal product=0,normTerm=0,residual=0;
     if(i<n){
-        product=matrix.product(i,x);
-        if(affine)product+=affine[i];
-        ap[i]=product;residual=b[i]-product;r[i]=residual;
-        const double reference=rowSum[i]*parameters->mean;
-        normTerm=fabs(product-reference)+fabs(b[i]-reference);
+        residual=trueRowResidual(i,matrix,x,low,b,affine,nullptr,nullptr,&product);
+        ap[i]=product;r[i]=residual;
+        const GpuReal reference=rowSum[i]*parameters->mean;
+        normTerm=std::fabs(product-reference)+std::fabs(b[i]-reference);
     }
     sum=localBlockSum(normTerm,scratch);
     if(!i)parameters->norm=sum+parameters->controls.normalizationSmall;
     __syncthreads();
-    sum=localBlockSum(fabs(residual),scratch);
+    sum=localBlockSum(std::fabs(residual),scratch);
     if(!i){
         recurrence[4]=sum;parameters->initial=sum/parameters->norm;
         const auto& c=parameters->controls;
@@ -1169,8 +1213,8 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
     }
     __syncthreads();
     while(!recurrence[7]){
-        double preconditioned=0;if(i<n){preconditioned=r[i]/matrix.diagonal(i);z[i]=preconditioned;}
-        sum=localBlockSum(i<n?preconditioned*r[i]:0.,scratch);
+        GpuReal preconditioned=0;if(i<n){preconditioned=r[i]/matrix.diagonal(i);z[i]=preconditioned;}
+        sum=localBlockSum(i<n?preconditioned*r[i]:GpuReal(0),scratch);
         if(!i)recurrence[0]=sum;
         __syncthreads();
         if(i<n)p[i]=(recurrence[6]==0||recurrence[9]!=0)?preconditioned:preconditioned+(recurrence[0]/recurrence[2])*p[i];
@@ -1180,38 +1224,36 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
             product=matrix.product(i,p);
             ap[i]=product;
         }
-        sum=localBlockSum(i<n?product*p[i]:0.,scratch);
+        sum=localBlockSum(i<n?product*p[i]:GpuReal(0),scratch);
         if(!i){
-            recurrence[1]=sum;recurrence[5]=fabs(sum)/parameters->norm<parameters->controls.singularSmall;
+            recurrence[1]=sum;recurrence[5]=std::fabs(sum)/parameters->norm<parameters->controls.singularSmall;
             if(!recurrence[5]){recurrence[3]=recurrence[0]/sum;recurrence[6]+=1;}
             recurrence[2]=recurrence[0];recurrence[9]=0;
         }
         __syncthreads();
-        if(i<n&&!recurrence[5]){x[i]+=recurrence[3]*p[i];r[i]-=recurrence[3]*ap[i];}
-        sum=localBlockSum(i<n?fabs(r[i]):0.,scratch);
+        if(i<n&&!recurrence[5]){addSolutionStep(x[i],low[i],recurrence[3],p[i]);r[i]-=recurrence[3]*ap[i];}
+        sum=localBlockSum(i<n?std::fabs(r[i]):GpuReal(0),scratch);
         if(!i){
-            recurrence[4]=sum;const auto& c=parameters->controls;const double value=sum/parameters->norm;
+            recurrence[4]=sum;const auto& c=parameters->controls;const GpuReal value=sum/parameters->norm;
             const bool converged=value<c.tolerance||(c.relativeTolerance>c.normalizationSmall&&value<c.relativeTolerance*parameters->initial);
             recurrence[7]=recurrence[5]||(recurrence[6]>=c.maximumIterations||(converged&&recurrence[6]>=c.minimumIterations));
         }
         __syncthreads();
         if(recurrence[7]){
-            double changed=0;product=0;
+            GpuReal changed=0;product=0;
             if(i<n){
-                changed=x[i]!=confirmedX[i]?1:0;confirmedX[i]=x[i];
-                product=matrix.product(i,x);
-                if(affine)product+=affine[i];
-                r[i]=b[i]-product;
+                changed=checkpoint(i,x,low,confirmedX,confirmedLow)?1:0;
+                r[i]=trueRowResidual(i,matrix,x,low,b,affine,nullptr,nullptr);
             }
             sum=localBlockSum(changed,scratch);if(!i)recurrence[8]=sum;
             __syncthreads();
-            sum=localBlockSum(i<n?fabs(r[i]):double(0),scratch);
+            sum=localBlockSum(i<n?std::fabs(r[i]):GpuReal(0),scratch);
             if(!i){recurrence[4]=sum;confirmTrueResidual(parameters,recurrence);}
             __syncthreads();
         }
     }
     if(!i){
-        const auto& c=parameters->controls;const double value=recurrence[4]/parameters->norm;
+        const auto& c=parameters->controls;const GpuReal value=recurrence[4]/parameters->norm;
         report->preconditionerFallbackBlocks=0;
         report->iterations=int(recurrence[6]);report->initialResidual=parameters->initial;report->finalResidual=value;
         report->singular=recurrence[5]!=0;report->converged=value<c.tolerance||
@@ -1221,7 +1263,7 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
     report->budgetExhausted=!report->converged&&report->iterations>=c.maximumIterations;
     report->targetResidual=c.tolerance;
     if(c.relativeTolerance>c.normalizationSmall)
-        report->targetResidual=fmax(report->targetResidual,c.relativeTolerance*parameters->initial);
+        report->targetResidual=std::fmax(report->targetResidual,c.relativeTolerance*parameters->initial);
     }
 }
 
@@ -1229,9 +1271,9 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
 struct SparseConjugateGradient::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;
     std::unique_ptr<SparseConjugateGradient> residualEvaluator;
-    double* hostRecurrence=nullptr;
+    GpuReal* hostRecurrence=nullptr;
     DeviceArray<int> offsets,columns,entrySource,entryKind,boundaryOffsets,boundaryIndices,boundaryNeighbour;
-    DeviceArray<double> diagonal,upper,lower,source,boundaryDiagonal,boundarySource,boundaryJump,affine;
+    DeviceArray<GpuReal> diagonal,upper,lower,source,boundaryDiagonal,boundarySource,boundaryJump,affine;
     std::vector<int> cachedOwner,cachedNeighbour,cachedBoundaryOwner,cachedBoundaryNeighbour;
     int cachedRows=-1,cachedEntries=0;
     std::vector<double> cachedBoundaryJump;
@@ -1242,11 +1284,11 @@ struct SparseConjugateGradient::Implementation {
             entrySource.ptr,entryKind.ptr,operatorValues.upper,operatorValues.lower,operatorValues.boundarySource,lduOperator?operatorValues.diffusion:SparsePhysicalDiffusionValues{}};
     }
     int residentRows=0;bool residentConfigured=false,residentAffine=false;
-    DeviceArray<double> completedDiagonal,values,rowSum,x,b,r,z,p,ap,confirmedX,partial,result,recurrence;
-    std::vector<double> interfaceX,interfaceResult,interfacePacked;
+    DeviceArray<GpuReal> completedDiagonal,values,rowSum,x,xLow,b,r,z,p,ap,confirmedX,confirmedLow,partial,result,recurrence;
+    std::vector<GpuReal> interfaceX,interfaceResult,interfacePacked;
     std::vector<int> cachedInterfaceCells;
     DeviceArray<int> interfaceCells;
-    DeviceArray<double> interfaceDevice;
+    DeviceArray<GpuReal> interfaceDevice;
     void configureInterface(int n,const SparseCommunication& comm){
         if(!comm.addInterface||comm.interfaceCellCount<0)return;
         const int count=comm.interfaceCellCount;
@@ -1282,47 +1324,95 @@ struct SparseConjugateGradient::Implementation {
         checked(cudaEventRecord(externalDone,stream));
         checked(cudaStreamWaitEvent(static_cast<cudaStream_t>(consumer),externalDone,0));
     }
-    Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfers.bind(stream);const auto status=cudaMallocHost(reinterpret_cast<void**>(&hostRecurrence),12*sizeof(double));if(status!=cudaSuccess){cudaStreamDestroy(stream);stream=nullptr;checked(status);}}
+    Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfers.bind(stream);const auto status=cudaMallocHost(reinterpret_cast<void**>(&hostRecurrence),12*sizeof(GpuReal));if(status!=cudaSuccess){cudaStreamDestroy(stream);stream=nullptr;checked(status);}}
     ~Implementation(){preparedTask.reset();transfers.discard();if(stream){cudaStreamSynchronize(stream);preparedGraph.clear();try{hierarchy.release();}catch(...){}cudaStreamDestroy(stream);}if(hostRecurrence)cudaFreeHost(hostRecurrence);if(externalReady)cudaEventDestroy(externalReady);if(externalDone)cudaEventDestroy(externalDone);}
-    void reduce(int n,int mode,const double* a,const double* other,double* output,
-        const SparseCommunication& comm,double mean=0,const double* stop=nullptr,const double* residentMean=nullptr){
+    void reduce(int n,int mode,const GpuReal* a,const GpuReal* other,GpuReal* output,
+        const SparseCommunication& comm,GpuReal mean=0,const GpuReal* stop=nullptr,const GpuReal* residentMean=nullptr){
         const int blocks=std::max(1,std::min(1024,(n+threads-1)/threads));partial.reserve(blocks);
-        partialReduction<<<blocks,threads,threads*sizeof(double),stream>>>(n,mode,a,other,rowSum.ptr,mean,partial.ptr,stop,residentMean);
-        finishReduction<<<1,threads,threads*sizeof(double),stream>>>(blocks,partial.ptr,output,stop);
+        partialReduction<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,mode,a,other,rowSum.ptr,mean,partial.ptr,stop,residentMean);
+        finishReduction<<<1,threads,threads*sizeof(GpuReal),stream>>>(blocks,partial.ptr,output,stop);
         if(comm.globalSum){
-            double host=0;transfers.download(&host,output,sizeof(double));
+            GpuReal host=0;transfers.download(&host,output,sizeof(GpuReal));
             transfers.finish();comm.globalSum(comm.context,&host,1);
-            transfers.upload(output,&host,sizeof(double));
+            transfers.upload(output,&host,sizeof(GpuReal));
         }
     }
-    double sum(int n,int mode,const double* a,const double* other,const SparseCommunication& comm,double mean=0){
+    GpuReal sum(int n,int mode,const GpuReal* a,const GpuReal* other,const SparseCommunication& comm,GpuReal mean=0){
         result.reserve(1);reduce(n,mode,a,other,result.ptr,comm,mean);
-        double host=0;transfers.download(&host,result.ptr,sizeof(double));transfers.finish();return host;
+        GpuReal host=0;transfers.download(&host,result.ptr,sizeof(GpuReal));transfers.finish();return host;
     }
-    void matvec(int n,const double* input,double* output,const SparseCommunication& comm,const double* stop=nullptr){
+    void matvec(int n,const GpuReal* input,GpuReal* output,const SparseCommunication& comm,const GpuReal* stop=nullptr){
         if(n)multiply<<<(n+threads-1)/threads,threads,0,stream>>>(n,matrix(),input,output,stop);
+        if(comm.addInterface)applyInterface(n,input,output,comm,output);
+    }
+    std::vector<GpuReal> interfaceProductHigh,interfaceProductLow;
+    DeviceArray<GpuReal> interfaceHigh,interfaceLow;
+
+    enum class InterfaceAction { Accumulate, ProductPair };
+    void applyInterface(int n,const GpuReal* first,const GpuReal* second,const SparseCommunication& comm,
+        GpuReal* accumulated,InterfaceAction action=InterfaceAction::Accumulate){
+        const bool compact=comm.interfaceCellCount>=0;
+        const int count=compact?int(cachedInterfaceCells.size()):n;
+        interfaceX.resize(n);interfaceResult.resize(n);
+        if(compact&&count){
+            gatherInterface<<<(count+threads-1)/threads,threads,0,stream>>>(count,interfaceCells.ptr,first,second,interfaceDevice.ptr);
+            transfers.download(interfacePacked.data(),interfaceDevice.ptr,2*count*sizeof(GpuReal));
+        }else if(!compact&&count){
+            transfers.download(interfaceX.data(),first,n*sizeof(GpuReal));
+            transfers.download(interfaceResult.data(),second,n*sizeof(GpuReal));
+        }
+        transfers.finish();
+        if(compact)for(int i=0;i<count;++i){
+            const int c=cachedInterfaceCells[i];
+            interfaceX[c]=interfacePacked[i];interfaceResult[c]=interfacePacked[count+i];
+        }
+        const auto store=[&](GpuReal* device,const std::vector<GpuReal>& host){
+            if(compact&&count){
+                for(int i=0;i<count;++i)interfacePacked[i]=host[cachedInterfaceCells[i]];
+                transfers.upload(interfaceDevice.ptr,interfacePacked.data(),count*sizeof(GpuReal));
+                scatterInterface<<<(count+threads-1)/threads,threads,0,stream>>>(count,interfaceCells.ptr,interfaceDevice.ptr,device);
+            }else if(count)transfers.upload(device,host.data(),n*sizeof(GpuReal));
+        };
+        if(action==InterfaceAction::ProductPair){
+            interfaceProductHigh.resize(n);interfaceProductLow.resize(n);
+            if(!compact){
+                // A full-vector exchange can touch a different subset on each solve.
+                std::fill(interfaceProductHigh.begin(),interfaceProductHigh.end(),GpuReal(0));
+                std::fill(interfaceProductLow.begin(),interfaceProductLow.end(),GpuReal(0));
+            }
+            comm.interfaceProductPair(comm.context,interfaceX.data(),interfaceResult.data(),
+                interfaceProductHigh.data(),interfaceProductLow.data(),n);
+            store(interfaceHigh.ptr,interfaceProductHigh);store(interfaceLow.ptr,interfaceProductLow);
+        }else{
+            comm.addInterface(comm.context,interfaceX.data(),interfaceResult.data(),n);
+            store(accumulated,interfaceResult);
+        }
+    }
+
+    template<ResidualPass pass>
+    void residualRows(int n,const GpuReal* high,const GpuReal* low,const GpuReal* jump,GpuReal* destination,
+        const SparseCommunication& comm={}){
         if(comm.addInterface){
-            if(comm.interfaceCellCount>=0){
-                const int count=int(cachedInterfaceCells.size());
-                if(count){gatherInterface<<<(count+threads-1)/threads,threads,0,stream>>>(count,interfaceCells.ptr,input,output,interfaceDevice.ptr);
-                    transfers.download(interfacePacked.data(),interfaceDevice.ptr,2*count*sizeof(double));}
-                transfers.finish();
-                for(int i=0;i<count;++i){const int c=cachedInterfaceCells[i];interfaceX[c]=interfacePacked[i];interfaceResult[c]=interfacePacked[count+i];}
-                comm.addInterface(comm.context,interfaceX.data(),interfaceResult.data(),n);
-                for(int i=0;i<count;++i)interfacePacked[i]=interfaceResult[cachedInterfaceCells[i]];
-                if(count){transfers.upload(interfaceDevice.ptr,interfacePacked.data(),count*sizeof(double));
-                    scatterInterface<<<(count+threads-1)/threads,threads,0,stream>>>(count,interfaceCells.ptr,interfaceDevice.ptr,output);}
+            interfaceHigh.reserve(n);interfaceLow.reserve(n);
+            if(n){
+                checked(cudaMemsetAsync(interfaceHigh.ptr,0,n*sizeof(GpuReal),stream));
+                checked(cudaMemsetAsync(interfaceLow.ptr,0,n*sizeof(GpuReal),stream));
+            }
+            if(comm.interfaceProductPair){
+                applyInterface(n,high,low?low:interfaceLow.ptr,comm,nullptr,InterfaceAction::ProductPair);
             }else{
-                interfaceX.resize(n);interfaceResult.resize(n);
-                if(n){transfers.download(interfaceX.data(),input,n*sizeof(double));
-                    transfers.download(interfaceResult.data(),output,n*sizeof(double));}
-                transfers.finish();
-                comm.addInterface(comm.context,interfaceX.data(),interfaceResult.data(),n);
-                if(n)transfers.upload(output,interfaceResult.data(),n*sizeof(double));
+                // An external single-field callback determines the accuracy of its own products.
+                // Keep these separate from the compensated local row and from each other.
+                applyInterface(n,high,interfaceHigh.ptr,comm,interfaceHigh.ptr);
+                // Empty ranks must participate in the second exchange as well.
+                applyInterface(n,low?low:interfaceLow.ptr,interfaceLow.ptr,comm,interfaceLow.ptr);
             }
         }
+        if(n)evaluateRows<pass><<<(n+threads-1)/threads,threads,0,stream>>>(n,matrix(),high,low,b.ptr,jump,
+            comm.addInterface?interfaceHigh.ptr:nullptr,comm.addInterface?interfaceLow.ptr:nullptr,
+            destination,ap.ptr,confirmedX.ptr,confirmedLow.ptr);
     }
-    VCycle<double> hierarchy;
+    VCycle<GpuReal> hierarchy;
     DeviceArray<int> hierarchyValid;
     int hierarchyCount=0;
     unsigned long long hierarchyTopologyRevision=0;
@@ -1337,13 +1427,13 @@ struct SparseConjugateGradient::Implementation {
         hierarchyOffsetsCache=off;hierarchyColumnsCache=col;
         hierarchy.build(off,col,transfers);hierarchyCount=1;hierarchyValid.reserve(1);
     }
-    void applyVcycle(const double* stop){
+    void applyVcycle(const GpuReal* stop){
         hierarchy.apply(matrix(),r.ptr,z.ptr,stop,hierarchyValid.ptr,stream,threads);
 
     }
 
-    void iteration(int n,double norm,double singularSmall,const SparseCommunication& comm,bool local=false){
-        const double* stop=local?recurrence.ptr:nullptr;
+    void iteration(int n,GpuReal norm,GpuReal singularSmall,const SparseCommunication& comm,bool local=false){
+        const GpuReal* stop=local?recurrence.ptr:nullptr;
         const int blocks=(n+threads-1)/threads;
         if(usingMultigrid(n))applyVcycle(stop);else if(n)precondition<<<blocks,threads,0,stream>>>(n,matrix(),r.ptr,z.ptr,stop);
         reduce(n,2,z.ptr,r.ptr,recurrence.ptr,comm,0,stop);
@@ -1351,14 +1441,14 @@ struct SparseConjugateGradient::Implementation {
         matvec(n,p.ptr,ap.ptr,comm,stop);
         reduce(n,2,ap.ptr,p.ptr,recurrence.ptr+1,comm,0,stop);
         prepareStep<<<1,1,0,stream>>>(recurrence.ptr,norm,singularSmall,local?localParameters.ptr:nullptr);
-        if(n)update<<<blocks,threads,0,stream>>>(n,recurrence.ptr,p.ptr,ap.ptr,x.ptr,r.ptr);
+        if(n)update<<<blocks,threads,0,stream>>>(n,recurrence.ptr,p.ptr,ap.ptr,x.ptr,xLow.ptr,r.ptr);
         reduce(n,1,r.ptr,nullptr,recurrence.ptr+4,comm,0,stop);
     }
 
 
 
     cudaGraphNode_t appendLocal(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,
-        int n,const ConjugateGradientControls& controls,const double* initialAffine,const ConjugateGradientControls* deviceControls=nullptr){
+        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,const ConjugateGradientControls* deviceControls=nullptr){
         if(n<=threads)return appendLocalBody(graph,dependencies,n,controls,initialAffine,deviceControls,false);
         cudaGraphConditionalHandle diagonal,multigrid;
         checked(cudaGraphConditionalHandleCreate(&diagonal,graph,0,cudaGraphCondAssignDefault));
@@ -1374,11 +1464,11 @@ struct SparseConjugateGradient::Implementation {
         return b;
     }
     cudaGraphNode_t appendLocalBody(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,
-        int n,const ConjugateGradientControls& controls,const double* initialAffine,const ConjugateGradientControls* deviceControls,bool multigrid){
+        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,const ConjugateGradientControls* deviceControls,bool multigrid){
         using sparseGraphDetail::appendCaptured;using executionGraphDetail::addWhile;
         if(n<=threads)return appendCaptured(graph,dependencies,stream,[&]{
-            solveLocalBlock<<<1,threads,threads*sizeof(double),stream>>>(n,matrix(),rowSum.ptr,b.ptr,
-                initialAffine,x.ptr,r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,controls,deviceControls,localParameters.ptr,recurrence.ptr,localReport.ptr);
+            solveLocalBlock<<<1,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),rowSum.ptr,b.ptr,
+                initialAffine,x.ptr,xLow.ptr,r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,confirmedLow.ptr,controls,deviceControls,localParameters.ptr,recurrence.ptr,localReport.ptr);
         });
         if(multigrid&&!hierarchy.applyGridSelections)
             return hierarchy.withGridPublication(graph,dependencies,[&](const std::vector<cudaGraphNode_t>& before){return appendLocalBody(graph,before,n,controls,initialAffine,deviceControls,multigrid);});
@@ -1386,10 +1476,7 @@ struct SparseConjugateGradient::Implementation {
         checked(cudaGraphConditionalHandleCreate(&handle,graph,0,cudaGraphCondAssignDefault));
         const auto initialized=appendCaptured(graph,dependencies,stream,[&]{
             initializeLocalParameters<<<1,1,0,stream>>>(n,controls,localParameters.ptr,recurrence.ptr,deviceControls);
-            if(n)checked(cudaMemcpyAsync(confirmedX.ptr,x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,stream));
-            matvec(n,x.ptr,ap.ptr,{});
-            if(n&&initialAffine)addInitialAffine<<<(n+threads-1)/threads,threads,0,stream>>>(n,initialAffine,ap.ptr);
-            if(n)initialResidual<<<(n+threads-1)/threads,threads,0,stream>>>(n,b.ptr,ap.ptr,r.ptr);
+            residualRows<ResidualPass::Initialize>(n,x.ptr,xLow.ptr,initialAffine,r.ptr);
             reduce(n,0,x.ptr,nullptr,&localParameters.ptr->mean,{});
             normalizeLocalMean<<<1,1,0,stream>>>(n,&localParameters.ptr->mean);
             reduce(n,3,ap.ptr,b.ptr,&localParameters.ptr->norm,{},0,nullptr,&localParameters.ptr->mean);
@@ -1398,10 +1485,10 @@ struct SparseConjugateGradient::Implementation {
             const int blocks=std::max(1,std::min(1024,(n+threads-1)/threads));
             if(multigrid){
                 applyVcycle(recurrence.ptr);
-                partialReduction<<<blocks,threads,threads*sizeof(double),stream>>>(n,2,z.ptr,r.ptr,rowSum.ptr,double(0),partial.ptr,recurrence.ptr);
+                partialReduction<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,2,z.ptr,r.ptr,rowSum.ptr,GpuReal(0),partial.ptr,recurrence.ptr);
             }else
-            preconditionAndDot<<<blocks,threads,threads*sizeof(double),stream>>>(n,matrix(),r.ptr,z.ptr,partial.ptr,recurrence.ptr);
-            finishLocalReduction<0><<<1,threads,threads*sizeof(double),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
+            preconditionAndDot<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),r.ptr,z.ptr,partial.ptr,recurrence.ptr);
+            finishLocalReduction<0><<<1,threads,threads*sizeof(GpuReal),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
         });
         cudaGraph_t body=nullptr;const auto loop=addWhile(graph,handle,{initialized},body);
         cudaGraphConditionalHandle confirmation;
@@ -1415,34 +1502,31 @@ struct SparseConjugateGradient::Implementation {
 
             for(int batch=0;batch<4;++batch){
                 if(n)direction<<<(n+threads-1)/threads,threads,0,stream>>>(n,z.ptr,recurrence.ptr,p.ptr);
-                multiplyAndDot<<<blocks,threads,threads*sizeof(double),stream>>>(n,matrix(),p.ptr,ap.ptr,partial.ptr,recurrence.ptr);
-                finishLocalReduction<1><<<1,threads,threads*sizeof(double),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
+                multiplyAndDot<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),p.ptr,ap.ptr,partial.ptr,recurrence.ptr);
+                finishLocalReduction<1><<<1,threads,threads*sizeof(GpuReal),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
                 if(multigrid){
-                    update<<<(n+threads-1)/threads,threads,0,stream>>>(n,recurrence.ptr,p.ptr,ap.ptr,x.ptr,r.ptr);
+                    update<<<(n+threads-1)/threads,threads,0,stream>>>(n,recurrence.ptr,p.ptr,ap.ptr,x.ptr,xLow.ptr,r.ptr);
                     applyVcycle(recurrence.ptr);
-                    blockNormAndRho<<<blocks,threads,threads*sizeof(double),stream>>>(n,matrix(),recurrence.ptr,p.ptr,ap.ptr,x.ptr,r.ptr,z.ptr,partial.ptr);
+                    blockNormAndRho<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),recurrence.ptr,p.ptr,ap.ptr,x.ptr,r.ptr,z.ptr,partial.ptr);
                 }else
-                updatePreconditionAndNorm<<<blocks,threads,threads*sizeof(double),stream>>>(n,matrix(),recurrence.ptr,p.ptr,ap.ptr,x.ptr,r.ptr,z.ptr,partial.ptr);
-                finishLocalReduction<2><<<1,threads,threads*sizeof(double),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
+                updatePreconditionAndNorm<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),recurrence.ptr,p.ptr,ap.ptr,x.ptr,xLow.ptr,r.ptr,z.ptr,partial.ptr);
+                finishLocalReduction<2><<<1,threads,threads*sizeof(GpuReal),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
             }
             setConfirmationCondition<<<1,1,0,stream>>>(recurrence.ptr,confirmation);
         });
         cudaGraph_t confirmationBody=nullptr;
         executionGraphDetail::addIf(body,confirmation,{iterated},confirmationBody);
         appendCaptured(confirmationBody,{},stream,[&]{
-            reduce(n,4,x.ptr,confirmedX.ptr,recurrence.ptr+8,{});
-            if(n)checked(cudaMemcpyAsync(confirmedX.ptr,x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,stream));
-            matvec(n,x.ptr,ap.ptr,{});
-            if(n&&initialAffine)addInitialAffine<<<(n+threads-1)/threads,threads,0,stream>>>(n,initialAffine,ap.ptr);
-            if(n)initialResidual<<<(n+threads-1)/threads,threads,0,stream>>>(n,b.ptr,ap.ptr,r.ptr);
+            residualRows<ResidualPass::Confirm>(n,x.ptr,xLow.ptr,initialAffine,r.ptr);
+            reduce(n,1,ap.ptr,nullptr,recurrence.ptr+8,{});
             reduce(n,1,r.ptr,nullptr,recurrence.ptr+4,{});
             completeTrueResidualConfirmation<<<1,1,0,stream>>>(localParameters.ptr,recurrence.ptr,handle);
             const int blocks=std::max(1,std::min(1024,(n+threads-1)/threads));
             if(multigrid){
                 applyVcycle(recurrence.ptr);
-                partialReduction<<<blocks,threads,threads*sizeof(double),stream>>>(n,2,z.ptr,r.ptr,rowSum.ptr,double(0),partial.ptr,recurrence.ptr);
-            }else preconditionAndDot<<<blocks,threads,threads*sizeof(double),stream>>>(n,matrix(),r.ptr,z.ptr,partial.ptr,recurrence.ptr);
-            finishLocalReduction<0><<<1,threads,threads*sizeof(double),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
+                partialReduction<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,2,z.ptr,r.ptr,rowSum.ptr,GpuReal(0),partial.ptr,recurrence.ptr);
+            }else preconditionAndDot<<<blocks,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),r.ptr,z.ptr,partial.ptr,recurrence.ptr);
+            finishLocalReduction<0><<<1,threads,threads*sizeof(GpuReal),stream>>>(blocks,partial.ptr,recurrence.ptr,localParameters.ptr,handle);
         });
         return appendCaptured(graph,{loop},stream,[&]{
             publishLocalReport<<<1,1,0,stream>>>(localParameters.ptr,recurrence.ptr,localReport.ptr,hierarchyValid.ptr,multigrid?hierarchyCount:0);
@@ -1462,20 +1546,23 @@ struct SparseConjugateGradient::Implementation {
         else assemble(stream);
         if(factor)refreshHierarchy(n);
     }
-    void prepareResidentRhs(double* solution,bool factor=true,ResidentEquationInput input={}){
+    void prepareResidentRhs(GpuReal* solution,bool factor=true,ResidentEquationInput input={}){
         prepareResidentCoefficients(factor,input);
         if(!residentRows)return;
         cudaStreamCaptureStatus capture;checked(cudaStreamIsCapturing(stream,&capture));
-        if(factor&&usingMultigrid(residentRows)&&capture==cudaStreamCaptureStatusActive)
-            hierarchy.ready(stream,[&](cudaStream_t target){checked(cudaMemcpyAsync(x.ptr,solution,residentRows*sizeof(double),cudaMemcpyDeviceToDevice,target));});
-        else checked(cudaMemcpyAsync(x.ptr,solution,residentRows*sizeof(double),cudaMemcpyDeviceToDevice,stream));
+        const auto load=[&](cudaStream_t target){
+            checked(cudaMemcpyAsync(x.ptr,solution,residentRows*sizeof(GpuReal),cudaMemcpyDeviceToDevice,target));
+            checked(cudaMemsetAsync(xLow.ptr,0,residentRows*sizeof(GpuReal),target));
+        };
+        if(factor&&usingMultigrid(residentRows)&&capture==cudaStreamCaptureStatusActive)hierarchy.ready(stream,load);
+        else load(stream);
     }
-    void prepareLocal(int n,const ConjugateGradientControls& controls,const double* initialAffine){
-        localParameters.reserve(1);localReport.reserve(1);recurrence.reserve(12);confirmedX.reserve(n);
+    void prepareLocal(int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine){
+        localParameters.reserve(1);localReport.reserve(1);recurrence.reserve(12);confirmedX.reserve(n);confirmedLow.reserve(n);xLow.reserve(n);
         partial.reserve(2*std::max(1,std::min(1024,(n+threads-1)/threads)));
         const std::vector<const void*> addresses={hierarchyValid.ptr,offsets.ptr,columns.ptr,values.ptr,lduOperator?completedDiagonal.ptr:nullptr,
             entrySource.ptr,entryKind.ptr,operatorValues.upper,operatorValues.lower,operatorValues.boundarySource,rowSum.ptr,
-            r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,x.ptr,b.ptr,recurrence.ptr,partial.ptr,localParameters.ptr,localReport.ptr,initialAffine,
+            r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,confirmedLow.ptr,x.ptr,xLow.ptr,b.ptr,recurrence.ptr,partial.ptr,localParameters.ptr,localReport.ptr,initialAffine,
             operatorValues.diffusion.cellOffsets,operatorValues.diffusion.cellFaces,operatorValues.diffusion.gamma,operatorValues.diffusion.area,
             operatorValues.diffusion.delta,operatorValues.diffusion.volume,operatorValues.diffusion.capacity,operatorValues.diffusion.interval,
             operatorValues.diffusion.gradientInternal,operatorValues.diffusion.gradientBoundary};
@@ -1488,7 +1575,7 @@ struct SparseConjugateGradient::Implementation {
         }
     }
 
-    void enqueuePrepared(int n,const ConjugateGradientControls& controls,const double* initialAffine,bool resident,double* solution){
+    void enqueuePrepared(int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,bool resident,GpuReal* solution){
         preparedTask.wait();prepareLocal(n,controls,initialAffine);
         if(!preparedGraph.executable||preparedRevision!=localRevision||preparedResident!=resident||preparedSolution!=solution){
             preparedGraph.clear();preparedRevision=localRevision;preparedResident=resident;preparedSolution=solution;
@@ -1498,7 +1585,7 @@ struct SparseConjugateGradient::Implementation {
             auto selected=sparseGraphDetail::appendCaptured(graph,{prepared},stream,[&]{vcSelectReady<<<1,1,0,stream>>>(usingMultigrid(n)?hierarchy.pending.ptr:nullptr,ready);});
             cudaGraph_t body=nullptr;executionGraphDetail::addIf(graph,ready,{selected},body);
             auto solved=appendLocal(body,{},n,controls,initialAffine);
-            if(resident)sparseGraphDetail::appendCaptured(body,{solved},stream,[&]{if(n)checked(cudaMemcpyAsync(solution,x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,stream));});
+            if(resident)sparseGraphDetail::appendCaptured(body,{solved},stream,[&]{if(n)checked(cudaMemcpyAsync(solution,x.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,stream));});
             checked(cudaGraphInstantiateWithFlags(&preparedGraph.executable,graph,0));
         }
         preparedTask.start(stream,preparedGraph.executable,[this]{return hierarchyCount&&hierarchy.servicePending();},[this,resident]{if(resident)publishTo(residentValues.readyStream);});
@@ -1513,7 +1600,7 @@ ExecutionGraphSignature SparseConjugateGradient::residentExecutionSignature()con
         static_cast<const void*>(d.offsets.ptr),static_cast<const void*>(d.columns.ptr),static_cast<const void*>(d.entrySource.ptr),
         static_cast<const void*>(d.entryKind.ptr),static_cast<const void*>(d.boundaryOffsets.ptr),static_cast<const void*>(d.boundaryIndices.ptr),
         static_cast<const void*>(d.boundaryNeighbour.ptr),static_cast<const void*>(d.boundaryJump.ptr),static_cast<const void*>(d.affine.ptr),
-        static_cast<const void*>(d.completedDiagonal.ptr),static_cast<const void*>(d.confirmedX.ptr),static_cast<const void*>(d.values.ptr),static_cast<const void*>(d.rowSum.ptr),static_cast<const void*>(d.x.ptr),
+        static_cast<const void*>(d.completedDiagonal.ptr),static_cast<const void*>(d.confirmedX.ptr),static_cast<const void*>(d.confirmedLow.ptr),static_cast<const void*>(d.xLow.ptr),static_cast<const void*>(d.values.ptr),static_cast<const void*>(d.rowSum.ptr),static_cast<const void*>(d.x.ptr),
         static_cast<const void*>(d.b.ptr),static_cast<const void*>(d.r.ptr),static_cast<const void*>(d.z.ptr),
         static_cast<const void*>(d.p.ptr),static_cast<const void*>(d.ap.ptr),static_cast<const void*>(d.partial.ptr),
         static_cast<const void*>(d.recurrence.ptr),static_cast<const void*>(d.localParameters.ptr),static_cast<const void*>(d.localReport.ptr)
@@ -1545,26 +1632,49 @@ ConjugateGradientReport SparseConjugateGradient::solve(const SparseMatrixView& m
     return solvePrepared(n,solution,controls,comm);
 }
 ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* solution,
-    const ConjugateGradientControls& controls,const SparseCommunication& comm,const double* initialAffine,double* deviceSolution){
-    auto& d=*data_;d.configureInterface(n,comm);PinnedTransferQueue::Operation operation(d.transfers);const int blocks=(n+threads-1)/threads;
-    if(deviceSolution){d.x.reserve(n);if(n)checked(cudaMemcpyAsync(d.x.ptr,deviceSolution,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));}
-    else d.x.upload(solution,n,d.transfers);
+    const ConjugateGradientControls& controls,const SparseCommunication& comm,const GpuReal* initialAffine,GpuReal* deviceSolution){
+    auto& d=*data_;d.configureInterface(n,comm);PinnedTransferQueue::Operation operation(d.transfers);
+    d.x.reserve(n);d.xLow.reserve(n);
+    std::vector<GpuReal> hostLow;
+    if(deviceSolution){
+        if(n){
+            checked(cudaMemcpyAsync(d.x.ptr,deviceSolution,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+            checked(cudaMemsetAsync(d.xLow.ptr,0,n*sizeof(GpuReal),d.stream));
+        }
+    }else{
+        d.x.upload(solution,n,d.transfers);
+        if constexpr(sizeof(double)>sizeof(GpuReal)){
+            hostLow.resize(n);
+            for(int i=0;i<n;++i)hostLow[i]=GpuReal(solution[i]-double(GpuReal(solution[i])));
+            d.xLow.upload(hostLow.data(),n,d.transfers);
+        }else if(n)checked(cudaMemsetAsync(d.xLow.ptr,0,n*sizeof(GpuReal),d.stream));
+    }
+    const auto exportSolution=[&]{
+        if(!n)return;
+        if(deviceSolution){
+            checked(cudaMemcpyAsync(deviceSolution,d.x.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+        }else{
+            d.transfers.downloadConverted(solution,d.x.ptr,n);
+            if constexpr(sizeof(double)>sizeof(GpuReal)){
+                d.transfers.download(hostLow.data(),d.xLow.ptr,n*sizeof(GpuReal));d.transfers.finish();
+                for(int i=0;i<n;++i)solution[i]+=double(hostLow[i]);
+            }
+        }
+    };
     d.r.reserve(n);d.z.reserve(n);d.p.reserve(n);d.ap.reserve(n);
     if(!comm.addInterface&&!comm.globalSum){
         d.enqueuePrepared(n,controls,initialAffine,false,nullptr);d.preparedTask.wait();
         ConjugateGradientReport report;
         d.transfers.download(&report,d.localReport.ptr,sizeof(report));
-        if(n){if(deviceSolution)checked(cudaMemcpyAsync(deviceSolution,d.x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
-            else d.transfers.download(solution,d.x.ptr,n*sizeof(double));}
+        exportSolution();
         d.transfers.finish();return report;
     }
     d.refreshHierarchy(n);
-    d.matvec(n,d.x.ptr,d.ap.ptr,comm);
-    if(n&&initialAffine)addInitialAffine<<<blocks,threads,0,d.stream>>>(n,initialAffine,d.ap.ptr);
-    if(n)initialResidual<<<blocks,threads,0,d.stream>>>(n,d.b.ptr,d.ap.ptr,d.r.ptr);
-    double count=n;if(comm.globalSum)comm.globalSum(comm.context,&count,1);
-    const double mean=d.sum(n,0,d.x.ptr,nullptr,comm)/(count?count:1);
-    const double norm=d.sum(n,3,d.ap.ptr,d.b.ptr,comm,mean)+controls.normalizationSmall;
+    d.confirmedX.reserve(n);d.confirmedLow.reserve(n);
+    d.residualRows<ResidualPass::Initialize>(n,d.x.ptr,d.xLow.ptr,initialAffine,d.r.ptr,comm);
+    GpuReal count=n;if(comm.globalSum)comm.globalSum(comm.context,&count,1);
+    const GpuReal mean=d.sum(n,0,d.x.ptr,nullptr,comm)/(count?count:1);
+    const GpuReal norm=d.sum(n,3,d.ap.ptr,d.b.ptr,comm,mean)+controls.normalizationSmall;
     ConjugateGradientReport report;
     report.initialResidual=report.finalResidual=d.sum(n,1,d.r.ptr,nullptr,comm)/norm;
     auto converged=[&]{return report.finalResidual<controls.tolerance ||
@@ -1575,34 +1685,28 @@ ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* sol
         report.targetResidual=std::max(report.targetResidual,controls.relativeTolerance*report.initialResidual);
     d.hierarchy.refreshTask.wait();
     if(controls.maximumIterations>0&&(controls.minimumIterations>0||!report.converged)){
-        d.confirmedX.reserve(n);
-        if(n)checked(cudaMemcpyAsync(d.confirmedX.ptr,d.x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
-        d.recurrence.reserve(12);checked(cudaMemsetAsync(d.recurrence.ptr,0,12*sizeof(double),d.stream));
+        d.recurrence.reserve(12);checked(cudaMemsetAsync(d.recurrence.ptr,0,12*sizeof(GpuReal),d.stream));
         for(;;){
             d.iteration(n,norm,controls.singularSmall,comm);
-            checked(cudaMemcpyAsync(d.hostRecurrence,d.recurrence.ptr,12*sizeof(double),cudaMemcpyDeviceToHost,d.stream));
+            checked(cudaMemcpyAsync(d.hostRecurrence,d.recurrence.ptr,12*sizeof(GpuReal),cudaMemcpyDeviceToHost,d.stream));
             d.transfers.finish();report.iterations=int(d.hostRecurrence[6]);
             report.singular=d.hostRecurrence[5]!=0;
             report.finalResidual=d.hostRecurrence[4]/norm;report.converged=converged();
             const bool exhausted=report.iterations>=controls.maximumIterations;
             if(report.singular||exhausted||(report.converged&&report.iterations>=controls.minimumIterations)){
-                const double changed=d.sum(n,4,d.x.ptr,d.confirmedX.ptr,comm);
-                if(n)checked(cudaMemcpyAsync(d.confirmedX.ptr,d.x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
-                d.matvec(n,d.x.ptr,d.ap.ptr,comm);
-                if(n&&initialAffine)addInitialAffine<<<blocks,threads,0,d.stream>>>(n,initialAffine,d.ap.ptr);
-                if(n)initialResidual<<<blocks,threads,0,d.stream>>>(n,d.b.ptr,d.ap.ptr,d.r.ptr);
+                d.residualRows<ResidualPass::Confirm>(n,d.x.ptr,d.xLow.ptr,initialAffine,d.r.ptr,comm);
+                const GpuReal changed=d.sum(n,1,d.ap.ptr,nullptr,comm);
                 report.finalResidual=d.sum(n,1,d.r.ptr,nullptr,comm)/norm;report.converged=converged();
                 report.stagnated=!report.converged&&!report.singular&&!exhausted&&changed==0;
                 if(report.converged||report.singular||exhausted||report.stagnated)break;
                 ++report.residualReplacements;
                 d.hostRecurrence[9]=1;
-                checked(cudaMemcpyAsync(d.recurrence.ptr,d.hostRecurrence,12*sizeof(double),cudaMemcpyHostToDevice,d.stream));
+                checked(cudaMemcpyAsync(d.recurrence.ptr,d.hostRecurrence,12*sizeof(GpuReal),cudaMemcpyHostToDevice,d.stream));
             }
         }
     }
     report.budgetExhausted=!report.converged&&report.iterations>=controls.maximumIterations;
-    if(n){if(deviceSolution)checked(cudaMemcpyAsync(deviceSolution,d.x.ptr,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
-        else d.transfers.download(solution,d.x.ptr,n*sizeof(double));}
+    exportSolution();
     if(d.usingMultigrid(n)){std::vector<int> valid(d.hierarchyCount);d.transfers.download(valid.data(),d.hierarchyValid.ptr,valid.size()*sizeof(int));d.transfers.finish();for(int v:valid)report.preconditionerFallbackBlocks+=v==0;}
     d.transfers.finish();return report;
 }
@@ -1666,7 +1770,7 @@ ConjugateGradientReport SparseConjugateGradient::solveLdu(const SparseLduView& m
     return solvePrepared(matrix.rows,solution,controls,comm,matrix.boundaryJump?d.affine.ptr:nullptr);
 }
 ConjugateGradientReport SparseConjugateGradient::solveResidentLdu(const SparseLduView& matrix,
-    const SparseDeviceLduValues& values,double* solution,const ConjugateGradientControls& controls,const SparseCommunication& comm){
+    const SparseDeviceLduValues& values,GpuReal* solution,const ConjugateGradientControls& controls,const SparseCommunication& comm){
     if(!comm.addInterface&&!comm.globalSum){
         configureResidentLocalLdu(matrix,values,controls);enqueueResidentLocalLdu(solution);
         return collectResidentLocalReport();
@@ -1682,16 +1786,16 @@ void SparseConjugateGradient::configureResidentLocalLdu(const SparseLduView& mat
     d.residentRows=n;d.residentValues=values;d.residentAffine=matrix.boundaryJump!=nullptr;
     d.prepareLocal(n,controls,d.residentAffine?d.affine.ptr:nullptr);d.residentConfigured=true;
 }
-ConjugateGradientDeviceReport SparseConjugateGradient::enqueueResidentLocalLdu(double* solution){
+ConjugateGradientDeviceReport SparseConjugateGradient::enqueueResidentLocalLdu(GpuReal* solution){
     auto& d=*data_;d.preparedTask.wait();if(!d.residentConfigured)throw std::logic_error("resident local sparse solve is not configured");
     const int n=d.residentRows;const auto& values=d.residentValues;d.waitFor(values.readyStream);
     d.enqueuePrepared(n,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,true,solution);
     return {d.localReport.ptr,d.stream,d.preparedTask.result()};
 }
-ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,const ConjugateGradientControls* deviceControls){
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,const ConjugateGradientControls* deviceControls){
     return appendResidentLocalLdu(graph,dependency,solution,deviceControls,{});
 }
-ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,const ConjugateGradientControls* deviceControls,ResidentEquationInput input){
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,const ConjugateGradientControls* deviceControls,ResidentEquationInput input){
     auto& d=*data_;if(!d.residentConfigured)throw std::logic_error("resident local sparse solve is not configured");
     d.prepareLocal(d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr);
     using sparseGraphDetail::appendCaptured;
@@ -1702,7 +1806,7 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGrap
     cudaGraph_t body=nullptr;const auto finished=executionGraphDetail::addIf(graph,ready,{selected},body);
     const auto solved=d.appendLocal(body,{},d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,deviceControls);
     appendCaptured(body,{solved},d.stream,[&]{
-        if(d.residentRows)checked(cudaMemcpyAsync(solution,d.x.ptr,d.residentRows*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
+        if(d.residentRows)checked(cudaMemcpyAsync(solution,d.x.ptr,d.residentRows*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
     });
     return finished;
 }
@@ -1715,11 +1819,11 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreparation(Execu
             hierarchy?d.hierarchyCount:0,hierarchy?d.hierarchy.pending.ptr:nullptr);
     });
 }
-ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreconditioner(ExecutionGraph graph,ExecutionGraphNode dependency,const double* rhs,double* result){
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreconditioner(ExecutionGraph graph,ExecutionGraphNode dependency,const GpuReal* rhs,GpuReal* result){
     auto& d=*data_;const int n=d.residentRows;
     using sparseGraphDetail::appendCaptured;using executionGraphDetail::addIf;
     auto copied=appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
-        if(n)checked(cudaMemcpyAsync(d.r.ptr,rhs,n*sizeof(double),cudaMemcpyDeviceToDevice,d.stream));
+        if(n)checked(cudaMemcpyAsync(d.r.ptr,rhs,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
     });
     cudaGraphNode_t finished=copied;
     if(d.usingMultigrid(n)){
@@ -1735,17 +1839,21 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreconditioner(Ex
     }else finished=appendCaptured(graph,{copied},d.stream,[&]{if(n)precondition<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.r.ptr,d.z.ptr,nullptr);});
     return appendCaptured(graph,{finished},d.stream,[&]{if(n)exportPreconditioner<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.z.ptr,result);});
 }
-ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,double* residual){
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,GpuReal* residual){
     return appendResidentLocalResidual(graph,dependency,solution,residual,{});
 }
-ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,double* residual,ResidentEquationInput input){
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,GpuReal* residual,ResidentEquationInput input){
+    return appendResidentLocalResidual(graph,dependency,solution,residual,input,nullptr);
+}
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,
+    GpuReal* solution,GpuReal* residual,ResidentEquationInput input,const GpuReal* low){
     auto& d=*data_;if(!d.residentConfigured)throw std::logic_error("resident local sparse residual is not configured");
     return sparseGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
-        d.prepareResidentRhs(solution,false,input);const int n=d.residentRows;d.matvec(n,d.x.ptr,d.ap.ptr,{});
-        if(n&&d.residentAffine)addInitialAffine<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.affine.ptr,d.ap.ptr);
-        if(n)initialResidual<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.b.ptr,d.ap.ptr,residual);
+        d.prepareResidentCoefficients(false,input);
+        d.residualRows<ResidualPass::Evaluate>(d.residentRows,solution,low,d.residentAffine?d.affine.ptr:nullptr,residual);
     });
 }
+const GpuReal* SparseConjugateGradient::deviceSolutionLow() const{return data_->xLow.ptr;}
 const int* SparseConjugateGradient::capacityPendingDevice() const{return data_->hierarchyCount?data_->hierarchy.pending.ptr:nullptr;}
 bool SparseConjugateGradient::servicePendingCapacity(){return data_->hierarchyCount&&data_->hierarchy.servicePending();}
 const ConjugateGradientReport* SparseConjugateGradient::deviceReport() const{return data_->localReport.ptr;}
@@ -1755,18 +1863,20 @@ ConjugateGradientReport SparseConjugateGradient::collectResidentLocalReport(){
     d.transfers.download(&report,d.localReport.ptr,sizeof(report));d.transfers.finish();return report;
 }
 void SparseConjugateGradient::residualResidentLdu(const SparseLduView& matrix,
-    const SparseDeviceLduValues& values,const double* solution,double* residual,const SparseCommunication& comm){
+    const SparseDeviceLduValues& values,const GpuReal* solution,GpuReal* residual,const SparseCommunication& comm){
+    residualResidentLdu(matrix,values,solution,residual,comm,nullptr);
+}
+void SparseConjugateGradient::residualResidentLdu(const SparseLduView& matrix,const SparseDeviceLduValues& values,
+    const GpuReal* solution,GpuReal* residual,const SparseCommunication& comm,const GpuReal* low){
     auto& d=*data_;
     if(d.residentConfigured){
         if(!d.residualEvaluator)d.residualEvaluator.reset(new SparseConjugateGradient);
-        d.residualEvaluator->residualResidentLdu(matrix,values,solution,residual,comm);
+        d.residualEvaluator->residualResidentLdu(matrix,values,solution,residual,comm,low);
         return;
     }
     PinnedTransferQueue::Operation operation(d.transfers);prepareLdu(matrix,&values);
-    const int n=matrix.rows;d.configureInterface(n,comm);d.ap.reserve(n);
-    d.matvec(n,solution,d.ap.ptr,comm);
-    if(n&&matrix.boundaryJump)addInitialAffine<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.affine.ptr,d.ap.ptr);
-    if(n)initialResidual<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.b.ptr,d.ap.ptr,residual);
+    const int n=matrix.rows;d.configureInterface(n,comm);
+    d.residualRows<ResidualPass::Evaluate>(n,solution,low,matrix.boundaryJump?d.affine.ptr:nullptr,residual,comm);
     d.publishTo(values.readyStream);
 }
 

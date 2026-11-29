@@ -1,6 +1,7 @@
 #ifndef UGKP_GPU_SOLID_THERMAL_MATH_H
 #define UGKP_GPU_SOLID_THERMAL_MATH_H
 #include <cmath>
+#include "../thermal/SolidEnergyBalance.H"
 #include "../GpuPrecisionTypes.H"
 #ifdef __CUDACC__
 #define UGKP_THERMAL_HD __host__ __device__
@@ -66,24 +67,8 @@ UGKP_THERMAL_HD inline GpuReal thermalProduct(GpuReal a,GpuReal b,ThermalPropert
     }
     return value;
 }
-UGKP_THERMAL_HD inline GpuReal thermalSegment(const ThermalPropertyDeviceTable* tables,GpuReal a,GpuReal b,ThermalPropertyStatus& status){
-    const GpuReal width=b-a;
-    const GpuReal rho0=thermalProperty(tables[0],a,0,status),rho1=thermalProperty(tables[0],b,0,status);
-    const GpuReal cp0=thermalProperty(tables[1],a,1,status),cp1=thermalProperty(tables[1],b,1,status);
-    const GpuReal aa=thermalProduct(rho0,cp0,status),ab=thermalProduct(rho0,cp1,status);
-    const GpuReal ba=thermalProduct(rho1,cp0,status),bb=thermalProduct(rho1,cp1,status);
-    const GpuReal weighted=2*aa+ab+ba+2*bb;
-    return (width/6)*weighted;
-}
-UGKP_THERMAL_HD inline GpuReal thermalIntegral(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count,
-    GpuReal lower,GpuReal upper,ThermalPropertyStatus& status){
-    if(lower==upper)return 0;
-    const bool reverse=upper<lower;if(reverse){const GpuReal t=lower;lower=upper;upper=t;}
-    GpuReal value=0,start=lower;
-    for(int k=0;k<count;++k)if(knots[k]>lower&&knots[k]<upper){value+=thermalSegment(tables,start,knots[k],status);start=knots[k];}
-    value+=thermalSegment(tables,start,upper,status);
-    return reverse?-value:value;
-}
+using NativeCaloricTable=ThermalPropertyDeviceTable;
+#include "SolidThermalIntegral.H"
 UGKP_THERMAL_HD inline GpuReal thermalSecant(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count,
     GpuReal trial,GpuReal anchor,ThermalPropertyStatus& status){
     if(trial==anchor)return thermalProduct(thermalProperty(tables[0],anchor,0,status),thermalProperty(tables[1],anchor,1,status),status);
@@ -95,7 +80,7 @@ UGKP_THERMAL_HD inline GpuReal thermalSecant(const ThermalPropertyDeviceTable* t
 }
 enum ThermalQueryFields:unsigned { ThermalCapacity=1,ThermalConductivity=2,ThermalEnergy=4,ThermalEmissivity=8,ThermalTemperatureChange=16 };
 struct ThermalPropertyQuery {GpuReal trial=0,anchor=0;unsigned fields=ThermalCapacity|ThermalConductivity;GpuReal previous=0;};
-struct ThermalPropertyResult {GpuReal capacity=0,conductivity=0,energy=0,emissivity=0,relativeChange=0;ThermalPropertyStatus status;};
+struct ThermalPropertyResult {GpuReal capacity=0,conductivity=0,energy=0,emissivity=0,relativeChange=0;ThermalPropertyStatus status;bool temperatureChanged=false;};
 UGKP_THERMAL_HD inline ThermalPropertyResult thermalProperties(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count,const ThermalPropertyQuery& query){
     ThermalPropertyResult result;
     if(query.fields&ThermalCapacity)result.capacity=thermalSecant(tables,knots,count,query.trial,query.anchor,result.status);
@@ -109,6 +94,8 @@ UGKP_THERMAL_HD inline ThermalPropertyResult thermalProperties(const ThermalProp
     }
     return result;
 }
+#include "SolidThermalIncrementMath.H"
+
 }}
 #undef UGKP_THERMAL_HD
 #endif

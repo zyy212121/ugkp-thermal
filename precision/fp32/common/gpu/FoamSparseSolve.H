@@ -1,6 +1,7 @@
 #ifndef UGKP_GPU_FOAM_SPARSE_SOLVE_H
 #define UGKP_GPU_FOAM_SPARSE_SOLVE_H
 #include "SparseConjugateGradient.H"
+#include "FoamSparseInterface.H"
 #include "../DiagnosticsFoam.H"
 #include "fvMatrices.H"
 #include "cyclicFvPatchFields.H"
@@ -73,6 +74,7 @@ template<class Operation> inline auto withFoamScalarMatrix(
         for(int c:context.cells)result[c]=output[c];
         (void)n;
     };
+    if(haveInterface)communication.interfaceProductPair=&foamInterfaceProductPair<Context>;
     const lduMatrix& ldu=equation;
     const auto& owner=equation.lduAddr().lowerAddr();const auto& neighbour=equation.lduAddr().upperAddr();
     SparseLduView matrix{count,int(owner.size()),int(boundaryOwner.size()),owner.begin(),neighbour.begin(),

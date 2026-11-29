@@ -46,7 +46,7 @@ IterationView view(MaterialBackend& b){
         s.nativeVolume.data(),s.exchange.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.face.data(),
         int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
-        s.rowAbsoluteSum.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
+        s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
         s.cellMetrics.data(),s.faceMetrics.data(),s.controls.data(),s.report.data(),b.diagnostics.device()};
 }
 }
@@ -91,7 +91,7 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
     if(!b.upload(s.nativeVolume,volumes)||!b.allocate(s.fixedMass,cells)||!b.allocate(s.mass,cells)
         ||!b.allocate(s.extents,cells)||!b.allocate(s.fixedEnergy,cells)||!b.allocate(s.target,cells)
         ||!b.allocate(s.conducted,cells)||!b.allocate(s.temperature,cells)||!b.allocate(s.temperatureOffset,cells)
-        ||!b.allocate(s.conservativeOffset,cells)||!b.allocate(s.referenceEnergy,cells)||!b.allocate(s.rowAbsoluteSum,cells)
+        ||!b.allocate(s.conservativeOffset,cells)||!b.allocate(s.referenceEnergy,cells)||!b.allocate(s.storageChange,cells)
         ||!b.allocate(s.caloric,cells)
         ||!b.allocate(s.thermal,cells)||!b.allocate(s.splitFlux,transport?b.faces:0)
         ||!b.allocate(s.capacity,cells)||!s.capacity.zero(b.stream.get())
@@ -128,7 +128,7 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(s.nativeVolume.data());signature.add(s.fixedMass.data());signature.add(s.mass.data());signature.add(s.extents.data());
     signature.add(s.fixedEnergy.data());signature.add(s.target.data());signature.add(s.conducted.data());signature.add(s.temperature.data());
     signature.add(s.referenceTemperature);signature.add(s.temperatureOffset.data());signature.add(s.conservativeOffset.data());
-    signature.add(s.referenceEnergy.data());signature.add(s.rowAbsoluteSum.data());
+    signature.add(s.referenceEnergy.data());signature.add(s.storageChange.data());
     signature.add(s.caloric.data());signature.add(s.thermal.data());signature.add(s.splitFlux.data());signature.add(s.capacity.data());
     signature.add(s.source.data());signature.add(s.conductivity.data());signature.add(s.cellMetrics.data());signature.add(s.faceMetrics.data());
     signature.add(s.parts.data());signature.add(s.linear.data());signature.add(s.report.data());
@@ -183,12 +183,10 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         coefficients<<<cells,threads,0,stream>>>(v,diffusion.deviceSolution());
         diffusion.enqueueResidentAssembly(stream,&s.controls.data()->interval,s.temperatureOffset.data(),s.referenceTemperature);
         diffusion.enqueueResidentFlux(stream,false,s.referenceTemperature);
-        assembleTemperatureIncrement<<<cells,threads,0,stream>>>(v,diffusion.deviceSolution(),diffusion.deviceBoundaryFlux());
+        assembleTemperatureIncrement<<<cells,threads,shared,stream>>>(
+            v,diffusion.deviceSolution(),diffusion.deviceBoundaryFlux(),s.parts.data());
     });
-    const auto residual=sparse.appendResidentLocalResidual(preparation,physical,diffusion.deviceSolution(),diffusion.deviceResidual(),
-        {s.source.data(),s.rowAbsoluteSum.data()});
-    appendRecorded(preparation,{residual},stream,[&]{
-        linearParts<<<cells,threads,shared,stream>>>(v,diffusion.deviceResidual(),s.parts.data());
+    appendRecorded(preparation,{physical},stream,[&]{
         prepareLinear<<<1,threads,shared,stream>>>(v,s.parts.data(),cells,total,s.linear.data());
     });
     checked(cudaGraphConditionalHandleCreate(&solve,iteration,0,cudaGraphCondAssignDefault));
@@ -196,7 +194,7 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         selectIteration<<<1,1,0,stream>>>(v.report,v.diagnostics,false,solve);
     });
     cudaGraph_t solveBody=nullptr;const auto solved=addIf(iteration,solve,{solving},solveBody);
-    sparse.appendResidentLocalLdu(solveBody,nullptr,diffusion.deviceSolution(),s.linear.data(),{s.source.data(),nullptr});
+    sparse.appendResidentLocalLdu(solveBody,nullptr,diffusion.deviceSolution(),s.linear.data(),{s.source.data()});
     checked(cudaGraphConditionalHandleCreate(&recover,iteration,0,cudaGraphCondAssignDefault));
     const auto recovery=appendRecorded(iteration,{solved},stream,[&]{
         selectRecovery<<<1,1,0,stream>>>(v.report,sparse.capacityPendingDevice(),v.diagnostics,recover);

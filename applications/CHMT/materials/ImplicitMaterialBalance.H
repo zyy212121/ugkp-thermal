@@ -228,9 +228,8 @@ CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const R
     return nullptr;
 }
 
-CHMT_HD inline bool prepareThermalCell(const MaterialCaloric& law,PhysicalReal temperature,CellThermal& cell,
-    bool coolingLimit=true){
-    cell.anchor=law.energy(temperature);cell.capacity=law.capacity(temperature);
+CHMT_HD inline bool setThermalBounds(const MaterialCaloric& law,PhysicalReal temperature,CellThermal& cell,
+    bool coolingLimit){
     if(!finite(cell.anchor)||!(cell.capacity>0)||!finite(cell.capacity))return false;
     cell.minimum=cell.anchor;
     if(coolingLimit){
@@ -241,6 +240,13 @@ CHMT_HD inline bool prepareThermalCell(const MaterialCaloric& law,PhysicalReal t
         cell.minimum=minValue(cell.anchor,limit+reserve);
     }
     return true;
+}
+
+CHMT_HD inline bool prepareThermalCell(const MaterialCaloric& law,PhysicalReal temperature,CellThermal& cell,
+    bool coolingLimit=true){
+    cell.anchor=law.energy(temperature);
+    cell.capacity=law.capacity(temperature);
+    return setThermalBounds(law,temperature,cell,coolingLimit);
 }
 
 CHMT_HD inline const char* updateEnergy(Face& face,const PhysicsConfig& p,const PhysicalReal* temperature,

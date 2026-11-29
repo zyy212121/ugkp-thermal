@@ -6,6 +6,7 @@
 #include "materials/MaterialThermalOffset.H"
 #include "materials/MaterialWindowExchange.H"
 #include "../../../common/gpu/SparseConjugateGradient.H"
+#include "../../../common/thermal/SolidEnergyBalance.H"
 
 namespace chmt {
 struct ImplicitWindowControls {
@@ -18,7 +19,7 @@ struct ImplicitWindowControls {
 struct ImplicitWindowMetrics {
     PhysicalReal mass=0,change=0;
     EnergyReal cellEnergy=0;
-    EnergyReal energy=0,boundary=0,initialResidual=0,scale=0;
+    EnergyReal energy=0,boundary=0,linearRelativeTolerance=1;
 };
 struct ImplicitWindowRemovalSum {MaterialWindowSum<PhysicalReal> mass[Nc];};
 
@@ -45,7 +46,7 @@ struct ImplicitWindowStorage {
     Buffer<Extents> extents;
     Buffer<EnergyReal> fixedEnergy,target,conducted;
     Buffer<PhysicalReal> temperature,temperatureOffset,conservativeOffset;
-    Buffer<EnergyReal> referenceEnergy,rowAbsoluteSum;
+    Buffer<EnergyReal> referenceEnergy,storageChange;
     PhysicalReal referenceTemperature=0;
     Buffer<MaterialCaloric> caloric;
     Buffer<implicitMaterial::CellThermal> thermal;

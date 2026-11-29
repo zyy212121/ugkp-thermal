@@ -2,6 +2,9 @@
 #include "../GpuPrecisionTypes.H"
 #include <cmath>
 namespace ugkp::gpu::thermalCoordinate {
+__device__ inline GpuReal difference(const GpuReal* anchor,const GpuReal* offset,int to,int from){
+    return (anchor[to]-anchor[from])+(offset[to]-offset[from]);
+}
 __device__ inline GpuReal faceValue(GpuReal a,GpuReal own,GpuReal b,GpuReal origin){
     return a*own+(origin?std::fma(a-GpuReal(1),origin,b):b);
 }

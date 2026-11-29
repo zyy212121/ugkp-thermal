@@ -30,7 +30,7 @@ __global__ void beginThermalWindow(SolidThermalIteration* state,SolidThermalIter
     if(threadIdx.x)return;*state={};state->relaxation=controls.initialRelaxation;state->interval=deviceInterval?*deviceInterval:interval;
     state->valid=!diagnostics::hasFatal(context);cudaGraphSetConditional(handle,state->valid);
 }
-__global__ void beginThermalIteration(SolidThermalIteration* state){if(!threadIdx.x)++state->iteration;}
+__global__ void beginThermalIteration(SolidThermalIteration* state){if(!threadIdx.x){state->previousRelaxation=state->relaxation;++state->iteration;}}
 __global__ void checkThermalLinearReport(const ConjugateGradientReport* report,diagnostics::DeviceContext* context){
     using namespace diagnostics;if(threadIdx.x)return;
     if(report->preconditionerFallbackBlocks>0)
@@ -49,21 +49,22 @@ __global__ void finishThermalIteration(SolidThermalIteration* state,const SolidT
     diagnostics::DeviceContext* context,cudaGraphConditionalHandle handle){
     if(threadIdx.x)return;
     const auto& value=*metrics;
-    auto residual=value.enthalpyChange;residual.merge(value.interfaceEnergy.negated());residual.merge(value.externalEnergy.negated());
+    const auto residual=thermal::energyBalance::residual(value.enthalpyChange,value.interfaceEnergy,value.externalEnergy);
     auto incoming=value.interfaceEnergy.magnitude();incoming.merge(value.externalEnergy.magnitude());
     auto scale=value.enthalpyChange.magnitude();if(scale.lessEqual(incoming))scale=incoming;
     ScaledThermalSum unity;unity.add(1);if(scale.lessEqual(unity))scale=unity;
     auto limit=scale.multiplied(controls.energyRelativeTolerance);limit.add(controls.energyAbsoluteTolerance);
     const auto& previous=state->convergence;
-    const bool repeated=state->iteration>=3 && linear->converged && linear->iterations==0
-        && value.temperatureChange==0 && previous.temperatureChange==0
+    const bool repeated=state->iteration>=3 && !value.cellChanged && !previous.cellChanged
         && !value.boundaryChanged && !previous.boundaryChanged
+        && state->relaxation==state->previousRelaxation && value.surfaceFluxChange==previous.surfaceFluxChange
         && state->energyResidual.lessEqual(residual) && residual.lessEqual(state->energyResidual);
     state->convergence=value;
     state->energyResidual=residual;state->energyLimit=limit;state->valid=!diagnostics::hasFatal(context);
     state->converged=state->valid&&value.temperatureChange<=controls.relativeTolerance
         &&fmax(value.surfaceChange,value.surfaceFluxChange)<=controls.relativeTolerance&&residual.magnitude().lessEqual(limit);
-    const bool again=state->valid&&!state->converged&&!repeated&&state->iteration<(controls.maximumIterations>1?controls.maximumIterations:1);
+    state->stagnated=state->valid&&!state->converged&&repeated;
+    const bool again=state->valid&&!state->converged&&!state->stagnated&&state->iteration<(controls.maximumIterations>1?controls.maximumIterations:1);
     cudaGraphSetConditional(handle,again);
     *stage=again?1:3;
     if(state->valid&&!state->converged&&!again){using namespace diagnostics;
@@ -83,12 +84,13 @@ struct SolidThermalIterationGraph::Implementation {
     cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
     SolidThermalIteration* report=nullptr;diagnostics::DeviceContext* diagnostics=nullptr;
     bool ownsDiagnostics=false,resultReady=false;int* stage=nullptr;
+    GpuReal* offsets=nullptr; // Previous offsets, correction, RHS and caloric integral follow this array.
     std::vector<cudaStream_t> owners;
     SolidThermalProperties* properties=nullptr;ImplicitDiffusion* diffusion=nullptr;SparseConjugateGradient* sparse=nullptr;
     SolidThermalResidentProblem problem;
     Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));checked(cudaEventCreateWithFlags(&ready,cudaEventDisableTiming));checked(cudaMalloc(reinterpret_cast<void**>(&report),sizeof(*report)));}
     ~Implementation(){if(externalCompletion.valid())externalCompletion.wait();task.reset();if(stream)cudaStreamSynchronize(stream);if(executable)cudaGraphExecDestroy(executable);if(graph)cudaGraphDestroy(graph);
-        if(stage)cudaFree(stage);if(ownsDiagnostics&&diagnostics)cudaFree(diagnostics);if(report)cudaFree(report);if(ready)cudaEventDestroy(ready);if(stream)cudaStreamDestroy(stream);}
+        if(offsets)cudaFree(offsets);if(stage)cudaFree(stage);if(ownsDiagnostics&&diagnostics)cudaFree(diagnostics);if(report)cudaFree(report);if(ready)cudaEventDestroy(ready);if(stream)cudaStreamDestroy(stream);}
     void waitFor(void* producer){checked(cudaEventRecord(ready,static_cast<cudaStream_t>(producer)));checked(cudaStreamWaitEvent(stream,ready,0));}
 };
 SolidThermalIterationGraph::SolidThermalIterationGraph(SolidThermalProperties& properties,ImplicitDiffusion& diffusion,
@@ -97,6 +99,8 @@ SolidThermalIterationGraph::SolidThermalIterationGraph(SolidThermalProperties& p
     if(!d.diagnostics){d.ownsDiagnostics=true;checked(cudaMalloc(reinterpret_cast<void**>(&d.diagnostics),sizeof(*d.diagnostics)));
         checked(cudaMemsetAsync(d.diagnostics,0,sizeof(*d.diagnostics),d.stream));}
     properties.prepareResidentIteration(problem.cells);
+    diffusion.prepareTemperatureIncrement();
+    checked(cudaMalloc(reinterpret_cast<void**>(&d.offsets),6*std::size_t(std::max(1,problem.cells))*sizeof(GpuReal)));
     d.owners={static_cast<cudaStream_t>(properties.deviceFields().readyStream),static_cast<cudaStream_t>(diffusion.deviceValues().readyStream)};
     d.waitFor(properties.deviceFields().readyStream);d.waitFor(diffusion.deviceValues().readyStream);
     d.properties=&properties;d.diffusion=&diffusion;d.sparse=&sparse;d.problem=problem;
@@ -106,6 +110,13 @@ SolidThermalIterationGraph::SolidThermalIterationGraph(SolidThermalProperties& p
 }
 ExecutionGraphNode SolidThermalIterationGraph::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,bool contactCandidate){
     auto& d=*data_;auto& properties=*d.properties;auto& diffusion=*d.diffusion;auto& sparse=*d.sparse;const auto& problem=d.problem;
+    auto* previous=d.offsets+problem.cells;
+    auto* correction=previous+problem.cells;
+    auto* rhs=correction+problem.cells;
+    auto* storage=rhs+problem.cells;
+    auto* initialOffsets=storage+problem.cells;
+    auto* remainder=diffusion.deviceTemperatureRemainder();
+    const auto* anchors=properties.deviceCellAnchors();
     using executionGraphDetail::appendCaptured;using executionGraphDetail::addWhile;
     cudaGraphConditionalHandle handle;
     checked(cudaGraphConditionalHandleCreate(&handle,graph,0,cudaGraphCondAssignDefault));
@@ -114,6 +125,10 @@ ExecutionGraphNode SolidThermalIterationGraph::appendTo(ExecutionGraph graph,Exe
         if(contactCandidate)diffusion.enqueueResidentWindowRestore(d.stream);
         diffusion.enqueueResidentInterfaceEnergy(d.stream);
         properties.enqueueResidentAnchors(diffusion.deviceTemperature(),contactCandidate?diffusion.deviceBoundaryTemperature():nullptr,problem.cells,d.stream);
+        if(problem.cells){
+            checked(cudaMemcpyAsync(initialOffsets,remainder,problem.cells*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+            checked(cudaMemcpyAsync(d.offsets,remainder,problem.cells*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+        }
         beginThermalWindow<<<1,1,0,d.stream>>>(d.report,problem.controls,d.diagnostics,handle,problem.interval,problem.deviceInterval);
         if(!contactCandidate)diffusion.enqueueBoundaryJumpSchedule(d.stream,&d.report->interval);
         thermalInitialStage<<<1,1,0,d.stream>>>(d.stage,d.report);
@@ -123,25 +138,25 @@ ExecutionGraphNode SolidThermalIterationGraph::appendTo(ExecutionGraph graph,Exe
     const auto loop=addWhile(graph,handle,{resumed},body);(void)loop;
     const auto assembled=thermalStage(body,nullptr,d.stream,d.stage,1,sparse.capacityPendingDevice(),[&](cudaGraph_t assembly){
       appendCaptured(assembly,{},d.stream,[&]{
-        beginThermalIteration<<<1,1,0,d.stream>>>(d.report);diffusion.enqueueResidentSnapshot(d.stream);
-        properties.enqueueResidentEvaluation(problem.coefficientPlan,diffusion.deviceTemperature(),nullptr,diffusion.deviceBoundaryTemperature(),d.stream,d.report);
+        beginThermalIteration<<<1,1,0,d.stream>>>(d.report);
+        properties.enqueueResidentEvaluation(problem.coefficientPlan,diffusion.deviceTemperature(),nullptr,diffusion.deviceBoundaryTemperature(),d.stream,d.report,d.offsets,initialOffsets,nullptr,storage);
         properties.enqueueResidentDiagnostic(d.diagnostics,d.stream);
-        diffusion.enqueueResidentAssembly(d.stream,&d.report->interval);
+        diffusion.enqueueTemperatureIncrementAssembly(d.stream,&d.report->interval,anchors,d.offsets,storage,correction,rhs);
         thermalStageSet<<<1,1,0,d.stream>>>(d.stage,2);
       });
     });
-    const auto solved=thermalStage(body,assembled,d.stream,d.stage,2,sparse.capacityPendingDevice(),[&](cudaGraph_t solveGraph){sparse.appendResidentLocalLdu(solveGraph,nullptr,diffusion.deviceSolution());});
+    const auto solved=thermalStage(body,assembled,d.stream,d.stage,2,sparse.capacityPendingDevice(),[&](cudaGraph_t solveGraph){sparse.appendResidentLocalLdu(solveGraph,nullptr,correction,nullptr,{rhs});});
     const auto finished=thermalStage(body,solved,d.stream,d.stage,2,sparse.capacityPendingDevice(),[&](cudaGraph_t finalGraph){
       appendCaptured(finalGraph,{},d.stream,[&]{
         checkThermalLinearReport<<<1,1,0,d.stream>>>(sparse.deviceReport(),d.diagnostics);
-        if(problem.controls.aitken)properties.enqueueResidentRelaxation(diffusion.deviceSolution(),diffusion.devicePreviousSolution(),problem.cells,d.report,problem.controls,d.stream);
+        properties.enqueueTemperatureIncrement(d.offsets,previous,correction,diffusion.deviceSolution(),remainder,problem.cells,d.report,problem.controls,d.stream);
         diffusion.enqueueResidentBoundaryTemperature(d.stream);
-        properties.enqueueResidentEvaluation(problem.convergencePlan,diffusion.deviceTemperature(),diffusion.devicePreviousSolution(),diffusion.deviceBoundaryTemperature(),d.stream);
+        properties.enqueueResidentEvaluation(problem.convergencePlan,diffusion.deviceTemperature(),nullptr,diffusion.deviceBoundaryTemperature(),d.stream,nullptr,d.offsets,initialOffsets,previous);
         properties.enqueueResidentDiagnostic(d.diagnostics,d.stream);
-        diffusion.enqueueResidentBoundaryFlux(d.stream);
+        diffusion.enqueueIncrementBoundaryFlux(d.stream,anchors,d.offsets);
         const auto metrics=properties.enqueueResidentConvergence(problem.cells,problem.surfaceProperties,diffusion.deviceVolume(),
             diffusion.deviceBoundaryFlux(),diffusion.deviceBoundaryTemperature(),diffusion.deviceBoundaryGradient(),diffusion.deviceBoundaryEnergy(),
-            diffusion.deviceBoundaryArea(),problem.interval,d.stream,&d.report->interval);
+            diffusion.deviceBoundaryArea(),diffusion.deviceAppliedConductivity(),problem.interval,d.stream,&d.report->interval);
         finishThermalIteration<<<1,1,0,d.stream>>>(d.report,metrics,problem.controls,sparse.deviceReport(),d.stage,d.diagnostics,handle);
       });
     });

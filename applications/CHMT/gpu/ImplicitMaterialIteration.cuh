@@ -27,7 +27,7 @@ struct IterationView {
     PhysicalReal* temperatureOffset;
     PhysicalReal* conservativeOffset;
     EnergyReal* referenceEnergy;
-    EnergyReal* rowAbsoluteSum;
+    EnergyReal* storageChange;
     PhysicalReal referenceTemperature;
     MaterialCaloric* caloric;
     CellThermal* thermal;
@@ -119,9 +119,11 @@ __global__ void prepareState(IterationView v){
     auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];
     const auto origin=v.referenceTemperature;
     v.referenceEnergy[c]=energyAtReference(q,*v.physics,caloricReference(law,origin));
-    EnergyReal capacity=0;
-    q.energy=v.referenceEnergy[c]+caloricEnergyChange(law,origin,v.temperatureOffset[c],capacity);
-    if(!finite(q.energy)||!(capacity>0)||!(primitive.temperature>0)){
+    auto& thermal=v.thermal[c];
+    v.storageChange[c]=caloricEnergyChange(law,origin,v.temperatureOffset[c],thermal.capacity);
+    thermal.anchor=v.referenceEnergy[c]+v.storageChange[c];
+    q.energy=thermal.anchor;
+    if(!finite(q.energy)||!(thermal.capacity>0)||!finite(thermal.capacity)||!(primitive.temperature>0)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
     }
     primitive.pressure*=v.temperature[c]/primitive.temperature;
@@ -180,16 +182,9 @@ __global__ void reactCells(IterationView v){
 __global__ void thermalCells(IterationView v,bool transport){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     const bool coolingLimit=transport&&v.incidentOffsets[c]!=v.incidentOffsets[c+1];
-    if(!prepareThermalCell(v.caloric[c],v.temperature[c],v.thermal[c],coolingLimit)){
+    if(!setThermalBounds(v.caloric[c],v.temperature[c],v.thermal[c],coolingLimit)){
         fail(v.diagnostics,38525,EntityKind::Cell,c,v.temperature[c]);return;
     }
-    auto& thermal=v.thermal[c];EnergyReal capacity=0;
-    thermal.anchor=v.referenceEnergy[c]+caloricEnergyChange(v.caloric[c],v.referenceTemperature,v.temperatureOffset[c],capacity);
-    if(!finite(thermal.anchor)||!(capacity>0)||!finite(capacity)){
-        fail(v.diagnostics,38525,EntityKind::Cell,c,thermal.anchor);return;
-    }
-    thermal.capacity=capacity;
-    thermal.minimum=coolingLimit?minValue(thermal.minimum,thermal.anchor):thermal.anchor;
     auto target=v.fixedEnergy[c];
     if(transport){
         PhysicalReal poreMass=0;
@@ -219,14 +214,23 @@ __global__ void coefficients(IterationView v,GpuReal* solution){
     v.source[c]=0;solution[c]=v.temperatureOffset[c];
 }
 
-__global__ void assembleTemperatureIncrement(IterationView v,GpuReal* solution,const GpuReal* flux){
-    const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    EnergyReal conductedRate=0;
-    for(int i=v.mesh.cellFaceOffsets[c];i<v.mesh.cellFaceOffsets[c+1];++i){
-        const int face=v.mesh.cellFaces[i];conductedRate-=EnergyReal(v.mesh.cellFaceSigns[i])*flux[face];
-    }
-    v.source[c]=(v.target[c]-v.thermal[c].anchor)/v.controls->dt+conductedRate;
-    solution[c]=0;
+// signed power is outward for the owner. Boundary reporting excludes periodic faces.
+__device__ inline EnergyReal inwardConduction(IterationView v,int cell,const GpuReal* flux,
+    EnergyReal interval,EnergyReal* boundary=nullptr){
+    return ugkp::thermal::energyBalance::cellInwardHeat(v.mesh.cellFaceOffsets[cell],
+        v.mesh.cellFaceOffsets[cell+1],v.mesh.cellFaces,v.mesh.cellFaceSigns,flux,interval,
+        [&](int face,EnergyReal heat){
+            if(boundary&&v.mesh.neighbour[face]<0&&v.mesh.boundaryKind[face]!=BoundaryKind::Periodic)
+                *boundary+=heat;
+            return heat;
+        });
+}
+
+__device__ inline EnergyReal cellEnergyTolerance(const ImplicitWindowControls& controls,
+    EnergyReal target,EnergyReal conducted){
+    const EnergyReal rounding=EnergyReal(8)*std::numeric_limits<EnergyReal>::epsilon()
+        *maxValue(absValue(target+conducted),absValue(target));
+    return controls.absolute+controls.relative*maxValue(EnergyReal(1),absValue(conducted))+rounding;
 }
 
 __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
@@ -239,13 +243,8 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     const PhysicalReal solvedOffset=solution[c],solved=v.referenceTemperature+solvedOffset;
     if(!finite(solved)||solved<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,solved);return;}
     const EnergyReal dt=EnergyReal(v.controls->dt);
-    EnergyReal conducted=0,boundary=0;
-    for(int i=v.mesh.cellFaceOffsets[c];i<v.mesh.cellFaceOffsets[c+1];++i){
-        const int f=v.mesh.cellFaces[i];
-        conducted-=dt*EnergyReal(v.mesh.cellFaceSigns[i])*EnergyReal(flux[f]);
-        if(v.mesh.neighbour[f]<0&&v.mesh.boundaryKind[f]!=BoundaryKind::Periodic)
-            boundary-=dt*EnergyReal(flux[f]);
-    }
+    EnergyReal boundary=0;
+    const EnergyReal conducted=inwardConduction(v,c,flux,dt,&boundary);
     v.conducted[c]=conducted;const EnergyReal target=v.target[c],energy=target+conducted;
     auto& q=v.state[c];q.energy=energy;
     EnergyReal capacity=0;
@@ -258,17 +257,17 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     }
     const PhysicalReal recovered=v.referenceTemperature+recoveredOffset;
     if(!finite(recovered)||recovered<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,recovered);return;}
-    const EnergyReal defect=absValue(energy-expected);
+    const EnergyReal defect=absValue(ugkp::thermal::energyBalance::residual(
+        span,target-v.referenceEnergy[c],conducted));
     if(!finite(defect)){fail(v.diagnostics,38526,EntityKind::Cell,c,defect);return;}
-    const EnergyReal rounding=EnergyReal(8)*std::numeric_limits<EnergyReal>::epsilon()*maxValue(absValue(energy),absValue(target));
-    const EnergyReal threshold=v.controls->absolute+v.controls->relative*maxValue(EnergyReal(1),absValue(conducted))+rounding;
+    const EnergyReal threshold=cellEnergyTolerance(*v.controls,target,conducted);
     auto& metrics=v.cellMetrics[c];
     metrics.energy=defect/maxValue(threshold,std::numeric_limits<EnergyReal>::min());
     metrics.change=absValue(recoveredOffset-v.conservativeOffset[c])/maxValue(PhysicalReal(1),absValue(recovered));
     metrics.boundary=boundary;
-    const EnergyReal rowSum=v.rowAbsoluteSum[c];
-    if(!(rowSum>0)||!finite(rowSum)){fail(v.diagnostics,38527,EntityKind::Cell,c,rowSum);return;}
-    v.temperatureOffset[c]=solvedOffset+((energy-v.referenceEnergy[c])-span)/(dt*rowSum);
+    // Reassemble the nonlinear equation at the validated linear trial.
+    // The separately recovered state carries the conservative energy to the application.
+    v.temperatureOffset[c]=solvedOffset;
     v.conservativeOffset[c]=recoveredOffset;
     v.temperature[c]=recovered;
 }
@@ -288,7 +287,7 @@ __device__ void merge(ImplicitWindowMetrics& a,const ImplicitWindowMetrics& b){
     a.mass=maxValue(a.mass,b.mass);a.change=maxValue(a.change,b.change);
     a.cellEnergy=maxValue(a.cellEnergy,b.cellEnergy);
     a.energy=maxValue(a.energy,b.energy);a.boundary+=b.boundary;
-    a.initialResidual+=b.initialResidual;a.scale+=b.scale;
+    a.linearRelativeTolerance=minValue(a.linearRelativeTolerance,b.linearRelativeTolerance);
 }
 __device__ void reduceBlock(ImplicitWindowMetrics value,ImplicitWindowMetrics* result){
     extern __shared__ __align__(16) unsigned char scratch[];
@@ -302,12 +301,27 @@ __device__ void reduceBlock(ImplicitWindowMetrics value,ImplicitWindowMetrics* r
     if(!threadIdx.x)*result=shared[0];
 }
 
-__global__ void linearParts(IterationView v,const GpuReal* residual,ImplicitWindowMetrics* parts){
+__global__ void assembleTemperatureIncrement(IterationView v,GpuReal* solution,const GpuReal* flux,
+    ImplicitWindowMetrics* parts){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     ImplicitWindowMetrics part;
-    if(c<v.mesh.cells){
-        part.initialResidual=EnergyReal(v.controls->dt)*absValue(EnergyReal(residual[c]));
-        part.scale=absValue(v.target[c]);
+    if(c<v.mesh.cells&&!hasFatal(v.diagnostics)){
+        const auto& controls=*v.controls;
+        const EnergyReal dt=controls.dt,target=v.target[c];
+        const EnergyReal conducted=inwardConduction(v,c,flux,dt);
+        const EnergyReal defect=ugkp::thermal::energyBalance::residual(
+            v.storageChange[c],target-v.referenceEnergy[c],conducted);
+        const EnergyReal threshold=cellEnergyTolerance(controls,target,conducted);
+        // For a zero initial increment the exact initial linear residual is its complete RHS.
+        solution[c]=0;
+        v.source[c]=-defect/dt;
+        if(!finite(v.source[c])||!finite(threshold)){
+            fail(v.diagnostics,38527,EntityKind::Cell,c,defect);
+        }else{
+            const EnergyReal budget=minValue(EnergyReal(1),controls.linearFraction)*threshold;
+            const EnergyReal magnitude=absValue(defect);
+            if(magnitude>budget)part.linearRelativeTolerance=budget/magnitude;
+        }
     }
     reduceBlock(part,parts+blockIdx.x);
 }
@@ -318,13 +332,9 @@ __global__ void prepareLinear(IterationView v,ImplicitWindowMetrics* parts,int n
     for(int i=threadIdx.x;i<n;i+=blockDim.x)merge(value,parts[i]);
     reduceBlock(value,total);__syncthreads();
     if(threadIdx.x)return;
-    const auto residual=total->initialResidual,scale=total->scale;
-    if(!finite(residual)||!finite(scale)){fail(v.diagnostics,38527,EntityKind::None,-1,residual);return;}
-    const auto& controls=*v.controls;
-    const EnergyReal tolerance=controls.absolute+controls.relative*maxValue(EnergyReal(1),residual)
-        +EnergyReal(8)*std::numeric_limits<EnergyReal>::epsilon()*scale;
-    *linear=controls.linear;linear->tolerance=std::numeric_limits<EnergyReal>::min();
-    linear->relativeTolerance=residual>0?minValue(EnergyReal(1),tolerance*controls.linearFraction/residual):EnergyReal(1);
+    *linear=v.controls->linear;
+    linear->tolerance=std::numeric_limits<EnergyReal>::min();
+    linear->relativeTolerance=total->linearRelativeTolerance;
     v.report->requiresLinearSolve=linear->relativeTolerance<1;
     v.report->linearPrepared=true;
 }

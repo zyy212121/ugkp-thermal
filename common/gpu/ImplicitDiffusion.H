@@ -54,6 +54,12 @@ public:
 
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval=nullptr);
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin);
+    void prepareTemperatureIncrement();
+    GpuReal* deviceTemperatureRemainder() const;
+    void enqueueTemperatureIncrementAssembly(void* stream,const double* interval,const GpuReal* anchors,
+        const GpuReal* offsets,const GpuReal* storage,GpuReal* correction,GpuReal* rhs);
+    void enqueueIncrementBoundaryFlux(void* stream,const GpuReal* anchors,const GpuReal* offsets);
+    const GpuReal* deviceAppliedConductivity() const;
     void enqueueResidentSnapshot(void* executionStream);
 
     void prepareResidentWindowSnapshot();

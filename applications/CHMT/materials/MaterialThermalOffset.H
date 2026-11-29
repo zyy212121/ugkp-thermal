@@ -1,5 +1,6 @@
 #pragma once
 #include "materials/MaterialCaloric.H"
+#include "../../../common/thermal/SolidEnergyBalance.H"
 #include <cmath>
 #include <limits>
 
@@ -31,7 +32,7 @@ CHMT_HD inline EnergyReal caloricEnergyChange(const MaterialCaloric& law,EnergyR
         slope=std::fma(EnergyReal(law.pore[j]),speciesEnergySecant(law.gas[j],from,to),slope);
         capacity=std::fma(EnergyReal(law.pore[j]),speciesCv(law.gas[j],to),capacity);
     }
-    return delta*slope;
+    return ugkp::thermal::energyBalance::storageChange(delta,slope);
 }
 
 CHMT_HD inline bool caloricOffsetResidual(const MaterialCaloric& law,EnergyReal origin,EnergyReal offset,

@@ -14,16 +14,13 @@ __global__ void prepareLduRows(int n,const int* offsets,const int* entrySource,c
         if(boundaryJump)jump+=bs*boundaryJump[f];
     }
     completedDiagonal[i]=d;rhs[i]=input.completeRhs?input.completeRhs[i]:b;GpuReal sum=d;
-    GpuReal magnitude=std::abs(d);
     for(int j=offsets[i]+1;j<offsets[i+1];++j){
         const int f=entrySource[j],kind=entryKind[j];
         const GpuReal value=diffusion.active?(kind==3?-physicalDiffusionDetail::boundarySource(diffusion,f):physicalDiffusionDetail::internal(diffusion,f)):(kind==1?lower[f]:kind==2?upper[f]:-boundarySource[f]);
         if(kind!=3)sum+=value;
-        if(input.rowAbsoluteSum)magnitude+=std::abs(value);
     }
     for(int j=boundaryOffsets[i];j<boundaryOffsets[i+1];++j){
         const int f=boundaryIndices[j];if(boundaryNeighbour[f]!=-1)sum-=diffusion.active?physicalDiffusionDetail::boundarySource(diffusion,f):boundarySource[f];
     }
     rowSum[i]=sum;if(affine)affine[i]=input.completeRhs?GpuReal(0):jump;
-    if(input.rowAbsoluteSum)input.rowAbsoluteSum[i]=magnitude;
 }

@@ -25,8 +25,8 @@ struct SolidThermalIterationControls {
 };
 struct SolidThermalIteration {
     int iteration=0;
-    bool converged=false,valid=true;
-    GpuReal relaxation=1;double interval=0;
+    bool converged=false,stagnated=false,valid=true;
+    GpuReal previousRelaxation=1,relaxation=1;double interval=0;
     SolidThermalConvergence convergence;
     ScaledThermalSum energyResidual,energyLimit;
 };
@@ -50,7 +50,7 @@ public:
     ThermalPropertyDiagnostic diagnostic() const;
     SolidThermalConvergence convergence(int cells,int surfaceProperties,const GpuReal* volume,
         const GpuReal* boundaryFlux,const GpuReal* boundaryTemperature,const GpuReal* gradient,
-        const GpuReal* energy,const GpuReal* area,double interval,void* ownerStream);
+        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* ownerStream);
     void evaluateResidentCells(const std::vector<ThermalPropertyQuery>& boundaryQueries,
         const GpuReal* deviceTemperature,const GpuReal* devicePrevious,int cells,unsigned fields,bool cellsFirst,
         void* ownerStream,std::vector<ThermalPropertyResult>& results,
@@ -61,13 +61,14 @@ public:
     int prepareResidentEvaluation(const std::vector<ThermalPropertyQuery>& boundaryQueries,
         const std::vector<int>& boundarySources,int cells,unsigned fields,bool cellsFirst,int plan=-1);
     void enqueueResidentEvaluation(int plan,const GpuReal* temperature,const GpuReal* previous,
-        const GpuReal* boundaryTemperature,void* executionStream,const SolidThermalIteration* iteration=nullptr);
+        const GpuReal* boundaryTemperature,void* executionStream,const SolidThermalIteration* iteration=nullptr,
+        const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr);
     void prepareResidentIteration(int cells);
-    void enqueueResidentRelaxation(GpuReal* current,const GpuReal* previous,int count,
+    void enqueueTemperatureIncrement(GpuReal* offsets,GpuReal* previousOffsets,const GpuReal* correction,GpuReal* temperature,GpuReal* remainder,int count,
         SolidThermalIteration*,const SolidThermalIterationControls&,void* executionStream);
     const SolidThermalConvergence* enqueueResidentConvergence(int cells,int surfaceProperties,const GpuReal* volume,
         const GpuReal* boundaryFlux,const GpuReal* boundaryTemperature,const GpuReal* gradient,
-        const GpuReal* energy,const GpuReal* area,double interval,void* executionStream,const double* deviceInterval=nullptr);
+        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* executionStream,const double* deviceInterval=nullptr);
     void enqueueResidentDiagnostic(diagnostics::DeviceContext*,void* executionStream);
     void enqueueResidentAnchors(const GpuReal* temperature,const GpuReal* boundaryTemperature,int cells,void* executionStream);
     ThermalSolidContactDeviceView prepareResidentContact(const std::vector<int>& cells);
