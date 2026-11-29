@@ -61,9 +61,11 @@ public:
         const std::vector<int>& boundarySources,int cells,unsigned fields,bool cellsFirst,int plan=-1);
     void enqueueResidentEvaluation(int plan,const double* temperature,const double* previous,
         const double* boundaryTemperature,void* executionStream,const SolidThermalIteration* iteration=nullptr,
-        const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr);
+        const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr,
+        const GpuReal* offsetLow=nullptr,const GpuReal* previousLow=nullptr);
     void prepareResidentIteration(int cells);
-    void enqueueTemperatureIncrement(GpuReal* offsets,GpuReal* previousOffsets,const GpuReal* correction,GpuReal* temperature,GpuReal* remainder,int count,
+    void enqueueTemperatureIncrement(CompensatedField<GpuReal> offsets,CompensatedField<GpuReal> previousOffsets,
+        CompensatedField<GpuReal> correction,GpuReal* temperature,GpuReal* remainder,int count,
         SolidThermalIteration*,const SolidThermalIterationControls&,void* executionStream);
     const SolidThermalConvergence* enqueueResidentConvergence(int cells,int surfaceProperties,const double* volume,
         const double* boundaryFlux,const double* boundaryTemperature,const double* gradient,

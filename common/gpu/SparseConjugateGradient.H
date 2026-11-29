@@ -5,6 +5,7 @@
 #include <limits>
 #include "../GpuPrecisionTypes.H"
 #include "ExecutionGraph.H"
+#include "CompensatedArithmetic.H"
 #include "ResidentEquationInput.H"
 namespace ugkp { namespace gpu {
 
@@ -97,10 +98,14 @@ struct SparseCommunication {
     void (*interfaceProductPair)(void*,const GpuReal* high,const GpuReal* low,
         GpuReal* productHigh,GpuReal* productLow,int)=nullptr;
 };
+// Arrays cover all local rows, have disjoint storage and contain the initial guess.
+// The caller owns both arrays across solves and graph replays.
+// A single-field caller receives a residual certified for that field alone.
+using SparseSolutionFields=CompensatedField<GpuReal>;
 class SparseConjugateGradient {
     struct Implementation;
     std::unique_ptr<Implementation> data_;
-    ConjugateGradientReport solvePrepared(int,double*,const ConjugateGradientControls&,const SparseCommunication&,const GpuReal* initialAffine=nullptr,GpuReal* deviceSolution=nullptr);
+    ConjugateGradientReport solvePrepared(int,double*,const ConjugateGradientControls&,const SparseCommunication&,const GpuReal* initialAffine=nullptr,const SparseSolutionFields* deviceSolution=nullptr);
     void prepareLdu(const SparseLduView&,const SparseDeviceLduValues*,bool assemble=true);
 public:
     SparseConjugateGradient();
@@ -115,28 +120,33 @@ public:
 
 
 
+    ConjugateGradientReport solveResidentLdu(const SparseLduView&,const SparseDeviceLduValues&,
+        SparseSolutionFields,const ConjugateGradientControls&,const SparseCommunication& communication={});
     void configureResidentLocalLdu(const SparseLduView&,const SparseDeviceLduValues&,
         const ConjugateGradientControls&);
     ConjugateGradientDeviceReport enqueueResidentLocalLdu(GpuReal* deviceSolution);
+    ConjugateGradientDeviceReport enqueueResidentLocalLdu(SparseSolutionFields);
 
 
     ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode dependency,GpuReal* deviceSolution,
         const ConjugateGradientControls* deviceControls=nullptr);
     ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
         const ConjugateGradientControls* controls,ResidentEquationInput);
+    ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode,SparseSolutionFields,
+        const ConjugateGradientControls* controls=nullptr,ResidentEquationInput input={});
     ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
         GpuReal* residual,ResidentEquationInput);
     ExecutionGraphNode appendResidentLocalPreparation(ExecutionGraph,ExecutionGraphNode dependency);
     ExecutionGraphNode appendResidentLocalPreconditioner(ExecutionGraph,ExecutionGraphNode dependency,const GpuReal* rhs,GpuReal* result);
     ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode dependency,
         GpuReal* deviceSolution,GpuReal* deviceResidual);
-    // A resident solution is the caller's high field plus this device low field.
-    // The low field belongs to this solver and is valid until its next solve or reconfiguration.
-    const GpuReal* deviceSolutionLow() const;
     ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
         GpuReal* residual,ResidentEquationInput,const GpuReal* solutionLow);
     void residualResidentLdu(const SparseLduView&,const SparseDeviceLduValues&,const GpuReal* solution,
         GpuReal* residual,const SparseCommunication&,const GpuReal* solutionLow);
+    // Transient view for existing diagnostics. Native single-field outputs have
+    // zero low parts. Use caller-owned fields to keep or reuse a paired solution.
+    const GpuReal* deviceSolutionLow() const;
     const int* capacityPendingDevice() const;
     bool servicePendingCapacity();
     const ConjugateGradientReport* deviceReport() const;

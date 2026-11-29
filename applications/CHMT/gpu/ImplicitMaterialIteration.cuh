@@ -25,9 +25,11 @@ struct IterationView {
     EnergyReal* conducted;
     PhysicalReal* temperature;
     PhysicalReal* temperatureOffset;
-    PhysicalReal* conservativeOffset;
+    PhysicalReal* temperatureOffsetLow;
+    GpuReal* solutionLow;
+    CaloricOffset* conservativeOffset;
     EnergyReal* referenceEnergy;
-    EnergyReal* storageChange;
+    CaloricOffset* storageChange;
     PhysicalReal referenceTemperature;
     MaterialCaloric* caloric;
     CellThermal* thermal;
@@ -66,12 +68,12 @@ __global__ void startCells(IterationView v){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
     }
     const EnergyReal reference=energyAtReference(q,*v.physics,caloricReference(law,origin));
-    PhysicalReal offset=0;
-    if(!recoverCaloricOffset(law,origin,reference,q.energy,*v.physics,c,initial.temperature-origin,offset)){
+    CaloricOffset offset;
+    if(!recoverCaloricOffset(law,origin,reference,q.energy,*v.physics,c,CaloricOffset{initial.temperature,0}.shifted(-origin),offset)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
     }
-    v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=origin+offset;
-    v.temperatureOffset[c]=offset;v.conservativeOffset[c]=offset;
+    v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=offset.shifted(origin).high;
+    v.temperatureOffset[c]=offset.high;v.temperatureOffsetLow[c]=offset.low;v.conservativeOffset[c]=offset;
     v.extents[c]={};v.conducted[c]=0;
 }
 
@@ -95,7 +97,7 @@ __global__ void selectIteration(const ImplicitWindowReport* report,const DeviceC
 
 __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    v.temperature[c]=v.referenceTemperature+v.temperatureOffset[c];
+    v.temperature[c]=CaloricOffset{v.temperatureOffset[c],v.temperatureOffsetLow[c]}.shifted(v.referenceTemperature).high;
     auto mass=v.fixedMass[c];
     if(transport)for(int i=v.incidentOffsets[c];i<v.incidentOffsets[c+1];++i){
         const auto& f=v.faces[v.incident[i]];
@@ -120,8 +122,8 @@ __global__ void prepareState(IterationView v){
     const auto origin=v.referenceTemperature;
     v.referenceEnergy[c]=energyAtReference(q,*v.physics,caloricReference(law,origin));
     auto& thermal=v.thermal[c];
-    v.storageChange[c]=caloricEnergyChange(law,origin,v.temperatureOffset[c],thermal.capacity);
-    thermal.anchor=v.referenceEnergy[c]+v.storageChange[c];
+    v.storageChange[c]=caloricEnergySpan(law,origin,{v.temperatureOffset[c],v.temperatureOffsetLow[c]},thermal.capacity);
+    thermal.anchor=v.storageChange[c].shifted(v.referenceEnergy[c]).high;
     q.energy=thermal.anchor;
     if(!finite(q.energy)||!(thermal.capacity>0)||!finite(thermal.capacity)||!(primitive.temperature>0)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
@@ -235,12 +237,16 @@ __device__ inline EnergyReal cellEnergyTolerance(const ImplicitWindowControls& c
 
 __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if(c<v.mesh.cells&&!hasFatal(v.diagnostics))solution[c]+=v.temperatureOffset[c];
+    if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
+    ugkp::gpu::CompensatedField<GpuReal> trial{solution,v.solutionLow};
+    auto offset=trial.get(c);offset.add({v.temperatureOffset[c],v.temperatureOffsetLow[c]});
+    trial.set(c,offset);
 }
 
 __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solution,const GpuReal* flux){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    const PhysicalReal solvedOffset=solution[c],solved=v.referenceTemperature+solvedOffset;
+    const CaloricOffset solvedOffset{solution[c],v.solutionLow[c]};
+    const PhysicalReal solved=solvedOffset.shifted(v.referenceTemperature).high;
     if(!finite(solved)||solved<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,solved);return;}
     const EnergyReal dt=EnergyReal(v.controls->dt);
     EnergyReal boundary=0;
@@ -248,26 +254,26 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     v.conducted[c]=conducted;const EnergyReal target=v.target[c],energy=target+conducted;
     auto& q=v.state[c];q.energy=energy;
     EnergyReal capacity=0;
-    const EnergyReal span=caloricEnergyChange(v.caloric[c],v.referenceTemperature,solvedOffset,capacity);
-    const EnergyReal expected=v.referenceEnergy[c]+span;
-    PhysicalReal recoveredOffset=0;
+    const auto span=caloricEnergySpan(v.caloric[c],v.referenceTemperature,solvedOffset,capacity);
+    const EnergyReal expected=span.shifted(v.referenceEnergy[c]).high;
+    CaloricOffset recoveredOffset;
     if(!(capacity>0)||!finite(expected)||!recoverCaloricOffset(v.caloric[c],v.referenceTemperature,v.referenceEnergy[c],energy,
         *v.physics,c,solvedOffset,recoveredOffset)){
         fail(v.diagnostics,38526,EntityKind::Cell,c,energy);return;
     }
-    const PhysicalReal recovered=v.referenceTemperature+recoveredOffset;
+    const PhysicalReal recovered=recoveredOffset.shifted(v.referenceTemperature).high;
     if(!finite(recovered)||recovered<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,recovered);return;}
     const EnergyReal defect=absValue(ugkp::thermal::energyBalance::residual(
-        span,target-v.referenceEnergy[c],conducted));
+        span,CaloricOffset{target,0}.shifted(-v.referenceEnergy[c]),CaloricOffset{conducted,0}).high);
     if(!finite(defect)){fail(v.diagnostics,38526,EntityKind::Cell,c,defect);return;}
     const EnergyReal threshold=cellEnergyTolerance(*v.controls,target,conducted);
     auto& metrics=v.cellMetrics[c];
     metrics.energy=defect/maxValue(threshold,std::numeric_limits<EnergyReal>::min());
-    metrics.change=absValue(recoveredOffset-v.conservativeOffset[c])/maxValue(PhysicalReal(1),absValue(recovered));
+    metrics.change=absValue(recoveredOffset.minus(v.conservativeOffset[c]).high)/maxValue(PhysicalReal(1),absValue(recovered));
     metrics.boundary=boundary;
     // Reassemble the nonlinear equation at the validated linear trial.
     // The separately recovered state carries the conservative energy to the application.
-    v.temperatureOffset[c]=solvedOffset;
+    v.temperatureOffset[c]=solvedOffset.high;v.temperatureOffsetLow[c]=solvedOffset.low;
     v.conservativeOffset[c]=recoveredOffset;
     v.temperature[c]=recovered;
 }
@@ -310,10 +316,10 @@ __global__ void assembleTemperatureIncrement(IterationView v,GpuReal* solution,c
         const EnergyReal dt=controls.dt,target=v.target[c];
         const EnergyReal conducted=inwardConduction(v,c,flux,dt);
         const EnergyReal defect=ugkp::thermal::energyBalance::residual(
-            v.storageChange[c],target-v.referenceEnergy[c],conducted);
+            v.storageChange[c],CaloricOffset{target,0}.shifted(-v.referenceEnergy[c]),CaloricOffset{conducted,0}).high;
         const EnergyReal threshold=cellEnergyTolerance(controls,target,conducted);
         // For a zero initial increment the exact initial linear residual is its complete RHS.
-        solution[c]=0;
+        solution[c]=0;v.solutionLow[c]=0;
         v.source[c]=-defect/dt;
         if(!finite(v.source[c])||!finite(threshold)){
             fail(v.diagnostics,38527,EntityKind::Cell,c,defect);
@@ -363,7 +369,7 @@ __global__ void finishIteration(IterationView v,const ImplicitWindowMetrics* par
             fail(v.diagnostics,38527,EntityKind::None,-1,linear->finalResidual);return;
         }
         ++report.linearSolves;report.linearIterations+=linear->iterations;
-        if(linear->finalResidual>linear->targetResidual)recordWarning(v.diagnostics,makeRecord(Code::AccuracyResidual,
+        if(!linear->converged)recordWarning(v.diagnostics,makeRecord(Code::AccuracyResidual,
             38527,4,linear->iterations,EntityKind::None,-1,-1,linear->finalResidual,linear->targetResidual,0,Quantity::LinearSystem));
     }
     ++report.iterations;report.linearPrepared=false;

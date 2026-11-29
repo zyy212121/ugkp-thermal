@@ -2,6 +2,7 @@
 #define UGKP_GPU_SOLID_THERMAL_MATH_H
 #include <cmath>
 #include "../thermal/SolidEnergyBalance.H"
+#include "CompensatedArithmetic.H"
 #include "../GpuPrecisionTypes.H"
 #ifdef __CUDACC__
 #define UGKP_THERMAL_HD __host__ __device__

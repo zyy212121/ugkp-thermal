@@ -53,12 +53,12 @@ public:
 
 
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval=nullptr);
-    void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin);
+    void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin,const GpuReal* low=nullptr);
     void prepareTemperatureIncrement();
     GpuReal* deviceTemperatureRemainder() const;
     void enqueueTemperatureIncrementAssembly(void* stream,const double* interval,const GpuReal* anchors,
-        const GpuReal* offsets,const GpuReal* storage,GpuReal* correction,GpuReal* rhs);
-    void enqueueIncrementBoundaryFlux(void* stream,const GpuReal* anchors,const GpuReal* offsets);
+        CompensatedField<GpuReal> offsets,const GpuReal* storage,CompensatedField<GpuReal> correction,GpuReal* rhs);
+    void enqueueIncrementBoundaryFlux(void* stream,const GpuReal* anchors,CompensatedField<GpuReal> offsets);
     const GpuReal* deviceAppliedConductivity() const;
     void enqueueResidentSnapshot(void* executionStream);
 
@@ -67,7 +67,7 @@ public:
     void enqueueResidentWindowRestore(void* executionStream);
     void enqueueResidentBoundaryTemperature(void* executionStream);
     void enqueueResidentFlux(void* executionStream,bool boundaryOnly);
-    void enqueueResidentFlux(void* executionStream,bool boundaryOnly,GpuReal origin);
+    void enqueueResidentFlux(void* executionStream,bool boundaryOnly,GpuReal origin,const GpuReal* low=nullptr);
     void enqueueResidentBoundaryFlux(void* executionStream);
     void enqueueResidentInterfaceEnergy(void* executionStream);
     void configureBoundaryJumpSchedule(const boundary::Definition&,const std::vector<int>& signs,double initialTime);

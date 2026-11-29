@@ -45,8 +45,10 @@ struct ImplicitWindowStorage {
     struct Extents {PhysicalReal values[Nr]{};};
     Buffer<Extents> extents;
     Buffer<EnergyReal> fixedEnergy,target,conducted;
-    Buffer<PhysicalReal> temperature,temperatureOffset,conservativeOffset;
-    Buffer<EnergyReal> referenceEnergy,storageChange;
+    Buffer<PhysicalReal> temperature,temperatureOffset,temperatureOffsetLow,solutionLow;
+    Buffer<implicitMaterial::CaloricOffset> conservativeOffset;
+    Buffer<EnergyReal> referenceEnergy;
+    Buffer<implicitMaterial::CaloricOffset> storageChange;
     PhysicalReal referenceTemperature=0;
     Buffer<MaterialCaloric> caloric;
     Buffer<implicitMaterial::CellThermal> thermal;

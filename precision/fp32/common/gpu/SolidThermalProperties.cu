@@ -17,31 +17,7 @@ template<class T> struct Array {
 __global__ void fixedPointResidual(int n,const GpuReal* current,const GpuReal* previous,GpuReal* residual){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n)residual[i]=current[i]-previous[i];
 }
-__global__ void aitkenRelaxation(int n,const GpuReal* residual,const GpuReal* previous,bool havePrevious,
-    GpuReal relaxation,GpuReal minimum,GpuReal maximum,GpuReal small,GpuReal* result,const SolidThermalIteration* iteration=nullptr){
-    if(blockIdx.x)return;
-    if(iteration){havePrevious=iteration->iteration>1;relaxation=iteration->relaxation;}
-    if(!havePrevious){if(!threadIdx.x)*result=relaxation;return;}
-    extern __shared__ GpuReal aitkenScratch[]; auto* products=aitkenScratch; auto* squares=products+blockDim.x;
-    GpuReal numerator=0,denominator=0;
-
-    for(int first=0;first<n;first+=blockDim.x){
-        const int i=first+threadIdx.x;
-        if(i<n){const GpuReal difference=residual[i]-previous[i];
-            products[threadIdx.x]=previous[i]*difference;squares[threadIdx.x]=difference*difference;}
-        __syncthreads();
-        if(!threadIdx.x)for(int j=0;j<blockDim.x&&first+j<n;++j){numerator+=products[j];denominator+=squares[j];}
-        __syncthreads();
-    }
-    if(threadIdx.x)return;
-    GpuReal candidate=relaxation;
-    if(std::isfinite(denominator)&&denominator>small){
-        const GpuReal value=-relaxation*numerator/denominator;
-        if(std::isfinite(value))candidate=value;
-    }
-    candidate=candidate<minimum?minimum:candidate;
-    *result=candidate<maximum?candidate:maximum;
-}
+#include "SolidResidentProperties.cuh"
 __global__ void applyRelaxation(int n,const GpuReal* previous,const GpuReal* residual,const GpuReal* relaxation,
     GpuReal* current,GpuReal* history){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -52,27 +28,6 @@ __global__ void evaluateProperties(int n,const ThermalPropertyDeviceTable* table
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n){auto query=queries[i];
         if(temperature&&i>=offset&&i-offset<cells)query.trial=temperature[i-offset];
         results[i]=thermalProperties(tables,knots,count,query);}
-}
-__global__ void evaluateResidentProperties(int cells,int boundary,unsigned fields,bool cellsFirst,
-    const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int knotsCount,const GpuReal* anchors,
-    const GpuReal* temperature,const GpuReal* previous,const ThermalPropertyQuery* boundaryQueries,ThermalPropertyResult* results,
-    const GpuReal* boundaryTemperature,const int* boundarySources,
-    const GpuReal* initialBoundary=nullptr,const SolidThermalIteration* iteration=nullptr,
-    const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=cells+boundary)return;
-    const int cell=cellsFirst?i:i-boundary;ThermalPropertyQuery query;
-    if(cell>=0&&cell<cells&&offsets){
-        results[i]=thermalIncrementProperties(tables,knots,knotsCount,anchors[cell],initialOffsets[cell],offsets[cell],
-            previousOffsets?previousOffsets[cell]:offsets[cell],storage?fields|ThermalEnergy:fields);
-        if(storage)storage[cell]=results[i].energy;
-        return;
-    }
-    if(cell>=0&&cell<cells)query={temperature[cell],anchors[cell],fields,previous?previous[cell]:0};
-    else{const int index=cellsFirst?i-cells:i;query=boundaryQueries[index];
-        if(boundaryTemperature&&boundarySources){const int source=boundarySources[index];
-            const GpuReal* boundary=iteration&&iteration->iteration==1?initialBoundary:boundaryTemperature;
-            query.trial=source>=0?temperature[source]:boundary[-1-source];if(cellsFirst)query.anchor=query.trial;}}
-    results[i]=thermalProperties(tables,knots,knotsCount,query);
 }
 __global__ void extractPropertyFields(int n,const ThermalPropertyResult* results,GpuReal* capacity,GpuReal* conductivity){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<n){capacity[i]=results[i].capacity;conductivity[i]=results[i].conductivity;}
@@ -151,7 +106,7 @@ __global__ void contactConvergenceFinish(int count,const SolidContactConvergence
 struct SolidThermalProperties::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;int knotCount=0;
     Array<GpuReal> temperatures[4],values[4],knots;Array<ThermalPropertyDeviceTable> tables;
-    Array<GpuReal> current,previous,residual,residualHistory,relaxation;
+    Array<GpuReal> current,previous,residual,residualHistory,residualHistoryLow,relaxation;
     Array<ThermalPropertyQuery> queries;Array<ThermalPropertyResult> results;
     struct EvaluationPlan {
         Array<ThermalPropertyQuery> queries;Array<int> sources;
@@ -262,16 +217,17 @@ int SolidThermalProperties::prepareResidentEvaluation(const std::vector<ThermalP
 }
 void SolidThermalProperties::enqueueResidentEvaluation(int index,const GpuReal* temperature,const GpuReal* previous,
     const GpuReal* boundaryTemperature,void* executionStream,const SolidThermalIteration* iteration,
-    const GpuReal* offsets,const GpuReal* initialOffsets,const GpuReal* previousOffsets,GpuReal* storage){
+    const GpuReal* offsets,const GpuReal* initialOffsets,const GpuReal* previousOffsets,GpuReal* storage,
+    const GpuReal* offsetLow,const GpuReal* previousLow){
     auto& d=*data_;if(index<0||index>=static_cast<int>(d.evaluationPlans.size()))throw std::out_of_range("resident thermal evaluation plan");
     const auto& plan=*d.evaluationPlans[index];const int n=plan.cells+plan.boundary;d.fieldCount=n;
     const auto stream=static_cast<cudaStream_t>(executionStream);
     if(n){evaluateResidentProperties<<<(n+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,stream>>>(plan.cells,plan.boundary,plan.fields,plan.cellsFirst,
-        d.tables.ptr,d.knots.ptr,d.knotCount,d.cellAnchors.ptr,temperature,previous,plan.queries.ptr,d.results.ptr,boundaryTemperature,plan.sources.ptr,d.convergencePreviousSurface.ptr,iteration,offsets,initialOffsets,previousOffsets,storage);
+        d.tables.ptr,d.knots.ptr,d.knotCount,d.cellAnchors.ptr,temperature,previous,plan.queries.ptr,d.results.ptr,boundaryTemperature,plan.sources.ptr,d.convergencePreviousSurface.ptr,iteration,offsets,initialOffsets,previousOffsets,storage,offsetLow,previousLow);
         extractPropertyFields<<<(n+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,stream>>>(n,d.results.ptr,d.capacity.ptr,d.conductivity.ptr);}
 }
 void SolidThermalProperties::prepareResidentIteration(int cells){
-    auto& d=*data_;d.cellAnchors.reserve(cells);d.residual.reserve(cells);d.residualHistory.reserve(cells);d.relaxation.reserve(1);
+    auto& d=*data_;d.cellAnchors.reserve(cells);d.residual.reserve(cells);d.residualHistory.reserve(cells);d.residualHistoryLow.reserve(cells);d.relaxation.reserve(1);
     d.convergenceParts.reserve((std::max(cells,d.convergenceBoundaryCount)+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads);d.convergenceResult.reserve(1);
     d.diagnosticIndices.reserve(2);d.diagnosticResult.reserve(1);
 }

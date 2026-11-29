@@ -1,5 +1,6 @@
 #pragma once
 #include <type_traits>
+#include "../gpu/CompensatedArithmetic.H"
 
 #ifdef __CUDACC__
 #define UGKP_ENERGY_HD __host__ __device__
@@ -16,6 +17,15 @@ template<class Real>
 UGKP_ENERGY_HD inline Real storageChange(Real deltaT, Real weightedCapacity, Real weight=Real(1))
 {
     return (deltaT/weight)*weightedCapacity;
+}
+
+template<class Real>
+UGKP_ENERGY_HD inline gpu::CompensatedValue<Real> storageChange(gpu::CompensatedValue<Real> deltaT,
+    Real weightedCapacity, Real weight=Real(1))
+{
+    gpu::CompensatedValue<Real> energy;
+    energy.addProduct(weightedCapacity/weight,deltaT);
+    return energy;
 }
 
 // Storage, supplied energy, and net inward face heat are extensive and in J.
@@ -46,6 +56,13 @@ UGKP_ENERGY_HD inline Real cellInwardHeat(int first, int last, const int* faces,
         heat+=faceHeat(face,-interval*outward);
     }
     return heat;
+}
+
+template<class Real>
+UGKP_ENERGY_HD inline gpu::CompensatedValue<Real> residual(gpu::CompensatedValue<Real> storage,
+    gpu::CompensatedValue<Real> supplied,gpu::CompensatedValue<Real> inwardHeat)
+{
+    return storage.minus(supplied).minus(inwardHeat);
 }
 
 template<class Amount>

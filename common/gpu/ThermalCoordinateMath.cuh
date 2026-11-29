@@ -1,10 +1,29 @@
 #pragma once
 #include "../GpuPrecisionTypes.H"
 #include <cmath>
+#include "CompensatedArithmetic.H"
 namespace ugkp::gpu::thermalCoordinate {
-__device__ inline GpuReal difference(const GpuReal* anchor,const GpuReal* offset,int to,int from){
-    return (anchor[to]-anchor[from])+(offset[to]-offset[from]);
-}
+// A common origin or a cell anchor sets the temperature coordinate. Carry its
+// two-part offset through differences and boundary laws before rounding a flux.
+struct Field {
+    const GpuReal* high;
+    const GpuReal* low;
+    const GpuReal* anchors;
+    GpuReal origin;
+    __device__ CompensatedValue<GpuReal> offset(int i) const{return {high[i],low?low[i]:GpuReal(0)};}
+    __device__ CompensatedValue<GpuReal> absolute(int i) const{return offset(i).shifted(anchors?anchors[i]:origin);}
+    __device__ CompensatedValue<GpuReal> difference(int to,int from) const{
+        auto result=offset(to).minus(offset(from));
+        if(anchors){CompensatedValue<GpuReal> base{anchors[to],0};result.add(base.shifted(-anchors[from]));}
+        return result;
+    }
+    __device__ CompensatedValue<GpuReal> affine(int cell,GpuReal factor,GpuReal intercept) const{
+        CompensatedValue<GpuReal> value{intercept,0};
+        value.addProduct(factor,anchors?anchors[cell]:origin);
+        value.addProduct(factor,offset(cell));
+        return value;
+    }
+};
 __device__ inline GpuReal faceValue(GpuReal a,GpuReal own,GpuReal b,GpuReal origin){
     return a*own+(origin?std::fma(a-GpuReal(1),origin,b):b);
 }

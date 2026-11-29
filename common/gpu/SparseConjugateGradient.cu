@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -950,7 +951,34 @@ __device__ GpuReal trueRowResidual(int row,MatrixOperator matrix,const GpuReal* 
     return residual.high;
 }
 
-// Checkpoints and stagnation refer to the same two-part iterate as the residual.
+// Confirm exactly the representation that leaves the solver. Project only at
+// checkpoints so all intervening PCG updates still retain their roundoff.
+enum class SolutionFormat { Native, HostDouble, Pair };
+void validateSolutionFields(int n,SparseSolutionFields fields){
+    if(n<=0)return;
+    if(!fields.high)throw std::invalid_argument("missing resident sparse solution");
+    if(fields.low){
+        const auto a=reinterpret_cast<std::uintptr_t>(fields.high),b=reinterpret_cast<std::uintptr_t>(fields.low);
+        if((a>b?a-b:b-a)<std::size_t(n)*sizeof(GpuReal))
+            throw std::invalid_argument("resident sparse solution fields overlap");
+    }
+}
+__device__ void projectSolution(GpuReal& high,GpuReal& low,SolutionFormat format){
+    if(format==SolutionFormat::Native)low=0; // high is already renormalized.
+    if constexpr(sizeof(GpuReal)<sizeof(double)){
+        if(format==SolutionFormat::HostDouble){
+            const double published=double(high)+double(low);
+            high=GpuReal(published);
+            low=GpuReal(published-double(high));
+        }
+    }
+}
+__global__ void projectSolutionField(int n,GpuReal* high,GpuReal* low,SolutionFormat format){
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<n)projectSolution(high[i],low[i],format);
+}
+
+// Checkpoints and stagnation refer to the same published iterate as the residual.
 __device__ bool checkpoint(int i,const GpuReal* x,const GpuReal* low,GpuReal* saved,GpuReal* savedLow){
     const bool changed=x[i]!=saved[i]||low[i]!=savedLow[i];
     saved[i]=x[i];savedLow[i]=low[i];
@@ -1184,7 +1212,7 @@ template<int Stage> __global__ void finishLocalReduction(int n,const GpuReal* pa
 
 __global__ void solveLocalBlock(int n,MatrixOperator matrix,
     const GpuReal* rowSum,const GpuReal* b,const GpuReal* affine,GpuReal* x,GpuReal* low,GpuReal* r,GpuReal* z,GpuReal* p,GpuReal* ap,GpuReal* confirmedX,GpuReal* confirmedLow,
-    ConjugateGradientControls settings,const ConjugateGradientControls* deviceSettings,
+    SolutionFormat format,ConjugateGradientControls settings,const ConjugateGradientControls* deviceSettings,
     LocalSolveParameters* parameters,GpuReal* recurrence,ConjugateGradientReport* report){
     extern __shared__ GpuReal scratch[];const int i=threadIdx.x;
     if(!i){*parameters={0,0,0,deviceSettings?*deviceSettings:settings};for(int j=0;j<12;++j)recurrence[j]=0;}
@@ -1240,6 +1268,10 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
         }
         __syncthreads();
         if(recurrence[7]){
+            if(format!=SolutionFormat::Pair){
+                if(i<n)projectSolution(x[i],low[i],format);
+                __syncthreads();
+            }
             GpuReal changed=0;product=0;
             if(i<n){
                 changed=checkpoint(i,x,low,confirmedX,confirmedLow)?1:0;
@@ -1311,7 +1343,7 @@ struct SparseConjugateGradient::Implementation {
     } preparedGraph;
     GraphContinuationTask preparedTask;
     unsigned long long localRevision=0,preparedRevision=~0ull;
-    bool preparedResident=false;void* preparedSolution=nullptr;
+    bool preparedResident=false;void* preparedSolution=nullptr;const GpuReal* preparedSolutionLow=nullptr;
     int graphRows=-1,graphBlockThreads=-1,graphDiffusionInternal=-1;bool graphDiffusionTransient=false,graphDiffusionActive=false;std::vector<const void*> graphAddresses;
     cudaEvent_t externalReady=nullptr,externalDone=nullptr;
     void waitFor(void* producer){
@@ -1447,9 +1479,13 @@ struct SparseConjugateGradient::Implementation {
 
 
 
+    void projectPublished(int n,SolutionFormat format){
+        if(n&&format!=SolutionFormat::Pair)
+            projectSolutionField<<<(n+threads-1)/threads,threads,0,stream>>>(n,x.ptr,xLow.ptr,format);
+    }
     cudaGraphNode_t appendLocal(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,
-        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,const ConjugateGradientControls* deviceControls=nullptr){
-        if(n<=threads)return appendLocalBody(graph,dependencies,n,controls,initialAffine,deviceControls,false);
+        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,SolutionFormat format,const ConjugateGradientControls* deviceControls=nullptr){
+        if(n<=threads)return appendLocalBody(graph,dependencies,n,controls,initialAffine,format,deviceControls,false);
         cudaGraphConditionalHandle diagonal,multigrid;
         checked(cudaGraphConditionalHandleCreate(&diagonal,graph,0,cudaGraphCondAssignDefault));
         checked(cudaGraphConditionalHandleCreate(&multigrid,graph,0,cudaGraphCondAssignDefault));
@@ -1459,19 +1495,19 @@ struct SparseConjugateGradient::Implementation {
         cudaGraph_t diagonalBody=nullptr,multigridBody=nullptr;
         auto a=executionGraphDetail::addIf(graph,diagonal,{selected},diagonalBody);
         auto b=executionGraphDetail::addIf(graph,multigrid,{a},multigridBody);
-        appendLocalBody(diagonalBody,{},n,controls,initialAffine,deviceControls,false);
-        appendLocalBody(multigridBody,{},n,controls,initialAffine,deviceControls,true);
+        appendLocalBody(diagonalBody,{},n,controls,initialAffine,format,deviceControls,false);
+        appendLocalBody(multigridBody,{},n,controls,initialAffine,format,deviceControls,true);
         return b;
     }
     cudaGraphNode_t appendLocalBody(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,
-        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,const ConjugateGradientControls* deviceControls,bool multigrid){
+        int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,SolutionFormat format,const ConjugateGradientControls* deviceControls,bool multigrid){
         using sparseGraphDetail::appendCaptured;using executionGraphDetail::addWhile;
         if(n<=threads)return appendCaptured(graph,dependencies,stream,[&]{
             solveLocalBlock<<<1,threads,threads*sizeof(GpuReal),stream>>>(n,matrix(),rowSum.ptr,b.ptr,
-                initialAffine,x.ptr,xLow.ptr,r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,confirmedLow.ptr,controls,deviceControls,localParameters.ptr,recurrence.ptr,localReport.ptr);
+                initialAffine,x.ptr,xLow.ptr,r.ptr,z.ptr,p.ptr,ap.ptr,confirmedX.ptr,confirmedLow.ptr,format,controls,deviceControls,localParameters.ptr,recurrence.ptr,localReport.ptr);
         });
         if(multigrid&&!hierarchy.applyGridSelections)
-            return hierarchy.withGridPublication(graph,dependencies,[&](const std::vector<cudaGraphNode_t>& before){return appendLocalBody(graph,before,n,controls,initialAffine,deviceControls,multigrid);});
+            return hierarchy.withGridPublication(graph,dependencies,[&](const std::vector<cudaGraphNode_t>& before){return appendLocalBody(graph,before,n,controls,initialAffine,format,deviceControls,multigrid);});
         cudaGraphConditionalHandle handle;
         checked(cudaGraphConditionalHandleCreate(&handle,graph,0,cudaGraphCondAssignDefault));
         const auto initialized=appendCaptured(graph,dependencies,stream,[&]{
@@ -1517,6 +1553,7 @@ struct SparseConjugateGradient::Implementation {
         cudaGraph_t confirmationBody=nullptr;
         executionGraphDetail::addIf(body,confirmation,{iterated},confirmationBody);
         appendCaptured(confirmationBody,{},stream,[&]{
+            projectPublished(n,format);
             residualRows<ResidualPass::Confirm>(n,x.ptr,xLow.ptr,initialAffine,r.ptr);
             reduce(n,1,ap.ptr,nullptr,recurrence.ptr+8,{});
             reduce(n,1,r.ptr,nullptr,recurrence.ptr+4,{});
@@ -1546,13 +1583,23 @@ struct SparseConjugateGradient::Implementation {
         else assemble(stream);
         if(factor)refreshHierarchy(n);
     }
-    void prepareResidentRhs(GpuReal* solution,bool factor=true,ResidentEquationInput input={}){
+    void loadSolution(int n,SparseSolutionFields fields,cudaStream_t target){
+        if(!n)return;
+        checked(cudaMemcpyAsync(x.ptr,fields.high,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,target));
+        if(fields.low)checked(cudaMemcpyAsync(xLow.ptr,fields.low,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,target));
+        else checked(cudaMemsetAsync(xLow.ptr,0,n*sizeof(GpuReal),target));
+    }
+    void storeSolution(int n,SparseSolutionFields fields){
+        if(!n)return;
+        checked(cudaMemcpyAsync(fields.high,x.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,stream));
+        if(fields.low)checked(cudaMemcpyAsync(fields.low,xLow.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,stream));
+    }
+    void prepareResidentRhs(SparseSolutionFields solution,bool factor=true,ResidentEquationInput input={}){
         prepareResidentCoefficients(factor,input);
         if(!residentRows)return;
         cudaStreamCaptureStatus capture;checked(cudaStreamIsCapturing(stream,&capture));
         const auto load=[&](cudaStream_t target){
-            checked(cudaMemcpyAsync(x.ptr,solution,residentRows*sizeof(GpuReal),cudaMemcpyDeviceToDevice,target));
-            checked(cudaMemsetAsync(xLow.ptr,0,residentRows*sizeof(GpuReal),target));
+            loadSolution(residentRows,solution,target);
         };
         if(factor&&usingMultigrid(residentRows)&&capture==cudaStreamCaptureStatusActive)hierarchy.ready(stream,load);
         else load(stream);
@@ -1575,17 +1622,17 @@ struct SparseConjugateGradient::Implementation {
         }
     }
 
-    void enqueuePrepared(int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,bool resident,GpuReal* solution){
+    void enqueuePrepared(int n,const ConjugateGradientControls& controls,const GpuReal* initialAffine,bool resident,SparseSolutionFields solution,SolutionFormat format){
         preparedTask.wait();prepareLocal(n,controls,initialAffine);
-        if(!preparedGraph.executable||preparedRevision!=localRevision||preparedResident!=resident||preparedSolution!=solution){
-            preparedGraph.clear();preparedRevision=localRevision;preparedResident=resident;preparedSolution=solution;
+        if(!preparedGraph.executable||preparedRevision!=localRevision||preparedResident!=resident||preparedSolution!=solution.high||preparedSolutionLow!=solution.low){
+            preparedGraph.clear();preparedRevision=localRevision;preparedResident=resident;preparedSolution=solution.high;preparedSolutionLow=solution.low;
             checked(cudaGraphCreate(&preparedGraph.graph,0));auto graph=preparedGraph.graph;
             auto prepared=sparseGraphDetail::appendCaptured(graph,{},stream,[&]{if(resident)prepareResidentRhs(solution);else refreshHierarchy(n);});
             cudaGraphConditionalHandle ready;checked(cudaGraphConditionalHandleCreate(&ready,graph,0,cudaGraphCondAssignDefault));
             auto selected=sparseGraphDetail::appendCaptured(graph,{prepared},stream,[&]{vcSelectReady<<<1,1,0,stream>>>(usingMultigrid(n)?hierarchy.pending.ptr:nullptr,ready);});
             cudaGraph_t body=nullptr;executionGraphDetail::addIf(graph,ready,{selected},body);
-            auto solved=appendLocal(body,{},n,controls,initialAffine);
-            if(resident)sparseGraphDetail::appendCaptured(body,{solved},stream,[&]{if(n)checked(cudaMemcpyAsync(solution,x.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,stream));});
+            auto solved=appendLocal(body,{},n,controls,initialAffine,format);
+            if(resident)sparseGraphDetail::appendCaptured(body,{solved},stream,[&]{storeSolution(n,solution);});
             checked(cudaGraphInstantiateWithFlags(&preparedGraph.executable,graph,0));
         }
         preparedTask.start(stream,preparedGraph.executable,[this]{return hierarchyCount&&hierarchy.servicePending();},[this,resident]{if(resident)publishTo(residentValues.readyStream);});
@@ -1632,15 +1679,15 @@ ConjugateGradientReport SparseConjugateGradient::solve(const SparseMatrixView& m
     return solvePrepared(n,solution,controls,comm);
 }
 ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* solution,
-    const ConjugateGradientControls& controls,const SparseCommunication& comm,const GpuReal* initialAffine,GpuReal* deviceSolution){
+    const ConjugateGradientControls& controls,const SparseCommunication& comm,const GpuReal* initialAffine,const SparseSolutionFields* deviceSolution){
     auto& d=*data_;d.configureInterface(n,comm);PinnedTransferQueue::Operation operation(d.transfers);
     d.x.reserve(n);d.xLow.reserve(n);
     std::vector<GpuReal> hostLow;
+    if(deviceSolution)validateSolutionFields(n,*deviceSolution);
+    const auto format=deviceSolution?(deviceSolution->low?SolutionFormat::Pair:SolutionFormat::Native)
+        :(sizeof(GpuReal)<sizeof(double)?SolutionFormat::HostDouble:SolutionFormat::Native);
     if(deviceSolution){
-        if(n){
-            checked(cudaMemcpyAsync(d.x.ptr,deviceSolution,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
-            checked(cudaMemsetAsync(d.xLow.ptr,0,n*sizeof(GpuReal),d.stream));
-        }
+        d.loadSolution(n,*deviceSolution,d.stream);
     }else{
         d.x.upload(solution,n,d.transfers);
         if constexpr(sizeof(double)>sizeof(GpuReal)){
@@ -1652,7 +1699,7 @@ ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* sol
     const auto exportSolution=[&]{
         if(!n)return;
         if(deviceSolution){
-            checked(cudaMemcpyAsync(deviceSolution,d.x.ptr,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+            d.storeSolution(n,*deviceSolution);
         }else{
             d.transfers.downloadConverted(solution,d.x.ptr,n);
             if constexpr(sizeof(double)>sizeof(GpuReal)){
@@ -1663,7 +1710,7 @@ ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* sol
     };
     d.r.reserve(n);d.z.reserve(n);d.p.reserve(n);d.ap.reserve(n);
     if(!comm.addInterface&&!comm.globalSum){
-        d.enqueuePrepared(n,controls,initialAffine,false,nullptr);d.preparedTask.wait();
+        d.enqueuePrepared(n,controls,initialAffine,false,{},format);d.preparedTask.wait();
         ConjugateGradientReport report;
         d.transfers.download(&report,d.localReport.ptr,sizeof(report));
         exportSolution();
@@ -1694,6 +1741,7 @@ ConjugateGradientReport SparseConjugateGradient::solvePrepared(int n,double* sol
             report.finalResidual=d.hostRecurrence[4]/norm;report.converged=converged();
             const bool exhausted=report.iterations>=controls.maximumIterations;
             if(report.singular||exhausted||(report.converged&&report.iterations>=controls.minimumIterations)){
+                d.projectPublished(n,format);
                 d.residualRows<ResidualPass::Confirm>(n,d.x.ptr,d.xLow.ptr,initialAffine,d.r.ptr,comm);
                 const GpuReal changed=d.sum(n,1,d.ap.ptr,nullptr,comm);
                 report.finalResidual=d.sum(n,1,d.r.ptr,nullptr,comm)/norm;report.converged=converged();
@@ -1771,12 +1819,16 @@ ConjugateGradientReport SparseConjugateGradient::solveLdu(const SparseLduView& m
 }
 ConjugateGradientReport SparseConjugateGradient::solveResidentLdu(const SparseLduView& matrix,
     const SparseDeviceLduValues& values,GpuReal* solution,const ConjugateGradientControls& controls,const SparseCommunication& comm){
+    return solveResidentLdu(matrix,values,{solution,nullptr},controls,comm);
+}
+ConjugateGradientReport SparseConjugateGradient::solveResidentLdu(const SparseLduView& matrix,
+    const SparseDeviceLduValues& values,SparseSolutionFields solution,const ConjugateGradientControls& controls,const SparseCommunication& comm){
     if(!comm.addInterface&&!comm.globalSum){
         configureResidentLocalLdu(matrix,values,controls);enqueueResidentLocalLdu(solution);
         return collectResidentLocalReport();
     }
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);d.residentConfigured=false;prepareLdu(matrix,&values);
-    const auto report=solvePrepared(matrix.rows,nullptr,controls,comm,matrix.boundaryJump?d.affine.ptr:nullptr,solution);
+    const auto report=solvePrepared(matrix.rows,nullptr,controls,comm,matrix.boundaryJump?d.affine.ptr:nullptr,&solution);
     d.publishTo(values.readyStream);return report;
 }
 void SparseConjugateGradient::configureResidentLocalLdu(const SparseLduView& matrix,
@@ -1787,16 +1839,25 @@ void SparseConjugateGradient::configureResidentLocalLdu(const SparseLduView& mat
     d.prepareLocal(n,controls,d.residentAffine?d.affine.ptr:nullptr);d.residentConfigured=true;
 }
 ConjugateGradientDeviceReport SparseConjugateGradient::enqueueResidentLocalLdu(GpuReal* solution){
+    return enqueueResidentLocalLdu({solution,nullptr});
+}
+ConjugateGradientDeviceReport SparseConjugateGradient::enqueueResidentLocalLdu(SparseSolutionFields solution){
     auto& d=*data_;d.preparedTask.wait();if(!d.residentConfigured)throw std::logic_error("resident local sparse solve is not configured");
     const int n=d.residentRows;const auto& values=d.residentValues;d.waitFor(values.readyStream);
-    d.enqueuePrepared(n,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,true,solution);
+    validateSolutionFields(n,solution);
+    d.enqueuePrepared(n,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,true,solution,solution.low?SolutionFormat::Pair:SolutionFormat::Native);
     return {d.localReport.ptr,d.stream,d.preparedTask.result()};
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,const ConjugateGradientControls* deviceControls){
     return appendResidentLocalLdu(graph,dependency,solution,deviceControls,{});
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,const ConjugateGradientControls* deviceControls,ResidentEquationInput input){
+    return appendResidentLocalLdu(graph,dependency,{solution,nullptr},deviceControls,input);
+}
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,
+    SparseSolutionFields solution,const ConjugateGradientControls* deviceControls,ResidentEquationInput input){
     auto& d=*data_;if(!d.residentConfigured)throw std::logic_error("resident local sparse solve is not configured");
+    validateSolutionFields(d.residentRows,solution);
     d.prepareLocal(d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr);
     using sparseGraphDetail::appendCaptured;
     std::vector<cudaGraphNode_t> dependencies;if(dependency)dependencies.push_back(dependency);
@@ -1804,9 +1865,10 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGrap
     cudaGraphConditionalHandle ready;checked(cudaGraphConditionalHandleCreate(&ready,graph,0,cudaGraphCondAssignDefault));
     const auto selected=appendCaptured(graph,{prepared},d.stream,[&]{vcSelectReady<<<1,1,0,d.stream>>>(d.usingMultigrid(d.residentRows)?d.hierarchy.pending.ptr:nullptr,ready);});
     cudaGraph_t body=nullptr;const auto finished=executionGraphDetail::addIf(graph,ready,{selected},body);
-    const auto solved=d.appendLocal(body,{},d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,deviceControls);
+    const auto solved=d.appendLocal(body,{},d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr,
+        solution.low?SolutionFormat::Pair:SolutionFormat::Native,deviceControls);
     appendCaptured(body,{solved},d.stream,[&]{
-        if(d.residentRows)checked(cudaMemcpyAsync(solution,d.x.ptr,d.residentRows*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
+        d.storeSolution(d.residentRows,solution);
     });
     return finished;
 }
