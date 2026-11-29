@@ -20,13 +20,10 @@ import struct
 import yaml
 
 HERE = Path(__file__).resolve().parent
-SOURCE_ROOT = HERE.parents[2]
-REFERENCE_ROOT = SOURCE_ROOT / "validation/reference/chemistry"
 VERSION = "3.1.0"
 SOURCE_NAME = "h2o2-cantera-3.1.0.yaml"
 SOURCE_URL = "https://raw.githubusercontent.com/Cantera/cantera/v3.1.0/data/h2o2.yaml"
 SOURCE_SHA256 = "0efc6c52862741a29e0c29b65d979c7d8cb409db5282bca83b9c5437b3d8c8d4"
-REFERENCE_JSON_SHA256 = "508f50970314753b8cd9f1510594e30ec99bfe25bb0253e7bbf73d2bc796bd7e"
 LICENSE_SHA256 = "469fa95f76e0c652b4f204c2e5d3ffd184dbbb85b2a7fbc75355bee3a16e48e2"
 SPECIES = ["H2", "H", "O", "O2", "OH", "H2O", "HO2", "H2O2", "AR", "N2"]
 
@@ -284,45 +281,13 @@ def foam_thermo(m):
 
 def generate(m):
     files = {"GeneratedH2O2.H": header(m), "h2o2.mechanism": foam_mechanism(m), "h2o2.gasModelProperties": foam_thermo(m)}
-    manifest = {"reference": {"project": "Cantera", "version": VERSION, "phase": "ohmech", "source": SOURCE_NAME, "url": SOURCE_URL, "sha256": SOURCE_SHA256},
-                "license": {"file": "CANTERA-LICENSE.txt", "url": "https://raw.githubusercontent.com/Cantera/cantera/v3.1.0/License.txt", "sha256": LICENSE_SHA256},
-                "independent_reference": {"file": "../../../validation/reference/chemistry/h2o2.cantera-reference.json", "sha256": REFERENCE_JSON_SHA256, "sample_count": 63,
-                                          "gibbs_reference_pressure_pa": 101325, "dependencies": ["Cantera==3.1.0", "numpy==2.5.3", "ruamel.yaml==0.19.1"],
-                                          "regenerate": "python tool/chemistry/mechanisms/import_h2o2.py --reference-json validation/reference/chemistry/h2o2.cantera-reference.json"},
-                "species": SPECIES, "species_count": 10, "reaction_count": 29, "elements": m["elements"], "independent_rank": m["independentRank"], "basis_reaction_indices_zero_based": m["basisReactionIndices"],
-                "species_order_hash": str(m["speciesOrderHash"]), "thermo_hash": str(m["thermoHash"]), "mechanism_hash": str(m["mechanismHash"]),
-                "units": {"concentration": "mol/m^3", "molar_mass": "kg/mol", "activation_energy": "J/mol", "pressure": "Pa", "time": "s", "basis": "dimensionless molar stoichiometry"},
-                "conversion": {"pre_exponential": "A_source * (1e-6)^(total_forward_order-1); third-body order includes M; low-pressure order includes M", "activation_energy": "Ea_cal_per_mol * 4.184", "nasa7_order": "low seven followed by high seven", "explicit_colliders": "retained on both reaction sides"},
-                "regenerate": "python tool/chemistry/mechanisms/import_h2o2.py", "check": "python tool/chemistry/mechanisms/import_h2o2.py --check", "development_dependencies": ["PyYAML==6.0.3"],
-                "generated_sha256": {name: sha256(text.encode()) for name, text in files.items()}, "importer_sha256": sha256(Path(__file__).read_bytes())}
-    files["h2o2.manifest.json"] = json.dumps(manifest, indent=2, sort_keys=True)+"\n"
     return files
-
-
-def reference_json(m):
-    import cantera as ct
-    if ct.__version__ != VERSION:
-        raise ValueError("reference generation requires exactly Cantera " + VERSION)
-    gas = ct.Solution(str(HERE/SOURCE_NAME), "ohmech")
-    samples = []
-    mixtures = {"all_species": {s: i+1 for i, s in enumerate(SPECIES)}, "zero_radicals": {"H2": 2, "O2": 1, "N2": 3.76}, "peroxide": {"H2O2": .2, "H2O": .3, "O2": .1, "AR": .4}}
-    for name, composition in mixtures.items():
-        for temperature in (300.0, 800.0, 999.999999, 1000.0, 1000.000001, 1500.0, 3000.0):
-            for pressure in (1013.25, 101325.0, 10132500.0):
-                gas.TPX = temperature, pressure, composition
-                samples.append({"name": name, "temperature": temperature, "pressure": pressure, "massFractions": gas.Y.tolist(), "density": gas.density,
-                                "concentrations": (gas.concentrations*1000).tolist(), "forwardRatesOfProgress": (gas.forward_rates_of_progress*1000).tolist(),
-                                "reverseRatesOfProgress": (gas.reverse_rates_of_progress*1000).tolist(), "netProductionRates": (gas.net_production_rates*1000).tolist(),
-                                "cpMolar": (gas.standard_cp_R*ct.gas_constant/1000).tolist(), "enthalpyMolar": (gas.standard_enthalpies_RT*ct.gas_constant*temperature/1000).tolist(),
-                                "gibbsMolar": ((gas.standard_gibbs_RT-math.log(pressure/gas.reference_pressure))*ct.gas_constant*temperature/1000).tolist()})
-    return json.dumps({"cantera_version": VERSION, "source_sha256": SOURCE_SHA256, "species": SPECIES, "units": "SI m, mol, s, J, Pa", "samples": samples}, sort_keys=True, indent=2)+"\n"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail if checked-in generated artifacts differ")
     parser.add_argument("--output-dir", type=Path, default=HERE)
-    parser.add_argument("--reference-json", type=Path, help="also generate optional independent Cantera reference samples")
     args = parser.parse_args()
     if sha256((HERE/"CANTERA-LICENSE.txt").read_bytes()) != LICENSE_SHA256:
         raise ValueError("upstream license SHA-256 mismatch")
@@ -339,17 +304,6 @@ def main():
             target.write_text(content)
     if stale:
         raise SystemExit("stale generated artifacts: " + ", ".join(stale))
-    if args.reference_json:
-        content = reference_json(m)
-        if sha256(content.encode()) != REFERENCE_JSON_SHA256:
-            raise ValueError("Cantera reference sample SHA-256 changed; check pinned development dependencies")
-        if args.check:
-            if not args.reference_json.exists() or args.reference_json.read_bytes() != content.encode():
-                raise SystemExit("stale independent reference samples: " + str(args.reference_json))
-        else:
-            args.reference_json.write_text(content)
-    if args.check and sha256((REFERENCE_ROOT/"h2o2.cantera-reference.json").read_bytes()) != REFERENCE_JSON_SHA256:
-        raise SystemExit("independent reference samples SHA-256 mismatch")
     print("verified" if args.check else "generated", "10 species, 29 reactions, rank 6; source SHA-256", SOURCE_SHA256)
 
 

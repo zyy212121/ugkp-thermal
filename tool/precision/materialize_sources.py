@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-SOURCE_DIRS = {"applications", "common", "gpu", "legacy", "tool", "third_party", "validation"}
+SOURCE_DIRS = {"applications", "common", "gpu", "legacy", "tool", "third_party"}
 SOURCE_FILES = {"Allwmake", "env.sh", ".gitignore"}
 
 
@@ -18,14 +18,6 @@ GENERATED_DIRS = {
     ".build", "__pycache__", ".pytest_cache", ".validation-build",
     ".validation-bin", ".generated", "VTK", "build_logs", "run_logs",
 }
-GENERATED_PATHS = {
-    "validation/composition_transport/evidence",
-    "validation/shared_boundary/evidence",
-    "validation/composition_transport/REVIEW.txt",
-    "validation/composition_transport/PR_WALL_REVIEW.txt",
-    "validation/shared_boundary/REVIEW.txt",
-}
-
 def generated(rel: Path, directory: bool = False) -> bool:
     parts = rel.parts
     directories = parts if directory else parts[:-1]
@@ -42,8 +34,7 @@ def generated(rel: Path, directory: bool = False) -> bool:
             return True
         if rel.as_posix().endswith("assets/radiation/alumina_mieTable.dat"):
             return True
-    return any(rel.as_posix() == path or rel.as_posix().startswith(path + "/")
-               for path in GENERATED_PATHS)
+    return False
 
 def archive_inputs(root: Path) -> list[Path]:
     paths = set()

@@ -1,5 +1,0 @@
-bartzSolidReplay.C
-GpuSolidThermalPropertiesReplay.C
-GpuSolidThermalCouplerReplay.C
-
-EXE = $(FOAM_USER_APPBIN)/bartzSolidReplay

@@ -1,3 +1,0 @@
-fixture start
-allocated
-FAIL line473 s->puxOld[i]==(deposited?0:1000+i)

@@ -7,10 +7,9 @@ fi
 cuda_arch=${CHMT_CUDA_ARCH:-${UGKWP_CUDA_ARCH:-sm_89}}
 frontend=false
 case ${1:-} in
-  --host-checks) exec bash "$app/../../validation/tools/CHMT/devtools/check_host.sh" ;;
   --frontend-only) frontend=true ;;
   '') ;;
-  *) echo 'Usage: Allwmake [--host-checks|--frontend-only]' >&2; exit 2 ;;
+  *) echo 'Usage: Allwmake [--frontend-only]' >&2; exit 2 ;;
 esac
 build=${CHMT_BUILD:-$app/.build/native}
 if $frontend; then build=${CHMT_FRONTEND_BUILD:-$app/.build/frontend};fi

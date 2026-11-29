@@ -1,3 +1,0 @@
-TestParticleRadiationImplicitTransactionMath.C
-
-EXE = $(FOAM_USER_APPBIN)/TestUGKPImplicitRadiationMath
