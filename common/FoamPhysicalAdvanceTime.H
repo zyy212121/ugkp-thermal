@@ -10,6 +10,18 @@ namespace ugkp { namespace gpu {
 class PhysicalAdvanceTime : public Foam::Time
 {
     double nominalDt_ = 0;
+    int stepsSinceCourant_ = -1;
+
+    int savedCourantAge(int interval) const
+    {
+        const Foam::timeIOdictionary saved(Foam::IOobject("time",timeName(),"uniform",*this,
+            Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE,false));
+        const auto* entry=saved.lookupEntryPtr("cflStepsSinceRefresh",false,false);
+        if(!entry||!entry->isStream())return interval;
+        const auto& tokens=entry->stream();
+        if(tokens.size()!=1||!tokens[0].isLabel()||tokens[0].labelToken()<0)return interval;
+        return Foam::min(interval,int(tokens[0].labelToken()));
+    }
 public:
     using Foam::Time::Time;
     using Foam::Time::operator++;
@@ -40,7 +52,8 @@ public:
         initial.previousDt=deltaT0Value();
         initial.steps=timeIndex();
         initial.acceptedSequence=initial.steps;
-        initial.stepsSinceCourant=controls.courantInterval;
+        initial.stepsSinceCourant=controls.adjustTimeStep
+            ? savedCourantAge(controls.courantInterval) : controls.courantInterval;
         return initial;
     }
 
@@ -73,13 +86,17 @@ public:
 
     void publishAdvance(const AdvanceState& state)
     {
-        if (state.submissionSteps) nominalDt_=state.dt;
+        if (state.submissionSteps)
+        {
+            nominalDt_=state.dt;
+            stepsSinceCourant_=state.stepsSinceCourant;
+        }
         publishFoamAdvance(*this,state,true);
     }
 
     bool writeTimeDict() const override
     {
-        if (nominalDt_==deltaTValue() || !(nominalDt_>0)
+        if (stepsSinceCourant_<0 || !(nominalDt_>0)
             || !solverControls::readAdaptiveSwitch(controlDict(),false))
             return Foam::Time::writeTimeDict();
 
@@ -94,6 +111,7 @@ public:
         saved.add("deltaT",timeToUserTime(deltaTValue()));
         saved.add("deltaT0",timeToUserTime(deltaT0Value()));
         saved.add("cflDeltaT",timeToUserTime(nominalDt_));
+        saved.add("cflStepsSinceRefresh",Foam::label(stepsSinceCourant_));
         return saved.regIOobject::writeObject(Foam::IOstream::ASCII,Foam::IOstream::currentVersion,
             Foam::IOstream::UNCOMPRESSED,true);
     }

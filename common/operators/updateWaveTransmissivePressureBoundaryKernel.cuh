@@ -49,6 +49,17 @@ __global__ void updateWaveTransmissivePressureBoundaryKernel
         s.gasBoundaryRho[f]
        /clampMin(s.gasBoundaryP[f], OfSmall);
 
+    if (s.gasBoundaryRhoFix[f] == 0 || s.gasBoundaryTFix[f] != 0)
+    {
+        // The Riemann state derives density from wave pressure and temperature.
+        // The mirrored density and cell pressure describe the same thermodynamic state.
+        const GPU_OPERATOR_REAL temperature = s.gasBoundaryTFix[f] != 0
+            ? s.gasBoundaryT[f] : s.Tgas[own];
+        const GPU_OPERATOR_REAL rt = s.Rgas*temperature;
+        if (rt > GPU_OPERATOR_R(0) && finiteDevice(rt))
+            psi = GPU_OPERATOR_R(1)/rt;
+    }
+
 
 
     if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount>0)if(ugkwp::mixtureGasActive(s)){
