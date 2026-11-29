@@ -1,6 +1,7 @@
 #ifndef UGKP_GPU_IMPLICIT_DIFFUSION_H
 #define UGKP_GPU_IMPLICIT_DIFFUSION_H
 #include "SparseConjugateGradient.H"
+#include "FixedGradientBoundary.H"
 #include "ThermalFieldOperators.H"
 #include "ThermalInterfaceDeviceView.H"
 #include <memory>
@@ -66,6 +67,11 @@ public:
     void enqueueResidentWindowSnapshot(void* executionStream);
     void enqueueResidentWindowRestore(void* executionStream);
     void enqueueResidentBoundaryTemperature(void* executionStream);
+    void enqueueResidentBoundaryTemperature(void* executionStream,const GpuReal* cellRemainder);
+    void prepareFixedGradientBoundary(const std::vector<int>& selected,const std::vector<double>& initialTemperature);
+    FixedGradientBoundary fixedGradientBoundary() const;
+    std::vector<FixedGradientFace> downloadFixedGradientBoundary() const;
+    void uploadFixedGradientBoundary(const std::vector<FixedGradientFace>&);
     void enqueueResidentFlux(void* executionStream,bool boundaryOnly);
     void enqueueResidentFlux(void* executionStream,bool boundaryOnly,GpuReal origin,const GpuReal* low=nullptr);
     void enqueueResidentBoundaryFlux(void* executionStream);

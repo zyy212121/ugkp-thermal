@@ -2,6 +2,7 @@
 #ifndef UGKP_GPU_SOLID_THERMAL_PROPERTIES_H
 #define UGKP_GPU_SOLID_THERMAL_PROPERTIES_H
 #include "SolidThermalMath.H"
+#include "FixedGradientBoundary.H"
 #include "ThermalInterfaceDeviceView.H"
 #include "SolidThermalConvergence.H"
 #include "ExecutionGraph.H"
@@ -50,11 +51,11 @@ public:
     ThermalPropertyDiagnostic diagnostic() const;
     SolidThermalConvergence convergence(int cells,int surfaceProperties,const GpuReal* volume,
         const GpuReal* boundaryFlux,const GpuReal* boundaryTemperature,const GpuReal* gradient,
-        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* ownerStream);
+        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* ownerStream,FixedGradientBoundary wall={});
     void evaluateResidentCells(const std::vector<ThermalPropertyQuery>& boundaryQueries,
         const GpuReal* deviceTemperature,const GpuReal* devicePrevious,int cells,unsigned fields,bool cellsFirst,
         void* ownerStream,std::vector<ThermalPropertyResult>& results,
-        const GpuReal* deviceBoundaryTemperature=nullptr,const std::vector<int>* boundarySources=nullptr,bool download=true);
+        const GpuReal* deviceBoundaryTemperature=nullptr,const std::vector<int>* boundarySources=nullptr,bool download=true,FixedGradientBoundary wall={});
     SolidThermalDeviceFields deviceFields() const;
 
 
@@ -63,14 +64,14 @@ public:
     void enqueueResidentEvaluation(int plan,const GpuReal* temperature,const GpuReal* previous,
         const GpuReal* boundaryTemperature,void* executionStream,const SolidThermalIteration* iteration=nullptr,
         const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr,
-        const GpuReal* offsetLow=nullptr,const GpuReal* previousLow=nullptr);
+        const GpuReal* offsetLow=nullptr,const GpuReal* previousLow=nullptr,FixedGradientBoundary wall={},const GpuReal* cellRemainder=nullptr);
     void prepareResidentIteration(int cells);
     void enqueueTemperatureIncrement(CompensatedField<GpuReal> offsets,CompensatedField<GpuReal> previousOffsets,
         CompensatedField<GpuReal> correction,GpuReal* temperature,GpuReal* remainder,int count,
         SolidThermalIteration*,const SolidThermalIterationControls&,void* executionStream);
     const SolidThermalConvergence* enqueueResidentConvergence(int cells,int surfaceProperties,const GpuReal* volume,
         const GpuReal* boundaryFlux,const GpuReal* boundaryTemperature,const GpuReal* gradient,
-        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* executionStream,const double* deviceInterval=nullptr);
+        const GpuReal* energy,const GpuReal* area,const GpuReal* appliedConductivity,double interval,void* executionStream,const double* deviceInterval=nullptr,FixedGradientBoundary wall={});
     void enqueueResidentDiagnostic(diagnostics::DeviceContext*,void* executionStream);
     void enqueueResidentAnchors(const GpuReal* temperature,const GpuReal* boundaryTemperature,int cells,void* executionStream);
     ThermalSolidContactDeviceView prepareResidentContact(const std::vector<int>& cells);
@@ -81,11 +82,11 @@ public:
     ThermalInterfaceStateDeviceView prepareResidentInterface(const std::vector<int>& boundaryFaces,
         const std::vector<int>& contactEnabled,bool includeEmissivity=false);
     ThermalInterfaceStateDeviceView residentInterface()const;
-    void enqueueResidentInterface(const GpuReal* boundaryTemperature,diagnostics::DeviceContext*,void* stream);
+    void enqueueResidentInterface(const GpuReal* boundaryTemperature,diagnostics::DeviceContext*,void* stream,FixedGradientBoundary wall={});
     ThermalInterfaceStateDeviceView interfaceState(const std::vector<int>& boundaryFaces,
         const std::vector<int>& contactEnabled,const GpuReal* boundaryTemperature,void* ownerStream,
         std::vector<ThermalPropertyResult>& status,bool includeEmissivity=false,
-        diagnostics::DeviceContext* diagnosticContext=nullptr,void* diagnosticStream=nullptr);
+        diagnostics::DeviceContext* diagnosticContext=nullptr,void* diagnosticStream=nullptr,FixedGradientBoundary wall={});
     void evaluate(const std::vector<ThermalPropertyQuery>& queries,std::vector<ThermalPropertyResult>& results,
         const GpuReal* deviceTemperature=nullptr,int cellOffset=0,int cellCount=0,void* ownerStream=nullptr);
 };

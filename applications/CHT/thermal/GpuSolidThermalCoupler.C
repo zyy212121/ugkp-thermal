@@ -404,7 +404,7 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepa
 }
 void GpuSolidThermalCandidateSolver::enqueueParentInterface(void* stream,ugkp::diagnostics::DeviceContext* diagnostics)const{
     if(!residentDiffusion_||!deviceProperties_)solidFailure("parent solid interface owner is not prepared");
-    deviceProperties_->enqueueResidentInterface(residentDiffusion_->deviceBoundaryTemperature(),diagnostics,stream);
+    deviceProperties_->enqueueResidentInterface(residentDiffusion_->deviceBoundaryTemperature(),diagnostics,stream,residentDiffusion_->fixedGradientBoundary());
 }
 void GpuSolidThermalCandidateSolver::advanceResident(void* producerStream) const
 {
@@ -507,23 +507,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
 
 
 
-    List<scalarField> previousSurface(coupledPatchIds_.size());
-    forAll(coupledPatchIds_, coupledI)
-    {
-        if
-        (
-            isCoupledPatch
-            (
-                ownerConductivityPatchIds_, coupledPatchIds_[coupledI]
-            )
-        )
-        {
-            continue;
-        }
-        previousSurface[coupledI] =
-            candidate->boundaryField()[coupledPatchIds_[coupledI]];
-    }
-
+    using ugkp::gpu::FixedGradientFace;
     ugkp::gpu::installGpuImplicitDiffusion();
     if (!sparse_) sparse_.reset(new ugkp::gpu::SparseConjugateGradient);
     if (!residentDiffusion_) residentDiffusion_.reset(new ugkp::gpu::ImplicitDiffusion);
@@ -583,6 +567,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
         if(iteration==1){
             deviceProperties_->setResidentCellAnchors(residentDiffusion_->deviceSolution(),oldInternal.size(),residentDiffusion_->deviceValues().readyStream);
             deviceProperties_->setConvergenceBoundary(convergenceSurfaceIndex,initialBoundaryTemperature);
+            residentDiffusion_->prepareFixedGradientBoundary(residentInterfaceSelected,initialBoundaryTemperature);
         }
         std::vector<ugkp::gpu::ThermalPropertyQuery> propertyQueries;
         propertyQueries.reserve(mesh_.nFaces()-mesh_.nInternalFaces());
@@ -602,7 +587,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
         std::vector<ugkp::gpu::ThermalPropertyResult> propertyResults;
         deviceProperties_->evaluateResidentCells(propertyQueries,residentDiffusion_->deviceSolution(),nullptr,mesh_.nCells(),
             ugkp::gpu::ThermalCapacity|ugkp::gpu::ThermalConductivity,true,residentDiffusion_->deviceValues().readyStream,propertyResults,
-            iteration>1?residentDiffusion_->deviceBoundaryTemperature():nullptr,&propertySources,!residentConvergence);
+            iteration>1?residentDiffusion_->deviceBoundaryTemperature():nullptr,&propertySources,!residentConvergence,residentDiffusion_->fixedGradientBoundary());
         const auto checkPropertyResults = [&](const std::vector<ugkp::gpu::ThermalPropertyResult>& results)
         {
         for (std::size_t i=0; i<results.size(); ++i)
@@ -631,6 +616,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
         };
         if(residentConvergence)checkResidentProperties();else checkPropertyResults(propertyResults);
         std::size_t propertyIndex = 0;
+        std::vector<FixedGradientFace> hostWall;
         if(!residentConvergence){
         forAll(candidate->primitiveField(), cellI)
         {
@@ -643,6 +629,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
             kappa.boundaryFieldRef()[patchI][faceI] = propertyResults[propertyIndex++].conductivity;
         }
 
+        hostWall=residentDiffusion_->downloadFixedGradientBoundary();
         forAll(coupledPatchIds_, coupledI)
         {
             const label patchI = coupledPatchIds_[coupledI];
@@ -655,11 +642,10 @@ GpuSolidThermalCandidateSolver::solveCandidate
             {
                 const GpuReal area = GpuReal(mesh_.magSf().boundaryField()[patchI][faceI]);
 
-                const GpuReal denominator =
-                    area*GpuReal(deltaTExchange)*GpuReal(kappa.boundaryField()[patchI][faceI]);
-
-                interfacePatch.gradient()[faceI] =
-                    GpuReal(interfaceEnergyJ[coupledI][faceI])/denominator;
+                auto& face=hostWall[residentBoundaryOffset[patchI]+faceI];
+                face.prescribe(GpuReal(interfaceEnergyJ[coupledI][faceI]),area,GpuReal(deltaTExchange));
+                face.temperatureJump=face.gradient.dividedBy({GpuReal(mesh_.boundary()[patchI].deltaCoeffs()[faceI]),0});
+                interfacePatch.gradient()[faceI]=FixedGradientFace::toHost(face.gradient);
             }
         }
         candidate->correctBoundaryConditions();
@@ -786,7 +772,20 @@ GpuSolidThermalCandidateSolver::solveCandidate
             havePreviousFixedPointResidual = true;
         }
         if(residentConvergence)residentDiffusion_->refreshBoundaryTemperature();
-        else candidate->correctBoundaryConditions();
+        else{
+            candidate->correctBoundaryConditions();
+            if(hostWall.empty())hostWall=residentDiffusion_->downloadFixedGradientBoundary();
+            forAll(coupledPatchIds_,i){
+                const label p=coupledPatchIds_[i];auto& patch=candidate->boundaryFieldRef()[p];
+                const auto& cells=mesh_.boundary()[p].faceCells();
+                forAll(patch,f){
+                    auto& face=hostWall[residentBoundaryOffset[p]+f];
+                    face.publish(face.faceValue(FixedGradientFace::fromHost((*candidate)[cells[f]]),GpuReal(1)));
+                    patch[f]=FixedGradientFace::toHost(face.temperature);
+                }
+            }
+            residentDiffusion_->uploadFixedGradientBoundary(hostWall);
+        }
         finalSurfaceResidual = scalar(0);
         finalSurfaceFluxResidual = scalar(0);
 
@@ -804,14 +803,14 @@ GpuSolidThermalCandidateSolver::solveCandidate
         const std::size_t surfacePropertyCount=propertyQueries.size();
         deviceProperties_->evaluateResidentCells(propertyQueries,residentDiffusion_->deviceSolution(),residentDiffusion_->devicePreviousSolution(),mesh_.nCells(),
             ugkp::gpu::ThermalEnergy|ugkp::gpu::ThermalTemperatureChange,false,residentDiffusion_->deviceValues().readyStream,propertyResults,
-            residentDiffusion_->deviceBoundaryTemperature(),&propertySources,!residentConvergence);
+            residentDiffusion_->deviceBoundaryTemperature(),&propertySources,!residentConvergence,residentDiffusion_->fixedGradientBoundary());
         if(residentConvergence)checkResidentProperties();else checkPropertyResults(propertyResults);
         if(residentConvergence){
             const auto flux=equation.residentBoundaryFlux();
             const auto metrics=deviceProperties_->convergence(mesh_.nCells(),surfacePropertyCount,
                 residentDiffusion_->deviceVolume(),flux,residentDiffusion_->deviceBoundaryTemperature(),
                 residentDiffusion_->deviceBoundaryGradient(),residentDiffusion_->deviceBoundaryEnergy(),
-                residentDiffusion_->deviceBoundaryArea(),residentDiffusion_->deviceAppliedConductivity(),deltaTExchange,residentDiffusion_->deviceValues().readyStream);
+                residentDiffusion_->deviceBoundaryArea(),residentDiffusion_->deviceAppliedConductivity(),deltaTExchange,residentDiffusion_->deviceValues().readyStream,residentDiffusion_->fixedGradientBoundary());
             const auto enthalpy=auditEnergy(metrics.enthalpyChange);
             const auto external=auditEnergy(metrics.externalEnergy);
             using AuditReal=decltype(auditEnergy(metrics.enthalpyChange));
@@ -828,49 +827,15 @@ GpuSolidThermalCandidateSolver::solveCandidate
             }
             continue;
         }
-        propertyIndex=0;
-        forAll(coupledPatchIds_, coupledI)
-        {
-            const label patchI = coupledPatchIds_[coupledI];
-            if (isCoupledPatch(ownerConductivityPatchIds_, patchI))
-            {
-                continue;
-            }
-            const fixedGradientFvPatchScalarField& patch =
-                refCast<const fixedGradientFvPatchScalarField>
-                (
-                    candidate->boundaryField()[patchI]
-                );
-            const scalarField& gradient = patch.gradient();
-            const scalarField& area = mesh_.magSf().boundaryField()[patchI];
-            scalarField& previousPatchSurface = previousSurface[coupledI];
-            forAll(patch, faceI)
-            {
-                const GpuReal surface = patch[faceI];
-                const GpuReal previousSurfaceTemperature =
-                    previousPatchSurface[faceI];
-                finalSurfaceResidual = max
-                (
-                    finalSurfaceResidual,
-                    mag(surface - previousSurfaceTemperature)
-                   /max
-                    (
-                        max(mag(surface), mag(previousSurfaceTemperature)),
-                        GpuReal(1)
-                    )
-                );
-
-
-                const GpuReal prescribedFlux = GpuReal(interfaceEnergyJ[coupledI][faceI])
-                   /(GpuReal(area[faceI])*GpuReal(deltaTExchange));
-                const GpuReal conductivity=propertyResults[propertyIndex++].conductivity;
-                const GpuReal appliedConductivity=kappa.boundaryField()[patchI][faceI];
-                finalSurfaceFluxResidual = max
-                (
-                    finalSurfaceFluxResidual,
-                    ugkp::gpu::prescribedHeatFluxChange(conductivity,appliedConductivity,GpuReal(gradient[faceI]),prescribedFlux)
-                );
-                previousPatchSurface[faceI] = surface;
+        hostWall=residentDiffusion_->downloadFixedGradientBoundary();
+        forAll(coupledPatchIds_,i){
+            const label p=coupledPatchIds_[i];
+            if(isCoupledPatch(ownerConductivityPatchIds_,p))continue;
+            forAll(candidate->boundaryField()[p],f){
+                const auto& face=hostWall[residentBoundaryOffset[p]+f];
+                const GpuReal q=GpuReal(interfaceEnergyJ[i][f])/(GpuReal(mesh_.magSf().boundaryField()[p][f])*GpuReal(deltaTExchange));
+                finalSurfaceResidual=max(finalSurfaceResidual,face.temperatureChange());
+                finalSurfaceFluxResidual=max(finalSurfaceFluxResidual,face.fluxChange(q));
             }
         }
         const auto matrixFlux = equation.boundaryFlux();
@@ -978,7 +943,7 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::inter
         faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);}
     std::vector<ugkp::gpu::ThermalPropertyResult> status;
     const auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
-        residentDiffusion_->deviceValues().readyStream,status,includeEmissivity,context);
+        residentDiffusion_->deviceValues().readyStream,status,includeEmissivity,context,nullptr,residentDiffusion_->fixedGradientBoundary());
     for(std::size_t i=0;i<status.size();++i){const auto& value=status[i].status;
         if(value.error!=ugkp::gpu::ThermalPropertyError::None)FatalErrorInFunction
             << "invalid consumed contact-wall property; region=" << mesh_.name() << "; face=" << i

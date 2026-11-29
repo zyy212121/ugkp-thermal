@@ -35,7 +35,8 @@ __global__ void evaluateResidentProperties(int cells,int boundary,unsigned field
     const GpuReal* boundaryTemperature,const int* boundarySources,
     const GpuReal* initialBoundary=nullptr,const SolidThermalIteration* iteration=nullptr,
     const GpuReal* offsets=nullptr,const GpuReal* initialOffsets=nullptr,const GpuReal* previousOffsets=nullptr,GpuReal* storage=nullptr,
-    const GpuReal* offsetLow=nullptr,const GpuReal* previousLow=nullptr){
+    const GpuReal* offsetLow=nullptr,const GpuReal* previousLow=nullptr,
+    FixedGradientBoundary prescribed={},const GpuReal* cellRemainder=nullptr){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=cells+boundary)return;
     const int cell=cellsFirst?i:i-boundary;ThermalPropertyQuery query;
     if(cell>=0&&cell<cells&&offsets){
@@ -47,6 +48,22 @@ __global__ void evaluateResidentProperties(int cells,int boundary,unsigned field
     }
     if(cell>=0&&cell<cells)query={temperature[cell],anchors[cell],fields,previous?previous[cell]:0};
     else{const int index=cellsFirst?i-cells:i;query=boundaryQueries[index];
+        if(boundarySources){
+            const int source=boundarySources[index];
+            if(auto* wall=prescribed.face(source<0?-1-source:(cellsFirst?index:-1))){
+                const auto t=source<0?wall->temperature:CompensatedValue<GpuReal>{
+                    temperature[source],cellRemainder?cellRemainder[source]:GpuReal(0)};
+                query.trial=t.high;
+                if(cellsFirst)query.anchor=query.trial;
+                const unsigned requested=query.fields;query.fields&=~ThermalConductivity;
+                auto result=thermalProperties(tables,knots,knotsCount,query);
+                if(requested&ThermalConductivity){
+                    wall->conductivity=lookupSolidProperty(tables[2],t,2,result.status);
+                    result.conductivity=wall->conductivity.high;
+                }
+                results[i]=result;return;
+            }
+        }
         if(boundaryTemperature&&boundarySources){const int source=boundarySources[index];
             const GpuReal* boundary=iteration&&iteration->iteration==1?initialBoundary:boundaryTemperature;
             query.trial=source>=0?temperature[source]:boundary[-1-source];if(cellsFirst)query.anchor=query.trial;}}

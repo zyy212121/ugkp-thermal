@@ -33,3 +33,30 @@ void ImplicitDiffusion::enqueueIncrementBoundaryFlux(void* stream,const GpuReal*
 }
 const GpuReal* ImplicitDiffusion::deviceAppliedConductivity()const{return data_->appliedConductivity.ptr;}
 GpuReal* ImplicitDiffusion::deviceTemperatureRemainder()const{return data_->temperatureRemainder.ptr;}
+
+void ImplicitDiffusion::prepareFixedGradientBoundary(const std::vector<int>& selected,const std::vector<double>& initial){
+    if(selected.size()!=initial.size())throw std::invalid_argument("fixed-gradient boundary extent mismatch");
+    auto& d=*data_;
+    if(d.cachedPrescribedSelected!=selected){
+        d.prescribedSelected.upload(selected,d.transfers);d.cachedPrescribedSelected=selected;
+    }
+    std::vector<FixedGradientFace> state(initial.size());
+    for(std::size_t i=0;i<initial.size();++i){
+        state[i].temperature=FixedGradientFace::fromHost(initial[i]);
+        state[i].previousTemperature=state[i].temperature;
+    }
+    d.wallState.reserve(state.size());d.wallCount=static_cast<int>(state.size());
+    uploadFixedGradientBoundary(state);
+}
+FixedGradientBoundary ImplicitDiffusion::fixedGradientBoundary()const{return data_->wall();}
+
+void ImplicitDiffusion::uploadFixedGradientBoundary(const std::vector<FixedGradientFace>& state){
+    auto& d=*data_;
+    if(state.size()!=std::size_t(d.wallCount))throw std::invalid_argument("fixed-gradient state extent mismatch");
+    d.transfers.upload(d.wallState.ptr,state.data(),state.size()*sizeof(FixedGradientFace));
+}
+std::vector<FixedGradientFace> ImplicitDiffusion::downloadFixedGradientBoundary()const{
+    auto& d=*data_;std::vector<FixedGradientFace> state(d.wallCount);
+    d.transfers.download(state.data(),d.wallState.ptr,state.size()*sizeof(FixedGradientFace));
+    d.transfers.finish();return state;
+}

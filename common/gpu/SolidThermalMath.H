@@ -2,7 +2,7 @@
 #define UGKP_GPU_SOLID_THERMAL_MATH_H
 #include <cmath>
 #include "../thermal/SolidEnergyBalance.H"
-#include "CompensatedArithmetic.H"
+#include "FixedGradientBoundary.H"
 #ifdef __CUDACC__
 #define UGKP_THERMAL_HD __host__ __device__
 #else
@@ -23,36 +23,7 @@ struct ThermalPropertyStatus {
     double temperature=0,value=0;
     unsigned extrapolated=0;
 };
-UGKP_THERMAL_HD inline double thermalProperty(const ThermalPropertyTable& table,double T,int property,ThermalPropertyStatus& status){
-    if(status.error!=ThermalPropertyError::None)return 0;
-    if(!std::isfinite(T)||T<0){status.error=ThermalPropertyError::Temperature;status.property=property;status.temperature=T;return 0;}
-    double result=table.constantValue;
-    if(!table.constant){
-        const double* x=table.temperatures;const double* y=table.values;const int n=table.count;
-        if((T<x[0]||T>x[n-1])&&table.clamp)result=T<x[0]?y[0]:y[n-1];
-        else if(T==x[n-1])result=y[n-1];
-        else {
-            if(T<x[0]||T>x[n-1])status.extrapolated|=1u<<property;
-            int first=0,count=n;
-            while(count){const int step=count/2,middle=first+step;if(!(T<x[middle])){first=middle+1;count-=step+1;}else count=step;}
-            int lower=T<x[0]?0:T>x[n-1]?n-2:first-1;
-            lower=lower<0?0:lower>n-2?n-2:lower;
-            const double x0=x[lower],x1=x[lower+1];
-            if(T==x0)result=y[lower];
-            else if(T==x1)result=y[lower+1];
-            else {
-                const double width=x1-x0;double fraction=0;
-                if(std::isfinite(width))fraction=(T-x0)/width;
-                else {const double scale=std::abs(x0)>std::abs(x1)?std::abs(x0):std::abs(x1);fraction=(T/scale-x0/scale)/(x1/scale-x0/scale);}
-                result=fraction<=.5?y[lower]+fraction*(y[lower+1]-y[lower]):y[lower+1]+(1-fraction)*(y[lower]-y[lower+1]);
-            }
-        }
-    }
-    if(!std::isfinite(result)||(!table.allowNonpositive&&result<=0)){
-        status.error=ThermalPropertyError::Value;status.property=property;status.temperature=T;status.value=result;
-    }
-    return result;
-}
+#include "SolidPropertyInterpolation.H"
 UGKP_THERMAL_HD inline double thermalProduct(double a,double b,ThermalPropertyStatus& status){
     const double value=a*b;
     if(status.error==ThermalPropertyError::None&&(!std::isfinite(value)||value<=0)){

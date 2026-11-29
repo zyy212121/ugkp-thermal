@@ -1,8 +1,36 @@
 // CUDA face operators shared by both native precisions.
+__global__ void prescribeEnergyGradient(int nb,const int* selected,const GpuReal* energy,const GpuReal* area,
+    const GpuReal* conductivity,GpuReal interval,GpuReal* gradientBoundary,GpuReal* valueBoundary,
+    GpuReal* normalBoundary,const GpuReal* valueDelta,const double* deviceInterval=nullptr,
+    GpuReal* applied=nullptr,FixedGradientBoundary boundary={}){
+    const int b=blockIdx.x*blockDim.x+threadIdx.x;
+    if(b>=nb||!selected[b])return;
+    if(deviceInterval)interval=static_cast<GpuReal>(*deviceInterval);
+    FixedGradientFace scalarState;
+    auto* wall=boundary.face(b);
+    if(!wall){scalarState.conductivity={conductivity[b],0};wall=&scalarState;}
+    wall->prescribe(energy[b],area[b],interval);
+    if(applied)applied[b]=wall->appliedConductivity.high;
+    gradientBoundary[b]=wall->gradient.high;
+    if(valueBoundary){
+        wall->temperatureJump=wall->gradient.dividedBy({valueDelta[b],0});
+        valueBoundary[b]=wall->temperatureJump.high;normalBoundary[b]=wall->gradient.high;
+    }
+}
 __global__ void residentTemperatureFaces(int nf,int ni,const int* owner,const int* neighbour,
     const GpuReal* temperature,const GpuReal* weight,const int* boundaryNeighbour,
-    const GpuReal* valueInternal,const GpuReal* valueBoundary,const GpuReal* jump,GpuReal* faceTemperature,GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr){
+    const GpuReal* valueInternal,const GpuReal* valueBoundary,const GpuReal* jump,GpuReal* faceTemperature,GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,
+    FixedGradientBoundary boundary={},const GpuReal* cellRemainder=nullptr,bool publish=false){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=nf)return;
+    if(auto* wall=boundary.face(f-ni)){
+        const int b=f-ni,cell=owner[f];
+        const thermalCoordinate::Field field{temperature,low?low:cellRemainder,anchors,origin};
+        const GpuReal weightOwn=(anchors||low)?valueInternal[b]-1:valueInternal[b];
+        const auto value=wall->faceValue(field.absolute(cell),weightOwn);
+        faceTemperature[f]=value.high;
+        if(publish)wall->publish(value);
+        return;
+    }
     if(anchors||low){
         const thermalCoordinate::Field field{temperature,low,anchors,origin};
         const int cell=owner[f];
@@ -50,8 +78,14 @@ __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const in
 __global__ void matrixFaceFlux(int nf,int ni,int start,const int* owner,const int* neighbour,
     const GpuReal* upper,const GpuReal* lower,const GpuReal* internal,const GpuReal* boundary,
     const GpuReal* correction,const GpuReal* temperature,const GpuReal* neighbourTemperature,
-    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={},GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr){
+    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={},GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,FixedGradientBoundary prescribed={}){
     const int i=blockIdx.x*blockDim.x+threadIdx.x,f=i+start;if(f>=nf)return;
+    if(physical.active){
+        if(const auto* wall=prescribed.face(f-ni)){
+            const auto power=wall->conductiveFlux().times(physical.transient?-physical.area[f]:physical.area[f]);
+            output[i]=power.shifted(correction[f]).high;return;
+        }
+    }
     if(anchors||low){
         const thermalCoordinate::Field field{temperature,low,anchors,origin};
         const int c=owner[f];

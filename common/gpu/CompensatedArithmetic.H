@@ -38,6 +38,22 @@ struct CompensatedValue {
         addProduct(factor,other.high);addProduct(factor,other.low);
     }
 
+    UGKP_COMPENSATED_HD CompensatedValue times(Real factor) const{
+        CompensatedValue result;result.addProduct(factor,*this);return result;
+    }
+
+    UGKP_COMPENSATED_HD CompensatedValue times(CompensatedValue factor) const{
+        auto result=times(factor.high);result.addProduct(factor.low,*this);return result;
+    }
+
+    UGKP_COMPENSATED_HD CompensatedValue dividedBy(CompensatedValue denominator) const{
+        const Real quotient=high/denominator.high;
+        if(!std::isfinite(quotient))return {quotient,0};
+        auto residual=*this;
+        residual.addProduct(-quotient,denominator);
+        return CompensatedValue{quotient,0}.shifted(residual.high/denominator.high);
+    }
+
     UGKP_COMPENSATED_HD CompensatedValue shifted(Real term) const{
         auto result=*this;result.add(term);return result;
     }

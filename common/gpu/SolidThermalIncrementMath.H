@@ -19,11 +19,3 @@ UGKP_THERMAL_HD inline ThermalPropertyResult thermalIncrementProperties(const Ta
     }
     return result;
 }
-
-template<class Real>
-UGKP_THERMAL_HD inline Real prescribedHeatFluxChange(Real conductivity,Real applied,Real gradient,Real prescribed){
-    // The imposed gradient was formed with 'applied'. Only the change of the
-    // constitutive coefficient changes its heat flux at this fixed gradient.
-    const Real scale=std::fmax(Real(1),std::fmax(std::fabs(prescribed),std::fabs(conductivity*gradient)));
-    return std::fabs((conductivity-applied)*gradient)/scale;
-}
