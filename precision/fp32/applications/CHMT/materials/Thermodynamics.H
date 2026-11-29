@@ -126,6 +126,12 @@ CHMT_HD inline ugkwp::ThermoInversionControls<EnergyReal> gasThermoControls(cons
     controls.absoluteTemperatureTolerance=tol.absoluteTemperature;controls.relativeTemperatureTolerance=tol.relativeTemperature;
     return ugkwp::castThermoControls<EnergyReal>(controls);
 }
+CHMT_HD inline EnergyReal materialInversionEnergyTolerance(const Tolerances& tol,EnergyReal target) {
+    return energyArithmetic::tolerance(tol.absoluteEnergy,tol.relativeEnergy,energyArithmetic::absolute(target));
+}
+CHMT_HD inline EnergyReal materialInversionTemperatureTolerance(const Tolerances& tol,EnergyReal candidate) {
+    return energyArithmetic::tolerance(tol.absoluteTemperature,tol.relativeTemperature,energyArithmetic::absolute(candidate),EnergyReal(8));
+}
 template<bool Terminal=false,class OutputReal=PhysicalReal>
 CHMT_HD inline bool invertMaterialEnergy(const MaterialEnergyEvaluator& energy,EnergyReal target,
     EnergyReal lo,EnergyReal hi,const Tolerances& tol,OutputReal& temperature,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,int maximumIterations=100) {
@@ -140,14 +146,14 @@ CHMT_HD inline bool invertMaterialEnergy(const MaterialEnergyEvaluator& energy,E
         &&bracketEnergy(hi,rightEnergy,rightCapacity)==ugkwp::ThermoStatus::Success
         &&leftEnergy<=target&&target<=rightEnergy;
     EnergyReal candidate=bracket?left+(right-left)*EnergyReal(.5):lo,residual=0;
-    const EnergyReal energyTolerance=energyArithmetic::tolerance(tol.absoluteEnergy,tol.relativeEnergy,energyArithmetic::absolute(target));
+    const EnergyReal energyTolerance=materialInversionEnergyTolerance(tol,target);
     for(int iteration=0;iteration<maximumIterations;++iteration){
         EnergyReal value=0,capacity=0;const auto status=energy(candidate,value,capacity);
         if(status!=ugkwp::ThermoStatus::Success)return materialInversionFailure(diagnostics,3839,status,target,candidate);
         residual=energyArithmetic::difference(value,target);
         const bool representableCorrection=finite(residual)&&!(capacity<1&&energyArithmetic::absolute(residual)>std::numeric_limits<EnergyReal>::max()*capacity);
         const EnergyReal correction=representableCorrection?residual/capacity:std::numeric_limits<EnergyReal>::infinity();
-        const EnergyReal temperatureTolerance=energyArithmetic::tolerance(tol.absoluteTemperature,tol.relativeTemperature,energyArithmetic::absolute(candidate),EnergyReal(8));
+        const EnergyReal temperatureTolerance=materialInversionTemperatureTolerance(tol,candidate);
         if(energyArithmetic::absolute(residual)<=energyTolerance&&energyArithmetic::absolute(correction)<=temperatureTolerance){
             const EnergyReal thermalScale=energyArithmetic::product(capacity,candidate);
             if(finite(thermalScale)&&thermalScale!=0&&energyArithmetic::add(value,thermalScale)==value)

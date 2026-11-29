@@ -67,7 +67,7 @@ __global__ void startCells(IterationView v){
     }
     const EnergyReal reference=energyAtReference(q,*v.physics,caloricReference(law,origin));
     PhysicalReal offset=0;
-    if(!recoverCaloricOffset(law,origin,reference,q.energy,v.physics->numerics.thermoMaximumIterations,initial.temperature-origin,offset)){
+    if(!recoverCaloricOffset(law,origin,reference,q.energy,*v.physics,c,initial.temperature-origin,offset)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
     }
     v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=origin+offset;
@@ -253,7 +253,7 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     const EnergyReal expected=v.referenceEnergy[c]+span;
     PhysicalReal recoveredOffset=0;
     if(!(capacity>0)||!finite(expected)||!recoverCaloricOffset(v.caloric[c],v.referenceTemperature,v.referenceEnergy[c],energy,
-        v.physics->numerics.thermoMaximumIterations,solvedOffset,recoveredOffset)){
+        *v.physics,c,solvedOffset,recoveredOffset)){
         fail(v.diagnostics,38526,EntityKind::Cell,c,energy);return;
     }
     const PhysicalReal recovered=v.referenceTemperature+recoveredOffset;

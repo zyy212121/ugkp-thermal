@@ -34,36 +34,55 @@ CHMT_HD inline EnergyReal caloricEnergyChange(const MaterialCaloric& law,EnergyR
     return delta*slope;
 }
 
+CHMT_HD inline bool caloricOffsetResidual(const MaterialCaloric& law,EnergyReal origin,EnergyReal offset,
+    EnergyReal target,EnergyReal& residual,EnergyReal& capacity){
+    const EnergyReal temperature=origin+offset;
+    if(!finite(temperature)||temperature<=0)return false;
+    residual=caloricEnergyChange(law,origin,offset,capacity)-target;
+    return finite(residual)&&finite(capacity)&&capacity>0;
+}
+
 CHMT_HD inline bool recoverCaloricOffset(const MaterialCaloric& law,EnergyReal origin,EnergyReal referenceEnergy,
-    EnergyReal energy,int limit,EnergyReal seed,EnergyReal& offset){
-    if(!finite(energy)||!finite(referenceEnergy)||!finite(seed))return false;
+    EnergyReal energy,const PhysicsConfig& physics,int cell,EnergyReal seed,EnergyReal& offset){
+    if(!finite(origin)||origin<=0||!finite(energy)||!finite(referenceEnergy)||!finite(seed))return false;
     const EnergyReal target=energy-referenceEnergy;
-    if(target==0){offset=caloricReference(law,origin)-origin;return true;}
+    if(!finite(target))return false;
     EnergyReal left=law.minimumTemperature-origin,right=law.maximumTemperature-origin;
-    offset=minValue(maxValue(seed,left),right);
-    for(int i=0;i<limit;++i){
-        EnergyReal capacity=0;
-        const EnergyReal defect=caloricEnergyChange(law,origin,offset,capacity)-target;
-        if(!(capacity>0)||!finite(defect))return false;
-        if(defect==0)return true;
-        const EnergyReal next=offset-defect/capacity;
-        if(next==offset)return true;
-        if(offset==left&&defect>0)left=std::nextafter(-origin,EnergyReal(0));
-        if(offset==right&&defect<0&&finite(next)&&next>right)right=next;
-        if(defect<0)left=offset;else right=offset;
+    offset=target==0?caloricReference(law,origin)-origin:minValue(maxValue(seed,left),right);
+    EnergyReal residual=0,capacity=0;
+    for(int i=0;;++i){
+        if(!caloricOffsetResidual(law,origin,offset,target,residual,capacity))return false;
+        if(residual==0)return true;
+        if(i>=physics.numerics.thermoMaximumIterations)break;
+        const EnergyReal next=offset-residual/capacity;
+        if(next==offset)break;
+        if(offset==left&&residual>0)left=std::nextafter(-origin,EnergyReal(0));
+        if(offset==right&&residual<0&&finite(next)&&next>right)right=next;
+        if(residual<0)left=offset;else right=offset;
         if(!(left<right))return false;
         if(std::nextafter(left,right)==right){
-            EnergyReal cpLeft=0,cpRight=0;
-            const auto dl=absValue(caloricEnergyChange(law,origin,left,cpLeft)-target);
-            const auto dr=absValue(caloricEnergyChange(law,origin,right,cpRight)-target);
-            offset=dl<=dr?left:right;
-            return cpLeft>0&&cpRight>0&&finite(dl)&&finite(dr);
+            const EnergyReal other=residual<0?right:left;
+            EnergyReal otherResidual=0,otherCapacity=0;
+            if(!caloricOffsetResidual(law,origin,other,target,otherResidual,otherCapacity))return false;
+            const auto here=absValue(residual),there=absValue(otherResidual);
+            if(there<here||(there==here&&other==left)){
+                offset=other;residual=otherResidual;capacity=otherCapacity;
+            }
+            break;
         }
         offset=finite(next)&&next>=left&&next<=right?next:left+EnergyReal(.5)*(right-left);
     }
-    EnergyReal capacity=0;
-    const EnergyReal span=caloricEnergyChange(law,origin,offset,capacity);
-    return capacity>0&&finite(span)&&absValue(span-target)<=EnergyReal(2)*std::numeric_limits<EnergyReal>::epsilon()
-        *maxValue(absValue(span),absValue(target));
+
+    const EnergyReal temperature=origin+offset;
+    const EnergyReal temperatureGoal=materialInversionTemperatureTolerance(physics.tolerances,temperature);
+    EnergyReal energyGoal=materialInversionEnergyTolerance(physics.tolerances,energy);
+    if(capacity<=1||temperatureGoal<std::numeric_limits<EnergyReal>::max()/capacity)
+        energyGoal=minValue(energyGoal,capacity*temperatureGoal);
+    if(absValue(residual)>energyGoal){
+        using namespace ugkp::diagnostics;
+        recordWarning(physics.diagnostics,makeRecord(Code::AccuracyResidual,38529,38,0,EntityKind::Cell,cell,-1,
+            residual,energyGoal,temperature,Quantity::InternalEnergy));
+    }
+    return true;
 }
 }

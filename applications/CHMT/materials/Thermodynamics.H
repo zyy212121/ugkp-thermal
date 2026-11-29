@@ -106,6 +106,12 @@ CHMT_HD inline ugkwp::ThermoInversionControls<Real> gasThermoControls(const Tole
     controls.absoluteTemperatureTolerance=tol.absoluteTemperature;controls.relativeTemperatureTolerance=tol.relativeTemperature;
     return controls;
 }
+CHMT_HD inline Real materialInversionEnergyTolerance(const Tolerances& tol,Real target) {
+    return auditTolerance(tol.absoluteEnergy,tol.relativeEnergy,absValue(target));
+}
+CHMT_HD inline Real materialInversionTemperatureTolerance(const Tolerances& tol,Real candidate) {
+    return auditTolerance(tol.absoluteTemperature,tol.relativeTemperature,absValue(candidate));
+}
 template<bool Terminal=false>
 CHMT_HD inline bool invertMaterialEnergy(const MaterialEnergyEvaluator& energy,Real target,
     Real lo,Real hi,const Tolerances& tol,Real& temperature,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,int maximumIterations=100) {
@@ -120,14 +126,14 @@ CHMT_HD inline bool invertMaterialEnergy(const MaterialEnergyEvaluator& energy,R
         &&bracketEnergy(hi,rightEnergy,rightCapacity)==ugkwp::ThermoStatus::Success
         &&leftEnergy<=target&&target<=rightEnergy;
     Real candidate=bracket?left+(right-left)*Real(.5):lo,residual=0;
-    const Real energyTolerance=auditTolerance(tol.absoluteEnergy,tol.relativeEnergy,absValue(target));
+    const Real energyTolerance=materialInversionEnergyTolerance(tol,target);
     for(int iteration=0;iteration<maximumIterations;++iteration){
         Real value=0,capacity=0;const auto status=energy(candidate,value,capacity);
         if(status!=ugkwp::ThermoStatus::Success)return materialInversionFailure(diagnostics,3839,status,target,candidate);
         residual=auditDifference(value,target);
         const bool representableCorrection=finite(residual)&&!(capacity<1&&absValue(residual)>std::numeric_limits<Real>::max()*capacity);
         const Real correction=representableCorrection?residual/capacity:std::numeric_limits<Real>::infinity();
-        const Real temperatureTolerance=auditTolerance(tol.absoluteTemperature,tol.relativeTemperature,absValue(candidate));
+        const Real temperatureTolerance=materialInversionTemperatureTolerance(tol,candidate);
         if(absValue(residual)<=energyTolerance&&absValue(correction)<=temperatureTolerance){
             const Real thermalScale=auditProduct(capacity,candidate);
             if(finite(thermalScale)&&thermalScale!=0&&auditAdd(value,thermalScale)==value)
