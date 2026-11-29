@@ -53,6 +53,7 @@ public:
 
 
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval=nullptr);
+    void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin);
     void enqueueResidentSnapshot(void* executionStream);
 
     void prepareResidentWindowSnapshot();
@@ -60,6 +61,7 @@ public:
     void enqueueResidentWindowRestore(void* executionStream);
     void enqueueResidentBoundaryTemperature(void* executionStream);
     void enqueueResidentFlux(void* executionStream,bool boundaryOnly);
+    void enqueueResidentFlux(void* executionStream,bool boundaryOnly,GpuReal origin);
     void enqueueResidentBoundaryFlux(void* executionStream);
     void enqueueResidentInterfaceEnergy(void* executionStream);
     void configureBoundaryJumpSchedule(const boundary::Definition&,const std::vector<int>& signs,double initialTime);

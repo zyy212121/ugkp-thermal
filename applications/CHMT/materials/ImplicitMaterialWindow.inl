@@ -169,6 +169,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,const HostSta
     next.budget.boundaryEnergy+=receipt.boundaryEnergy;
     report.materialSteps=1;report.implicitIterations=receipt.iterations;report.implicitConverged=receipt.converged;
     report.massResidual=receipt.massResidual;report.thermalResidual=receipt.energyResidual;
+    report.cellEnergyResidual=receipt.cellEnergyResidual;report.temperatureResidual=receipt.temperatureResidual;
     report.exchangeFrames=receipt.frames;
     report.materialLinearSolves=receipt.linearSolves;report.materialLinearIterations=receipt.linearIterations;
     report.deviceCommit={window.end,window.identity.sequence,base.acceptedSteps+1,true};

@@ -24,7 +24,7 @@ struct ImplicitWindowReport {
     int iterations=0,linearSolves=0,linearIterations=0;
     bool initialized=false,linearPrepared=false,requiresLinearSolve=false,complete=false,converged=false,capacity=false;
     PhysicalReal massResidual=0,temperatureResidual=0;
-    EnergyReal energyResidual=0,boundaryEnergy=0;
+    EnergyReal energyResidual=0,boundaryEnergy=0,cellEnergyResidual=0;
 };
 struct ImplicitWindowThermalFields {
     GpuReal* capacity=nullptr;

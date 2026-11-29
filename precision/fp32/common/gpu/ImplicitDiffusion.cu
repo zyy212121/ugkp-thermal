@@ -1,4 +1,5 @@
 #include "WorkPlan.H"
+#include "ThermalCoordinateMath.cuh"
 #include <cstring>
 #include "ImplicitDiffusion.H"
 #include "PhysicalDiffusionOperator.cuh"
@@ -21,18 +22,18 @@ template<class T> struct Array {
 };
 __global__ void residentTemperatureFaces(int nf,int ni,const int* owner,const int* neighbour,
     const GpuReal* temperature,const GpuReal* weight,const int* boundaryNeighbour,
-    const GpuReal* valueInternal,const GpuReal* valueBoundary,const GpuReal* jump,GpuReal* faceTemperature){
+    const GpuReal* valueInternal,const GpuReal* valueBoundary,const GpuReal* jump,GpuReal* faceTemperature,GpuReal origin=0){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=nf)return;
     const GpuReal own=temperature[owner[f]];
     if(f<ni)faceTemperature[f]=thermalLinearInterpolation(own,temperature[neighbour[f]],weight[f],0);
     else{const int b=f-ni,other=boundaryNeighbour[b];
         faceTemperature[f]=other>=0?thermalLinearInterpolation(own,temperature[other]-jump[b],weight[f],1)
-            :valueInternal[b]*own+valueBoundary[b];}
+            :thermalCoordinate::faceValue(valueInternal[b],own,valueBoundary[b],origin);}
 }
 __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const int* neighbour,
     const GpuReal* temperature,const ThermalVector* gradient,const GpuReal* weight,const ThermalVector* area,
     const GpuReal* magnitude,const ThermalVector* direction,const int* boundaryNeighbour,
-    const GpuReal* normalInternal,const GpuReal* normalBoundary,const ThermalVector* transform,GpuReal* correction){
+    const GpuReal* normalInternal,const GpuReal* normalBoundary,const ThermalVector* transform,GpuReal* correction,GpuReal origin=0){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=nf)return;
     const int c=owner[f];const auto a=gradient[c];ThermalVector face;
     if(f<ni){const auto b=gradient[neighbour[f]];face={thermalLinearInterpolation(a.x,b.x,weight[f],0),
@@ -44,7 +45,7 @@ __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const in
         }else{const auto sf=area[f];const ThermalVector normal{sf.x/magnitude[f],sf.y/magnitude[f],sf.z/magnitude[f]};
             const auto x=transform[3*b],y=transform[3*b+1],z=transform[3*b+2];
             const ThermalVector boundary{x.x*a.x+y.x*a.y+z.x*a.z,x.y*a.x+y.y*a.y+z.y*a.z,x.z*a.x+y.z*a.y+z.z*a.z};
-            const GpuReal snGrad=normalInternal[b]*temperature[c]+normalBoundary[b];
+            const GpuReal snGrad=thermalCoordinate::normalGradient(normalInternal[b],temperature[c],normalBoundary[b],origin);
             const GpuReal change=snGrad-(normal.x*boundary.x+normal.y*boundary.y+normal.z*boundary.z);
             face={boundary.x+normal.x*change,boundary.y+normal.y*change,boundary.z+normal.z*change};}}
     const auto d=direction[f];correction[f]=d.x*face.x+d.y*face.y+d.z*face.z;
@@ -105,15 +106,14 @@ __global__ void materializePhysicalDiffusion(int n,SparsePhysicalDiffusionValues
 __global__ void matrixFaceFlux(int nf,int ni,int start,const int* owner,const int* neighbour,
     const GpuReal* upper,const GpuReal* lower,const GpuReal* internal,const GpuReal* boundary,
     const GpuReal* correction,const GpuReal* temperature,const GpuReal* neighbourTemperature,
-    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={}){
+    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={},GpuReal origin=0){
     const int i=blockIdx.x*blockDim.x+threadIdx.x,f=i+start;if(f>=nf)return;
     if(f<ni){const float u=physical.active?physicalDiffusionDetail::internal(physical,f):upper[f];
-        const float l=physical.active?u:lower[f];output[i]=u*temperature[neighbour[f]]-l*temperature[owner[f]];}
+        const float l=physical.active?u:lower[f];output[i]=thermalCoordinate::internalFlux(u,l,temperature[owner[f]],temperature[neighbour[f]],origin);}
     else {const int b=f-ni;const GpuReal adjacent=adjacentCells[b]>=0?temperature[adjacentCells[b]]-jump[b]:neighbourTemperature[b];
         const GpuReal bs=physical.active?physicalDiffusionDetail::boundarySource(physical,b):boundary[b];
         const GpuReal bd=physical.active?physicalDiffusionDetail::boundaryDiagonal(physical,b):internal[b];
-        const GpuReal remote=coupled[b]?bs*adjacent:bs;
-        output[i]=bd*temperature[owner[f]]-remote;}
+        output[i]=thermalCoordinate::boundaryFlux(bd,bs,temperature[owner[f]],adjacent,coupled[b],adjacentCells[b]>=0,origin);}
     output[i]+=correction[f];
 }
 }
@@ -174,7 +174,7 @@ struct ImplicitDiffusion::Implementation {
         return {internal,offsets.ptr,faces.ptr,gamma.ptr,area.ptr,delta.ptr,volume.ptr,prepared.capacity,
             operatorInterval.ptr,gradientInternal.ptr,gradientBoundary.ptr,prepared.transient,true};
     }
-    void assemblePrepared(cudaStream_t target,const double* deviceInterval=nullptr){
+    void assemblePrepared(cudaStream_t target,const double* deviceInterval=nullptr,const GpuReal* offsetsField=nullptr,GpuReal origin=0){
         const int n=cells,ni=internal,nf=prepared.faces,nb=nf-ni;
         setPhysicalDiffusionInterval<<<1,1,0,target>>>(prepared.interval,deviceInterval,operatorInterval.ptr);
         if(prepared.conductivity&&nf)diffusionDetail::interpolateResidentConductivity<<<(nf+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nf,ni,deviceOwner.ptr,deviceNeighbour.ptr,
@@ -183,12 +183,12 @@ struct ImplicitDiffusion::Implementation {
             if(nb&&prescribedConductivity)prescribeEnergyGradient<<<(nb+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nb,prescribedSelected.ptr,prescribedEnergy.ptr,
                 area.ptr+ni,prescribedConductivity,prescribedInterval,gradientBoundary.ptr,valueBoundary.ptr,normalBoundary.ptr,boundaryValueDelta.ptr,deviceInterval);
             if(nf)residentTemperatureFaces<<<(nf+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nf,ni,deviceOwner.ptr,deviceNeighbour.ptr,
-                prepared.temperature,gradientWeights.ptr,gradientNeighbour.ptr,valueInternal.ptr,valueBoundary.ptr,jump.ptr,faceTemperature.ptr);
+                offsetsField?offsetsField:prepared.temperature,gradientWeights.ptr,gradientNeighbour.ptr,valueInternal.ptr,valueBoundary.ptr,jump.ptr,faceTemperature.ptr,origin);
             if(prepared.corrected&&n)thermalGradientDetail::cellGradient<<<(n+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(n,offsets.ptr,faces.ptr,signs.ptr,
                 faceTemperature.ptr,faceArea.ptr,volume.ptr,gradient.ptr);
             if(prepared.corrected&&nf)residentNormalCorrection<<<(nf+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nf,ni,deviceOwner.ptr,deviceNeighbour.ptr,
-                prepared.temperature,gradient.ptr,gradientWeights.ptr,faceArea.ptr,area.ptr,correctionDirection.ptr,
-                gradientNeighbour.ptr,normalInternal.ptr,normalBoundary.ptr,neighbourTransform.ptr,correction.ptr);
+                offsetsField?offsetsField:prepared.temperature,gradient.ptr,gradientWeights.ptr,faceArea.ptr,area.ptr,correctionDirection.ptr,
+                gradientNeighbour.ptr,normalInternal.ptr,normalBoundary.ptr,neighbourTransform.ptr,correction.ptr,origin);
         }else if(nb&&prescribedConductivity)prescribeEnergyGradient<<<(nb+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nb,prescribedSelected.ptr,prescribedEnergy.ptr,
             area.ptr+ni,prescribedConductivity,prescribedInterval,gradientBoundary.ptr,nullptr,nullptr,nullptr,deviceInterval);
         if(nf)faceFactors<<<(nf+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,target>>>(nf,ni,gamma.ptr,area.ptr,delta.ptr,gradientInternal.ptr,gradientBoundary.ptr,correction.ptr,prepared.corrected,nullptr,boundaryDiagonal.ptr,boundarySource.ptr,flux.ptr);
@@ -281,9 +281,12 @@ void ImplicitDiffusion::assembleResident(const DiffusionInput& input,const Diffu
     d.assemblePrepared(d.stream);
 }
 void ImplicitDiffusion::enqueueResidentAssembly(void* executionStream,const double* deviceInterval){
+    enqueueResidentAssembly(executionStream,deviceInterval,nullptr,0);
+}
+void ImplicitDiffusion::enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin){
     auto& d=*data_;
     if(!d.prepared.valid)throw std::logic_error("resident diffusion must be configured before enqueue");
-    d.assemblePrepared(static_cast<cudaStream_t>(executionStream),deviceInterval);
+    d.assemblePrepared(static_cast<cudaStream_t>(executionStream),deviceInterval,offsets,origin);
 }
 void ImplicitDiffusion::assemble(const DiffusionInput& input,DiffusionMatrix& output,const DiffusionTransientInput* transient){
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);
@@ -462,10 +465,13 @@ void ImplicitDiffusion::flux(const std::vector<double>& neighbour,const std::vec
 
 void ImplicitDiffusion::enqueueResidentBoundaryFlux(void* stream){enqueueResidentFlux(stream,true);}
 void ImplicitDiffusion::enqueueResidentFlux(void* stream,bool boundaryOnly){
+    enqueueResidentFlux(stream,boundaryOnly,0);
+}
+void ImplicitDiffusion::enqueueResidentFlux(void* stream,bool boundaryOnly,GpuReal origin){
     auto& d=*data_;const int nf=d.owner.size(),start=boundaryOnly?d.internal:0,count=nf-start;
     if(count)matrixFaceFlux<<<(count+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,static_cast<cudaStream_t>(stream)>>>(nf,d.internal,start,d.deviceOwner.ptr,d.deviceNeighbour.ptr,
         d.upper.ptr,d.asymmetric?d.lower.ptr:d.upper.ptr,d.boundaryDiagonal.ptr,d.boundarySource.ptr,d.flux.ptr,
-        d.solution.ptr,d.neighbourTemperature.ptr,d.coupled.ptr,d.fluxAdjacentCells.ptr,d.fluxJump.ptr,d.faceFlux.ptr,d.physicalValues());
+        d.solution.ptr,d.neighbourTemperature.ptr,d.coupled.ptr,d.fluxAdjacentCells.ptr,d.fluxJump.ptr,d.faceFlux.ptr,d.physicalValues(),origin);
 }
 
 void ImplicitDiffusion::transient(const std::vector<double>& volume,const std::vector<double>& capacity,

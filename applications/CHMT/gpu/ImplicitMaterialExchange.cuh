@@ -126,6 +126,18 @@ bool beginImplicitMaterialExchange(MaterialBackend& b,const HostState& base,cons
             return b.failure(error);
         s.surfaceOwners=base.surface.solidCell;s.surfaceReady=true;++s.revision;
     }
+    if(cells&&!s.referenceTemperature){
+        if(base.solidMesh.volumes.empty()){
+            error="missing solid volume for thermal reference";return false;
+        }
+        MaterialPrimitive reference;
+        auto hostPhysics=b.physics;hostPhysics.diagnostics=nullptr;hostPhysics.tolerances.diagnostics=nullptr;
+        if(!recoverMaterial(base.solid.front(),PhysicalReal(base.solidMesh.volumes.front()),hostPhysics,reference)
+            ||!finite(reference.temperature)||reference.temperature<=0){
+            error="cannot recover the material reference temperature";return false;
+        }
+        s.referenceTemperature=reference.temperature;
+    }
     ImplicitWindowControls input;
     input.interval=Real(physicalDt);input.dt=physicalDt;input.iterations=controls.nonlinearMaxIterations;
     input.changeGoal=std::max(controls.nonlinearRelativeTolerance,PhysicalReal(4)*std::numeric_limits<PhysicalReal>::epsilon());

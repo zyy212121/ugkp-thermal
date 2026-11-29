@@ -5,6 +5,7 @@
 #include <limits>
 #include "../GpuPrecisionTypes.H"
 #include "ExecutionGraph.H"
+#include "ResidentEquationInput.H"
 namespace ugkp { namespace gpu {
 
 
@@ -116,6 +117,10 @@ public:
 
     ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode dependency,GpuReal* deviceSolution,
         const ConjugateGradientControls* deviceControls=nullptr);
+    ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
+        const ConjugateGradientControls* controls,ResidentEquationInput);
+    ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
+        GpuReal* residual,ResidentEquationInput);
     ExecutionGraphNode appendResidentLocalPreparation(ExecutionGraph,ExecutionGraphNode dependency);
     ExecutionGraphNode appendResidentLocalPreconditioner(ExecutionGraph,ExecutionGraphNode dependency,const GpuReal* rhs,GpuReal* result);
     ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode dependency,

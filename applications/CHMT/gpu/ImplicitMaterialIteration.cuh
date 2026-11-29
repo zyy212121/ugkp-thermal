@@ -24,6 +24,11 @@ struct IterationView {
     EnergyReal* target;
     EnergyReal* conducted;
     PhysicalReal* temperature;
+    PhysicalReal* temperatureOffset;
+    PhysicalReal* conservativeOffset;
+    EnergyReal* referenceEnergy;
+    EnergyReal* rowAbsoluteSum;
+    PhysicalReal referenceTemperature;
     MaterialCaloric* caloric;
     CellThermal* thermal;
     GpuReal* capacity;
@@ -55,7 +60,18 @@ __global__ void startCells(IterationView v){
     if(!finite(energy.value())||!recoverMaterial(q,PhysicalReal(v.baseVolumes[c]),*v.physics,initial)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,energy.value());return;
     }
-    v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=initial.temperature;
+    MaterialCaloric law;bool numerical=true;
+    const auto origin=v.referenceTemperature;
+    if(makeMaterialCaloric(q,*v.physics,law,numerical)!=MaterialCaloricCode::Success){
+        fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
+    }
+    const EnergyReal reference=energyAtReference(q,*v.physics,caloricReference(law,origin));
+    PhysicalReal offset=0;
+    if(!recoverCaloricOffset(law,origin,reference,q.energy,v.physics->numerics.thermoMaximumIterations,initial.temperature-origin,offset)){
+        fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
+    }
+    v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=origin+offset;
+    v.temperatureOffset[c]=offset;v.conservativeOffset[c]=offset;
     v.extents[c]={};v.conducted[c]=0;
 }
 
@@ -79,6 +95,7 @@ __global__ void selectIteration(const ImplicitWindowReport* report,const DeviceC
 
 __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
+    v.temperature[c]=v.referenceTemperature+v.temperatureOffset[c];
     auto mass=v.fixedMass[c];
     if(transport)for(int i=v.incidentOffsets[c];i<v.incidentOffsets[c+1];++i){
         const auto& f=v.faces[v.incident[i]];
@@ -96,8 +113,19 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
 __global__ void prepareState(IterationView v){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],PhysicalReal(v.mesh.volumes[c]),*v.physics,
-        v.state[c],v.caloric[c],v.transport.primitive[c]))
-        fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);
+        v.state[c],v.caloric[c],v.transport.primitive[c])){
+        fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
+    }
+    auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];
+    const auto origin=v.referenceTemperature;
+    v.referenceEnergy[c]=energyAtReference(q,*v.physics,caloricReference(law,origin));
+    EnergyReal capacity=0;
+    q.energy=v.referenceEnergy[c]+caloricEnergyChange(law,origin,v.temperatureOffset[c],capacity);
+    if(!finite(q.energy)||!(capacity>0)||!(primitive.temperature>0)){
+        fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
+    }
+    primitive.pressure*=v.temperature[c]/primitive.temperature;
+    primitive.temperature=v.temperature[c];
 }
 
 __global__ void porePressure(IterationView v){
@@ -155,6 +183,13 @@ __global__ void thermalCells(IterationView v,bool transport){
     if(!prepareThermalCell(v.caloric[c],v.temperature[c],v.thermal[c],coolingLimit)){
         fail(v.diagnostics,38525,EntityKind::Cell,c,v.temperature[c]);return;
     }
+    auto& thermal=v.thermal[c];EnergyReal capacity=0;
+    thermal.anchor=v.referenceEnergy[c]+caloricEnergyChange(v.caloric[c],v.referenceTemperature,v.temperatureOffset[c],capacity);
+    if(!finite(thermal.anchor)||!(capacity>0)||!finite(capacity)){
+        fail(v.diagnostics,38525,EntityKind::Cell,c,thermal.anchor);return;
+    }
+    thermal.capacity=capacity;
+    thermal.minimum=coolingLimit?minValue(thermal.minimum,thermal.anchor):thermal.anchor;
     auto target=v.fixedEnergy[c];
     if(transport){
         PhysicalReal poreMass=0;
@@ -180,15 +215,28 @@ __global__ void energyColor(IterationView v,int first,int count){
 __global__ void coefficients(IterationView v,GpuReal* solution){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     const auto& thermal=v.thermal[c];const EnergyReal volume=v.nativeVolume[c];
-    const EnergyReal cp=thermal.capacity,anchor=v.temperature[c];
-    v.capacity[c]=cp/volume;v.conductivity[c]=v.transport.primitive[c].conductivity;
-    v.source[c]=(v.target[c]-thermal.anchor+cp*anchor)/(volume*EnergyReal(v.controls->dt));
-    solution[c]=anchor;
+    v.capacity[c]=thermal.capacity/volume;v.conductivity[c]=v.transport.primitive[c].conductivity;
+    v.source[c]=0;solution[c]=v.temperatureOffset[c];
+}
+
+__global__ void assembleTemperatureIncrement(IterationView v,GpuReal* solution,const GpuReal* flux){
+    const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
+    EnergyReal conductedRate=0;
+    for(int i=v.mesh.cellFaceOffsets[c];i<v.mesh.cellFaceOffsets[c+1];++i){
+        const int face=v.mesh.cellFaces[i];conductedRate-=EnergyReal(v.mesh.cellFaceSigns[i])*flux[face];
+    }
+    v.source[c]=(v.target[c]-v.thermal[c].anchor)/v.controls->dt+conductedRate;
+    solution[c]=0;
+}
+
+__global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
+    const int c=blockIdx.x*blockDim.x+threadIdx.x;
+    if(c<v.mesh.cells&&!hasFatal(v.diagnostics))solution[c]+=v.temperatureOffset[c];
 }
 
 __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solution,const GpuReal* flux){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    const PhysicalReal solved=solution[c];
+    const PhysicalReal solvedOffset=solution[c],solved=v.referenceTemperature+solvedOffset;
     if(!finite(solved)||solved<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,solved);return;}
     const EnergyReal dt=EnergyReal(v.controls->dt);
     EnergyReal conducted=0,boundary=0;
@@ -199,21 +247,30 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
             boundary-=dt*EnergyReal(flux[f]);
     }
     v.conducted[c]=conducted;const EnergyReal target=v.target[c],energy=target+conducted;
-    auto& q=v.state[c];q.energy=energy;MaterialPrimitive endpoint;
-    if(!finite(energy)||!recoverMaterial(q,PhysicalReal(v.mesh.volumes[c]),*v.physics,endpoint)
-        ||!finite(endpoint.temperature)||endpoint.temperature<=0){
+    auto& q=v.state[c];q.energy=energy;
+    EnergyReal capacity=0;
+    const EnergyReal span=caloricEnergyChange(v.caloric[c],v.referenceTemperature,solvedOffset,capacity);
+    const EnergyReal expected=v.referenceEnergy[c]+span;
+    PhysicalReal recoveredOffset=0;
+    if(!(capacity>0)||!finite(expected)||!recoverCaloricOffset(v.caloric[c],v.referenceTemperature,v.referenceEnergy[c],energy,
+        v.physics->numerics.thermoMaximumIterations,solvedOffset,recoveredOffset)){
         fail(v.diagnostics,38526,EntityKind::Cell,c,energy);return;
     }
-    q.porosity=endpoint.porosity;
-    const EnergyReal defect=absValue(energy-EnergyReal(v.caloric[c].energy(solved)));
+    const PhysicalReal recovered=v.referenceTemperature+recoveredOffset;
+    if(!finite(recovered)||recovered<=0){fail(v.diagnostics,38526,EntityKind::Cell,c,recovered);return;}
+    const EnergyReal defect=absValue(energy-expected);
     if(!finite(defect)){fail(v.diagnostics,38526,EntityKind::Cell,c,defect);return;}
     const EnergyReal rounding=EnergyReal(8)*std::numeric_limits<EnergyReal>::epsilon()*maxValue(absValue(energy),absValue(target));
     const EnergyReal threshold=v.controls->absolute+v.controls->relative*maxValue(EnergyReal(1),absValue(conducted))+rounding;
     auto& metrics=v.cellMetrics[c];
     metrics.energy=defect/maxValue(threshold,std::numeric_limits<EnergyReal>::min());
-    metrics.change=absValue(endpoint.temperature-v.temperature[c])/maxValue(PhysicalReal(1),absValue(endpoint.temperature));
+    metrics.change=absValue(recoveredOffset-v.conservativeOffset[c])/maxValue(PhysicalReal(1),absValue(recovered));
     metrics.boundary=boundary;
-    v.temperature[c]=endpoint.temperature;
+    const EnergyReal rowSum=v.rowAbsoluteSum[c];
+    if(!(rowSum>0)||!finite(rowSum)){fail(v.diagnostics,38527,EntityKind::Cell,c,rowSum);return;}
+    v.temperatureOffset[c]=solvedOffset+((energy-v.referenceEnergy[c])-span)/(dt*rowSum);
+    v.conservativeOffset[c]=recoveredOffset;
+    v.temperature[c]=recovered;
 }
 
 __global__ void checkEnergyFaces(IterationView v){
@@ -229,6 +286,7 @@ __global__ void checkEnergyFaces(IterationView v){
 
 __device__ void merge(ImplicitWindowMetrics& a,const ImplicitWindowMetrics& b){
     a.mass=maxValue(a.mass,b.mass);a.change=maxValue(a.change,b.change);
+    a.cellEnergy=maxValue(a.cellEnergy,b.cellEnergy);
     a.energy=maxValue(a.energy,b.energy);a.boundary+=b.boundary;
     a.initialResidual+=b.initialResidual;a.scale+=b.scale;
 }
@@ -274,7 +332,7 @@ __global__ void prepareLinear(IterationView v,ImplicitWindowMetrics* parts,int n
 __global__ void resultParts(IterationView v,ImplicitWindowMetrics* parts){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     ImplicitWindowMetrics result;
-    if(i<v.mesh.cells)result=v.cellMetrics[i];
+    if(i<v.mesh.cells){result=v.cellMetrics[i];result.cellEnergy=result.energy;}
     if(i<v.faceCount)merge(result,v.faceMetrics[i]);
     reduceBlock(result,parts+blockIdx.x);
 }
@@ -299,7 +357,7 @@ __global__ void finishIteration(IterationView v,const ImplicitWindowMetrics* par
             38527,4,linear->iterations,EntityKind::None,-1,-1,linear->finalResidual,linear->targetResidual,0,Quantity::LinearSystem));
     }
     ++report.iterations;report.linearPrepared=false;
-    report.massResidual=total->mass;report.energyResidual=total->energy;
+    report.massResidual=total->mass;report.energyResidual=total->energy;report.cellEnergyResidual=total->cellEnergy;
     report.boundaryEnergy=total->boundary;report.temperatureResidual=total->change/controls.changeGoal;
     report.converged=total->mass<=1&&total->energy<=1&&total->change<=controls.changeGoal;
     report.complete=report.converged||report.iterations>=controls.iterations;

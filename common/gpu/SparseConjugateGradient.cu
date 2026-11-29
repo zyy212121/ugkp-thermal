@@ -912,32 +912,7 @@ __global__ void multiply(int n,MatrixOperator matrix,const double* x,double* y,c
     double value=matrix.product(i,x);
     y[i]=value;
 }
-__global__ void prepareLduRows(int n,const int* offsets,const int* entrySource,const int* entryKind,
-    const int* boundaryOffsets,const int* boundaryIndices,const int* boundaryNeighbour,
-    const double* diagonal,const double* upper,const double* lower,const double* source,
-    const double* boundaryDiagonal,const double* boundarySource,double* completedDiagonal,double* rhs,double* rowSum,
-    const double* boundaryJump=nullptr,double* affine=nullptr,SparsePhysicalDiffusionValues diffusion={}){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
-    double d=diffusion.active?physicalDiffusionDetail::diagonal(diffusion,i):diagonal[i],b=source[i],jump=0;
-    for(int j=boundaryOffsets[i];j<boundaryOffsets[i+1];++j){
-        const int f=boundaryIndices[j];
-        const double bd=diffusion.active?physicalDiffusionDetail::boundaryDiagonal(diffusion,f):boundaryDiagonal[f];
-        const double bs=diffusion.active?physicalDiffusionDetail::boundarySource(diffusion,f):boundarySource[f];
-        d+=bd;
-        if(boundaryNeighbour[f]==-1)b+=bs;
-        if(boundaryJump)jump+=bs*boundaryJump[f];
-    }
-    completedDiagonal[i]=d;rhs[i]=b;double sum=d;
-    for(int j=offsets[i]+1;j<offsets[i+1];++j){
-        const int f=entrySource[j],kind=entryKind[j];
-        const double value=diffusion.active?(kind==3?-physicalDiffusionDetail::boundarySource(diffusion,f):physicalDiffusionDetail::internal(diffusion,f)):(kind==1?lower[f]:kind==2?upper[f]:-boundarySource[f]);
-        if(kind!=3)sum+=value;
-    }
-    for(int j=boundaryOffsets[i];j<boundaryOffsets[i+1];++j){
-        const int f=boundaryIndices[j];if(boundaryNeighbour[f]!=-1)sum-=diffusion.active?physicalDiffusionDetail::boundarySource(diffusion,f):boundarySource[f];
-    }
-    rowSum[i]=sum;if(affine)affine[i]=jump;
-}
+#include "ResidentLduRows.cuh"
 
 
 
@@ -1473,22 +1448,22 @@ struct SparseConjugateGradient::Implementation {
             publishLocalReport<<<1,1,0,stream>>>(localParameters.ptr,recurrence.ptr,localReport.ptr,hierarchyValid.ptr,multigrid?hierarchyCount:0);
         });
     }
-    void prepareResidentCoefficients(bool factor=true){
+    void prepareResidentCoefficients(bool factor=true,ResidentEquationInput input={}){
         const int n=residentRows;const auto& values=residentValues;
         if(!n)return;
         auto assemble=[&](cudaStream_t target){
             prepareLduRows<<<(n+threads-1)/threads,threads,0,target>>>(n,offsets.ptr,entrySource.ptr,entryKind.ptr,
                 boundaryOffsets.ptr,boundaryIndices.ptr,boundaryNeighbour.ptr,values.diagonal,values.upper,values.lower,
                 values.source,values.boundaryDiagonal,values.boundarySource,completedDiagonal.ptr,b.ptr,rowSum.ptr,
-                residentAffine?(values.boundaryJump?values.boundaryJump:boundaryJump.ptr):nullptr,residentAffine?affine.ptr:nullptr,values.diffusion);
+                residentAffine?(values.boundaryJump?values.boundaryJump:boundaryJump.ptr):nullptr,residentAffine?affine.ptr:nullptr,values.diffusion,input);
         };
         cudaStreamCaptureStatus capture;checked(cudaStreamIsCapturing(stream,&capture));
         if(factor&&usingMultigrid(n)&&capture==cudaStreamCaptureStatusActive)hierarchy.unless(stream,hierarchy.progressing.ptr,assemble);
         else assemble(stream);
         if(factor)refreshHierarchy(n);
     }
-    void prepareResidentRhs(double* solution,bool factor=true){
-        prepareResidentCoefficients(factor);
+    void prepareResidentRhs(double* solution,bool factor=true,ResidentEquationInput input={}){
+        prepareResidentCoefficients(factor,input);
         if(!residentRows)return;
         cudaStreamCaptureStatus capture;checked(cudaStreamIsCapturing(stream,&capture));
         if(factor&&usingMultigrid(residentRows)&&capture==cudaStreamCaptureStatusActive)
@@ -1714,11 +1689,14 @@ ConjugateGradientDeviceReport SparseConjugateGradient::enqueueResidentLocalLdu(d
     return {d.localReport.ptr,d.stream,d.preparedTask.result()};
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,const ConjugateGradientControls* deviceControls){
+    return appendResidentLocalLdu(graph,dependency,solution,deviceControls,{});
+}
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalLdu(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,const ConjugateGradientControls* deviceControls,ResidentEquationInput input){
     auto& d=*data_;if(!d.residentConfigured)throw std::logic_error("resident local sparse solve is not configured");
     d.prepareLocal(d.residentRows,d.graphControls,d.residentAffine?d.affine.ptr:nullptr);
     using sparseGraphDetail::appendCaptured;
     std::vector<cudaGraphNode_t> dependencies;if(dependency)dependencies.push_back(dependency);
-    const auto prepared=appendCaptured(graph,dependencies,d.stream,[&]{d.prepareResidentRhs(solution);});
+    const auto prepared=appendCaptured(graph,dependencies,d.stream,[&]{d.prepareResidentRhs(solution,true,input);});
     cudaGraphConditionalHandle ready;checked(cudaGraphConditionalHandleCreate(&ready,graph,0,cudaGraphCondAssignDefault));
     const auto selected=appendCaptured(graph,{prepared},d.stream,[&]{vcSelectReady<<<1,1,0,d.stream>>>(d.usingMultigrid(d.residentRows)?d.hierarchy.pending.ptr:nullptr,ready);});
     cudaGraph_t body=nullptr;const auto finished=executionGraphDetail::addIf(graph,ready,{selected},body);
@@ -1758,9 +1736,12 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreconditioner(Ex
     return appendCaptured(graph,{finished},d.stream,[&]{if(n)exportPreconditioner<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.z.ptr,result);});
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,double* residual){
+    return appendResidentLocalResidual(graph,dependency,solution,residual,{});
+}
+ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,double* solution,double* residual,ResidentEquationInput input){
     auto& d=*data_;if(!d.residentConfigured)throw std::logic_error("resident local sparse residual is not configured");
     return sparseGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
-        d.prepareResidentRhs(solution,false);const int n=d.residentRows;d.matvec(n,d.x.ptr,d.ap.ptr,{});
+        d.prepareResidentRhs(solution,false,input);const int n=d.residentRows;d.matvec(n,d.x.ptr,d.ap.ptr,{});
         if(n&&d.residentAffine)addInitialAffine<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.affine.ptr,d.ap.ptr);
         if(n)initialResidual<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.b.ptr,d.ap.ptr,residual);
     });

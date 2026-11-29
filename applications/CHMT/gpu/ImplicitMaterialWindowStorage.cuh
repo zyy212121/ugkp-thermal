@@ -3,6 +3,7 @@
 #include "gpu/ImplicitMaterialWindow.H"
 #include "gpu/GasWindowControl.H"
 #include "materials/ImplicitMaterialBalance.H"
+#include "materials/MaterialThermalOffset.H"
 #include "materials/MaterialWindowExchange.H"
 #include "../../../common/gpu/SparseConjugateGradient.H"
 
@@ -16,6 +17,7 @@ struct ImplicitWindowControls {
 };
 struct ImplicitWindowMetrics {
     PhysicalReal mass=0,change=0;
+    EnergyReal cellEnergy=0;
     EnergyReal energy=0,boundary=0,initialResidual=0,scale=0;
 };
 struct ImplicitWindowRemovalSum {MaterialWindowSum<PhysicalReal> mass[Nc];};
@@ -42,7 +44,9 @@ struct ImplicitWindowStorage {
     struct Extents {PhysicalReal values[Nr]{};};
     Buffer<Extents> extents;
     Buffer<EnergyReal> fixedEnergy,target,conducted;
-    Buffer<PhysicalReal> temperature;
+    Buffer<PhysicalReal> temperature,temperatureOffset,conservativeOffset;
+    Buffer<EnergyReal> referenceEnergy,rowAbsoluteSum;
+    PhysicalReal referenceTemperature=0;
     Buffer<MaterialCaloric> caloric;
     Buffer<implicitMaterial::CellThermal> thermal;
     Buffer<MaterialFaceTransport> splitFlux;

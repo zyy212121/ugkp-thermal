@@ -3,6 +3,7 @@
 #include <memory>
 #include <future>
 #include "ExecutionGraph.H"
+#include "ResidentEquationInput.H"
 namespace ugkp { namespace gpu {
 
 
@@ -114,6 +115,10 @@ public:
 
     ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode dependency,double* deviceSolution,
         const ConjugateGradientControls* deviceControls=nullptr);
+    ExecutionGraphNode appendResidentLocalLdu(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
+        const ConjugateGradientControls* controls,ResidentEquationInput);
+    ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode,GpuReal* solution,
+        GpuReal* residual,ResidentEquationInput);
     ExecutionGraphNode appendResidentLocalPreparation(ExecutionGraph,ExecutionGraphNode dependency);
     ExecutionGraphNode appendResidentLocalPreconditioner(ExecutionGraph,ExecutionGraphNode dependency,const double* rhs,double* result);
     ExecutionGraphNode appendResidentLocalResidual(ExecutionGraph,ExecutionGraphNode dependency,

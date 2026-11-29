@@ -39,6 +39,7 @@ struct CpuMaterialReport {
     WallProgramComparison wallComparison{};
     bool streamedWallComparison=false;MaterialWindowCommit deviceCommit{};
     std::uint64_t exchangeFrames=0;
+    Real cellEnergyResidual=0,temperatureResidual=0;
 };
 
 
