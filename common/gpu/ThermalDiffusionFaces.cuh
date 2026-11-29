@@ -57,22 +57,31 @@ __global__ void matrixFaceFlux(int nf,int ni,int start,const int* owner,const in
         const int c=owner[f];
         CompensatedValue<GpuReal> power{correction[f],0};
         if(f<ni){
-            power.addProduct(physicalDiffusionDetail::internal(physical,f),field.difference(neighbour[f],c));
+            const GpuReal u=physical.active?physicalDiffusionDetail::internal(physical,f):upper[f];
+            if(physical.active||u==lower[f]){
+                power.addProduct(u,field.difference(neighbour[f],c));
+            }else{
+                power.addProduct(u,field.absolute(neighbour[f]));
+                power.addProduct(-lower[f],field.absolute(c));
+            }
         }else{
             const int b=f-ni,other=adjacentCells[b];
             if(coupled[b]){
-                const GpuReal diagonal=physicalDiffusionDetail::boundaryDiagonal(physical,b);
-                const GpuReal source=physicalDiffusionDetail::boundarySource(physical,b);
+                const GpuReal diagonal=physical.active?physicalDiffusionDetail::boundaryDiagonal(physical,b):internal[b];
+                const GpuReal source=physical.active?physicalDiffusionDetail::boundarySource(physical,b):boundary[b];
                 const auto adjacent=other>=0?field.absolute(other).shifted(-jump[b])
                     :CompensatedValue<GpuReal>{neighbourTemperature[b],0};
                 const auto difference=other>=0?field.difference(c,other).shifted(jump[b])
                     :field.absolute(c).minus(adjacent);
                 power.addProduct(diagonal,difference);
                 power.addProduct(diagonal-source,adjacent);
-            }else{
+            }else if(physical.active){
                 const GpuReal conductance=physical.gamma[f]*physical.area[f];
                 const auto gradient=field.affine(c,physical.gradientInternal[b],physical.gradientBoundary[b]);
                 power.addProduct(physical.transient?-conductance:conductance,gradient);
+            }else{
+                power.addProduct(internal[b],field.absolute(c));
+                power.add(-boundary[b]);
             }
         }
         output[i]=power.high;return;
