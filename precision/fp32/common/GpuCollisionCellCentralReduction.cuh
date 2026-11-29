@@ -16,7 +16,8 @@ template<bool SelectedPool>
 __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
 {
     DeviceState& s=*sp;const int c=blockIdx.x;
-    float q[8]={};
+    constexpr int components = SelectedPool ? 8 : 5;
+    float q[components] = {};
     const int count=collisionDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
     {
@@ -26,8 +27,14 @@ __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
         const float m=clampMin(finiteOr(s.pm[i],0.0f),0.0f);
         const float ux=finiteOr(s.pux[i],0.0f),uy=finiteOr(s.puy[i],0.0f),uz=finiteOr(s.puz[i],0.0f);
         const float theta=GPU_POOL_PARTICLE_THETA(s,i);
-        const float d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),1.0e-12f);
-        const float one[8]={m,ux,uy,uz,1.5f*m*theta,m*d,m*d*d,collisionCountWord(1)};
+        float one[components] = {m, ux, uy, uz, 1.5f*m*theta};
+        if constexpr (SelectedPool)
+        {
+            const float d = clampMin(finiteOr(s.pd[i], s.particleDiameterFallback), 1.0e-12f);
+            one[5] = m*d;
+            one[6] = m*d*d;
+            one[7] = collisionCountWord(1);
+        }
         mergeCollisionMomentGroup(q,one);
     }
     extern __shared__ float scratch[];

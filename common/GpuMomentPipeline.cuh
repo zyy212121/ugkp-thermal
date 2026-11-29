@@ -11,13 +11,7 @@ int submitPostTransportMomentPipeline(DeviceState* s,const int particleGrid,cons
     {
         if (s->csrCellLocalPathEnabled != 0)
         {
-            clearParticleMomentsKernel<<<grid, block,0,stream>>>(s->deviceState);
-            err = cudaGetLastError();
-            if (err != cudaSuccess)
-            {
-                setLastError("clearParticleMomentsKernel launch", err);
-                return 1;
-            }
+
 
             const size_t momentSharedBytes =
                 8u*static_cast<size_t>(warpCount)*sizeof(GPU_PIPELINE_REAL);

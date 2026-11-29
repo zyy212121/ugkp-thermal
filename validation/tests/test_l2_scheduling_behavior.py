@@ -341,7 +341,7 @@ def test_fused_moment_recovery_visits_every_cell_once(tmp_path):
 #define __shared__
 #define __shared__
 #define __syncthreads() ((void)0)
-double warpPartials[256];
+double energyWarpPartials[256];
 template<int N> void blockReduceComponentSums(double (&)[N],double*) {}
 struct DeviceState {
  int nCells,multiprocessorCount,*csrHeavyCellCount,*csrMultiTaskCellList,*csrCellTaskCount,*csrCellTaskOffset,*cellParticleCount;
@@ -349,15 +349,21 @@ struct DeviceState {
  double rhoMin=1e-12;int *visits;
  int cursor=0;int* csrHeavyTaskCursor=&cursor;
 };
+""" + function((ROOT/'common/operators/clearParticleMomentsKernel.cuh').read_text().replace('GPU_OPERATOR_R','double'),'clearParticleMomentsCell') + r"""
 void solidRecoveryFromParticleMomentsCell(DeviceState& s,int c) {
+ if(s.csrCellTaskCount[c]==0) {
+   assert(s.momRhoP[c]==0 && s.momRhoUPx[c]==0 && s.momRhoUPy[c]==0 && s.momRhoUPz[c]==0);
+   assert(s.momRhoEP[c]==0 && s.momRhoPD[c]==0 && s.momRhoHpP[c]==0);
+   ++s.visits[c]; return;
+ }
  ++s.visits[c]; assert(s.momRhoP[c]==(s.csrCellTaskCount[c]>1?double(2*(c+1)):double(c+1)));
 }
-"""+function(text,'finalizeCsrSegmentedMomentsAndRecoverKernel').replace('extern __shared__ double warpPartials[];','')+r"""
+"""+function(text,'finalizeCsrSegmentedMomentsAndRecoverKernel').replace('extern __shared__ double energyWarpPartials[];','')+r"""
 int main() {
  for(int nc:{1,3,24,25,97,433}) for(int sm:{1,3,24}) {
   std::vector<int> cells,count(nc,1),off(nc),pc(nc+1),visits(nc,0);
   std::vector<double> partial(16*nc),v(nc,1),rho(nc),x(nc),y(nc),z(nc),e(nc),d(nc),h(nc);
-  for(int c=0;c<nc;++c){rho[c]=c+1;off[c]=2*c;if(c%2==0){cells.push_back(c);count[c]=2;rho[c]=-1;}for(int k=0;k<16;++k)partial[16*c+k]=c+1;}
+  for(int c=0;c<nc;++c){rho[c]=c+1;off[c]=2*c;if(c%2==0){cells.push_back(c);count[c]=2;rho[c]=-1;}if(c%4==1){count[c]=0;x[c]=y[c]=z[c]=e[c]=d[c]=h[c]=-8;}for(int k=0;k<16;++k)partial[16*c+k]=c+1;}
   int nh=cells.size();DeviceState s{nc,sm,&nh,cells.data(),count.data(),off.data(),pc.data(),partial.data(),v.data(),rho.data(),x.data(),y.data(),z.data(),e.data(),d.data(),h.data(),1e-12,visits.data()};
   blockDim.x=1;threadIdx.x=0;gridDim.x=std::min(sm,nc)+nc;
   for(int b=0;b<gridDim.x;++b){blockIdx.x=b;finalizeCsrSegmentedMomentsAndRecoverKernel(&s);}

@@ -1,5 +1,16 @@
 #pragma once
 
+__device__ __forceinline__ void clearParticleMomentsCell(DeviceState& s, const int c)
+{
+    s.momRhoP[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoUPx[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoUPy[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoUPz[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoEP[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoPD[c] = GPU_OPERATOR_R(0.0);
+    s.momRhoHpP[c] = GPU_OPERATOR_R(0.0);
+}
+
 __global__ void clearParticleMomentsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
@@ -9,13 +20,7 @@ __global__ void clearParticleMomentsKernel(DeviceState* sp)
         return;
     }
 
-    s.momRhoP[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoUPx[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoUPy[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoUPz[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoEP[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoPD[c] = GPU_OPERATOR_R(0.0);
-    s.momRhoHpP[c] = GPU_OPERATOR_R(0.0);
+    clearParticleMomentsCell(s, c);
 }
 
 __global__ void initialiseEpsGPrevKernel(DeviceState* sp)

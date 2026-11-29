@@ -1,11 +1,11 @@
 #pragma once
 
 
-template<int NumComponents>
+template<int NumComponents, class ReductionReal>
 __device__ void blockReduceComponentSums
 (
-    GPU_OPERATOR_REAL (&sums)[NumComponents],
-    GPU_OPERATOR_REAL* warpPartials
+    ReductionReal (&sums)[NumComponents],
+    ReductionReal* warpPartials
 )
 {
     const int lane = threadIdx.x & 31;
@@ -25,7 +25,7 @@ __device__ void blockReduceComponentSums
         #pragma unroll
         for (int component = 0; component < NumComponents; ++component)
         {
-            const GPU_OPERATOR_REAL other =
+            const ReductionReal other =
                 __shfl_down_sync(fullWarpMask, sums[component], offset);
 #if GPU_BLOCK_REDUCTION_PRUNED_TREE
             if (lane < offset)
@@ -36,6 +36,20 @@ __device__ void blockReduceComponentSums
                 sums[component] += other;
             }
         }
+    }
+
+    if (warpCount == 1)
+    {
+#if !GPU_BLOCK_REDUCTION_PRUNED_TREE
+
+        if (lane == 0)
+        {
+            #pragma unroll
+            for (int component = 0; component < NumComponents; ++component)
+                sums[component] += ReductionReal(0);
+        }
+#endif
+        return;
     }
 
     if (lane == 0)
@@ -49,42 +63,49 @@ __device__ void blockReduceComponentSums
 
     __syncthreads();
 
-    if (warp == 0)
-    {
-        __syncwarp(fullWarpMask);
 
+
+    const int shift = 32 - __clz(warpCount - 1);
+    const int width = 1 << shift;
+    const int column = lane & (width - 1);
+    const int groupsPerBlock = int(blockDim.x) >> shift;
+    for (int base = 0; base < NumComponents; base += groupsPerBlock)
+    {
+        const int component = base + (int(threadIdx.x) >> shift);
+        if (base + ((warp*32) >> shift) < NumComponents)
+        {
+            ReductionReal value = component < NumComponents && column < warpCount
+                ? warpPartials[component*warpCount + column] : ReductionReal(0);
+#if !GPU_BLOCK_REDUCTION_PRUNED_TREE
+            if (width < 32) value += ReductionReal(0);
+#endif
+            for (int offset = width >> 1; offset; offset >>= 1)
+            {
+                const ReductionReal other =
+                    __shfl_down_sync(fullWarpMask, value, offset, width);
+#if GPU_BLOCK_REDUCTION_PRUNED_TREE
+                if (column < offset && column + offset < warpCount)
+#else
+                if (column < offset)
+#endif
+                    value += other;
+            }
+            if (column == 0 && component < NumComponents)
+                warpPartials[component*warpCount] = value;
+        }
+    }
+    if (NumComponents*width <= 32)
+    {
+        if (warp == 0) __syncwarp(fullWarpMask);
+    }
+    else
+    {
+        __syncthreads();
+    }
+    if (threadIdx.x == 0)
+    {
         #pragma unroll
         for (int component = 0; component < NumComponents; ++component)
-        {
-            GPU_OPERATOR_REAL value =
-                lane < warpCount
-              ? warpPartials[component*warpCount + lane]
-              : GPU_OPERATOR_R(0.0);
-
-#if GPU_BLOCK_REDUCTION_PRUNED_TREE
-            int firstOffset = 16;
-            while (firstOffset >= warpCount) firstOffset >>= 1;
-#else
-            const int firstOffset = 16;
-#endif
-            for (int offset = firstOffset; offset > 0; offset >>= 1)
-            {
-                const GPU_OPERATOR_REAL other =
-                    __shfl_down_sync(fullWarpMask, value, offset);
-#if GPU_BLOCK_REDUCTION_PRUNED_TREE
-                if (lane < offset && lane + offset < warpCount)
-#else
-                if (lane + offset < 32)
-#endif
-                {
-                    value += other;
-                }
-            }
-
-            if (lane == 0)
-            {
-                sums[component] = value;
-            }
-        }
+            sums[component] = warpPartials[component*warpCount];
     }
 }
