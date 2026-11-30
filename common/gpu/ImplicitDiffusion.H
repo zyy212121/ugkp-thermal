@@ -15,15 +15,15 @@ struct DiffusionInput {
     bool corrected=false;
 
 
-    const double* deviceConductivity=nullptr;
-    const double* deviceBoundaryConductivity=nullptr;
+    const GpuReal* deviceConductivity=nullptr;
+    const GpuReal* deviceBoundaryConductivity=nullptr;
     void* conductivityStream=nullptr;
     std::vector<double> conductivityWeights,conductivityBoundary,conductivityNeighbour;
     std::vector<int> conductivityCoupled,conductivityAdjacentCells;
     std::vector<double> conductivityJump;
     bool harmonicConductivity=false;
 
-    const double* deviceTemperature=nullptr;
+    const GpuReal* deviceTemperature=nullptr;
     std::vector<double> gradientWeights,valueInternal,valueBoundary,normalInternal,normalBoundary,jump,boundaryValueDelta;
     std::vector<int> gradientNeighbour;
     std::vector<ThermalVector> faceArea,correctionDirection,neighbourTransform;
@@ -35,8 +35,8 @@ struct DiffusionTransientInput {
     const std::vector<double>* capacity=nullptr;
     const std::vector<double>* rhs=nullptr;
     double dt=0;bool sourceFromCapacity=false;
-    const double* deviceCapacity=nullptr;
-    const double* deviceRhs=nullptr;
+    const GpuReal* deviceCapacity=nullptr;
+    const GpuReal* deviceRhs=nullptr;
     void* readyStream=nullptr;
 };
 struct DiffusionMatrix {
@@ -80,29 +80,29 @@ public:
     void enqueueBoundaryJumpSchedule(void* executionStream,const double* interval);
     void retain(const DiffusionInput&,const DiffusionMatrix&);
     SparseDeviceLduValues deviceValues() const;
-    double* deviceSolution();
-    const double* deviceTemperature() const;
-    double* deviceResidual();
-    const double* devicePreviousSolution() const;
+    GpuReal* deviceSolution();
+    const GpuReal* deviceTemperature() const;
+    GpuReal* deviceResidual();
+    const GpuReal* devicePreviousSolution() const;
     void snapshotSolution();
     void refreshBoundaryTemperature();
     void prescribeBoundaryEnergy(const std::vector<double>& energy,const std::vector<int>& selected,
-        double interval,const double* deviceBoundaryConductivity,void* propertyStream);
+        double interval,const GpuReal* deviceBoundaryConductivity,void* propertyStream);
     void setInterfaceEnergy(const std::vector<int>& boundaryFaces,const ThermalInterfaceEnergyDeviceView&,
         const ThermalInterfaceEnergyDeviceView& appended={});
     void initializeBoundaryTemperature(const std::vector<double>&);
-    const double* deviceBoundaryTemperature() const;
+    const GpuReal* deviceBoundaryTemperature() const;
     bool residentIteration() const;
     void uploadSolution(const double*,int);
-    void copySolution(const double*,int,void* producerStream);
+    void copySolution(const GpuReal*,int,void* producerStream);
     void downloadSolution(double*,int);
     void downloadResidual(double*,int);
     void downloadBoundaryState(std::vector<double>& temperature,std::vector<double>& normalGradient);
-    const double* deviceBoundaryFlux() const;
-    const double* deviceVolume() const;
-    const double* deviceBoundaryArea() const;
-    const double* deviceBoundaryGradient() const;
-    const double* deviceBoundaryEnergy() const;
+    const GpuReal* deviceBoundaryFlux() const;
+    const GpuReal* deviceVolume() const;
+    const GpuReal* deviceBoundaryArea() const;
+    const GpuReal* deviceBoundaryGradient() const;
+    const GpuReal* deviceBoundaryEnergy() const;
     void downloadBoundaryCoefficients(std::vector<double>&,std::vector<double>&);
     void flux(const std::vector<double>& boundaryNeighbour,const std::vector<int>& coupled,
         const std::vector<int>& adjacentCells,const std::vector<double>& jump,

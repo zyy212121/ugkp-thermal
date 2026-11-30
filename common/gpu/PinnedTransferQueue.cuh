@@ -6,6 +6,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 namespace ugkp { namespace gpu {
 
@@ -102,17 +103,29 @@ public:
         if(!bytes)return;void* stage=acquire(bytes);reads_.push_back({destination,stage,bytes,{}});
         transferred(cudaMemcpyAsync(stage,source,bytes,cudaMemcpyDeviceToHost,stream_));
     }
-    template<class To,class From> void uploadConverted(To* destination,const From* source,std::size_t count){
-        if(!count)return;auto* stage=static_cast<To*>(acquire(count*sizeof(To)));
-        for(std::size_t i=0;i<count;++i)stage[i]=static_cast<To>(source[i]);
-        transferred(cudaMemcpyAsync(destination,stage,count*sizeof(To),cudaMemcpyHostToDevice,stream_));
+    template<class To, class From>
+    void uploadConverted(To* destination, const From* source, std::size_t count){
+        if constexpr (std::is_same_v<To, From> && std::is_trivially_copyable_v<To>){
+            upload(destination, source, count*sizeof(To));
+        }else{
+            if(!count)return;
+            auto* stage=static_cast<To*>(acquire(count*sizeof(To)));
+            for(std::size_t i=0;i<count;++i)stage[i]=static_cast<To>(source[i]);
+            transferred(cudaMemcpyAsync(destination,stage,count*sizeof(To),cudaMemcpyHostToDevice,stream_));
+        }
     }
-    template<class To,class From> void downloadConverted(To* destination,const From* source,std::size_t count){
-        if(!count)return;auto* stage=static_cast<From*>(acquire(count*sizeof(From)));
-        reads_.push_back({nullptr,stage,0,[destination,stage,count]{
-            for(std::size_t i=0;i<count;++i)destination[i]=static_cast<To>(stage[i]);
-        }});
-        transferred(cudaMemcpyAsync(stage,source,count*sizeof(From),cudaMemcpyDeviceToHost,stream_));
+    template<class To, class From>
+    void downloadConverted(To* destination, const From* source, std::size_t count){
+        if constexpr (std::is_same_v<To, From> && std::is_trivially_copyable_v<To>){
+            download(destination, source, count*sizeof(To));
+        }else{
+            if(!count)return;
+            auto* stage=static_cast<From*>(acquire(count*sizeof(From)));
+            reads_.push_back({nullptr,stage,0,[destination,stage,count]{
+                for(std::size_t i=0;i<count;++i)destination[i]=static_cast<To>(stage[i]);
+            }});
+            transferred(cudaMemcpyAsync(stage,source,count*sizeof(From),cudaMemcpyDeviceToHost,stream_));
+        }
     }
     void finish(){
         check(deferredError_);

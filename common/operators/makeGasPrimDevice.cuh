@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuOperatorContract.cuh"
 #include "gasTransport/GasStateView.H"
 #include "gasTransport/GasBoundaryThermodynamics.H"
 #include "gasTransport/GasCapabilities.H"
@@ -84,7 +85,11 @@ template<class GasState>
 __device__ GasPrimDevice gasCellPrimitive(const GasState& s,const int c)
 {
     if(ugkwp::mixtureGasActive(s))
-        return GasPrimDevice{s.rho[c],s.Ux[c],s.Uy[c],s.Uz[c],s.p[c],s.Tgas[c]};
+    {
+        using Real = GPU_OPERATOR_REAL;
+        return {Real(s.rho[c]), Real(s.Ux[c]), Real(s.Uy[c]), Real(s.Uz[c]),
+                Real(s.p[c]), Real(s.Tgas[c])};
+    }
     return makeGasPrimDevice(s.rho[c],s.Ux[c],s.Uy[c],s.Uz[c],s.p[c],s.Rgas,s.rhoMin,s.TgasMin);
 }
 
@@ -126,7 +131,7 @@ __device__ bool useRiemannBoundaryVelocity
         return false;
     }
 
-                                                                           
+
     const GPU_OPERATOR_REAL area = clampMin(s.magSf[f], OfSmall);
     GPU_OPERATOR_REAL outwardVelocity =
         (ownerState.ux*s.Sfx[f]
@@ -318,9 +323,9 @@ __device__ GasPrimDevice riemannBoundaryState
         );
     }
 
-                                                                             
-                                                                               
-                                                         
+
+
+
     if (pFixed && TFixed)
     {
         rho = p/clampMin(s.Rgas*T, OfSmall);
@@ -381,9 +386,9 @@ __device__ void periodicMappedCellCentre
     const GasState& s,
     const int f,
     const int c,
-    GPU_OPERATOR_REAL& x,
-    GPU_OPERATOR_REAL& y,
-    GPU_OPERATOR_REAL& z
+    GPU_OPERATOR_GEOMETRY& x,
+    GPU_OPERATOR_GEOMETRY& y,
+    GPU_OPERATOR_GEOMETRY& z
 )
 {
     x = s.Cx[c];
