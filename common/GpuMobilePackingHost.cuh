@@ -42,7 +42,7 @@ int applyMobilePackingProjection
     PACKING_LAUNCH
     (
         (accumulateMobilePackingMomentsKernel<<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
-        (s->deviceState)),
+        (s->deviceState, dt)),
         "accumulate mobile packing moments launch"
     );
     PACKING_LAUNCH

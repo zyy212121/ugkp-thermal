@@ -23,7 +23,7 @@ public:
 
 struct ReadWarmStart {
     bool initialized = false, metadataChanged = false;
-    std::vector<double> values;
+    std::vector<double> values,low;
 };
 bool readWarmStartFile(const std::string& path, std::size_t cells, std::size_t directions,
                        std::uint64_t layout, ReadWarmStart& result, std::string& error);

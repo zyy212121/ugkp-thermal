@@ -11,7 +11,4 @@ __global__ void normalizeMobilePackingMomentsKernel(DeviceState* sp)
     const GPU_OPERATOR_REAL invV = GPU_OPERATOR_R(1.0)/clampMin(s.V[c], OfVSmall);
     s.mobilePackingRho[c] *= invV;
     s.packingStuckRho[c] *= invV;
-    s.mobilePackingMomX[c] *= invV;
-    s.mobilePackingMomY[c] *= invV;
-    s.mobilePackingMomZ[c] *= invV;
 }

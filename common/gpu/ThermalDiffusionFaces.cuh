@@ -20,7 +20,8 @@ __global__ void prescribeEnergyGradient(int nb,const int* selected,const GpuReal
 __global__ void residentTemperatureFaces(int nf,int ni,const int* owner,const int* neighbour,
     const GpuReal* temperature,const GpuReal* weight,const int* boundaryNeighbour,
     const GpuReal* valueInternal,const GpuReal* valueBoundary,const GpuReal* jump,GpuReal* faceTemperature,GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,
-    FixedGradientBoundary boundary={},const GpuReal* cellRemainder=nullptr,bool publish=false){
+    FixedGradientBoundary boundary={},const GpuReal* cellRemainder=nullptr,bool publish=false,
+    const thermalCoordinate::BoundaryRemainder* coefficients=nullptr){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=nf)return;
     if(auto* wall=boundary.face(f-ni)){
         const int b=f-ni,cell=owner[f];
@@ -41,8 +42,8 @@ __global__ void residentTemperatureFaces(int nf,int ni,const int* owner,const in
             faceTemperature[f]=thermalLinearInterpolation(GpuReal(0),difference.shifted(-jumpValue).high,weight[f],f>=ni);
         }else{
             const int b=f-ni;
-            const GpuReal scale=valueInternal[b]-1;
-            faceTemperature[f]=field.affine(cell,scale,valueBoundary[b]).high;
+            const auto tail=coefficients?coefficients[b].value:thermalCoordinate::AffineRemainder{};
+            faceTemperature[f]=field.affine(cell,valueInternal[b],valueBoundary[b],tail,-1).high;
         }
         return;
     }
@@ -55,7 +56,9 @@ __global__ void residentTemperatureFaces(int nf,int ni,const int* owner,const in
 __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const int* neighbour,
     const GpuReal* temperature,const ThermalVector* gradient,const GpuReal* weight,const ThermalVector* area,
     const GpuReal* magnitude,const ThermalVector* direction,const int* boundaryNeighbour,
-    const GpuReal* normalInternal,const GpuReal* normalBoundary,const ThermalVector* transform,GpuReal* correction,GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr){
+    const GpuReal* normalInternal,const GpuReal* normalBoundary,const ThermalVector* transform,GpuReal* correction,
+    GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,
+    const thermalCoordinate::BoundaryRemainder* coefficients=nullptr,FixedGradientBoundary prescribed={}){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=nf)return;
     const int c=owner[f];const auto a=gradient[c];ThermalVector face;
     if(f<ni){const auto b=gradient[neighbour[f]];face={thermalLinearInterpolation(a.x,b.x,weight[f],0),
@@ -67,8 +70,10 @@ __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const in
         }else{const auto sf=area[f];const ThermalVector normal{sf.x/magnitude[f],sf.y/magnitude[f],sf.z/magnitude[f]};
             const auto x=transform[3*b],y=transform[3*b+1],z=transform[3*b+2];
             const ThermalVector boundary{x.x*a.x+y.x*a.y+z.x*a.z,x.y*a.x+y.y*a.y+z.y*a.z,x.z*a.x+y.z*a.y+z.z*a.z};
-            const GpuReal snGrad=(anchors||low)
-                ?thermalCoordinate::Field{temperature,low,anchors,origin}.affine(c,normalInternal[b],normalBoundary[b]).high
+            const auto* wall=prescribed.face(b);
+            const auto tail=coefficients?coefficients[b].normal:thermalCoordinate::AffineRemainder{};
+            const GpuReal snGrad=wall?wall->gradient.high:(anchors||low)
+                ?thermalCoordinate::Field{temperature,low,anchors,origin}.affine(c,normalInternal[b],normalBoundary[b],tail).high
                 :thermalCoordinate::normalGradient(normalInternal[b],temperature[c],normalBoundary[b],origin);
             const GpuReal change=snGrad-(normal.x*boundary.x+normal.y*boundary.y+normal.z*boundary.z);
             face={boundary.x+normal.x*change,boundary.y+normal.y*change,boundary.z+normal.z*change};}}
@@ -78,7 +83,8 @@ __global__ void residentNormalCorrection(int nf,int ni,const int* owner,const in
 __global__ void matrixFaceFlux(int nf,int ni,int start,const int* owner,const int* neighbour,
     const GpuReal* upper,const GpuReal* lower,const GpuReal* internal,const GpuReal* boundary,
     const GpuReal* correction,const GpuReal* temperature,const GpuReal* neighbourTemperature,
-    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={},GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,FixedGradientBoundary prescribed={}){
+    const int* coupled,const int* adjacentCells,const GpuReal* jump,GpuReal* output,SparsePhysicalDiffusionValues physical={},GpuReal origin=0,const GpuReal* anchors=nullptr,const GpuReal* low=nullptr,FixedGradientBoundary prescribed={},
+    const thermalCoordinate::BoundaryRemainder* coefficients=nullptr){
     const int i=blockIdx.x*blockDim.x+threadIdx.x,f=i+start;if(f>=nf)return;
     if(physical.active){
         if(const auto* wall=prescribed.face(f-ni)){
@@ -111,7 +117,8 @@ __global__ void matrixFaceFlux(int nf,int ni,int start,const int* owner,const in
                 power.addProduct(diagonal-source,adjacent);
             }else if(physical.active){
                 const GpuReal conductance=physical.gamma[f]*physical.area[f];
-                const auto gradient=field.affine(c,physical.gradientInternal[b],physical.gradientBoundary[b]);
+                const auto tail=coefficients?coefficients[b].diffusion:thermalCoordinate::AffineRemainder{};
+                const auto gradient=field.affine(c,physical.gradientInternal[b],physical.gradientBoundary[b],tail);
                 power.addProduct(physical.transient?-conductance:conductance,gradient);
             }else{
                 power.addProduct(internal[b],field.absolute(c));

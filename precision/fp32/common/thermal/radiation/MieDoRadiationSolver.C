@@ -670,31 +670,21 @@ public:
             gpu->updateGeometry(radiationGeometry(*data));owner=data;return;
         }
         if(gpu)gpu->setThermalIterationHook({});
-        std::vector<double> warm;
+        std::vector<double> warm,warmLow;
         const bool matching=owner&&owner->mesh.nCells()==data->mesh.nCells()&&owner->directions.size()==data->directions.size();
-        if(matching&&intensitiesInitialized)gpu->downloadIntensities(warm);
+        if(matching&&intensitiesInitialized)gpu->downloadIntensities(warm,&warmLow);
         std::unique_ptr<ugkp::gpu::DiscreteOrdinateRadiation> next(new ugkp::gpu::DiscreteOrdinateRadiation
             (radiationGeometry(*data),data->mieTable.exportGpuTable(),radiationControls(*data)));
-        if(!warm.empty())next->uploadIntensities(warm);
+        if(!warm.empty())next->uploadIntensities(warm,&warmLow);
         intensitiesInitialized=matching&&intensitiesInitialized;gpu=std::move(next);owner=data;
     }
 };
 
 namespace {
+#include "MieDoRadiationReport.inl"
 MieDoResult publishedRadiationResult(const fvMesh& mesh,MieDoRadiationWorkspaceData& scratch,const ugkp::gpu::RadiationResult& output){
 
-    if(output.sourceIterations){OStringStream audit;audit.precision(17);
-        audit<<"DOM_REPORT time="<<mesh.time().timeName()<<" sourceIterations="<<output.sourceIterations
-            <<" sourceConverged="<<output.sourceConverged<<" sourceResidual="<<output.maximumRelativeChange
-            <<" sourceTarget="<<output.sourceResidualTarget
-            <<" materialResidual="<<output.materialRelativeResidual<<" materialTarget="<<output.materialResidualTarget
-            <<" transportResidual="<<output.transportRelativeResidual<<" transportTarget="<<output.transportResidualTarget
-            <<" linearSolves="<<Foam::string(std::to_string(output.linearSolves))
-            <<" totalLinearIterations="<<Foam::string(std::to_string(output.totalLinearIterations))
-            <<" lastLinearIterations="<<output.lastLinearIterations<<" lastLinearStopReason="<<output.lastLinearStopReason
-            <<" lastLinearConverged="<<output.lastLinearConverged<<" lastLinearResidual="<<output.lastLinearResidual;
-        Info<<audit.str()<<nl;
-    }
+    reportRadiationSolve(output);
     MieDoResult result;result.resident=scratch.gpu->deviceView();
     result.materialRelativeResidual=output.materialRelativeResidual;
     result.transportRelativeResidual=output.transportRelativeResidual;

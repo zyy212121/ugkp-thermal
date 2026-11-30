@@ -35,6 +35,9 @@ struct FoamTransientAssembly {
     const Foam::surfaceScalarField* conductivityWeights=nullptr;
     const Foam::surfaceScalarField* conductivityBoundaryValues=nullptr;
     bool harmonicConductivity=false;
+    // A single solve can freeze a prescribed Function1 at the current Foam time.
+    // A graph reused at later times requires a schedule for the same patch.
+    bool fixedWindowTime=false;
     static FoamTransientAssembly*& active(){static thread_local FoamTransientAssembly* request=nullptr;return request;}
     struct Scope {
         FoamTransientAssembly* previous;
@@ -61,9 +64,11 @@ public:
     }
     static bool residentPatchesSupported(const Foam::volScalarField& temperature){
         using namespace Foam;bool supported=true;
+        const auto* window=FoamTransientAssembly::active();
+        const bool fixedTime=window && window->fixedWindowTime;
         forAll(temperature.boundaryField(),p){const auto& field=temperature.boundaryField()[p];
             if(field.coupled())supported=supported&&(field.type()=="cyclic"||field.type()=="fixedJump"||field.type()=="uniformJump");
-            else{const word& kind=field.type();supported=supported&&(kind=="fixedValue"||kind=="fixedGradient"
+            else{const word& kind=field.type();supported=supported&&(kind=="fixedValue"||(fixedTime&&kind=="uniformFixedValue")||kind=="fixedGradient"
                 ||kind=="zeroGradient"||kind=="mixed"||kind=="empty"||kind=="wedge"||kind=="symmetry"||kind=="symmetryPlane");}}
         return supported;
     }
@@ -361,11 +366,12 @@ template<class Conductivity> inline FoamResidentThermalEquation residentImplicit
     double dt,bool sourceFromCapacity=false,const GpuReal* deviceCapacity=nullptr,
     const GpuReal* deviceRhs=nullptr,void* readyStream=nullptr,const GpuReal* deviceConductivity=nullptr,bool retainSolution=false,
     const Foam::volScalarField* harmonicSource=nullptr,const Foam::surfaceScalarField* harmonicBoundary=nullptr,
-    const GpuReal* deviceBoundaryConductivity=nullptr){
+    const GpuReal* deviceBoundaryConductivity=nullptr,bool fixedWindowTime=false){
     std::vector<double> c,b;
     if(!deviceCapacity)c.assign(capacity.primitiveField().begin(),capacity.primitiveField().end());
     if(!deviceRhs)b.assign(rhs.primitiveField().begin(),rhs.primitiveField().end());
     FoamTransientAssembly request;request.input={&c,&b,dt,sourceFromCapacity,deviceCapacity,deviceRhs,readyStream};request.resident=&resident;request.deviceConductivity=deviceConductivity;request.conductivityStream=readyStream;request.deviceBoundaryConductivity=deviceBoundaryConductivity;
+    request.fixedWindowTime=fixedWindowTime;
     if(harmonicSource&&deviceConductivity){request.interpolatedConductivity=harmonicSource;
         request.conductivityWeights=&temperature.mesh().weights();request.harmonicConductivity=true;
         request.conductivityBoundaryValues=harmonicBoundary;}

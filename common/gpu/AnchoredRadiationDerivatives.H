@@ -1,5 +1,7 @@
 #pragma once
 #include "AnchoredParticleRadiationResponse.H"
+#include "MieOpticalMath.H"
+#include "CompensatedArithmetic.H"
 #include <cmath>
 #include <limits>
 #if defined(__CUDACC__)
@@ -34,7 +36,7 @@ UGKP_RAD_DERIV_HD AnchoredTemperatureDerivative<Real> anchoredTemperatureDerivat
     r.valid=r.valid&&std::isfinite(r.derivative);return r;
 }
 template<class Real> struct BandEmissionDerivative {
-    Real band=0,bandDerivative=0,B=0,derivative=0;
+    Real band=0,bandDerivative=0,B=0,BLow=0,derivative=0;
     bool valid=false;
 };
 
@@ -54,10 +56,14 @@ UGKP_RAD_DERIV_HD BandEmissionDerivative<Real> bandEmissionDerivative
         const Real width=temperature[lo+1]-temperature[lo];
         if(!(width>Real(0)))return r;
         r.bandDerivative=(band[lo+1]-band[lo])/width;
-        r.band=band[lo]+(t-temperature[lo])*r.bandDerivative;
+        r.band=band[lo]+((t-temperature[lo])/width)*(band[lo+1]-band[lo]);
     }
     const Real sigma=Real(5.670374419e-8),t2=t*t,t3=t2*t,t4=t2*t2;
-    r.B=Real(4)*sigma*r.band*t4;
+    // Use the same published radiance as transport, including the low part of
+    // the angular integral when the incident and emitted powers nearly cancel.
+    CompensatedValue<Real> integrated{};
+    integrated.addProduct(radiationFourPi<Real>,bandBlackIntensity(t,r.band));
+    r.B=integrated.high;r.BLow=integrated.low;
     r.derivative=Real(4)*sigma*(r.bandDerivative*t4+Real(4)*r.band*t3);
     r.valid=std::isfinite(r.band)&&std::isfinite(r.bandDerivative)&&std::isfinite(r.B)&&std::isfinite(r.derivative);
     return r;

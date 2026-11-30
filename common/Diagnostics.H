@@ -18,7 +18,7 @@ enum class Severity : std::uint32_t { Fatal = 1, Warning = 2 };
 enum class Code : std::uint32_t {
     NegativeTemperature = 1, NonFinite = 2, InvalidIndex = 3,
     MissingOperator = 4, ZeroDenominator = 5, CudaRuntime = 6, InvalidPhysicalState = 7,
-    InputData = 8, OutputData = 9,
+    InputData = 8, OutputData = 9, TrajectoryStalled = 10,
     ConservationResidual = 101, AccuracyResidual = 102, FiniteYClip = 103,
     RestartMetadata = 104, MethodFallback = 105
 };

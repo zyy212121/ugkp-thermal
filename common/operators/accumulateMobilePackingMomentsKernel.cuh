@@ -1,8 +1,13 @@
 #pragma once
+#include "ParticleResidentInterval.H"
 
-__global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp)
+template<bool SommerfeldEnabled, bool Preview>
+__device__ int trackOneParticleLocalFaceWalk(DeviceState&, int, GPU_OPERATOR_TIME);
+
+__global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp, const GPU_OPERATOR_TIME requestedDt)
 {
     DeviceState& s = *sp;
+    const auto dt = ugkwp::particleResidentStepDt(s, requestedDt);
     const int nParticles =
         clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for
@@ -29,21 +34,12 @@ __global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp)
             continue;
         }
 #endif
-        const GPU_OPERATOR_REAL ux = GPU_OPERATOR_R(0.5)*
-        (
-            finiteOr(s.puxOld[i], s.pux[i]) + finiteOr(s.pux[i], GPU_OPERATOR_R(0.0))
-        );
-        const GPU_OPERATOR_REAL uy = GPU_OPERATOR_R(0.5)*
-        (
-            finiteOr(s.puyOld[i], s.puy[i]) + finiteOr(s.puy[i], GPU_OPERATOR_R(0.0))
-        );
-        const GPU_OPERATOR_REAL uz = GPU_OPERATOR_R(0.5)*
-        (
-            finiteOr(s.puzOld[i], s.puz[i]) + finiteOr(s.puz[i], GPU_OPERATOR_R(0.0))
-        );
         atomicAdd(&s.mobilePackingRho[c], m);
-        atomicAdd(&s.mobilePackingMomX[c], m*ux);
-        atomicAdd(&s.mobilePackingMomY[c], m*uy);
-        atomicAdd(&s.mobilePackingMomZ[c], m*uz);
+        atomicAdd(&s.packingCellCount[c], 1);
+        const int destination = trackOneParticleLocalFaceWalk<false, true>(s, i, dt);
+        if (destination >= 0)
+        {
+            atomicAdd(&s.mobilePackingPredictedMass[destination], m);
+        }
     }
 }

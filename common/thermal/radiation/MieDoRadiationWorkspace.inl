@@ -6,9 +6,10 @@ MieDoRadiationWorkspace::MieDoRadiationWorkspace
     data_(std::move(data))
 {}
 
-void MieDoRadiationWorkspace::acceptParentSolve() noexcept
+void MieDoRadiationWorkspace::acceptParentSolve()
 {
     data_->intensitiesInitialized=true;
+    reportRadiationSolve(data_->gpu->collect(false));
 }
 
 MieDoRadiationWorkspace::~MieDoRadiationWorkspace() = default;
@@ -144,7 +145,7 @@ bool MieDoRadiationSolver::readWarmStart(MieDoRadiationWorkspace& workspace,cons
         {42002,__FILE__,__func__,__LINE__,"DOM metadata changed; readable angular guess uses the saved field width at "+path});
     if(saved.initialized){
         scratch.prepare(data_);
-        scratch.gpu->uploadIntensities(saved.values);
+        scratch.gpu->uploadIntensities(saved.values,&saved.low);
         scratch.intensitiesInitialized=true;
     }
     return true;

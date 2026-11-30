@@ -325,29 +325,33 @@ __device__ void reconstructMobilePackingVelocityCorrectionDevice
     s.pressureDeltaMomZ[c] = finiteOr(uz, GPU_R(0.0));
 }
 
+#include "GpuPackingFaceResponse.cuh"
+
 __device__ void applyMobilePackingCorrectionToParticleDevice
 (
-    DeviceState& s,
-    const int i
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick
 )
 {
-    if (!mobilePackingParticleEligible(s, i))
-    {
-        return;
-    }
+    const int i = kick.particle;
     const int c = s.pCellId[i];
-    if (c < 0 || c >= s.nCells)
+    GpuReal gain = GPU_R(1.0);
+    const int begin = s.cellPlaneStart[c];
+    for (int j = 0; j < s.cellPlaneCount[c]; ++j)
     {
-        return;
+        const int plane = begin+j;
+        const int face = s.cellFaceId[plane];
+        const GpuReal faceGain = s.packingFaceResponse[face];
+        if (faceGain >= gain) continue;
+        const auto normalKick = kick.dx*s.planeNx[plane] + kick.dy*s.planeNy[plane]
+            + kick.dz*s.planeNz[plane];
+        const auto outwardFlux = s.faceOwner[face] == c
+            ? s.solidPressurePhiMomX[face] : -s.solidPressurePhiMomX[face];
+        if ((outwardFlux > 0 && normalKick > 0) || (outwardFlux < 0 && normalKick < 0))
+            gain = faceGain;
     }
-    if (s.mobilePackingCorrectionCellMask[c] == 0)
-    {
-        return;
-    }
-    GpuReal dux = GPU_R(0.0);
-    GpuReal duy = GPU_R(0.0);
-    GpuReal duz = GPU_R(0.0);
-    mobilePackingParticleVelocityCorrection(s, i, dux, duy, duz);
+    const GpuReal dux = gain*kick.dx;
+    const GpuReal duy = gain*kick.dy;
+    const GpuReal duz = gain*kick.dz;
     s.pux[i] = finiteOr(s.pux[i], GPU_R(0.0)) + dux;
     s.puy[i] = finiteOr(s.puy[i], GPU_R(0.0)) + duy;
     s.puz[i] = finiteOr(s.puz[i], GPU_R(0.0)) + duz;
@@ -515,17 +519,35 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    const int nParticles =
-        clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for
-    (
-        int i = globalThread;
-        i < nParticles;
-        i += globalStride
-    )
+    for (int a = globalThread; a < correctionCount; a += globalStride)
     {
-        applyMobilePackingCorrectionToParticleDevice(s, i);
+        const int c = s.mobilePackingCorrectionCellList[a];
+        s.packingCellBegin[c] = atomicAdd(s.packingDirectorySize, s.packingCellCount[c]);
+        s.packingCellCount[c] = 0;
     }
+    grid.sync();
+
+    const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
+    for (int i = globalThread; i < nParticles; i += globalStride)
+    {
+        if (!mobilePackingParticleEligible(s, i)) continue;
+        const int c = s.pCellId[i];
+        if (c < 0 || c >= s.nCells || !s.mobilePackingCorrectionCellMask[c]) continue;
+        PackingParcelKick<GpuReal> kick{i};
+        mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
+        const int slot = s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1);
+        s.packingParcelKicks[slot] = kick;
+    }
+    grid.sync();
+    for (int face = blockIdx.x; face < s.nFaces; face += gridDim.x)
+    {
+        const GpuReal gain = packingFaceGain(s, face, dt);
+        if (threadIdx.x == 0) s.packingFaceResponse[face] = gain;
+    }
+    grid.sync();
+    const int directorySize = *s.packingDirectorySize;
+    for (int k = globalThread; k < directorySize; k += globalStride)
+        applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[k]);
 }
 
 #endif

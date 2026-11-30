@@ -66,6 +66,7 @@ inline const char* codeName(Code code) {
         case Code::ZeroDenominator: return "zero denominator";
         case Code::CudaRuntime: return "CUDA runtime failure";
         case Code::InvalidPhysicalState: return "invalid physical state";
+        case Code::TrajectoryStalled: return "particle trajectory made no time progress";
         case Code::OutputData: return "accepted output could not be published";
         case Code::InputData: return "required input data unavailable or invalid";
         case Code::ConservationResidual: return "conservation residual";

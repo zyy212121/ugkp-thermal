@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include "CompensatedArithmetic.H"
 #if defined(__CUDACC__)
 #define UGKP_ANCHORED_LINEAR_HD __host__ __device__
 #else
@@ -28,7 +29,7 @@ UGKP_ANCHORED_LINEAR_HD AnchoredRadiationLinearization<Real> linearizeAnchoredRa
     r.f=Real(1)/denominator;
     const Real fourPi=Real(12.566370614359172953850573533118);
     r.linearizedEmission=r.f*B0/fourPi;
-    r.thermalFeedback=Real(1)-r.f;
+    r.thermalFeedback=(r.dtA*r.b)*r.f;
     r.valid=std::isfinite(r.f)&&std::isfinite(r.linearizedEmission)&&std::isfinite(r.thermalFeedback);
     return r;
 }
@@ -40,9 +41,9 @@ template<class Real> struct MaterialRadiationResidual {
 
 template<class Real>
 UGKP_ANCHORED_LINEAR_HD MaterialRadiationResidual<Real> materialRadiationResidual
-(Real actualQ,Real Bactual,Real kappaActual,Real volume,Real G,Real dt,Real scaleFloor){
+(Real actualQ,Real Bactual,Real kappaActual,Real volume,Real G,Real dt,Real scaleFloor,Real incidentLow=0,Real emissionLow=0){
     MaterialRadiationResidual<Real> r;
-    r.requestedByPhysics=dt*kappaActual*volume*(G-Bactual);
+    r.requestedByPhysics=CompensatedValue<Real>{G,incidentLow}.minus({Bactual,emissionLow}).times(dt).times(kappaActual).times(volume).high;
     r.residual=actualQ-r.requestedByPhysics;
     const Real aq=std::abs(actualQ),ap=std::abs(r.requestedByPhysics);
     r.scale=aq>ap?aq:ap;if(scaleFloor>r.scale)r.scale=scaleFloor;

@@ -89,7 +89,7 @@ class MieDoRadiationWorkspace
 
 public:
     ~MieDoRadiationWorkspace();
-    void acceptParentSolve() noexcept;
+    void acceptParentSolve();
 
     MieDoRadiationWorkspace(MieDoRadiationWorkspace&& other) noexcept;
     MieDoRadiationWorkspace& operator=

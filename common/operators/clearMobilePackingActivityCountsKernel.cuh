@@ -5,6 +5,7 @@ __global__ void clearMobilePackingActivityCountsKernel(DeviceState* sp)
     DeviceState& s = *sp;
     if (blockIdx.x == 0 && threadIdx.x == 0)
     {
+        *s.packingDirectorySize = 0;
         *s.mobilePackingActiveCellCount = 0;
         *s.mobilePackingCorrectionCellCount = 0;
         *s.mobilePackingFrontierCurrentCount = 0;
@@ -36,9 +37,8 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
     }
     s.mobilePackingRho[c] = GPU_OPERATOR_R(0.0);
     s.packingStuckRho[c] = GPU_OPERATOR_R(0.0);
-    s.mobilePackingMomX[c] = GPU_OPERATOR_R(0.0);
-    s.mobilePackingMomY[c] = GPU_OPERATOR_R(0.0);
-    s.mobilePackingMomZ[c] = GPU_OPERATOR_R(0.0);
+    s.mobilePackingPredictedMass[c] = GPU_OPERATOR_R(0.0);
+    s.packingCellCount[c] = 0;
     s.mobilePackingActiveCellMask[c] = 0;
     s.mobilePackingCorrectionCellMask[c] = 0;
     s.collisionalPressure[c] = GPU_OPERATOR_R(0.0);

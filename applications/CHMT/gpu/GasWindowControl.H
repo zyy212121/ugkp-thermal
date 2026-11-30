@@ -12,10 +12,11 @@ struct GasWindowControls {
 };
 struct GasWindowProgress {
     ugkp::CompensatedTime elapsed{},lastBegin{};
-    std::uint64_t gasSteps=0,microSteps=0;
+    std::uint64_t microSteps=0;
+    int stepsSinceCourant=-1;
     std::size_t batchFrames=0,batchCapacity=0;
-    Real seed=0,rate=0,requested=0,remaining=0,reference=0,dt=0,nextDt=0;
-    bool courantReady=false,refreshed=false;
+    Real seed=0,requested=0,remaining=0,reference=0,dt=0,nextDt=0;
+    bool refreshed=false;
     GasWindowStop stop=GasWindowStop::Running;
 };
 struct GasWindowCourant {double value=0;int unavailable=0;};

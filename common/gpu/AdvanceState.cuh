@@ -151,7 +151,7 @@ __global__ void finishAdvanceSubmissionStep(AdvanceState* state,const AdvanceReq
     if(!threadIdx.x)cudaGraphSetConditional(loop,advanceMayContinue(*state,*request,diagnostics));
 }
 __device__ inline bool advanceCourantDue(const AdvanceState& state,const AdvanceRequest& request){
-    return request.adjustTimeStep && state.stepsSinceCourant>=request.courantInterval;
+    return request.adjustTimeStep && ugkwp::courantRefreshDue(state.stepsSinceCourant,request.courantInterval);
 }
 template<class State>
 __global__ void prepareAdvanceCourant(State* physics,AdvanceState* state,const AdvanceRequest* request,
@@ -171,7 +171,8 @@ __device__ inline void prepareAdvanceStep(State* physics,AdvanceState* state,con
     if(state->stage!=AdvanceStage::selectStep)return;
     state->previousDt=state->dt;
     state->previousClockDt=state->clockDt;
-    if(advanceCourantDue(*state,*request)){
+    const bool refreshed=advanceCourantDue(*state,*request);
+    if(refreshed){
         state->lastCourant=*maximum;
         if(state->lastCourant>request->small){
             const double proposed=state->dt*request->targetCourant/fmax(state->lastCourant,request->small);
@@ -184,8 +185,8 @@ __device__ inline void prepareAdvanceStep(State* physics,AdvanceState* state,con
                 if(count<2147483647.0)state->dt=remaining/static_cast<int>(fmax(count,1.0)+0.99);
             }
         }
-        state->stepsSinceCourant=1;
-    }else state->stepsSinceCourant=min(state->stepsSinceCourant+1,request->courantInterval);
+    }
+    state->stepsSinceCourant=ugkwp::acceptedCourantAge(state->stepsSinceCourant,request->courantInterval,refreshed);
     state->clockDt=state->clock==AdvanceClock::physical?state->dt:1.0;
     if(state->clock!=AdvanceClock::physical&&request->adjustWrite){
         const double remaining=fmax(0.0,request->nextWrite-state->time);

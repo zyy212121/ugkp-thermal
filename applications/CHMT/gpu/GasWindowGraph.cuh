@@ -373,9 +373,8 @@ bool prepareGasWindow(Backend& b,Real cap,std::string& error,bool retainDriveHis
         controls.total=residentWindowTime(intervalDuration(b.program.interval));
         controls.gasGeometry=b.trial.gasMesh.geometryVersion;controls.solidGeometry=b.trial.solidMesh.geometryVersion;
         controls.acceptedStep=b.trial.acceptedSteps;
-        GasWindowProgress progress;progress.elapsed=residentWindowTime(b.elapsed);progress.gasSteps=b.gasSteps;
+        GasWindowProgress progress;progress.elapsed=residentWindowTime(b.elapsed);progress.stepsSinceCourant=b.trial.stepsSinceCourant;
         progress.microSteps=b.history.records().size();progress.seed=b.nextGasSeed;
-        progress.rate=b.cachedCourantRate;progress.courantReady=b.courantReady;
         b.windowBatch=b.historyArchive->reserveBatch(b.gasCaptureStream);
         progress.batchCapacity=b.windowBatch.capacity;
         if(!b.windowProgress.resize(1,b.executionFault)||!b.windowControls.resize(1,b.executionFault)
@@ -449,7 +448,7 @@ static bool retireGasWindowBatch(Backend& b,const GasWindowProgress& progress,
             }
             b.historyArchive->acceptedBatch(progress.batchFrames,b.gasCaptureStream);
             b.historyFrameCount+=progress.batchFrames;b.elapsed=gas_window_detail::hostTime(progress.elapsed);
-            b.gasSteps=progress.gasSteps;b.nextGasSeed=progress.seed;b.cachedCourantRate=progress.rate;b.courantReady=progress.courantReady;
+            b.trial.stepsSinceCourant=progress.stepsSinceCourant;b.nextGasSeed=progress.seed;
             b.microDt=progress.dt;b.microTime=b.record.begin;b.trial.time=b.record.end;
             b.trial.lastAcceptedDt=progress.dt;b.trial.nextDt=progress.seed;b.stageTime=b.record.gasTraceTime;
     b.windowBatchRetired=true;return true;

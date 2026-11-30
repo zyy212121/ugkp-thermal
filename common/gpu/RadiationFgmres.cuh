@@ -1,6 +1,7 @@
 #ifndef UGKP_RADIATION_FGMRES_CUH
 #define UGKP_RADIATION_FGMRES_CUH
 #include "ExecutionGraph.cuh"
+#include "CompensatedArithmetic.H"
 #include <functional>
 #include <algorithm>
 #include <cmath>
@@ -37,9 +38,9 @@ __device__ void reportResidual(State* s,R maxr,R norm,R den,bool done,Controls c
 __global__ void initialize(State* s,Controls controls){
  if(!threadIdx.x){*s={};s->workLimit=controls.availableWork?*controls.availableWork:~0ULL;}
 }
-__global__ void residual(int n,const R* rhs,const R* ax,R* v,State* s,Controls c,bool first,cudaGraphConditionalHandle loop){
+__global__ void residual(int n,const R* rowScale,const R* defect,R* v,State* s,Controls c,bool first,cudaGraphConditionalHandle loop){
  extern __shared__ R tmp[];R ss=0,m=0,scale=0;
- for(int i=threadIdx.x;i<n;i+=blockDim.x){R r=rhs[i]-ax[i];v[i]=r;m=propagatingMax(m,fabs(r));scale=propagatingMax(scale,propagatingMax(fabs(rhs[i]),fabs(ax[i])));}
+ for(int i=threadIdx.x;i<n;i+=blockDim.x){R r=defect[i];v[i]=r;m=propagatingMax(m,fabs(r));scale=propagatingMax(scale,rowScale[i]);}
  R maxr=maximum(m,tmp);__syncthreads();
  for(int i=threadIdx.x;i<n;i+=blockDim.x){R q=maxr>0?v[i]/maxr:R(0);ss+=q*q;}
  R norm=maxr*sqrt(sum(ss,tmp));__syncthreads();R den=maximum(scale,tmp);__syncthreads();
@@ -77,20 +78,21 @@ __global__ void arnoldi(int n,int j,R* v,R* w,R* h,R* g,R* cs,R* sn,State* s,Con
  if(!(r>0)||!(norm>0))++s->report.breakdowns;
  s->active=isfinite(r)&&r>0&&norm>0&&fabs(g[j+1])>s->target&&canIterate(*s,c);}
 }
-__device__ void updateFeasibleIntensity(int n,R* x,const R* z,const R* weights,State* state){
+__device__ void updateFeasibleIntensity(int n,CompensatedField<R> x,const R* z,const R* weights,State* state){
  const int first=blockIdx.x*blockDim.x+threadIdx.x;
  const int stride=gridDim.x*blockDim.x;
  bool changed=false;
  R maximumCorrection=0;
  for(int i=first;i<n;i+=stride){
-     R value=x[i];
-     for(int k=0;k<state->used;++k)value+=z[k*n+i]*weights[k];
-     if(isfinite(value)&&value<0){
-         maximumCorrection=fmax(maximumCorrection,-value);
-         value=0;
+     const auto previous=x.get(i);
+     auto value=previous;
+     for(int k=0;k<state->used;++k)value.addProduct(z[k*n+i],weights[k]);
+     if(isfinite(value.high)&&value.less({0,0})){
+         maximumCorrection=fmax(maximumCorrection,-value.high);
+         value={};
      }
-     changed|=value!=x[i];
-     x[i]=value;
+     changed|=value.high!=previous.high||value.low!=previous.low;
+     x.set(i,value);
  }
  if(maximumCorrection>0)
      atomicMax(&state->report.negativeIntensityBits,
@@ -98,7 +100,7 @@ __device__ void updateFeasibleIntensity(int n,R* x,const R* z,const R* weights,S
  const int anyChanged=__syncthreads_or(changed);
  if(!threadIdx.x&&anyChanged)atomicExch(&state->changed,1);
 }
-__global__ void update(int n,R* x,const R* z,const R* h,R* g,State* s){
+__global__ void update(int n,CompensatedField<R> x,const R* z,const R* h,R* g,State* s){
  if(!threadIdx.x){s->changed=0;for(int k=s->used-1;k>=0;--k){R q=g[k];for(int j=k+1;j<s->used;++j)q-=h[j*(restart+1)+k]*g[j];R d=h[k*(restart+1)+k];g[k]=d!=0?q/d:R(0);}}
  __syncthreads();
  updateFeasibleIntensity(n,x,z,g,s);
@@ -116,13 +118,13 @@ __global__ void finishDots(int blocks,int j,const R* partial,R* dots,R* h){
 __global__ void subtractDots(int n,int j,const R* v,R* w,const R* dots){
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){R q=w[i];for(int k=0;k<=j;++k)q-=dots[k]*v[k*n+i];w[i]=q;}
 }
-__global__ void vectorStats(int n,const R* rhs,const R* ax,R* output,R* partial,bool residualMode){
+__global__ void vectorStats(int n,const R* rowScale,const R* values,R* output,R* partial,bool residualMode){
  extern __shared__ R tmp[];R m=0,den=0,q=0;
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){
- R value=residualMode?rhs[i]-ax[i]:ax[i];if(residualMode)output[i]=value;
- m=propagatingMax(m,fabs(value));if(residualMode)den=propagatingMax(den,propagatingMax(fabs(rhs[i]),fabs(ax[i])));}
+ R value=values[i];if(residualMode)output[i]=value;
+ m=propagatingMax(m,fabs(value));if(residualMode)den=propagatingMax(den,rowScale[i]);}
  R maximumValue=maximum(m,tmp);__syncthreads();
- for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){R value=residualMode?output[i]:ax[i];R t=maximumValue>0?value/maximumValue:R(0);q+=t*t;}
+ for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){R value=residualMode?output[i]:values[i];R t=maximumValue>0?value/maximumValue:R(0);q+=t*t;}
  R ss=sum(q,tmp);__syncthreads();R dd=maximum(den,tmp);
  if(!threadIdx.x){partial[blockIdx.x]=maximumValue;partial[gridDim.x+blockIdx.x]=ss;partial[2*gridDim.x+blockIdx.x]=dd;}
 }
@@ -164,7 +166,7 @@ __global__ void normalizeVector(int n,const R* w,R* v,const R* stats){
 __global__ void triangular(const R* h,R* g,State* s){
  if(threadIdx.x)return;s->changed=0;for(int k=s->used-1;k>=0;--k){R q=g[k];for(int j=k+1;j<s->used;++j)q-=h[j*17+k]*g[j];R d=h[k*17+k];g[k]=d!=0?q/d:R(0);}
 }
-__global__ void parallelUpdate(int n,R* x,const R* z,const R* g,State* s){
+__global__ void parallelUpdate(int n,CompensatedField<R> x,const R* z,const R* g,State* s){
  updateFeasibleIntensity(n,x,z,g,s);
 }
 
@@ -177,22 +179,23 @@ class RadiationFgmres {
  public:
  using Controls=radiationFgmresDetail::Controls;using Report=radiationFgmresDetail::Report;
  using Operation=std::function<ExecutionGraphNode(ExecutionGraph,ExecutionGraphNode,const R*,R*)>;
+ using ResidualOperation=std::function<ExecutionGraphNode(ExecutionGraph,ExecutionGraphNode,CompensatedField<R>,R*,R*)>;
  RadiationFgmres()=default;~RadiationFgmres(){release();}
  RadiationFgmres(const RadiationFgmres&)=delete;RadiationFgmres& operator=(const RadiationFgmres&)=delete;
  void configure(int n){if(n==n_&&state_)return;release();n_=n;allocate(v_,size_t(n)*17);allocate(z_,size_t(n)*16);allocate(w_,n);allocate(h_,17*16);allocate(g_,17);allocate(cs_,16);allocate(sn_,16);allocate(state_,1);blocks_=std::min(256,(n+127)/128);allocate(partial_,size_t(blocks_)*16);allocate(dots_,16);allocate(stats_,3);}
  const Report* report()const{return &state_->report;}
- ExecutionGraphNode append(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,R* x,const R* rhs,Controls controls,const Operation& apply,const Operation& precondition){
+ ExecutionGraphNode append(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,CompensatedField<R> x,R* rowScale,Controls controls,const Operation& apply,const Operation& precondition,const ResidualOperation& measure){
  using namespace radiationFgmresDetail;using namespace executionGraphDetail;auto st=static_cast<cudaStream_t>(stream);
  auto capture=[&](ExecutionGraph gr,ExecutionGraphNode d,auto fn){return appendCaptured(gr,d?std::vector<cudaGraphNode_t>{d}:std::vector<cudaGraphNode_t>{},st,fn);};
  auto norm=[&](bool first,cudaGraphConditionalHandle handle){
- if(n_<512){residual<<<1,128,128*sizeof(R),st>>>(n_,rhs,w_,v_,state_,controls,first,handle);return;}
- vectorStats<<<blocks_,128,128*sizeof(R),st>>>(n_,rhs,w_,v_,partial_,true);
+ if(n_<512){residual<<<1,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,state_,controls,first,handle);return;}
+ vectorStats<<<blocks_,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,partial_,true);
  finishStats<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,stats_);
  finishResidual<<<1,1,0,st>>>(stats_,state_,controls,first,handle);
  };
  cudaGraphConditionalHandle loop;checked(cudaGraphConditionalHandleCreate(&loop,graph,0,cudaGraphCondAssignDefault));
  auto node=capture(graph,dep,[&]{initialize<<<1,1,0,st>>>(state_,controls);});
- node=apply(graph,node,x,w_);
+ node=measure(graph,node,x,w_,rowScale);
  node=capture(graph,node,[&]{norm(true,loop);});
  cudaGraph_t body=nullptr;auto finished=addWhile(graph,loop,{node},body);
  auto inner=capture(body,nullptr,[&]{if(n_<512)begin<<<1,128,0,st>>>(n_,v_,h_,g_,cs_,sn_,state_);else parallelBegin<<<blocks_,128,0,st>>>(n_,v_,h_,g_,cs_,sn_,state_);});
@@ -217,7 +220,7 @@ class RadiationFgmres {
  inner=conditional;
  }
  inner=capture(body,inner,[&]{if(n_<512)update<<<1,128,0,st>>>(n_,x,z_,h_,g_,state_);else{triangular<<<1,1,0,st>>>(h_,g_,state_);parallelUpdate<<<blocks_,128,0,st>>>(n_,x,z_,g_,state_);}});
- inner=apply(body,inner,x,w_);
+ inner=measure(body,inner,x,w_,rowScale);
  capture(body,inner,[&]{norm(false,loop);});
  return finished;
  }

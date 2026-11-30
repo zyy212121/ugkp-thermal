@@ -20,9 +20,13 @@ __global__ void evaluateOptics(int count,MieOpticalTableView table,const MieOpti
 struct MieOpticalProperties::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;
     Array<RadiationReal> temperature,diameter,mu,band,absorption,scattering,extinction,phase;
-    Array<RadiationReal> weights,cosines,scaling,nextScaling,rowError,columnError;
+    Array<RadiationReal> weights,cosines,singleScaling,nextSingleScaling,rowError,columnError;
+    Array<MiePhaseScale> scaling,nextScaling;
     Array<MieBracket> phaseBrackets;Array<MiePhaseMetrics> phaseMetrics;
     Array<MieOpticalQuery> queries;Array<MieOpticalResult> results;MieOpticalTableView table;
+    template<class Scale> void balance(const std::vector<MieOpticalQuery>&,const std::vector<RadiationReal>&,
+        const std::vector<RadiationReal>&,RadiationReal,int,std::vector<Scale>&,std::vector<MiePhaseMetrics>&,
+        Array<Scale>&,Array<Scale>&);
     Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfers.bind(stream);}
     ~Implementation(){transfers.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
 };
@@ -37,24 +41,37 @@ MieOpticalProperties::MieOpticalProperties(const MieOpticalTable& table):data_(n
 }
 MieOpticalProperties::~MieOpticalProperties()=default;
 MieOpticalTableView MieOpticalProperties::deviceTable()const noexcept{return data_->table;}
+template<class Scale>
+void MieOpticalProperties::Implementation::balance(const std::vector<MieOpticalQuery>& input,const std::vector<RadiationReal>& ordinates,
+    const std::vector<RadiationReal>& directionCosines,RadiationReal tolerance,int maximumIterations,std::vector<Scale>& published,
+    std::vector<MiePhaseMetrics>& metrics,Array<Scale>& current,Array<Scale>& next){
+    PinnedTransferQueue::Operation operation(transfers);
+    const int directions=ordinates.size();
+    const std::size_t entries=input.size()*ordinates.size();
+    queries.upload(input,transfers);weights.upload(ordinates,transfers);cosines.upload(directionCosines,transfers);
+    phaseBrackets.reserve(directionCosines.size());current.reserve(entries);next.reserve(entries);
+    rowError.reserve(entries);columnError.reserve(entries);phaseMetrics.reserve(input.size());
+    const int threads=workPlan().radiationBlockThreads;
+    if(!directionCosines.empty())mieDetail::phaseBrackets<<<(directionCosines.size()+threads-1)/threads,threads,0,stream>>>(
+        directionCosines.size(),table,cosines.ptr,phaseBrackets.ptr);
+    published.resize(entries);metrics.resize(input.size());
+    if(!input.empty()){
+        mieDetail::balancePhase<<<input.size(),threads,0,stream>>>(input.size(),directions,table,queries.ptr,weights.ptr,
+            phaseBrackets.ptr,tolerance,maximumIterations,current.ptr,next.ptr,rowError.ptr,columnError.ptr,phaseMetrics.ptr);
+        transfers.download(published.data(),current.ptr,entries*sizeof(Scale));
+        transfers.download(metrics.data(),phaseMetrics.ptr,metrics.size()*sizeof(MiePhaseMetrics));
+    }
+    transfers.finish();
+}
 void MieOpticalProperties::balance(const std::vector<MieOpticalQuery>& input,const std::vector<RadiationReal>& weights,
     const std::vector<RadiationReal>& cosines,RadiationReal tolerance,int maximumIterations,std::vector<RadiationReal>& scaling,
     std::vector<MiePhaseMetrics>& metrics){
-    auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);
-    const int directions=weights.size();tolerance=radiationPhaseTolerance(tolerance,directions);
-    const std::size_t entries=input.size()*weights.size();
-    d.queries.upload(input,d.transfers);d.weights.upload(weights,d.transfers);d.cosines.upload(cosines,d.transfers);
-    d.phaseBrackets.reserve(cosines.size());d.scaling.reserve(entries);d.nextScaling.reserve(entries);
-    d.rowError.reserve(entries);d.columnError.reserve(entries);d.phaseMetrics.reserve(input.size());
-    if(!cosines.empty())mieDetail::phaseBrackets<<<(cosines.size()+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(cosines.size(),d.table,d.cosines.ptr,d.phaseBrackets.ptr);
-    scaling.resize(entries);metrics.resize(input.size());
-    if(!input.empty()){
-        mieDetail::balancePhase<<<input.size(),ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(input.size(),directions,d.table,d.queries.ptr,d.weights.ptr,
-            d.phaseBrackets.ptr,tolerance,maximumIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowError.ptr,d.columnError.ptr,d.phaseMetrics.ptr);
-        d.transfers.download(scaling.data(),d.scaling.ptr,entries*sizeof(RadiationReal));
-        d.transfers.download(metrics.data(),d.phaseMetrics.ptr,metrics.size()*sizeof(MiePhaseMetrics));
-    }
-    d.transfers.finish();
+    data_->balance(input,weights,cosines,tolerance,maximumIterations,scaling,metrics,data_->singleScaling,data_->nextSingleScaling);
+}
+void MieOpticalProperties::balance(const std::vector<MieOpticalQuery>& input,const std::vector<RadiationReal>& weights,
+    const std::vector<RadiationReal>& cosines,RadiationReal tolerance,int maximumIterations,std::vector<MiePhaseScale>& scaling,
+    std::vector<MiePhaseMetrics>& metrics){
+    data_->balance(input,weights,cosines,tolerance,maximumIterations,scaling,metrics,data_->scaling,data_->nextScaling);
 }
 void MieOpticalProperties::evaluate(const std::vector<MieOpticalQuery>& input,std::vector<MieOpticalResult>& output){
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);d.queries.upload(input,d.transfers);d.results.reserve(input.size());output.resize(input.size());

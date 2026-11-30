@@ -23,11 +23,9 @@ template<class T> struct MaterialArray {
         transfer.upload(ptr,converted.data(),converted.size()*sizeof(T));
     }
 };
-constexpr RadiationReal fourPiMaterial=RadiationReal(12.56637061435917295385057353311801153679);
-__host__ __device__ RadiationReal materialBlack(RadiationReal t,RadiationReal band){const RadiationReal square=t*t;return band*RadiationReal(5.670374419e-8)*square*square/(fourPiMaterial/4);}
 struct MaterialBalance {
     MieOpticalTableView table;RadiationReal diameter,incident;
-    __host__ __device__ RadiationReal operator()(RadiationReal temperature)const{return incident-fourPiMaterial*materialBlack(temperature,mieBand(table,temperature));}
+    __host__ __device__ RadiationReal operator()(RadiationReal temperature)const{return incident-radiationFourPi<RadiationReal>*bandBlackIntensity(temperature,mieBand(table,temperature));}
 };
 struct MaterialPower {
     MaterialBalance balance;RadiationReal epsilon,volume;
@@ -132,7 +130,7 @@ struct ParticleRadiationMaterial::Implementation {
     MaterialArray<int> anchorOffsets;
     MaterialArray<RadiationEnergyDomain<RadiationReal>> anchorDomains;
     MaterialArray<RadiationMaximum> maximumA,maximumB;
-    MaterialArray<RadiationReal> actualEnergy,entryB,slope,plusSlope,minusSlope,linearizedEmission,thermalFeedback,materialResidual,materialRelativeResidual,maximumMaterialResidual,finalFraction,searchRequest,searchActual,searchTemperature;
+    MaterialArray<RadiationReal> actualEnergy,entryB,slope,plusSlope,minusSlope,linearizedEmission,thermalFeedback,materialResidual,materialRelativeResidual,maximumMaterialResidual,finalFraction;
     MaterialArray<unsigned char> materialValid,trialInDomain,usedTemperatureGrid;
     MaterialArray<RadiationReal> temperatureGridAllowance,materialEffectiveRelative,materialAllowedResidual;
     MaterialArray<AnchorWindowDescriptor> windowDescriptor;
@@ -143,8 +141,8 @@ struct ParticleRadiationMaterial::Implementation {
  RadiationDeviceView anchorState{};
     RadiationReal anchorDt=0,anchorMinimum=0,anchorMaximum=0,anchorCp=0,anchorCutoff=0;
     bool anchorParcels=false,anchorActive=false;
-    AnchorArrays arrays(){AnchorArrays result{energy.ptr,actualEnergy.ptr,next.ptr,entryB.ptr,slope.ptr,plusSlope.ptr,minusSlope.ptr,linearizedEmission.ptr,thermalFeedback.ptr,materialResidual.ptr,materialRelativeResidual.ptr,maximumMaterialResidual.ptr,finalFraction.ptr,searchRequest.ptr,searchActual.ptr,searchTemperature.ptr,materialValid.ptr,trialInDomain.ptr,anchorDomains.ptr,anchorCutoff};
- result.temperatureGrid=temperatureGridAllowance.ptr;result.effectiveRelative=materialEffectiveRelative.ptr;result.allowedResidual=materialAllowedResidual.ptr;result.usedTemperatureGrid=usedTemperatureGrid.ptr;result.relativeTolerance=controls.boundedEnergyRelativeTolerance;
+    AnchorArrays arrays(){AnchorArrays result{energy.ptr,actualEnergy.ptr,next.ptr,entryB.ptr,slope.ptr,plusSlope.ptr,minusSlope.ptr,linearizedEmission.ptr,thermalFeedback.ptr,materialResidual.ptr,materialRelativeResidual.ptr,maximumMaterialResidual.ptr,finalFraction.ptr,materialValid.ptr,trialInDomain.ptr,anchorDomains.ptr,anchorCutoff};
+ result.temperatureGrid=temperatureGridAllowance.ptr;result.effectiveRelative=materialEffectiveRelative.ptr;result.allowedResidual=materialAllowedResidual.ptr;result.usedTemperatureGrid=usedTemperatureGrid.ptr;result.relativeTolerance=controls.boundedEnergyRelativeTolerance;result.maximumIterations=controls.boundedMaximumIterations;
  return result;}
     int cells=0,faces=0;bool resultReady=false;
     diagnostics::DeviceContext* diagnostics=nullptr;
@@ -219,7 +217,7 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
  }else{d.epsilon.upload(input.epsilon,d.transfer);d.mass.upload(input.mass,d.transfer);d.temperature.upload(input.temperature,d.transfer);d.diameter.upload(input.diameter,d.transfer);d.volume.upload(input.volume,d.transfer);
   v.enabled=true;v.cells=n;v.boundaryFaces=faces;v.epsilon=d.epsilon.ptr;v.mass=d.mass.ptr;v.temperature=d.temperature.ptr;v.diameter=d.diameter.ptr;v.volume=d.volume.ptr;v.producerStream=d.stream;}
  d.diagnostics=v.diagnostics;d.coupled.upload(input.coupledBoundary,d.transfer);d.coupledHost=input.coupledBoundary;
- d.next.reserve(n);d.energy.reserve(n);d.actualEnergy.reserve(n);d.entryB.reserve(n);d.slope.reserve(n);d.plusSlope.reserve(n);d.minusSlope.reserve(n);d.linearizedEmission.reserve(n);d.thermalFeedback.reserve(n);d.materialResidual.reserve(n);d.materialRelativeResidual.reserve(n);d.finalFraction.reserve(n);d.searchRequest.reserve(n);d.searchActual.reserve(n);d.searchTemperature.reserve(n);d.materialValid.reserve(n);d.trialInDomain.reserve(n);d.maximumMaterialResidual.reserve(1);d.temperatureGridAllowance.reserve(n);d.materialEffectiveRelative.reserve(n);d.materialAllowedResidual.reserve(n);d.usedTemperatureGrid.reserve(n);
+ d.next.reserve(n);d.energy.reserve(n);d.actualEnergy.reserve(n);d.entryB.reserve(n);d.slope.reserve(n);d.plusSlope.reserve(n);d.minusSlope.reserve(n);d.linearizedEmission.reserve(n);d.thermalFeedback.reserve(n);d.materialResidual.reserve(n);d.materialRelativeResidual.reserve(n);d.finalFraction.reserve(n);d.materialValid.reserve(n);d.trialInDomain.reserve(n);d.maximumMaterialResidual.reserve(1);d.temperatureGridAllowance.reserve(n);d.materialEffectiveRelative.reserve(n);d.materialAllowedResidual.reserve(n);d.usedTemperatureGrid.reserve(n);
  d.boundary.reserve(faces);d.anchorOffsets.reserve(n+1);d.anchorDomains.reserve(n);
  const int reductionWidth=std::max(2,workPlan().radiationBlockThreads);
  const int maximumBlocks=(n+reductionWidth-1)/reductionWidth;d.maximumA.reserve(maximumBlocks);d.maximumB.reserve(maximumBlocks);
@@ -251,7 +249,7 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
   d.windowDescriptor.ptr,d.anchors.ptr,d.anchorOffsets.ptr,d.anchorDomains.ptr,
   d.energy.ptr,d.actualEnergy.ptr,d.next.ptr,d.entryB.ptr,d.slope.ptr,d.plusSlope.ptr,d.minusSlope.ptr,
   d.linearizedEmission.ptr,d.thermalFeedback.ptr,d.materialResidual.ptr,d.materialRelativeResidual.ptr,
-  d.maximumMaterialResidual.ptr,d.finalFraction.ptr,d.searchRequest.ptr,d.searchActual.ptr,d.searchTemperature.ptr,
+  d.maximumMaterialResidual.ptr,d.finalFraction.ptr,
   d.materialValid.ptr,d.trialInDomain.ptr,d.temperatureGridAllowance.ptr,d.materialEffectiveRelative.ptr,
   d.materialAllowedResidual.ptr,d.usedTemperatureGrid.ptr,d.maximumA.ptr,d.maximumB.ptr};
  if(pointers!=d.graphPointers||n!=d.graphCells||width!=d.graphWidth){

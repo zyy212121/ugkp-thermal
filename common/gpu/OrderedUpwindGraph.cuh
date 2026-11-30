@@ -87,9 +87,13 @@ class OrderedUpwindGraph {
     void residual(OrderedUpwindDevice matrix,const int* owner,const int* neighbour,const RadiationReal* flux,
         const RadiationReal* diagonal,const RadiationReal* source,const RadiationReal* values,UpwindLinearControls controls,cudaStream_t stream){
         upwindResidual<<<std::max(1,(cells_+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads),ugkp::gpu::workPlan().radiationBlockThreads,0,stream>>>(matrix,diagonal,source,values,residual_.ptr,magnitude_.ptr);
+        reduceResidual(owner,neighbour,flux,values,controls.small,stream);
+    }
+    void reduceResidual(const int* owner,const int* neighbour,const RadiationReal* flux,
+        const RadiationReal* values,RadiationReal small,cudaStream_t stream){
         upwindGraphDetail::normalizationFaces<<<std::max(1,(std::max(cells_,faces_)+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads),ugkp::gpu::workPlan().radiationBlockThreads,0,stream>>>(cells_,faces_,owner,neighbour,flux,values,magnitude_.ptr,valid_.ptr);
         maximum<true>(cells_,residual_.ptr,nullptr,0,&report_.ptr->maximumResidual,stream);
-        maximum(cells_+faces_,magnitude_.ptr,valid_.ptr,controls.small,&report_.ptr->maximumMagnitude,stream);
+        maximum(cells_+faces_,magnitude_.ptr,valid_.ptr,small,&report_.ptr->maximumMagnitude,stream);
     }
 public:
     OrderedUpwindGraph(const OrderedUpwindPlan& plan,OrderedUpwindDevice matrix,int faces,
@@ -187,10 +191,11 @@ private:
 public:
 
 
-    void measurePublished(OrderedUpwindDevice matrix,const int* owner,const int* neighbour,
-        const RadiationReal* flux,const RadiationReal* diagonal,const RadiationReal* source,
-        const RadiationReal* values,UpwindLinearControls controls,cudaStream_t stream){
-        residual(matrix,owner,neighbour,flux,diagonal,source,values,controls,stream);
+    template<class FillRows>
+    void measurePublished(const int* owner,const int* neighbour,const RadiationReal* flux,
+        const RadiationReal* values,RadiationReal small,cudaStream_t stream,FillRows fillRows){
+        fillRows(residual_.ptr,magnitude_.ptr);
+        reduceResidual(owner,neighbour,flux,values,small,stream);
     }
     const Report* report()const noexcept{return report_.ptr;}
 };

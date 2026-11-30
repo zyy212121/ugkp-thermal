@@ -1,27 +1,38 @@
 #pragma once
 #include "wall/ParticleWallFaceInteraction.H"
 #include "wall/GpuColdWall1DHandles.cuh"
+#include "GpuParticleFlightBudget.cuh"
 #include "GpuOperatorContract.cuh"
 
-template<bool SommerfeldEnabled = true>
-__device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const GPU_OPERATOR_TIME dt)
+template<bool Preview>
+__device__ int leaveParticleDomain(DeviceState& s, const int i)
+{
+    if constexpr (!Preview)
+    {
+        s.pStatus[i] = 0;
+        Foam::gpuWall::releaseColdWall1DHandle(s, i);
+    }
+    return -1;
+}
+
+template<bool SommerfeldEnabled = true, bool Preview = false>
+__device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const GPU_OPERATOR_TIME dt)
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
     {
-        return;
+        return -1;
     }
 
     int c = s.pCellId[i];
     if (c < 0 || c >= s.nCells)
     {
-        s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-        return;
+        return leaveParticleDomain<Preview>(s, i);
     }
 
 #if GPU_OPERATOR_THERMAL
     if (s.pStuck[i] != 0)
     {
+        if constexpr (Preview) return c;
         s.pux[i] = GPU_OPERATOR_G(0.0);
         s.puy[i] = GPU_OPERATOR_G(0.0);
         s.puz[i] = GPU_OPERATOR_G(0.0);
@@ -31,7 +42,7 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
             s.puyOld[i] = GPU_OPERATOR_G(0.0);
             s.puzOld[i] = GPU_OPERATOR_G(0.0);
         }
-        return;
+        return c;
     }
 
 #endif
@@ -43,8 +54,18 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
     GPU_OPERATOR_GEOMETRY vzStep = GPU_OPERATOR_G(0.5)*(s.puzOld[i] + s.puz[i]);
     GPU_OPERATOR_TIME remainingDt = dt;
     bool inside = pointInsideCell(s, c, x, y, z);
-    for (int hop = 0; hop < s.maxFaceWalkHops && remainingDt > GPU_OPERATOR_G(0.0); ++hop)
+    GPU_OPERATOR_TIME batchStart = remainingDt;
+    int hopsLeft = s.maxFaceWalkHops;
+    while (remainingDt > GPU_OPERATOR_G(0.0))
     {
+        if (hopsLeft <= 0)
+        {
+            if (!continueParticleFlight<Preview>(s, i, c, remainingDt, batchStart))
+                return c;
+            batchStart = remainingDt;
+            hopsLeft = s.maxFaceWalkHops;
+        }
+        --hopsLeft;
         const GPU_OPERATOR_GEOMETRY x1 = x + vxStep*remainingDt;
         const GPU_OPERATOR_GEOMETRY y1 = y + vyStep*remainingDt;
         const GPU_OPERATOR_GEOMETRY z1 = z + vzStep*remainingDt;
@@ -62,9 +83,7 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
         const int plane = firstSegmentIntersection(s, c, x, y, z, x1, y1, z1, hitT);
         if (plane < 0)
         {
-            s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-            return;
+            return leaveParticleDomain<Preview>(s, i);
         }
 
         const int kind = s.cellFaceKind[plane];
@@ -85,9 +104,7 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
             const int faceI = s.cellFaceId[plane];
             if (!isPeriodicFace(s, faceI))
             {
-                s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-                return;
+                return leaveParticleDomain<Preview>(s, i);
             }
             const GPU_OPERATOR_GEOMETRY eps =
                 GPU_OPERATOR_G(1.0e-9)*clampMin(s.cellLength[next], GPU_OPERATOR_G(1.0e-12));
@@ -104,9 +121,12 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
             const GPU_OPERATOR_GEOMETRY un = s.pux[i]*nx + s.puy[i]*ny + s.puz[i]*nz;
             const GPU_OPERATOR_GEOMETRY unStep = vxStep*nx + vyStep*ny + vzStep*nz;
             const GPU_OPERATOR_GEOMETRY restitution = s.cellFaceRestitution[plane];
-            s.pux[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*nx;
-            s.puy[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*ny;
-            s.puz[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*nz;
+            if constexpr (!Preview)
+            {
+                s.pux[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*nx;
+                s.puy[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*ny;
+                s.puz[i] -= (GPU_OPERATOR_G(1.0) + restitution)*un*nz;
+            }
             vxStep -= (GPU_OPERATOR_G(1.0) + restitution)*unStep*nx;
             vyStep -= (GPU_OPERATOR_G(1.0) + restitution)*unStep*ny;
             vzStep -= (GPU_OPERATOR_G(1.0) + restitution)*unStep*nz;
@@ -119,6 +139,8 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
 #if GPU_OPERATOR_THERMAL
         else if (kind == 5)
         {
+            // Thermal contact terminates this flight in its current cell.
+            if constexpr (Preview) return c;
             const GPU_OPERATOR_GEOMETRY nx = s.planeNx[plane];
             const GPU_OPERATOR_GEOMETRY ny = s.planeNy[plane];
             const GPU_OPERATOR_GEOMETRY nz = s.planeNz[plane];
@@ -212,28 +234,26 @@ __device__ void trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const
 #endif
         else
         {
-            s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-            return;
+            return leaveParticleDomain<Preview>(s, i);
         }
 
         if (c < 0 || c >= s.nCells)
         {
-            s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-            return;
+            return leaveParticleDomain<Preview>(s, i);
         }
     }
 
     inside = pointInsideCell(s, c, x, y, z);
     if (!inside || remainingDt > GPU_OPERATOR_G(0.0))
     {
-        s.pStatus[i] = 0;
-        Foam::gpuWall::releaseColdWall1DHandle(s,i);
-        return;
+        return leaveParticleDomain<Preview>(s, i);
     }
-    s.px[i] = x;
-    s.py[i] = y;
-    s.pz[i] = z;
-    s.pCellId[i] = c;
+    if constexpr (!Preview)
+    {
+        s.px[i] = x;
+        s.py[i] = y;
+        s.pz[i] = z;
+        s.pCellId[i] = c;
+    }
+    return c;
 }

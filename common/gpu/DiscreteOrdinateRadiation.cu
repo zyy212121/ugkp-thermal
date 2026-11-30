@@ -29,11 +29,10 @@ template<class T> struct Array {
     }
     void download(std::vector<T>& x,PinnedTransferQueue& queue){x.resize(size);queue.download(x.data(),ptr,size*sizeof(T));}
 };
-constexpr RadiationReal fourPi=RadiationReal(12.56637061435917295385057353311801153679);
-__device__ RadiationReal blackIntensity(RadiationReal t,RadiationReal band){const RadiationReal square=t*t;return band*RadiationReal(5.670374419e-8)*square*square/(fourPi/4);}
+constexpr RadiationReal fourPi=radiationFourPi<RadiationReal>;
 enum Location {Incident=1,Specular,Diffuse,Scattering,Linear,Moment,Outgoing,Dependency};
 struct Failure {RadiationReal value;int code,iteration,cell,component,face;};
-struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResidual=0,transportRelativeResidual=0,materialResidualTarget=0,transportResidualTarget=0;int iterations=0,preconditionerFallbackBlocks=0;unsigned long long linearSolves=0,totalLinearIterations=0;int lastLinearIterations=0,lastLinearStopReason=0;RadiationReal lastLinearResidual=0;bool lastLinearConverged=false,intensityUnchanged=false,correctPublishedResidual=false;
+struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResidual=0,transportRelativeResidual=0,materialResidualTarget=0,transportResidualTarget=0;int iterations=0,preconditionerFallbackBlocks=0;unsigned long long linearSolves=0,totalLinearIterations=0;int lastLinearIterations=0,lastLinearStopReason=0;RadiationReal lastLinearResidual=0;bool lastLinearConverged=false,intensityUnchanged=false,correctPublishedResidual=false,materialUpdated=false;
     unsigned long long matvecs=0,workLimit=0,remainingWork=0;
     int sourceStop=0, plateauSamples=0;
     RadiationReal plateauReference=0;
@@ -119,7 +118,9 @@ struct Geometry {
     const RadiationReal *volume,*weights,*internalFlux,*transportDiagonal,*boundaryFlux,*cosine,*area,*denominator,*fixed;
 };
 struct Fields {
-    RadiationReal *absorption,*scattering,*extinction,*asymmetry,*emission,*wallBlack,*scaling,*reference;
+    RadiationReal *absorption,*scattering,*extinction,*emission,*wallBlack;
+    MiePhaseScale* scaling;
+    RadiationReal* reference;
     MieOpticalQuery* query;
     MieOpticalTableView table;const MieBracket* phaseBrackets;
     const RadiationReal* emissivity;
@@ -176,84 +177,46 @@ __global__ void optics(Geometry g,Fields f,const RadiationReal* epsilon,const Ra
     RadiationReal cutoff,RadiationReal* initial,unsigned char* valid){
     const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;
     if(f.thermal&&f.thermal->trialMeanTemperature)temperature=f.thermal->trialMeanTemperature;
-    f.absorption[cell]=f.scattering[cell]=f.extinction[cell]=f.asymmetry[cell]=f.emission[cell]=0;
+    f.absorption[cell]=f.scattering[cell]=f.extinction[cell]=f.emission[cell]=0;
     f.query[cell]={diameter[cell],temperature[cell],0};initial[cell]=0;valid[cell]=0;
     if(epsilon[cell]<=cutoff)return;
-    const auto optical=mieOpticalProperties(f.table,f.query[cell]);
+    const auto d=mieLogBracket(f.table.diameter,f.table.diameters,diameter[cell]);
+    const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,temperature[cell]);
+    const auto optical=mieTransportOptics(f.table,d,t);
     f.absorption[cell]=3*epsilon[cell]*optical.absorption/(2*diameter[cell]);
     f.scattering[cell]=3*epsilon[cell]*optical.scattering/(2*diameter[cell]);
-    f.extinction[cell]=f.absorption[cell]+f.scattering[cell];f.asymmetry[cell]=optical.asymmetry;
-    initial[cell]=f.emission[cell]=blackIntensity(temperature[cell],optical.band);valid[cell]=1;
+    f.extinction[cell]=f.absorption[cell]+f.scattering[cell];
+    initial[cell]=f.emission[cell]=bandBlackIntensity(temperature[cell],optical.band);valid[cell]=1;
+}
+// Use the last evaluated optical state, including the final material iteration.
+__global__ void exportAsymmetry(int cells,MieOpticalTableView table,const MieOpticalQuery* queries,
+    const unsigned char* active,RadiationReal* asymmetry){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if(cell>=cells)return;
+    if(!active[cell]){asymmetry[cell]=0;return;}
+    const auto query=queries[cell];
+    const auto d=mieLogBracket(table.diameter,table.diameters,query.diameter);
+    const auto t=mieLinearBracket(table.temperature,table.temperatures,query.temperature);
+    asymmetry[cell]=mieAsymmetry(table,d,t);
 }
 __global__ void wallOptics(Geometry g,Fields f,const RadiationReal* temperature,RadiationReal* initial,unsigned char* valid){
     const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.boundary)return;
     const auto type=g.boundaryType[face];valid[g.cells+face]=0;initial[g.cells+face]=0;f.wallBlack[face]=0;
     if(type==RadiationBoundary::Diffuse||type==RadiationBoundary::Black){
-        f.wallBlack[face]=blackIntensity(temperature[face],mieBand(f.table,temperature[face]));
+        f.wallBlack[face]=bandBlackIntensity(temperature[face],mieBand(f.table,temperature[face]));
         initial[g.cells+face]=f.wallBlack[face];valid[g.cells+face]=1;
     }else if(type==RadiationBoundary::Fixed){initial[g.cells+face]=g.fixed[face];valid[g.cells+face]=1;}
 }
-__global__ void fillInitial(std::size_t count,RadiationReal* values,const RadiationReal* reference){const std::size_t i=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(i<count)values[i]=*reference;}
-__device__ RadiationReal incoming(Geometry g,Fields f,const RadiationReal* intensities,const RadiationReal* incident,int direction,int face,
-    Errors errors,int slot,unsigned priority){
-    const int cell=g.boundaryOwner[face],patch=g.boundaryPatch[face],local=g.boundaryFace[face];
-    switch(g.boundaryType[face]){
-    case RadiationBoundary::Specular:{
-        RadiationReal value=0;const int row=direction*g.boundary+face;
-        for(int e=g.reflectionOffsets[row];e<g.reflectionOffsets[row+1];++e)
-            value+=g.reflectionWeights[e]*consume(intensities[std::size_t(g.reflectionDonors[e])*g.cells+cell],
-                intensities[std::size_t(direction)*g.cells+cell],Specular,0,cell,patch,local,errors,slot,priority);
-        return value;
-    }
-    case RadiationBoundary::Zero:return 0;
-    case RadiationBoundary::Fixed:return g.fixed[face];
-    case RadiationBoundary::Black:return f.wallBlack[face];
-    default:return f.emissivity[face]*f.wallBlack[face]+(1-f.emissivity[face])*
-        consume(incident[face],incident[face],Diffuse,0,cell,patch,local,errors,slot,priority)/g.denominator[face];
-    }
-}
-__global__ void incidentFlux(Geometry g,const RadiationReal* intensities,RadiationReal* incident,Errors errors){
+__global__ void fillInitial(std::size_t count,AngularField field,const RadiationReal* reference){const std::size_t i=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(i<count)field.set(i,{*reference,0});}
+__global__ void checkBoundaryIntensities(Geometry g,AngularField field,Errors errors){
     const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.boundary)return;
-    const int cell=g.boundaryOwner[face];RadiationReal result=0;
-    for(int direction=0;direction<g.directions;++direction){const RadiationReal cosine=g.cosine[direction*g.boundary+face];if(cosine>0){
-        const RadiationReal value=intensities[std::size_t(direction)*g.cells+cell];
-        result+=g.weights[direction]*cosine*consume(value,value,Incident,0,cell,g.boundaryPatch[face],g.boundaryFace[face],errors,face,face);
-        if(!std::isfinite(value)||value < minimumRoundoffIntensity(value))return;
-    }}incident[face]=result;
-}
-__global__ void prepareDirection(Geometry g,Fields f,int direction,int iteration,const RadiationReal* intensities,
-    const RadiationReal* incident,RadiationReal* diagonal,RadiationReal* source,RadiationReal* solved,Errors errors,const SourceReport* progress=nullptr,bool physicalSource=false){
-    const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;
-    if(progress){if(progress->failure.code)return;iteration=progress->iterations;}
-    diagonal[cell]=g.transportDiagonal[std::size_t(direction)*g.cells+cell]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell];
-    RadiationReal rhs=0;
-    for(int i=g.boundaryOffsets[cell];i<g.boundaryOffsets[cell+1];++i){const int face=g.boundaryCells[i];const RadiationReal flux=g.boundaryFlux[direction*g.boundary+face];
-        if(flux<0){const RadiationReal value=incoming(g,f,intensities,incident,direction,face,errors,cell,face);
-
-
-            if(errors.records[cell].code)return;
-            rhs-=flux*value;}}
-    RadiationReal mean=0;
-    if(f.scattering[cell]!=0){
-        const auto d=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
-        const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
-        for(int other=0;other<g.directions;++other){const RadiationReal value=consume(intensities[std::size_t(other)*g.cells+cell],*f.reference,
-            Scattering,iteration,cell,-1,-1,errors,cell,g.boundary+cell);
-            if(errors.records[cell].code)return;
-            mean+=mieDetail::phaseProbability(f.table,d,t,g.weights,f.phaseBrackets,f.scaling+std::size_t(cell)*g.directions,g.directions,direction,other)*value;}
+    const int cell=g.boundaryOwner[face];
+    for(int a=0;a<g.directions;++a){
+        if(g.cosine[a*g.boundary+face]<=0)continue;
+        const auto value=field.get(a*g.cells+cell).high;
+        consume(value,value,Incident,0,cell,g.boundaryPatch[face],g.boundaryFace[face],errors,face,face);
+        if(errors.records[face].code)return;
     }
-    RadiationReal emission=f.emission[cell];
-    if(!physicalSource&&f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback){
-        RadiationReal G=0;
-        for(int other=0;other<g.directions;++other)
-            G+=g.weights[other]*consume(intensities[std::size_t(other)*g.cells+cell],*f.reference,
-                Scattering,iteration,cell,-1,-1,errors,cell,g.boundary+cell);
-        if(errors.records[cell].code)return;
-
-        emission=f.thermal->linearizedEmission[cell]+f.thermal->thermalFeedback[cell]*G/fourPi;
-    }
-    source[cell]=rhs+g.volume[cell]*(f.absorption[cell]*emission+f.scattering[cell]*mean);
-    solved[cell]=intensities[std::size_t(direction)*g.cells+cell];
 }
 struct DirectionChange {
     RadiationMaximum difference{},magnitude{};
@@ -274,17 +237,23 @@ __device__ inline void storeDirectionChange(DirectionChange local,DirectionChang
         }else partial[std::size_t(blockIdx.y)*gridDim.x+blockIdx.x]=shared[0];
     }
 }
-__global__ void relaxDirections(int cells,RadiationReal relaxation,const RadiationReal* old,RadiationReal* intensities,
+__global__ void relaxDirections(int cells,RadiationReal relaxation,AngularField old,AngularField intensities,
     RadiationReal small,const SourceReport* progress,DirectionChange* partial,RadiationReal* result,unsigned char* changed){
     extern __shared__ __align__(16) unsigned char storage[];
     const int cell=blockIdx.x*blockDim.x+threadIdx.x;
     DirectionChange value;
     if(cell<cells&&!progress->failure.code){
         const auto index=std::size_t(blockIdx.y)*cells+cell;
-        const RadiationReal before=old[index],solved=intensities[index];
-        const RadiationReal after=solved==before?before:(1-relaxation)*before+relaxation*solved;
-        intensities[index]=after;
-        value={maximumSegment(RadiationReal(fabs(after-before))),maximumSegment(RadiationReal(fabs(after)))};
+        const auto before=old.get(index),solved=intensities.get(index);
+        auto change=solved.minus(before);
+        AngularValue after=solved;
+        if(relaxation!=1){
+            change=change.times(relaxation);
+            after=before;after.add(change);
+        }
+        intensities.set(index,after);
+        value={maximumSegment(RadiationReal(fabs(after.minus(before).high))),maximumSegment(RadiationReal(fabs(after.high)))};
+
     }
     storeDirectionChange(value,reinterpret_cast<DirectionChange*>(storage),partial,result,changed,small);
 }
@@ -295,9 +264,9 @@ __global__ void reduceDirectionChanges(int count,const DirectionChange* input,Di
     const auto value=i<count?input[std::size_t(blockIdx.y)*count+i]:DirectionChange{};
     storeDirectionChange(value,reinterpret_cast<DirectionChange*>(storage),partial,result,changed,small);
 }
-__global__ void fillParentInitial(std::size_t count,RadiationReal* values,const RadiationReal* reference,const int* warm){
+__global__ void fillParentInitial(std::size_t count,AngularField field,const RadiationReal* reference,const int* warm){
     const std::size_t i=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;
-    if(i<count&&!*warm)values[i]=*reference;
+    if(i<count&&!*warm)field.set(i,{*reference,0});
 }
 __global__ void acceptParentWarmStart(const SourceReport* report,int* warm){
     if(!threadIdx.x&&!report->failure.code)*warm=1;
@@ -355,6 +324,7 @@ __global__ void finishSourceIteration(SourceReport* report,const RadiationReal* 
     const bool materialReady=report->materialRelativeResidual<=report->materialResidualTarget;
     const bool intensityReady=*change<=controls.sourceTolerance;
     const bool transportReady=report->transportRelativeResidual<=controls.linearTolerance;
+    report->materialUpdated=materialUpdates&&thermal&&thermal->materialRelativeResidual;
     const bool correctionWasRequested=report->correctPublishedResidual;
     const bool transportUpdateApplied=controls.sourceRelaxation==1||intensityReady;
     report->correctPublishedResidual=!transportReady&&materialReady&&transportUpdateApplied&&report->lastLinearConverged;
@@ -403,23 +373,38 @@ __global__ void sourcePreparationReady(int* stage,const int* pending,cudaGraphCo
     if(pending&&*pending)cudaGraphSetConditional(loop,0);
     else{*stage=3;source->preconditionerFallbackBlocks=max(source->preconditionerFallbackBlocks,prepared->preconditionerFallbackBlocks);}
 }
-__global__ void moments(Geometry g,Fields f,const RadiationReal* intensities,int iteration,RadiationReal* incident,RadiationReal* power,Errors errors,const SourceReport* progress=nullptr){
-    const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;
-    if(progress){if(progress->failure.code)return;iteration=progress->iterations;}
-    RadiationReal value=0;
-    for(int direction=0;direction<g.directions;++direction){value+=g.weights[direction]*consume(intensities[std::size_t(direction)*g.cells+cell],
-        *f.reference,Moment,iteration,cell,direction,-1,errors,cell,direction*g.cells+cell);if(errors.records[cell].code)return;}
-    incident[cell]=value;power[cell]=f.absorption[cell]==0?0:f.absorption[cell]*(value-fourPi*f.emission[cell]);
+__global__ void moments(Geometry g,Fields f,AngularField field,int iteration,RadiationReal* incident,
+    RadiationReal* incidentLow,RadiationReal* power,Errors errors,const SourceReport* progress){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells||progress->failure.code)return;
+    iteration=progress->iterations;
+    AngularValue G{};
+    for(int a=0;a<g.directions;++a){
+        auto v=field.get(a*g.cells+cell);
+        auto valid=consume(v.high,*f.reference,Moment,iteration,cell,a,-1,errors,cell,a*g.cells+cell);
+        if(errors.records[cell].code)return;
+        if(valid!=v.high)v={valid,0};
+        G.addProduct(g.weights[a],v);
+    }
+    incident[cell]=G.high;incidentLow[cell]=G.low;
+    G.addProduct(-fourPi,f.emission[cell]);power[cell]=f.absorption[cell]==0?0:G.times(f.absorption[cell]).high;
 }
-__global__ void boundaryResult(Geometry g,Fields f,const RadiationReal* intensities,const RadiationReal* incident,int iteration,RadiationReal* output,Errors errors,const SourceReport* progress=nullptr){
-    const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.boundary)return;
-    if(progress){if(progress->failure.code)return;iteration=progress->iterations;}
-    const int cell=g.boundaryOwner[face];RadiationReal result=0;
-    for(int direction=0;direction<g.directions;++direction){const RadiationReal cosine=g.cosine[direction*g.boundary+face];RadiationReal value=0;
-        if(cosine>0)value=consume(intensities[std::size_t(direction)*g.cells+cell],*f.reference,Outgoing,iteration,cell,g.boundaryPatch[face],g.boundaryFace[face],errors,face,face);
-        else if(cosine<0)value=incoming(g,f,intensities,incident,direction,face,errors,face,face);
-        if(errors.records[face].code)return;result+=g.weights[direction]*cosine*value;
-    }output[face]=result;
+__global__ void boundaryResult(Geometry g,Fields f,AngularField field,RadiationReal* output,Errors errors,const SourceReport* progress){
+    const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.boundary||progress->failure.code)return;
+    const int cell=g.boundaryOwner[face];AngularValue result{};
+    for(int a=0;a<g.directions;++a){
+        const auto cosine=g.cosine[a*g.boundary+face];
+        if(cosine==0)continue;
+        auto intensity=field.get(a*g.cells+cell);
+        if(cosine<0){
+            intensity=boundaryEmission(g,f,face);
+            intensity.add(boundaryReflection(g,f,field,a,face));
+        }
+        const auto valid=consume(intensity.high,*f.reference,Outgoing,progress->iterations,cell,g.boundaryPatch[face],g.boundaryFace[face],errors,face,face);
+        if(errors.records[face].code)return;
+        if(valid!=intensity.high)intensity={valid,0};
+        result.addProduct(g.weights[a],intensity.times(cosine));
+    }
+    output[face]=result.high;
 }
 const char* location(int code){switch(code){case Incident:return "incident boundary-flux reconstruction";case Specular:return "specular boundary reflection";
 case Diffuse:return "diffuse reflected incident flux";case Scattering:return "table-Mie scattering source";case Linear:return "FV upwind linear solve";
@@ -450,9 +435,10 @@ struct DiscreteOrdinateRadiation::Implementation {
     Array<unsigned char> residentWallTemperature,contactEmissivity;
     cudaEvent_t inputReady=nullptr;bool residentMass=false,resultReady=false,sourceInFlight=false,preconditionerWarningPublished=false;
     diagnostics::DeviceContext* diagnostics=nullptr;
-    Array<RadiationReal> absorption,scattering,extinction,asymmetry,emission,wallBlack,scaling,nextScaling,rowError,columnError,reference;
+    Array<RadiationReal> absorption,scattering,extinction,asymmetry,emission,wallBlack,rowError,columnError,reference;
+    Array<MiePhaseScale> scaling,nextScaling;
     Array<MieOpticalQuery> queries;Array<MieBracket> phaseBrackets;Array<MiePhaseMetrics> phaseMetrics;
-    Array<RadiationReal> intensities,frozen,incident,initial,incidentRadiation,power,wallFlux,directionChange;
+    Array<RadiationReal> intensities,intensityLow,frozen,frozenLow,initial,incidentRadiation,incidentLow,power,wallFlux,directionChange;
 
     Array<DirectionChange> changePartials,changeScratch;
     Array<unsigned char> intensityChanged;
@@ -475,7 +461,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     SparseConjugateGradient lowOrder;
     Array<OrderedUpwindDevice> transportMatrices;
     Array<int> cellOffsets,cellFaces;
-    Array<RadiationReal> transportRhs,sweepRhs,sweepCorrection;
+    Array<RadiationReal> transportScale,sweepRhs,sweepCorrection;
     Array<RadiationReal> lowDiagonal,lowUpper,lowLower,lowSource,lowBoundaryDiagonal,lowBoundarySource,lowRhs,lowCorrection;
     std::vector<int> lowBoundaryNeighbour;
     struct DirectionWorkspace {
@@ -534,6 +520,12 @@ struct DiscreteOrdinateRadiation::Implementation {
     void maximum(int count,const RadiationReal* input,const unsigned char* valid,RadiationReal initialValue,RadiationReal* output){
         enqueueOrderedMaximum(count,input,valid,initialValue,output,partialA.ptr,partialB.ptr,workPlan().radiationBlockThreads,stream);
     }
+    void updateLowOrderFaces(){
+        if(!g.faces)return;
+        const int width=workPlan().radiationBlockThreads;
+        domLowFace<<<(g.faces+width-1)/width,width,0,stream>>>(g,lowUpper.ptr,lowLower.ptr);
+        checked(cudaGetLastError());
+    }
     void initialize(){
         radiationGeometryDetail::validate(geometry);
         PinnedTransferQueue::Operation operation(transfers);
@@ -548,10 +540,11 @@ struct DiscreteOrdinateRadiation::Implementation {
         std::vector<std::vector<int>> perCell(cells);for(int face=0;face<boundary;++face)perCell[geometry.boundaryOwner[face]].push_back(face);
         std::vector<int> offsets(1,0),entries;for(const auto& row:perCell){entries.insert(entries.end(),row.begin(),row.end());offsets.push_back(entries.size());}
         boundaryOffsets.upload(offsets,transfers);boundaryCells.upload(entries,transfers);
-        for(auto* field:{&absorption,&scattering,&extinction,&asymmetry,&emission,&incidentRadiation,&power})field->resize(cells);
+        for(auto* field:{&absorption,&scattering,&extinction,&asymmetry,&emission,&incidentRadiation,&incidentLow,&power})field->resize(cells);
         wallBlack.resize(boundary);wallFlux.resize(boundary);reference.resize(1);queries.resize(cells);phaseMetrics.resize(cells);phaseBrackets.resize(std::size_t(angles)*angles);
-        for(auto* field:{&scaling,&nextScaling,&rowError,&columnError,&intensities,&frozen})field->resize(angular);
-        incident.resize(boundary);initial.resize(cells+boundary);initialValid.resize(cells+boundary);directionChange.resize(angles);intensityChanged.resize(angles);
+        scaling.resize(angular);nextScaling.resize(angular);
+        for(auto* field:{&rowError,&columnError,&intensities,&intensityLow,&frozen,&frozenLow})field->resize(angular);
+        initial.resize(cells+boundary);initialValid.resize(cells+boundary);directionChange.resize(angles);intensityChanged.resize(angles);
         reductionA.resize(1);firstError.resize(1);failures.resize(std::max({1,cells,boundary}));
         partialA.resize(std::max(1,(std::max(cells+boundary,angles)+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads));partialB.resize(partialA.size);
         epsilon.resize(cells);mass.resize(cells);temperature.resize(cells);diameter.resize(cells);wallTemperature.resize(boundary);emissivity.resize(boundary);
@@ -579,7 +572,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         g={cells,angles,int(geometry.owner.size()),boundary,owner.ptr,neighbour.ptr,boundaryOwner.ptr,boundaryPatch.ptr,boundaryFace.ptr,
             reflected.ptr,boundaryOffsets.ptr,boundaryCells.ptr,reflectionOffsets.ptr,reflectionDonors.ptr,reflectionWeights.ptr,boundaryType.ptr,volume.ptr,weights.ptr,internalFlux.ptr,transportDiagonal.ptr,
             boundaryFlux.ptr,cosines.ptr,area.ptr,denominator.ptr,fixed.ptr};
-        f={absorption.ptr,scattering.ptr,extinction.ptr,asymmetry.ptr,emission.ptr,wallBlack.ptr,scaling.ptr,reference.ptr,queries.ptr,optical.deviceTable(),phaseBrackets.ptr,emissivity.ptr};
+        f={absorption.ptr,scattering.ptr,extinction.ptr,emission.ptr,wallBlack.ptr,scaling.ptr,reference.ptr,queries.ptr,optical.deviceTable(),phaseBrackets.ptr,emissivity.ptr};
         mieDetail::phaseBrackets<<<std::max(1,(angles*angles+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads),ugkp::gpu::workPlan().radiationBlockThreads,0,stream>>>(angles*angles,f.table,directionCosines.ptr,phaseBrackets.ptr);
         transfers.finish();
         concurrentAngles=controls.parallelAngles?std::max(1,std::min(angles,controls.maximumConcurrentAngles>0?controls.maximumConcurrentAngles:angles)):1;
@@ -613,11 +606,12 @@ struct DiscreteOrdinateRadiation::Implementation {
         std::vector<OrderedUpwindDevice> matrices;for(const auto& direction:directions)matrices.push_back(direction->matrix);
         transportMatrices.upload(matrices,transfers);
         cellOffsets.upload(geometry.cellOffsets,transfers);cellFaces.upload(geometry.cellFaces,transfers);
-        for(auto* field:{&transportRhs,&sweepRhs,&sweepCorrection})field->resize(angular);
+        for(auto* field:{&transportScale,&sweepRhs,&sweepCorrection})field->resize(angular);
         for(auto* field:{&lowDiagonal,&lowSource,&lowRhs,&lowCorrection})field->resize(cells);
         lowUpper.resize(g.faces);lowLower.resize(g.faces);lowBoundaryDiagonal.resize(boundary);lowBoundarySource.resize(boundary);
         if(cells)checked(cudaMemsetAsync(lowSource.ptr,0,cells*sizeof(RadiationReal),stream));
         if(boundary)checked(cudaMemsetAsync(lowBoundarySource.ptr,0,boundary*sizeof(RadiationReal),stream));
+        updateLowOrderFaces();
         lowBoundaryNeighbour.assign(boundary,-1);
         SparseLduView lowMatrix;lowMatrix.rows=cells;lowMatrix.faces=g.faces;lowMatrix.boundaryFaces=boundary;
         lowMatrix.owner=geometry.owner.data();lowMatrix.neighbour=geometry.neighbour.data();
@@ -720,13 +714,14 @@ struct DiscreteOrdinateRadiation::Implementation {
             }
         }
     optics<<<blocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g,f,d.epsilon.ptr,d.temperature.ptr,d.diameter.ptr,d.controls.activeEpsilonMinimum,d.initial.ptr,d.initialValid.ptr);
+    domLowBoundary<<<boundaryBlocks,width,0,d.stream>>>(g,f,d.lowBoundaryDiagonal.ptr);
     wallOptics<<<boundaryBlocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g,f,d.wallTemperature.ptr,d.initial.ptr,d.initialValid.ptr);
     d.maximum(g.cells+g.boundary,d.initial.ptr,d.initialValid.ptr,0,d.reference.ptr);
     if(g.cells)mieDetail::balancePhase<<<g.cells,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.cells,g.directions,f.table,d.queries.ptr,d.weights.ptr,d.phaseBrackets.ptr,
         d.controls.phaseTolerance,d.controls.phaseIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowError.ptr,d.columnError.ptr,d.phaseMetrics.ptr,d.scattering.ptr);
     const auto angularBlocks=std::max(std::size_t(1),(d.intensities.size+width-1)/width);
-    if(parent)fillParentInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,d.intensities.ptr,d.reference.ptr,d.parentWarm.ptr);
-    else if(!warmStart)fillInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,d.intensities.ptr,d.reference.ptr);
+    if(parent)fillParentInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr,d.parentWarm.ptr);
+    else if(!warmStart)fillInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr);
     }
     void invalidateSourceGraph(){
         clearSourceGraph();
@@ -771,15 +766,14 @@ struct DiscreteOrdinateRadiation::Implementation {
         const auto loop=upwindGraphDetail::addWhile(graph,handle,{resumed},body);
         cudaGraph_t beginBody=nullptr;
         const auto begun=branch(body,nullptr,1,beginBody);
+        const AngularField current{intensities.ptr,intensityLow.ptr},anchor{frozen.ptr,frozenLow.ptr};
         appendRecorded(beginBody,{},stream,[&]{
             beginSourceIteration<<<1,1,0,stream>>>(sourceReport.ptr);reset();
             if(intensities.size)checked(cudaMemcpyAsync(frozen.ptr,intensities.ptr,intensities.size*sizeof(RadiationReal),cudaMemcpyDeviceToDevice,stream));
-            incidentFlux<<<boundaryBlocks,width,0,stream>>>(g,intensities.ptr,incident.ptr,errors());
+            checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,current,errors());
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            domRhs<<<angularBlocks,width,0,stream>>>(g,f,transportRhs.ptr);
-            domLowFace<<<std::max(1,(g.faces+width-1)/width),width,0,stream>>>(g,lowUpper.ptr,lowLower.ptr);
+            if(frozenLow.size)checked(cudaMemcpyAsync(frozenLow.ptr,intensityLow.ptr,frozenLow.size*sizeof(RadiationReal),cudaMemcpyDeviceToDevice,stream));
             domLowRows<<<blocks,width,0,stream>>>(g,f,cellOffsets.ptr,cellFaces.ptr,lowUpper.ptr,lowDiagonal.ptr);
-            domLowBoundary<<<boundaryBlocks,width,0,stream>>>(g,f,lowBoundaryDiagonal.ptr);
             setSourceStage<<<1,1,0,stream>>>(sourceStage.ptr,2);
         });
         auto prepared=lowOrder.appendResidentLocalPreparation(body,begun);
@@ -792,12 +786,18 @@ struct DiscreteOrdinateRadiation::Implementation {
         linearControls.small=controls.small;linearControls.maximumIterations=std::max(1,controls.linearIterations);
         linearControls.availableWork=&sourceReport.ptr->remainingWork;
         linearControls.correctPublishedResidual=&sourceReport.ptr->correctPublishedResidual;
-        tail=krylov.append(solveBody,tail,stream,intensities.ptr,transportRhs.ptr,linearControls,
+        tail=krylov.append(solveBody,tail,stream,current,transportScale.ptr,linearControls,
             [&](ExecutionGraph graph,ExecutionGraphNode dep,const RadiationReal* input,RadiationReal* output){
                 return appendTransportApply(graph,dep,input,output);
             },
             [&](ExecutionGraph graph,ExecutionGraphNode dep,const RadiationReal* input,RadiationReal* output){
                 return appendTransportPreconditioner(graph,dep,input,output);
+            },
+            [&](ExecutionGraph graph,ExecutionGraphNode dep,AngularField values,RadiationReal* residual,RadiationReal* scale){
+                return appendRecorded(graph,{dep},stream,[&]{
+                    transportDefect<false><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,values,0,
+                        int(intensities.size),residual,scale,sourceReport.ptr,anchor);
+                });
             });
         tail=appendRecorded(solveBody,{tail},stream,[&]{
             domLinearWarning<<<std::max(1,(g.directions+width-1)/width),width,0,stream>>>(g.directions,krylov.report(),sourceReport.ptr,warnings.ptr,controls);
@@ -806,7 +806,7 @@ struct DiscreteOrdinateRadiation::Implementation {
                 const auto offset=std::size_t(first)*g.cells;
                 auto* current=changePartials.ptr;auto* scratch=changeScratch.ptr;
                 relaxDirections<<<dim3(blocks,angles),width,width*sizeof(DirectionChange),stream>>>(g.cells,
-                    controls.sourceRelaxation,frozen.ptr+offset,intensities.ptr+offset,controls.small,sourceReport.ptr,
+                    controls.sourceRelaxation,{frozen.ptr+offset,frozenLow.ptr+offset},{intensities.ptr+offset,intensityLow.ptr+offset},controls.small,sourceReport.ptr,
                     current,directionChange.ptr+first,intensityChanged.ptr+first);
                 int count=blocks;
                 while(count>1){
@@ -819,11 +819,11 @@ struct DiscreteOrdinateRadiation::Implementation {
         });
         if(thermalIterationHook){
             tail=appendRecorded(solveBody,{tail},stream,[&]{
-                reset();moments<<<blocks,width,0,stream>>>(g,f,intensities.ptr,0,incidentRadiation.ptr,power.ptr,errors(),sourceReport.ptr);
+                reset();moments<<<blocks,width,0,stream>>>(g,f,current,0,incidentRadiation.ptr,incidentLow.ptr,power.ptr,errors(),sourceReport.ptr);
                 rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
             });
             const RadiationThermalIterationDeviceView thermalView{g.cells,incidentRadiation.ptr,power.ptr,volume.ptr,
-                epsilon.ptr,mass.ptr,diameter.ptr,thermalCoupling.ptr};
+                epsilon.ptr,mass.ptr,diameter.ptr,thermalCoupling.ptr,incidentLow.ptr};
             tail=thermalIterationHook(solveBody,tail,stream,thermalView);
             tail=appendRecorded(solveBody,{tail},stream,[&]{
                 optics<<<blocks,width,0,stream>>>(g,f,epsilon.ptr,temperature.ptr,diameter.ptr,controls.activeEpsilonMinimum,initial.ptr,initialValid.ptr);
@@ -832,9 +832,9 @@ struct DiscreteOrdinateRadiation::Implementation {
             });
         }
         tail=appendRecorded(solveBody,{tail},stream,[&]{
-            reset();incidentFlux<<<boundaryBlocks,width,0,stream>>>(g,intensities.ptr,incident.ptr,errors());
+            reset();checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,current,errors());
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            moments<<<blocks,width,0,stream>>>(g,f,intensities.ptr,0,incidentRadiation.ptr,power.ptr,errors(),sourceReport.ptr);
+            moments<<<blocks,width,0,stream>>>(g,f,current,0,incidentRadiation.ptr,incidentLow.ptr,power.ptr,errors(),sourceReport.ptr);
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
         });
         std::vector<cudaGraphNode_t> measured;
@@ -844,11 +844,12 @@ struct DiscreteOrdinateRadiation::Implementation {
                 for(int angle=lane;angle<g.directions;angle+=concurrentAngles){
                     auto& q=*directions[angle];
                     reset(q,laneStream);
-                    prepareDirection<<<blocks,width,0,laneStream>>>(g,f,angle,0,intensities.ptr,incident.ptr,
-                        q.diagonal.ptr,q.source.ptr,q.solved.ptr,q.errors(),sourceReport.ptr,true);
-                    q.graph->measurePublished(q.matrix,owner.ptr,neighbour.ptr,internalFlux.ptr+std::size_t(angle)*g.faces,
-                        q.diagonal.ptr,q.source.ptr,q.solved.ptr,{controls.linearTolerance,controls.linearRelativeTolerance,
-                        controls.small,controls.linearIterations,controls.controlsAlreadyResolved},laneStream);
+                    q.graph->measurePublished(owner.ptr,neighbour.ptr,internalFlux.ptr+std::size_t(angle)*g.faces,
+                        intensities.ptr+std::size_t(angle)*g.cells,controls.small,laneStream,
+                        [&](RadiationReal* residual,RadiationReal* scale){
+                            transportDefect<true><<<blocks,width,0,laneStream>>>(g,f,transportMatrices.ptr,current,angle,
+                                g.cells,residual,scale,sourceReport.ptr,anchor);
+                        });
                     recordPublishedDirection<<<1,1,0,laneStream>>>(angle,q.graph->report(),controls.linearTolerance,q.errors(),warnings.ptr,publishedDirectionFailures.ptr);
                 }
             }));
@@ -860,11 +861,9 @@ struct DiscreteOrdinateRadiation::Implementation {
         });
         cudaGraph_t finalBody=nullptr;const auto completed=branch(graph,loop,4,finalBody);
         appendRecorded(finalBody,{},stream,[&]{
-            reset();incidentFlux<<<boundaryBlocks,width,0,stream>>>(g,intensities.ptr,incident.ptr,errors());
+            reset();moments<<<blocks,width,0,stream>>>(g,f,current,0,incidentRadiation.ptr,incidentLow.ptr,power.ptr,errors(),sourceReport.ptr);
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            reset();moments<<<blocks,width,0,stream>>>(g,f,intensities.ptr,0,incidentRadiation.ptr,power.ptr,errors(),sourceReport.ptr);
-            rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            reset();boundaryResult<<<boundaryBlocks,width,0,stream>>>(g,f,intensities.ptr,incident.ptr,0,wallFlux.ptr,errors(),sourceReport.ptr);
+            reset();boundaryResult<<<boundaryBlocks,width,0,stream>>>(g,f,current,wallFlux.ptr,errors(),sourceReport.ptr);
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
         });
         return completed;
@@ -905,6 +904,7 @@ void DiscreteOrdinateRadiation::updateGeometry(const RadiationGeometry& geometry
     upload(d.reflected,old.reflectedDirection,geometry.reflectedDirection);
     upload(d.volume,old.volume,geometry.volume);upload(d.weights,old.weights,geometry.weights);
     upload(d.internalFlux,old.internalFlux,geometry.internalFlux);
+    if(old.weights!=geometry.weights||old.internalFlux!=geometry.internalFlux)d.updateLowOrderFaces();
     upload(d.transportDiagonal,old.transportDiagonal,geometry.transportDiagonal);
     upload(d.boundaryFlux,old.boundaryFlux,geometry.boundaryFlux);
     upload(d.cosines,old.boundaryCosine,geometry.boundaryCosine);
@@ -1055,6 +1055,12 @@ RadiationResult DiscreteOrdinateRadiation::collect(bool exportFields){
     RadiationResult result;SourceReport report;
     d.transfers.download(&report,d.sourceReport.ptr,sizeof(report));
     if(exportFields){
+        if(d.g.cells){
+            const int width=workPlan().radiationBlockThreads;
+            exportAsymmetry<<<(d.g.cells+width-1)/width,width,0,d.stream>>>(
+                d.g.cells,d.f.table,d.queries.ptr,d.initialValid.ptr,d.asymmetry.ptr);
+            checked(cudaGetLastError());
+        }
         d.warnings.download(result.directionWarnings,d.transfers);
         d.absorption.download(result.absorption,d.transfers);d.scattering.download(result.scattering,d.transfers);d.extinction.download(result.extinction,d.transfers);
         d.asymmetry.download(result.asymmetry,d.transfers);d.incidentRadiation.download(result.incident,d.transfers);d.power.download(result.power,d.transfers);
@@ -1073,7 +1079,7 @@ RadiationResult DiscreteOrdinateRadiation::collect(bool exportFields){
     result.lastLinearIterations=report.lastLinearIterations;result.lastLinearStopReason=report.lastLinearStopReason;
     result.lastLinearResidual=report.lastLinearResidual;result.lastLinearConverged=report.lastLinearConverged;
     result.sourceResidualTarget=d.controls.sourceTolerance;
-    result.sourceConverged=report.maximumRelativeChange<=d.controls.sourceTolerance
+    result.sourceConverged=report.sourceStop==1&&report.maximumRelativeChange<=d.controls.sourceTolerance
         &&report.materialRelativeResidual<=report.materialResidualTarget
         &&report.transportRelativeResidual<=report.transportResidualTarget;
     result.sourceIterations=report.iterations;result.maximumRelativeChange=report.maximumRelativeChange;result.materialRelativeResidual=report.materialRelativeResidual;result.transportRelativeResidual=report.transportRelativeResidual;result.materialResidualTarget=report.materialResidualTarget;result.transportResidualTarget=report.transportResidualTarget;d.resultReady=true;return result;
@@ -1107,17 +1113,35 @@ void DiscreteOrdinateRadiation::freezeIntensities(RadiationWarmStart& snapshot, 
         throw std::runtime_error("DOM snapshot intensity field shape differs from accepted geometry");
     SnapshotLayout layout;
     slot.range=layout.allocate<RadiationReal>(d.intensities.size);
+    slot.low=layout.allocate<RadiationReal>(d.intensityLow.size);
     slot.transfer.freeze(layout.bytes,d.stream,[&](unsigned char* bytes) {
         slot.range.copy(bytes,d.intensities.ptr,d.stream);
+        slot.low.copy(bytes,d.intensityLow.ptr,d.stream);
     });
     if (nextWriter) slot.transfer.orderNextWriter(static_cast<cudaStream_t>(nextWriter));
 }
-void DiscreteOrdinateRadiation::downloadIntensities(std::vector<double>& output)const{
-    awaitCompletion();auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);std::vector<RadiationReal> values;d.intensities.download(values,d.transfers);d.transfers.finish();
-    output.assign(values.begin(),values.end());
+void DiscreteOrdinateRadiation::downloadIntensities(std::vector<double>& output,std::vector<double>* low)const{
+    awaitCompletion();auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);
+    std::vector<RadiationReal> hi,lo;
+    d.intensities.download(hi,d.transfers);d.intensityLow.download(lo,d.transfers);d.transfers.finish();
+    output.assign(hi.begin(),hi.end());
+    if(low)low->assign(lo.begin(),lo.end());
+    else for(std::size_t i=0;i<hi.size();++i)output[i]+=lo[i];
 }
-void DiscreteOrdinateRadiation::uploadIntensities(const std::vector<double>& input){
-    awaitCompletion();auto& d=*data_;if(input.size()!=d.intensities.size)throw std::invalid_argument("radiation warm-start shape mismatch");
-    PinnedTransferQueue::Operation operation(d.transfers);d.intensities.upload(input,d.transfers);d.transfers.finish();d.forceColdStart=false;
+void DiscreteOrdinateRadiation::uploadIntensities(const std::vector<double>& input,const std::vector<double>* low){
+    awaitCompletion();auto& d=*data_;
+    if(input.size()!=d.intensities.size||(low&&!low->empty()&&low->size()!=input.size()))
+        throw std::invalid_argument("radiation warm-start shape mismatch");
+    std::vector<RadiationReal> hi(input.size()),lo(input.size());
+    for(std::size_t i=0;i<input.size();++i){
+        // Normalize when a restart was written in another precision.
+        const auto first=static_cast<RadiationReal>(input[i]);
+        CompensatedValue<RadiationReal> value{first,static_cast<RadiationReal>(input[i]-double(first))};
+        if(low&&!low->empty())value.add(static_cast<RadiationReal>((*low)[i]));
+        hi[i]=value.high;lo[i]=value.low;
+    }
+    PinnedTransferQueue::Operation operation(d.transfers);
+    d.intensities.upload(hi,d.transfers);d.intensityLow.upload(lo,d.transfers);
+    d.transfers.finish();d.forceColdStart=false;
 }
 }}

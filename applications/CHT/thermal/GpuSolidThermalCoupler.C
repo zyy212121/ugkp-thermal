@@ -668,7 +668,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
         auto equation=ugkp::gpu::residentImplicitThermalEquation
         (
             *residentDiffusion_,*sparse_,kappa,*candidate,Csec,oldTemperature(),deltaTExchange,true,
-            deviceFields.capacity,deviceProperties_->deviceCellAnchors(),deviceFields.readyStream,deviceFields.conductivity,true,nullptr,nullptr,deviceFields.conductivity+mesh_.nCells()
+            deviceFields.capacity,deviceProperties_->deviceCellAnchors(),deviceFields.readyStream,deviceFields.conductivity,true,nullptr,nullptr,deviceFields.conductivity+mesh_.nCells(),!prepareOnly
         );
         residentConvergence=residentDiffusion_->residentIteration();
         if(iteration==1&&residentConvergence){

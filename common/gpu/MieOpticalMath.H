@@ -9,6 +9,13 @@
 #define UGKP_MIE_HD
 #endif
 namespace ugkp { namespace gpu {
+template<class Real>
+inline constexpr Real radiationFourPi=Real(12.56637061435917295385057353311801153679);
+
+template<class Real> UGKP_MIE_HD inline Real bandBlackIntensity(Real temperature,Real band){
+    const Real square=temperature*temperature;
+    return band*Real(5.670374419e-8)*square*square/(radiationFourPi<Real>/Real(4));
+}
 struct MieOpticalTableView {
     int temperatures=0,diameters=0,angles=0;
     const RadiationReal *temperature=nullptr,*diameter=nullptr,*mu=nullptr,*band=nullptr;
@@ -62,15 +69,17 @@ UGKP_MIE_HD inline RadiationReal miePhase(const MieOpticalTableView& table,Radia
     return miePhaseAt(table,mieLogBracket(table.diameter,table.diameters,diameter),
         mieLinearBracket(table.temperature,table.temperatures,temperature),mieLinearBracket(table.mu,table.angles,mu));
 }
-UGKP_MIE_HD inline MieOpticalResult mieOpticalProperties(const MieOpticalTableView& table,const MieOpticalQuery& query){
-    const auto d=mieLogBracket(table.diameter,table.diameters,query.diameter);
-    const auto t=mieLinearBracket(table.temperature,table.temperatures,query.temperature);
-    MieOpticalResult result;
-    result.absorption=mieBilinear(table.absorption,table.temperatures,d,t);
-    result.scattering=mieBilinear(table.scattering,table.temperatures,d,t);
-    result.extinction=mieBilinear(table.extinction,table.temperatures,d,t);
-    result.band=mieBand(table,query.temperature);
-    result.phase=miePhaseAt(table,d,t,mieLinearBracket(table.mu,table.angles,query.mu));
+struct MieTransportOptics {RadiationReal absorption,scattering,band;};
+
+UGKP_MIE_HD inline MieTransportOptics mieTransportOptics(const MieOpticalTableView& table,
+    const MieBracket& d,const MieBracket& t){
+    return {mieBilinear(table.absorption,table.temperatures,d,t),
+        mieBilinear(table.scattering,table.temperatures,d,t),
+        mieBlend(table.band[t.lo],table.band[t.lo+1],t.weight)};
+}
+
+UGKP_MIE_HD inline RadiationReal mieAsymmetry(const MieOpticalTableView& table,
+    const MieBracket& d,const MieBracket& t){
     RadiationReal denominator=0,moment=0;
     RadiationReal previous=miePhaseAt(table,d,t,mieLinearBracket(table.mu,table.angles,table.mu[0]));
     for(int i=1;i<table.angles;++i){
@@ -81,8 +90,16 @@ UGKP_MIE_HD inline MieOpticalResult mieOpticalProperties(const MieOpticalTableVi
     }
     const RadiationReal value=moment/denominator;
     const RadiationReal upper=1<value?1:value;
-    result.asymmetry=-1>upper?-1:upper;
-    return result;
+    return -1>upper?-1:upper;
+}
+
+UGKP_MIE_HD inline MieOpticalResult mieOpticalProperties(const MieOpticalTableView& table,const MieOpticalQuery& query){
+    const auto d=mieLogBracket(table.diameter,table.diameters,query.diameter);
+    const auto t=mieLinearBracket(table.temperature,table.temperatures,query.temperature);
+    const auto transport=mieTransportOptics(table,d,t);
+    return {transport.absorption,transport.scattering,mieBilinear(table.extinction,table.temperatures,d,t),
+        transport.band,miePhaseAt(table,d,t,mieLinearBracket(table.mu,table.angles,query.mu)),
+        mieAsymmetry(table,d,t)};
 }
 }}
 #undef UGKP_MIE_HD

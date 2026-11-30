@@ -2,58 +2,6 @@
 #ifndef UGKWP_GPU_PACKING_PROJECTION_ALGEBRA_CUH
 #define UGKWP_GPU_PACKING_PROJECTION_ALGEBRA_CUH
 
-__device__ void mobilePackingPrimitive
-(
-    const DeviceState& s,
-    const int c,
-    GpuReal& eps,
-    GpuReal& ux,
-    GpuReal& uy,
-    GpuReal& uz
-)
-{
-    if (c < 0 || c >= s.nCells)
-    {
-        eps = GPU_R(0.0);
-        ux = GPU_R(0.0);
-        uy = GPU_R(0.0);
-        uz = GPU_R(0.0);
-        return;
-    }
-    const GpuReal rho = clampMin(finiteOr(s.mobilePackingRho[c], GPU_R(0.0)), GPU_R(0.0));
-    eps = rho/clampMin(s.rhoSolid, OfVSmall);
-    if (rho <= s.epsSMin*s.rhoSolid)
-    {
-        ux = GPU_R(0.0);
-        uy = GPU_R(0.0);
-        uz = GPU_R(0.0);
-        return;
-    }
-    ux = finiteOr(s.mobilePackingMomX[c], GPU_R(0.0))/rho;
-    uy = finiteOr(s.mobilePackingMomY[c], GPU_R(0.0))/rho;
-    uz = finiteOr(s.mobilePackingMomZ[c], GPU_R(0.0))/rho;
-}
-
-__device__ GpuReal packingTotalFraction
-(
-    const DeviceState& s,
-    const int c
-)
-{
-    if (c < 0 || c >= s.nCells)
-    {
-        return GPU_R(0.0);
-    }
-    const GpuReal rho =
-        clampMin
-        (
-            finiteOr(s.mobilePackingRho[c], GPU_R(0.0))
-          + finiteOr(s.packingStuckRho[c], GPU_R(0.0)),
-            GPU_R(0.0)
-        );
-    return rho/clampMin(s.rhoSolid, OfVSmall);
-}
-
 __device__ GpuReal packingResponseFraction
 (
     const DeviceState& s,

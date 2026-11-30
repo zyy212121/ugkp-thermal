@@ -51,7 +51,7 @@ __global__ void reference(State* physics,GasWindowProgress* progress,const GasWi
         stop(progress,physics->diagnostics,38003,p.reference,time);cudaGraphSetConditional(refresh,0);return;
     }
     setClock(physics->gasResidentInterval,time,p.reference);
-    p.refreshed=c.adaptive&&(!p.courantReady||p.gasSteps%std::uint64_t(c.courantPeriod)==0);
+    p.refreshed=c.adaptive&&ugkwp::courantRefreshDue(p.stepsSinceCourant,c.courantPeriod);
     cudaGraphSetConditional(refresh,p.refreshed&&!ugkp::diagnostics::hasFatal(physics->diagnostics));
 }
 __device__ inline GasWindowCourant merge(GasWindowCourant a,GasWindowCourant b){
@@ -85,13 +85,14 @@ __global__ void select(State* physics,GasWindowProgress* progress,const GasWindo
     if(p.stop!=GasWindowStop::Running||ugkp::diagnostics::hasFatal(physics->diagnostics)){
         cudaGraphSetConditional(physical,0);return;
     }
+    Real stable=p.requested;
     if(p.refreshed){
         if(courant->unavailable||!::isfinite(courant->value)||courant->value<0){
             stop(progress,physics->diagnostics,38004,courant->value);cudaGraphSetConditional(physical,0);return;
         }
-        p.rate=Real(courant->value/p.reference);p.courantReady=true;
+        const Real rate=Real(courant->value/p.reference);
+        if(rate>0)stable=c.cfl/rate;
     }
-    const Real stable=p.rate>0?c.cfl/p.rate:p.requested;
     const auto selected=selectGasMicrostep(c.adaptive,p.requested,p.remaining,stable,c.growth,
         minValue(c.cap,c.maximum),p.refreshed);
     p.dt=selected.accepted;p.nextDt=selected.next;
@@ -112,7 +113,9 @@ __global__ void accept(State* physics,GasWindowProgress* progress,const GasWindo
     if(p.stop==GasWindowStop::Running&&!ugkp::diagnostics::hasFatal(physics->diagnostics)){
         if(history)history[p.batchFrames]={interval->localBegin,interval->localEnd,interval->actualDt};
         p.lastBegin=interval->localBegin;
-        ++p.batchFrames;++p.microSteps;++p.gasSteps;p.elapsed=interval->localEnd;p.seed=p.nextDt;
+        ++p.batchFrames;++p.microSteps;p.elapsed=interval->localEnd;p.seed=p.nextDt;
+        p.stepsSinceCourant=controls->adaptive
+            ?ugkwp::acceptedCourantAge(p.stepsSinceCourant,controls->courantPeriod,p.refreshed):-1;
     }
     physics->gasResidentInterval.active=false;
     if(ugkp::diagnostics::hasFatal(physics->diagnostics)||p.stop==GasWindowStop::Fatal)p.stop=GasWindowStop::Fatal;

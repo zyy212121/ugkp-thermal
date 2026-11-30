@@ -73,6 +73,7 @@ struct RadiationThermalIterationDeviceView {
     const RadiationReal *incident=nullptr,*power=nullptr,*volume=nullptr;
     const RadiationReal *epsilon=nullptr,*mass=nullptr,*diameter=nullptr;
     const RadiationThermalCouplingDeviceView* coupling=nullptr;
+    const RadiationReal* incidentLow=nullptr;
 };
 using RadiationThermalIterationHook=std::function<ExecutionGraphNode(
     ExecutionGraph,ExecutionGraphNode,void*,const RadiationThermalIterationDeviceView&)>;
@@ -113,8 +114,8 @@ public:
     unsigned long long executionRevision()const noexcept;
 
     void freezeIntensities(RadiationWarmStart&, void* nextWriter=nullptr) const;
-    void downloadIntensities(std::vector<double>&)const;
-    void uploadIntensities(const std::vector<double>&);
+    void downloadIntensities(std::vector<double>&,std::vector<double>* low=nullptr)const;
+    void uploadIntensities(const std::vector<double>&,const std::vector<double>* low=nullptr);
 
 
 

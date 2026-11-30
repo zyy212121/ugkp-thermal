@@ -38,6 +38,7 @@
 #define GPU_OPERATOR_TIME double
 #define GPU_OPERATOR_R(x) x
 #include "../../../../common/GpuOperatorContract.cuh"
+#include "GpuPackingParcelKick.H"
 #include <cuda_runtime.h>
 #include "GpuGasOperatorDependencies.cuh"
 
@@ -427,9 +428,12 @@ struct DeviceState
                                                                        
     double* mobilePackingRho = nullptr;
     double* packingStuckRho = nullptr;
-    double* mobilePackingMomX = nullptr;
-    double* mobilePackingMomY = nullptr;
-    double* mobilePackingMomZ = nullptr;
+    double* mobilePackingPredictedMass = nullptr;
+    int* packingCellCount = nullptr;
+    int* packingCellBegin = nullptr;
+    PackingParcelKick<double>* packingParcelKicks = nullptr;
+    double* packingFaceResponse = nullptr;
+    int* packingDirectorySize = nullptr;
     int* mobilePackingActiveCellMask = nullptr;
     int* mobilePackingCorrectionCellMask = nullptr;
     int* mobilePackingActiveCellList = nullptr;
@@ -1150,9 +1154,12 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->solidPressurePhiEnergy);
     release(s->mobilePackingRho);
     release(s->packingStuckRho);
-    release(s->mobilePackingMomX);
-    release(s->mobilePackingMomY);
-    release(s->mobilePackingMomZ);
+    release(s->mobilePackingPredictedMass);
+    release(s->packingCellCount);
+    release(s->packingCellBegin);
+    release(s->packingParcelKicks);
+    release(s->packingFaceResponse);
+    release(s->packingDirectorySize);
     release(s->mobilePackingActiveCellMask);
     release(s->mobilePackingCorrectionCellMask);
     release(s->mobilePackingActiveCellList);
@@ -1478,9 +1485,15 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->solidPressurePhiEnergy, nf, "cudaMalloc strict solidPressurePhiEnergy");
     rc |= allocate(s->mobilePackingRho, nc, "cudaMalloc mobile packing density");
     rc |= allocate(s->packingStuckRho, nc, "cudaMalloc stuck packing density");
-    rc |= allocate(s->mobilePackingMomX, nc, "cudaMalloc mobile packing momentum x");
-    rc |= allocate(s->mobilePackingMomY, nc, "cudaMalloc mobile packing momentum y");
-    rc |= allocate(s->mobilePackingMomZ, nc, "cudaMalloc mobile packing momentum z");
+    if (s->jammingPressureEnabled)
+    {
+        rc |= allocate(s->mobilePackingPredictedMass, nc, "cudaMalloc predicted packing mass");
+        rc |= allocate(s->packingCellCount, nc, "cudaMalloc packing cell counts");
+        rc |= allocate(s->packingCellBegin, nc, "cudaMalloc packing cell offsets");
+        rc |= allocate(s->packingParcelKicks, np, "cudaMalloc packing parcel kicks");
+        rc |= allocate(s->packingFaceResponse, nf, "cudaMalloc packing face response");
+        rc |= allocate(s->packingDirectorySize, 1, "cudaMalloc packing directory size");
+    }
     rc |= allocate(s->mobilePackingActiveCellMask, nc, "cudaMalloc mobile packing active-cell mask");
     rc |= allocate(s->mobilePackingCorrectionCellMask, nc, "cudaMalloc mobile packing correction-cell mask");
     rc |= allocate(s->mobilePackingActiveCellList, nc, "cudaMalloc mobile packing active-cell list");
@@ -1925,6 +1938,7 @@ constexpr double mobilePackingJacobiOmega = 0.8;
 
 #include "operators/clearMobilePackingActivityCountsKernel.cuh"
 
+#include "operators/pointInsideCell.cuh"
 #include "operators/accumulateMobilePackingMomentsKernel.cuh"
 
 #include "operators/normalizeMobilePackingMomentsKernel.cuh"
@@ -1950,7 +1964,7 @@ __device__ void initialiseColdWall2DParticleState(DeviceState&, int, double);
 
 #include "operators/injectBoundaryParticlesKernel.cuh"
 
-#include "operators/pointInsideCell.cuh"
+
 
 #include "operators/atomicAddParticleWallEnergyByFace.cuh"
 

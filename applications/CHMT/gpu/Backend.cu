@@ -114,7 +114,6 @@ struct Backend {
     GasIntervalRecord record;
     Real microDt=0,microTime=0,stageTime=0,stagePacketDt=0;
     bool movingWindow=false,residentTrajectoryAdvanced=false,acceptedGeometryChanged=false;
-    std::uint64_t gasSteps=0;Real cachedCourantRate=0;bool courantReady=false;
     WindowTime elapsed{};Real nextGasSeed=0;bool microGeometryPrepared=false;int gasStageIndex=0;
     int nCells=0,nFaces=0,nInternalFaces=0,fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads,fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
     int hostTurbulenceModel=0,hostGasFluxScheme=1,hostGasTimeIntegrator=1,hasPeriodicFaces=0;
@@ -703,15 +702,16 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
     b.microDt=referenceDt;b.error.clear();transport::lastError.clear();
     if(prepareCoupledGeometry(&b)!=0){error=b.error;return false;}
     const bool courantRefreshed=b.options.adjustTimeStep
-        &&(!b.courantReady||b.gasSteps%std::uint64_t(b.options.courantUpdateInterval)==0);
+        &&ugkwp::courantRefreshDue(b.trial.stepsSinceCourant,b.options.courantUpdateInterval);
+    Real stable=proposedDt;
     if(courantRefreshed){
         transport::GasCourantMaxima co;
         if(!currentGasCourant(b,referenceDt,co)){
             error=b.error.empty()?transport::lastError:b.error;return false;
         }
-        b.cachedCourantRate=co.maximum/referenceDt;b.courantReady=true;
+        const Real rate=co.maximum/referenceDt;
+        if(rate>0)stable=b.model.physics.cfl/rate;
     }
-    const Real stable=b.cachedCourantRate>0?b.model.physics.cfl/b.cachedCourantRate:proposedDt;
     const auto schedule=selectGasMicrostep(b.options.adjustTimeStep,proposedDt,remaining,stable,
         Real(b.options.maximumTimeStepGrowth),minValue(cap,b.model.physics.maxDt),courantRefreshed);
     const Real selectedDt=schedule.accepted;
@@ -726,7 +726,9 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
     }
     if(!b.history.appendAccepted(b.record,error))return false;
     b.elapsed=b.record.localEnd;
-    ++b.gasSteps;b.nextGasSeed=schedule.next;b.trial.nextDt=b.nextGasSeed;b.trial.lastAcceptedDt=dt;
+    b.trial.stepsSinceCourant=b.options.adjustTimeStep
+        ?ugkwp::acceptedCourantAge(b.trial.stepsSinceCourant,b.options.courantUpdateInterval,courantRefreshed):-1;
+    b.nextGasSeed=schedule.next;b.trial.nextDt=b.nextGasSeed;b.trial.lastAcceptedDt=dt;
     report.acceptedDt=dt;report.nextGasDt=b.nextGasSeed;report.time=b.trial.time;report.localTime=b.elapsed;report.microSequence=b.record.microSequence;error.clear();return true;
 }
 bool advanceGasMicrostep(Backend& b,Real cap,GasMicroReport& report,std::string& error){

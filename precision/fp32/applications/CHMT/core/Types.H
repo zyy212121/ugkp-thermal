@@ -40,7 +40,7 @@ constexpr std::uint64_t defaultSpeciesHash=defaultSpeciesNameHash();
 
 
 
-constexpr std::uint64_t checkpointSchema=16;
+constexpr std::uint64_t checkpointSchema=17;
 
 CHMT_HD inline bool finite(Real x) { return x==x && x<=std::numeric_limits<Real>::max() && x>=-std::numeric_limits<Real>::max(); }
 CHMT_HD inline Real absValue(Real x) { return x<0 ? -x : x; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuOperatorContract.cuh"
 #include "evaluateResidentBoundary.cuh"
 #include "gasTransport/GasResidentInterval.H"
 
@@ -153,13 +154,13 @@ __device__ GasPrimDevice reconstructGasCellToFace
         );
     }
 
-    GPU_OPERATOR_REAL mappedCx = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL mappedCy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL mappedCz = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY mappedCx = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY mappedCy = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY mappedCz = GPU_OPERATOR_R(0.0);
     periodicMappedCellCentre(s, f, c, mappedCx, mappedCy, mappedCz);
-    const GPU_OPERATOR_REAL dx = s.faceCx[f] - mappedCx;
-    const GPU_OPERATOR_REAL dy = s.faceCy[f] - mappedCy;
-    const GPU_OPERATOR_REAL dz = s.faceCz[f] - mappedCz;
+    const GPU_OPERATOR_REAL dx = GPU_OPERATOR_R(s.faceCx[f] - mappedCx);
+    const GPU_OPERATOR_REAL dy = GPU_OPERATOR_R(s.faceCy[f] - mappedCy);
+    const GPU_OPERATOR_REAL dz = GPU_OPERATOR_R(s.faceCz[f] - mappedCz);
     GPU_OPERATOR_REAL rhoIncrement = s.gasGradientLimiterRho[c]
       *(s.gradRhoX[c]*dx + s.gradRhoY[c]*dy + s.gradRhoZ[c]*dz);
     GPU_OPERATOR_REAL pressureIncrement = s.gasGradientLimiterP[c]
@@ -171,10 +172,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
     GPU_OPERATOR_REAL uzIncrement = s.gasGradientLimiterUz[c]
       *(s.gradUzX[c]*dx + s.gradUzY[c]*dy + s.gradUzZ[c]*dz);
 
-                                                                             
-                                                                       
-                                                                           
-                                                                        
+
     const GPU_OPERATOR_REAL rho = s.rho[c] + rhoIncrement;
     const GPU_OPERATOR_REAL ux = s.Ux[c] + uxIncrement;
     const GPU_OPERATOR_REAL uy = s.Uy[c] + uyIncrement;

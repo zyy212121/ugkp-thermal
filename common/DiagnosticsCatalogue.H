@@ -7,6 +7,7 @@ namespace ugkp { namespace diagnostics {
 inline const std::vector<SourceDescriptor>& sourceCatalogue() {
 
     static const std::vector<SourceDescriptor> catalogue{
+        {39601,"common/GpuParticleFlightBudget.cuh","continueParticleFlight",18,"particle face walk made no temporal progress within the tracking hop budget"},
         {38520,"applications/CHMT/gpu/ImplicitMaterialExchange.cuh","accumulateExchange",20,"accepted material exchange batch or radiation balance"},
         {38521,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","startCells",48,"inadmissible material window initial or trial inventory"},
         {38522,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","transportRates",106,"material pore pressure or face transport evaluation failed"},

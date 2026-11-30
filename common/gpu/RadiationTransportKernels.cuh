@@ -10,24 +10,125 @@ template<bool coarse> __device__ RadiationReal domHomogeneousIncoming(Geometry g
  else if(g.boundaryType[face]==RadiationBoundary::Diffuse){for(int a=0;a<g.directions;++a){RadiationReal mu=g.cosine[a*g.boundary+face];if(mu>0)value+=g.weights[a]*mu*angularValue<coarse>(x,g.cells,a,cell);}value*=(1-f.emissivity[face])/g.denominator[face];}
  return value;
 }
+// Evaluate the same published probabilities in the Krylov operator and in its true residual.
+template<class Intensity>
+__device__ MiePhaseScale scatteringMean(Geometry g,Fields f,int angle,int cell,const Intensity& intensity){
+    MiePhaseScale mean{};
+    const auto diameter=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
+    const auto temperature=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
+    const auto* scaling=f.scaling+std::size_t(cell)*g.directions;
+    for(int a=0;a<g.directions;++a){
+        const auto probability=mieDetail::phaseProbability(f.table,diameter,temperature,g.weights,
+            f.phaseBrackets,scaling,g.directions,angle,a);
+        mean.add(probability.times(intensity(a)));
+    }
+    return mean;
+}
 template<bool coarse> __global__ void domApply(Geometry g,Fields f,const OrderedUpwindDevice* matrices,const RadiationReal* x,RadiationReal* y,const RadiationReal* input=nullptr){
  const std::size_t row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(row>=std::size_t(g.cells)*g.directions)return;
  const int angle=row/g.cells,cell=row%g.cells;const auto m=matrices[angle];const RadiationReal* xa=coarse?x:x+std::size_t(angle)*g.cells;
  RadiationReal value=(g.transportDiagonal[row]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell])*xa[cell];
  for(int j=m.offsets[cell];j<m.offsets[cell+1];++j){int e=m.residualOrder[j];RadiationReal v=m.flux[e]*xa[m.neighbour[e]];if(m.subtract[e])value+=v;else value-=v;}
  for(int j=g.boundaryOffsets[cell];j<g.boundaryOffsets[cell+1];++j){int face=g.boundaryCells[j];RadiationReal flux=g.boundaryFlux[angle*g.boundary+face];if(flux<0)value+=flux*domHomogeneousIncoming<coarse>(g,f,x,angle,face);}
- RadiationReal mean=0,G=0;
- for(int a=0;a<g.directions;++a){RadiationReal v=angularValue<coarse>(x,g.cells,a,cell);G+=g.weights[a]*v;if(f.scattering[cell]!=0){const auto d=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);mean+=mieDetail::phaseProbability(f.table,d,t,g.weights,f.phaseBrackets,f.scaling+std::size_t(cell)*g.directions,g.directions,angle,a)*v;}}
+ const auto intensity=[&](int a){return angularValue<coarse>(x,g.cells,a,cell);};
+ RadiationReal G=0;
+ for(int a=0;a<g.directions;++a)G+=g.weights[a]*intensity(a);
+ const auto mean=f.scattering[cell]!=0?scatteringMean(g,f,angle,cell,intensity):MiePhaseScale{};
  RadiationReal feedback=f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback?f.thermal->thermalFeedback[cell]:0;
- const RadiationReal applied=value-g.volume[cell]*(f.scattering[cell]*mean+f.absorption[cell]*feedback*G/fourPi);
+ const RadiationReal applied=value-g.volume[cell]*(f.scattering[cell]*mean.high+f.absorption[cell]*feedback*G/fourPi);
  y[row]=coarse?input[row]-applied:applied;
 }
-__global__ void domRhs(Geometry g,Fields f,RadiationReal* rhs){
- const std::size_t row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(row>=std::size_t(g.cells)*g.directions)return;const int angle=row/g.cells,cell=row%g.cells;
- RadiationReal emission=f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback?f.thermal->linearizedEmission[cell]:f.emission[cell];RadiationReal value=g.volume[cell]*f.absorption[cell]*emission;
- for(int j=g.boundaryOffsets[cell];j<g.boundaryOffsets[cell+1];++j){int face=g.boundaryCells[j];RadiationReal flux=g.boundaryFlux[angle*g.boundary+face];if(flux<0){RadiationReal incoming=0;auto type=g.boundaryType[face];if(type==RadiationBoundary::Fixed)incoming=g.fixed[face];else if(type==RadiationBoundary::Black)incoming=f.wallBlack[face];else if(type==RadiationBoundary::Diffuse)incoming=f.emissivity[face]*f.wallBlack[face];value-=flux*incoming;}}
- rhs[row]=value;
+
+// Published intensities retain the roundoff of Krylov corrections. Evaluate
+// b-AI before rounding the residual, including angular and boundary coupling.
+using AngularValue = CompensatedValue<RadiationReal>;
+using AngularField = CompensatedField<RadiationReal>;
+
+__device__ AngularValue incidentMoment(Geometry g,AngularField field,int cell){
+    AngularValue sum{};
+    for(int a=0;a<g.directions;++a)sum.addProduct(g.weights[a],field.get(a*g.cells+cell));
+    return sum;
 }
+
+__device__ AngularValue boundaryIncidentMoment(Geometry g,AngularField field,int face){
+    AngularValue sum{};
+    const int cell=g.boundaryOwner[face];
+    for(int a=0;a<g.directions;++a){
+        const auto cosine=g.cosine[a*g.boundary+face];
+        if(cosine>0)sum.addProduct(g.weights[a],field.get(a*g.cells+cell).times(cosine));
+    }
+    return sum;
+}
+
+__device__ AngularValue boundaryReflection(Geometry g,Fields f,AngularField field,int angle,int face){
+    AngularValue value{};
+    if(g.boundaryType[face]==RadiationBoundary::Specular){
+        const int row=angle*g.boundary+face,cell=g.boundaryOwner[face];
+        for(int e=g.reflectionOffsets[row];e<g.reflectionOffsets[row+1];++e)
+            value.addProduct(g.reflectionWeights[e],field.get(g.reflectionDonors[e]*g.cells+cell));
+    }else if(g.boundaryType[face]==RadiationBoundary::Diffuse){
+        value=boundaryIncidentMoment(g,field,face).dividedBy({g.denominator[face],0})
+            .times(AngularValue{1,0}.shifted(-f.emissivity[face]));
+    }
+    return value;
+}
+
+__device__ AngularValue boundaryEmission(Geometry g,Fields f,int face){
+    switch(g.boundaryType[face]){
+    case RadiationBoundary::Diffuse:return AngularValue{f.wallBlack[face],0}.times(f.emissivity[face]);
+    case RadiationBoundary::Black:return {f.wallBlack[face],0};
+    case RadiationBoundary::Fixed:return {g.fixed[face],0};
+    default:return {};
+    }
+}
+
+template<bool Physical>
+__global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* matrices,
+    AngularField field,int firstAngle,int rows,RadiationReal* defect,RadiationReal* scale,
+    const SourceReport* progress,AngularField anchor){
+    const int local=blockIdx.x*blockDim.x+threadIdx.x;
+    if(local>=rows)return;
+    const int angle=firstAngle+local/g.cells,cell=local%g.cells,row=angle*g.cells+cell;
+    const auto matrix=matrices[angle];
+    const auto diagonal=g.transportDiagonal[row]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell];
+    const auto diagonalTerm=field.get(row).times(diagonal);
+    auto streamed=diagonalTerm;
+    for(int j=matrix.offsets[cell];j<matrix.offsets[cell+1];++j){
+        const int e=matrix.residualOrder[j];
+        streamed.addProduct(matrix.subtract[e]?matrix.flux[e]:-matrix.flux[e],
+            field.get(angle*g.cells+matrix.neighbour[e]));
+    }
+    AngularValue source{},imposed{};
+    for(int j=g.boundaryOffsets[cell];j<g.boundaryOffsets[cell+1];++j){
+        const int face=g.boundaryCells[j];const auto flux=g.boundaryFlux[angle*g.boundary+face];
+        if(flux<0){
+            imposed.addProduct(-flux,boundaryEmission(g,f,face));
+            source.addProduct(-flux,boundaryReflection(g,f,field,angle,face));
+        }
+    }
+    if(f.scattering[cell]!=0){
+        const auto mean=scatteringMean(g,f,angle,cell,[&](int a){return field.get(a*g.cells+cell);});
+        source.addProduct(g.volume[cell],mean.times(f.scattering[cell]));
+    }
+    AngularValue emission{f.emission[cell],0};
+    if constexpr(!Physical){
+        if(f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback){
+            auto G=incidentMoment(g,field,cell);
+            // Linearize around the last published material state and incident field.
+            if(progress->materialUpdated||progress->correctPublishedResidual)G=G.minus(incidentMoment(g,anchor,cell));
+            else emission={f.thermal->linearizedEmission[cell],0};
+            const auto feedback=G.times(f.thermal->thermalFeedback[cell]).dividedBy({fourPi,0});
+            source.addProduct(g.volume[cell],feedback.times(f.absorption[cell]));
+        }
+    }
+    imposed.addProduct(g.volume[cell],emission.times(f.absorption[cell]));
+    source.add(imposed);
+    const auto residual=source.minus(streamed);
+    defect[local]=residual.high;
+    if constexpr(Physical)scale[local]=fmax(fabs(diagonalTerm.high),fabs(source.high));
+    else scale[local]=fmax(fabs(imposed.high),fabs(imposed.minus(residual).high));
+}
+
 __global__ void domRestrict(Geometry g,const RadiationReal* input,RadiationReal* scalar){
  const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;RadiationReal sum=0,weight=0;for(int a=0;a<g.directions;++a){sum+=g.weights[a]*input[std::size_t(a)*g.cells+cell];weight+=g.weights[a];}scalar[cell]=sum/weight;
 }

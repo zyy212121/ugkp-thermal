@@ -56,6 +56,7 @@ struct GasSstIntegralAudit {
 
 struct HostDynamicState {
     Real nextDt=0,lastAcceptedDt=0;
+    int stepsSinceCourant=-1;
     Real radiationTime=0;
     std::vector<int> particleSourceFaces;
     std::vector<PhysicalReal> particleSourceResidualMass;

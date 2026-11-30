@@ -10,22 +10,25 @@
 namespace ugkp { namespace gpu {
 struct RadiationWarmStart::Storage {
     FrozenReadback transfer;
-    SnapshotRange<RadiationReal> range;
+    SnapshotRange<RadiationReal> range,low;
 };
 RadiationWarmStart::RadiationWarmStart() : storage_(new Storage) {}
 RadiationWarmStart::~RadiationWarmStart() = default;
 void RadiationWarmStart::describe(std::uint64_t cells, std::uint64_t directions,
                                  std::uint64_t layout, bool initialized) {
-    header_ = {0x55474b50444f4d31ULL,2,sizeof(RadiationReal),cells,directions,layout,initialized};
+    header_ = {0x55474b50444f4d31ULL,3,sizeof(RadiationReal),cells,directions,layout,initialized};
 }
 bool RadiationWarmStart::write(const std::string& path, std::string& error) {
     const auto* host = storage_->transfer.collect();
     const std::string temporary = path + ".tmp";
     std::ofstream out(temporary,std::ios::binary|std::ios::trunc);
     out.write(reinterpret_cast<const char*>(header_.data()),sizeof(header_));
-    if (header_[6] && storage_->range.count)
+    if (header_[6] && storage_->range.count){
         out.write(reinterpret_cast<const char*>(storage_->range.at(host)),
                   static_cast<std::streamsize>(storage_->range.count*sizeof(RadiationReal)));
+        out.write(reinterpret_cast<const char*>(storage_->low.at(host)),
+                  static_cast<std::streamsize>(storage_->low.count*sizeof(RadiationReal)));
+    }
     out.close();
     if (!out || std::rename(temporary.c_str(),path.c_str()) != 0) {
         std::remove(temporary.c_str());
@@ -65,9 +68,16 @@ bool readWarmStartFile(const std::string& path, std::size_t cells, std::size_t d
     }
     ReadWarmStart candidate;
     candidate.initialized=bool(header[6]);
-    candidate.metadataChanged=header[1]!=2 || header[2]!=sizeof(RadiationReal) || header[5]!=layout;
+    candidate.metadataChanged=(header[1]!=2 && header[1]!=3) || header[2]!=sizeof(RadiationReal) || header[5]!=layout;
     if (candidate.initialized) candidate.values.resize(cells*directions);
-    const bool read=header[2]==4 ? readWarmValues<float>(in,candidate.values) : readWarmValues<double>(in,candidate.values);
+    const auto readField=[&](std::vector<double>& v){
+        return header[2]==4?readWarmValues<float>(in,v):readWarmValues<double>(in,v);
+    };
+    bool read=readField(candidate.values);
+    if(read && header[1]==3 && candidate.initialized){
+        candidate.low.resize(candidate.values.size());
+        read=readField(candidate.low);
+    }
     if (!read || in.peek()!=std::char_traits<char>::eof() || in.bad()) {
         error="unusable DOM warm-start intensity payload at " + path;
         return false;

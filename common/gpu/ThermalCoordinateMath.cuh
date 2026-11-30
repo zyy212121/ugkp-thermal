@@ -5,6 +5,16 @@
 namespace ugkp::gpu::thermalCoordinate {
 // A common origin or a cell anchor sets the temperature coordinate. Carry its
 // two-part offset through differences and boundary laws before rounding a flux.
+struct AffineRemainder {
+    GpuReal slope{},intercept{};
+    static AffineRemainder fromHost(double a,double b){
+        return {GpuReal(a-double(GpuReal(a))),GpuReal(b-double(GpuReal(b)))};
+    }
+};
+struct BoundaryRemainder {
+    AffineRemainder value,normal,diffusion;
+};
+
 struct Field {
     const GpuReal* high;
     const GpuReal* low;
@@ -17,10 +27,14 @@ struct Field {
         if(anchors){CompensatedValue<GpuReal> base{anchors[to],0};result.add(base.shifted(-anchors[from]));}
         return result;
     }
-    __device__ CompensatedValue<GpuReal> affine(int cell,GpuReal factor,GpuReal intercept) const{
-        CompensatedValue<GpuReal> value{intercept,0};
-        value.addProduct(factor,anchors?anchors[cell]:origin);
-        value.addProduct(factor,offset(cell));
+    __device__ CompensatedValue<GpuReal> affine(int cell,GpuReal factor,GpuReal intercept,
+        AffineRemainder tail={},GpuReal slopeShift=0) const{
+        auto slope=CompensatedValue<GpuReal>{factor,tail.slope};
+        if(slopeShift)slope.add(slopeShift);
+        CompensatedValue<GpuReal> value{intercept,tail.intercept};
+        value.addProduct(slope.high,anchors?anchors[cell]:origin);
+        value.addProduct(slope.high,offset(cell));
+        if(slope.low)value.addProduct(slope.low,absolute(cell));
         return value;
     }
 };
