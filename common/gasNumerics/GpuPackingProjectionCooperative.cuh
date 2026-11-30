@@ -522,6 +522,12 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
+    const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
+    // Cell reservations bound the number of eligible parcels. Only kicks
+    // that can change a signed face transfer enter the dense part of each
+    // cell reservation. Empty slots keep a sentinel for grid-wide publishing.
+    for (int i = globalThread; i < nParticles; i += globalStride)
+        s.packingParcelKicks[i].particle = -1;
     for (int a = globalThread; a < correctionCount; a += globalStride)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
@@ -530,7 +536,6 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for (int i = globalThread; i < nParticles; i += globalStride)
     {
         if (!mobilePackingParticleEligible(s, i)) continue;
@@ -538,6 +543,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         if (c < 0 || c >= s.nCells || !s.mobilePackingCorrectionCellMask[c]) continue;
         PackingParcelKick<GpuReal> kick{i};
         mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
+        if (!packingMayChangeCrossing(s, kick, c, dt)) continue;
         const int slot = s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1);
         s.packingParcelKicks[slot] = kick;
     }
@@ -550,7 +556,10 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     grid.sync();
     const int directorySize = *s.packingDirectorySize;
     for (int k = globalThread; k < directorySize; k += globalStride)
-        applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[k], dt);
+    {
+        const auto& kick = s.packingParcelKicks[k];
+        if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt);
+    }
 }
 
 #endif
