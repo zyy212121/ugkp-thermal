@@ -1,6 +1,8 @@
 #pragma once
 #include <type_traits>
 #include <cmath>
+#include <limits>
+#include "../gpu/CompensatedArithmetic.H"
 #include <utility>
 #include "GasModel.H"
 
@@ -60,9 +62,59 @@ UGKWP_GAS_HD inline Energy gasLegacyMinimumInternalEnergy
         (density,gasConstant,temperatureMin,gamma,small));
 }
 
+// The two representations have different native evaluation orders. In extreme
+// ranges, carry the common binary exponent outside the squared norm.
+enum class KineticCoordinates { velocity, momentum };
+
+template<KineticCoordinates Coordinates, class Energy>
+UGKWP_GAS_HD inline Energy gasKineticEnergy
+(Energy density, Energy x, Energy y, Energy z) noexcept
+{
+    constexpr bool momentum = Coordinates == KineticCoordinates::momentum;
+    const Energy high = std::ldexp(Energy(1), (std::numeric_limits<Energy>::max_exponent-1)/3);
+    const Energy low = Energy(1)/high;
+    const Energy largest = std::fmax(std::fabs(x),std::fmax(std::fabs(y),std::fabs(z)));
+    const Energy densityMagnitude = std::fabs(density);
+    if ((largest >= low && largest <= high && densityMagnitude >= low && densityMagnitude <= high)
+        || largest == Energy(0) || (momentum && density == Energy(0))
+        || !std::isfinite(largest) || !std::isfinite(density))
+    {
+        if constexpr (momentum)
+            return Energy(0.5)*(x*x+y*y+z*z)/density;
+        else
+            return Energy(0.5)*density*(x*x+y*y+z*z);
+    }
+
+    int vectorExponent, densityExponent;
+    std::frexp(largest,&vectorExponent);
+    const Energy densityFraction = std::frexp(density,&densityExponent);
+    x=std::ldexp(x,-vectorExponent);
+    y=std::ldexp(y,-vectorExponent);
+    z=std::ldexp(z,-vectorExponent);
+    ugkp::gpu::CompensatedValue<Energy> sum{};
+    sum.addProduct(x,x);
+    sum.addProduct(y,y);
+    sum.addProduct(z,z);
+    if constexpr (momentum)
+        return std::ldexp(sum.dividedBy({densityFraction,Energy(0)}).high,
+                          2*vectorExponent-densityExponent-1);
+    else
+        return std::ldexp(std::copysign(sum.times(densityFraction).high,density),
+                          2*vectorExponent+densityExponent-1);
+}
+
 template<class Energy>
 UGKWP_GAS_HD inline Energy gasLegacyKineticEnergy
 (Energy density, Energy ux, Energy uy, Energy uz) noexcept
-{ return Energy(0.5)*density*(ux*ux+uy*uy+uz*uz); }
+{
+    return gasKineticEnergy<KineticCoordinates::velocity>(density,ux,uy,uz);
+}
+
+template<class Energy>
+UGKWP_GAS_HD inline Energy gasKineticEnergyFromMomentum
+(Energy density, Energy mx, Energy my, Energy mz) noexcept
+{
+    return gasKineticEnergy<KineticCoordinates::momentum>(density,mx,my,mz);
+}
 
 }

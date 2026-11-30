@@ -329,9 +329,10 @@ __device__ void reconstructMobilePackingVelocityCorrectionDevice
 
 __device__ void applyMobilePackingCorrectionToParticleDevice
 (
-    DeviceState& s, const PackingParcelKick<GpuReal>& kick
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt
 )
 {
+    if (kick.dx == 0 && kick.dy == 0 && kick.dz == 0) return;
     const int i = kick.particle;
     const int c = s.pCellId[i];
     GpuReal gain = GPU_R(1.0);
@@ -349,6 +350,8 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
         if ((outwardFlux > 0 && normalKick > 0) || (outwardFlux < 0 && normalKick < 0))
             gain = faceGain;
     }
+    gain = packingRealizedParcelGain(s,kick,c,dt,gain);
+    if (!(gain > 0)) return;
     const GpuReal dux = gain*kick.dx;
     const GpuReal duy = gain*kick.dy;
     const GpuReal duz = gain*kick.dz;
@@ -547,7 +550,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     grid.sync();
     const int directorySize = *s.packingDirectorySize;
     for (int k = globalThread; k < directorySize; k += globalStride)
-        applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[k]);
+        applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[k], dt);
 }
 
 #endif

@@ -1,4 +1,5 @@
 #pragma once
+#include "GasEnergy.H"
 #include "ParticleResidentInterval.H"
 #include <type_traits>
 #include <utility>
@@ -77,7 +78,8 @@ __device__ void mixtureParticleCouplingCell(State&s,int c,double dt,bool dragAct
     {
         constexpr int Ns=ugkwp::GasStateTraits<State>::speciesCount;
         double species[Ns];for(int k=0;k<Ns;++k)species[k]=s.gasSpecies.rho[k*s.nCells+c];
-        const double kinetic=.5*(s.rhoUx[c]*s.rhoUx[c]+s.rhoUy[c]*s.rhoUy[c]+s.rhoUz[c]*s.rhoUz[c])/s.rho[c];
+        const double kinetic=ugkwp::gasKineticEnergyFromMomentum(
+            double(s.rho[c]), double(s.rhoUx[c]), double(s.rhoUy[c]), double(s.rhoUz[c]));
         const double oldInternal=s.rhoE[c]-kinetic;
         const double referenceTemperature=s.Tgas[c];
 

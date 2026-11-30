@@ -152,7 +152,7 @@ __global__ void applyEulerianParticleMaterialHeatKernel
     const Energy mx=Energy(finiteOr(s.rhoUx[c],GPU_OPERATOR_R(0))),
         my=Energy(finiteOr(s.rhoUy[c],GPU_OPERATOR_R(0))),
         mz=Energy(finiteOr(s.rhoUz[c],GPU_OPERATOR_R(0)));
-    const Energy kinetic=Energy(0.5)*(mx*mx+my*my+mz*mz)/Energy(rhoGCurrent);
+    const Energy kinetic=ugkwp::gasKineticEnergyFromMomentum(Energy(rhoGCurrent),mx,my,mz);
     const Energy eMinGas=Energy(rhoGCurrent)*Energy(s.Rgas)*Energy(s.TgasMin)
         /ugkwp::gasEnergyClampMin(Energy(s.gammaGas)-Energy(1),Energy(OfSmall));
     rhoEnew=ugkwp::gasEnergyClampMin(ugkwp::gasEnergyFiniteOr(rhoEnew,rhoEold),kinetic+ugkwp::particleGasMinimumInternalEnergy(s,c,eMinGas));

@@ -28,6 +28,64 @@ __device__ bool packingEndpointOutside
         > tolerance;
 }
 
+// A whole-parcel crossing is constant on intervals of the pressure gain.
+// Only a change of crossing in the signed pressure direction transports the
+// requested volume. Resolve the lower edge of each accepted transfer interval.
+__device__ GpuReal packingRealizedParcelGain
+(
+    const DeviceState& s, const PackingParcelKick<GpuReal>& kick,
+    const int cell, const GpuTime dt, const GpuReal maximum
+)
+{
+    if (!(maximum > 0)) return GPU_R(0.0);
+    const int begin = s.cellPlaneStart[cell];
+    const int count = s.cellPlaneCount[cell];
+    const auto tolerance = cellClassificationTolerance(s, cell);
+    constexpr int digits = sizeof(GpuReal) == sizeof(float) ? FLT_MANT_DIG : DBL_MANT_DIG;
+    GpuReal required = GPU_R(0.0);
+    for (int j = 0; j < count; ++j)
+    {
+        const int plane = begin+j;
+        const int face = s.cellFaceId[plane];
+        const auto flux = s.solidPressurePhiMomX[face];
+        if (flux == 0) continue;
+        const bool outward = (flux > 0) == (s.faceOwner[face] == cell);
+        if (packingEndpointOutside(s,kick,plane,dt,0,tolerance) == outward
+         || packingEndpointOutside(s,kick,plane,dt,maximum,tolerance) != outward
+         || packingEndpointOutside(s,kick,plane,dt,required,tolerance) == outward)
+            continue;
+
+        GpuReal low = required, high = maximum;
+        for (int bit = 0; bit <= digits; ++bit)
+        {
+            const GpuReal middle = low + GPU_R(0.5)*(high-low);
+            if (!(middle > low && middle < high)) break;
+            if (packingEndpointOutside(s,kick,plane,dt,middle,tolerance) == outward)
+                high = middle;
+            else
+                low = middle;
+        }
+        required = high;
+    }
+    if (!(required > 0)) return GPU_R(0.0);
+    // Recheck the published choice with the tracker's rounded endpoint. An
+    // unbudgeted crossing, including a tangential change through another face,
+    // cannot be bought with a pressure budget on this face.
+    for (int j = 0; j < count; ++j)
+    {
+        const int plane = begin+j;
+        const int face = s.cellFaceId[plane];
+        const bool freeOutside = packingEndpointOutside(s,kick,plane,dt,0,tolerance);
+        const bool outside = packingEndpointOutside(s,kick,plane,dt,required,tolerance);
+        if (outside == freeOutside) continue;
+        const auto flux = s.solidPressurePhiMomX[face];
+        if (flux == 0 || outside != ((flux > 0) == (s.faceOwner[face] == cell))
+         || outside != packingEndpointOutside(s,kick,plane,dt,maximum,tolerance))
+            return GPU_R(0.0);
+    }
+    return required;
+}
+
 __device__ GpuReal packingFaceGain(const DeviceState& s, int face, GpuTime dt)
 {
     const GpuReal flux = s.solidPressurePhiMomX[face];

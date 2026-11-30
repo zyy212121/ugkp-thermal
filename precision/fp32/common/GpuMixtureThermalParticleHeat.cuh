@@ -1,4 +1,5 @@
 #pragma once
+#include "gasTransport/GasEnergy.H"
 #include "ParticleResidentInterval.H"
 #include "gasTransport/MixtureParticleDirectory.cuh"
 #include "gasTransport/MixtureCouplingTeam.cuh"
@@ -82,8 +83,8 @@ __device__ void mixtureThermalParticleHeatCell(State&s,int c,GpuTime dt,bool csr
     constexpr int Ns=ugkwp::GasStateTraits<State>::speciesCount;
     float species[Ns];for(int k=0;k<Ns;++k)species[k]=s.gasSpecies.rho[k*s.nCells+c];
     const float volume=s.epsGPrev[c]*GpuReal(s.V[c]);
-    const float kinetic=.5f*(float(s.rhoUx[c])*float(s.rhoUx[c])
-        +float(s.rhoUy[c])*float(s.rhoUy[c])+float(s.rhoUz[c])*float(s.rhoUz[c]))/float(s.rho[c]);
+    const float kinetic=ugkwp::gasKineticEnergyFromMomentum(
+        float(s.rho[c]), float(s.rhoUx[c]), float(s.rhoUy[c]), float(s.rhoUz[c]));
     const float oldInternal=s.rhoE[c]-kinetic;
     const mixtureThermalParticles::Response<State,Team> response{s,c,dt,volume,csr,split,team};
     float target=s.Tgas[c];
