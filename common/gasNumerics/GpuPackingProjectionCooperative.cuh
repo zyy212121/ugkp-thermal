@@ -6,56 +6,25 @@
 
 namespace packingCg = cooperative_groups;
 
-__device__ void expandMobilePackingActivityFrontierDevice
+__device__ void addMobilePackingNeighbours
 (
-    DeviceState& s,
-    const int frontierI,
-    const int* frontier,
-    int* nextFrontier,
-    int* nextFrontierCount,
-    int* accumulatedCells,
-    int* accumulatedCount,
-    int* activityMask
+    const DeviceState& s, int cell, int* list, int* listCount, int* listed
 )
 {
-    const int c = frontier[frontierI];
-    if (c < 0 || c >= s.nCells)
+    const int begin = s.cellPlaneStart[cell];
+    const int end = begin + s.cellPlaneCount[cell];
+    for (int plane = begin; plane < end; ++plane)
     {
-        return;
-    }
-    const int start = s.cellPlaneStart[c];
-    const int nCellFaces = s.cellPlaneCount[c];
-    for (int j = 0; j < nCellFaces; ++j)
-    {
-        const int f = s.cellFaceId[start + j];
-        if (f < 0 || f >= s.nFaces)
+        const int face = s.cellFaceId[plane];
+        if (face < 0 || face >= s.nFaces) continue;
+        const int owner = s.faceOwner[face], neighbour = s.faceNeighbour[face];
+        if (neighbour < 0 || neighbour >= s.nCells) continue;
+        const int other = owner == cell ? neighbour : owner;
+        if (other < 0 || other >= s.nCells) continue;
+        if (atomicCAS(&listed[other], 0, 1) == 0)
         {
-            continue;
-        }
-        const int own = s.faceOwner[f];
-        const int nei = s.faceNeighbour[f];
-        if (nei < 0 || nei >= s.nCells)
-        {
-            continue;
-        }
-        const int other = own == c ? nei : own;
-        if (other < 0 || other >= s.nCells)
-        {
-            continue;
-        }
-        if (atomicCAS(&activityMask[other], 0, 1) != 0)
-        {
-            continue;
-        }
-        const int nextSlot = atomicAdd(nextFrontierCount, 1);
-        const int accumulatedSlot = atomicAdd(accumulatedCount, 1);
-        if (nextSlot < s.nCells)
-        {
-            nextFrontier[nextSlot] = other;
-        }
-        if (accumulatedSlot < s.nCells)
-        {
-            accumulatedCells[accumulatedSlot] = other;
+            const int slot = atomicAdd(listCount, 1);
+            list[slot] = other;
         }
     }
 }
@@ -78,19 +47,6 @@ __device__ void initialiseMobilePackingCorrectionRegionDevice
     }
     s.mobilePackingCorrectionCellMask[c] = 1;
     s.mobilePackingCorrectionCellList[activeI] = c;
-}
-
-__device__ void solveActiveMobilePackingPressureJacobiDevice
-(
-    DeviceState& s,
-    const int activeI,
-    const int* activeCells,
-    const GpuReal* oldPressure,
-    GpuReal* newPressure
-)
-{
-    const int c = activeCells[activeI];
-    newPressure[c] = mobilePackingProjectedJacobiValue(s, c, oldPressure);
 }
 
 __device__ void computeMobilePackingFaceCorrectionFluxDevice
@@ -381,73 +337,37 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         return;
     }
 
-    int* currentFrontier = s.mobilePackingFrontierCurrent;
-    int* nextFrontier = s.mobilePackingFrontierNext;
-    int* currentFrontierCount = s.mobilePackingFrontierCurrentCount;
-    int* nextFrontierCount = s.mobilePackingFrontierNextCount;
-    for (int layer = 0; layer < s.packingProjectionIterations; ++layer)
-    {
-        if (globalThread == 0)
-        {
-            *nextFrontierCount = 0;
-        }
-        grid.sync();
-        const int frontierCount =
-            checkedMobilePackingCount(s, currentFrontierCount);
-        for
-        (
-            int frontierI = globalThread;
-            frontierI < frontierCount;
-            frontierI += globalStride
-        )
-        {
-            expandMobilePackingActivityFrontierDevice
-            (
-                s,
-                frontierI,
-                currentFrontier,
-                nextFrontier,
-                nextFrontierCount,
-                s.mobilePackingActiveCellList,
-                s.mobilePackingActiveCellCount,
-                s.mobilePackingActiveCellMask
-            );
-        }
-        grid.sync();
-        int* frontierSwap = currentFrontier;
-        currentFrontier = nextFrontier;
-        nextFrontier = frontierSwap;
-        int* countSwap = currentFrontierCount;
-        currentFrontierCount = nextFrontierCount;
-        nextFrontierCount = countSwap;
-    }
-
     GpuReal* oldPressure = s.collisionalPressure;
     GpuReal* newPressure = s.pressureKickScale;
+    // Outside this list both pressure buffers are zero. A row with nonpositive
+    // RHS and no positive neighbour stays zero under the projected Jacobi map.
+    // Its first possible nonzero update is one sweep after a neighbour turns
+    // positive. Keep the full sweep count and the original row arithmetic.
     for (int iter = 0; iter < s.packingProjectionIterations; ++iter)
     {
-        const int activeCount =
-            checkedMobilePackingCount(s, s.mobilePackingActiveCellCount);
-        for
-        (
-            int activeI = globalThread;
-            activeI < activeCount;
-            activeI += globalStride
-        )
+        const int count = checkedMobilePackingCount(s, s.mobilePackingActiveCellCount);
+        for (int i = globalThread; i < count; i += globalStride)
         {
-            solveActiveMobilePackingPressureJacobiDevice
-            (
-                s,
-                activeI,
-                s.mobilePackingActiveCellList,
-                oldPressure,
-                newPressure
-            );
+            const int c = s.mobilePackingActiveCellList[i];
+            newPressure[c] = mobilePackingProjectedJacobiValue(s, c, oldPressure);
         }
         grid.sync();
-        GpuReal* pressureSwap = oldPressure;
+        if (iter + 1 < s.packingProjectionIterations)
+        {
+            for (int i = globalThread; i < count; i += globalStride)
+            {
+                const int c = s.mobilePackingActiveCellList[i];
+                if (newPressure[c] > 0 && oldPressure[c] == 0)
+                {
+                    addMobilePackingNeighbours(s, c, s.mobilePackingActiveCellList,
+                        s.mobilePackingActiveCellCount, s.mobilePackingActiveCellMask);
+                }
+            }
+            grid.sync();
+        }
+        GpuReal* swap = oldPressure;
         oldPressure = newPressure;
-        newPressure = pressureSwap;
+        newPressure = swap;
     }
 
     const int pressureActiveCount =
@@ -467,29 +387,16 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         );
     }
     grid.sync();
-    if (globalThread == 0)
+    // A nonzero pressure flux needs a positive endpoint pressure. Include
+    // both adjacent cells for velocity reconstruction and face mass budgets.
+    for (int i = globalThread; i < pressureActiveCount; i += globalStride)
     {
-        *s.mobilePackingFrontierNextCount = 0;
-    }
-    grid.sync();
-    for
-    (
-        int activeI = globalThread;
-        activeI < pressureActiveCount;
-        activeI += globalStride
-    )
-    {
-        expandMobilePackingActivityFrontierDevice
-        (
-            s,
-            activeI,
-            s.mobilePackingActiveCellList,
-            s.mobilePackingFrontierNext,
-            s.mobilePackingFrontierNextCount,
-            s.mobilePackingCorrectionCellList,
-            s.mobilePackingCorrectionCellCount,
-            s.mobilePackingCorrectionCellMask
-        );
+        const int c = s.mobilePackingActiveCellList[i];
+        if (oldPressure[c] > 0)
+        {
+            addMobilePackingNeighbours(s, c, s.mobilePackingCorrectionCellList,
+                s.mobilePackingCorrectionCellCount, s.mobilePackingCorrectionCellMask);
+        }
     }
     grid.sync();
 

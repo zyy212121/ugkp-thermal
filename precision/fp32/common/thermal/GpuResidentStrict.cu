@@ -543,12 +543,8 @@ struct DeviceState
     int* mobilePackingCorrectionCellMask = nullptr;
     int* mobilePackingActiveCellList = nullptr;
     int* mobilePackingCorrectionCellList = nullptr;
-    int* mobilePackingFrontierCurrent = nullptr;
-    int* mobilePackingFrontierNext = nullptr;
     int* mobilePackingActiveCellCount = nullptr;
     int* mobilePackingCorrectionCellCount = nullptr;
-    int* mobilePackingFrontierCurrentCount = nullptr;
-    int* mobilePackingFrontierNextCount = nullptr;
 
 
 
@@ -1290,12 +1286,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->mobilePackingCorrectionCellMask);
     release(s->mobilePackingActiveCellList);
     release(s->mobilePackingCorrectionCellList);
-    release(s->mobilePackingFrontierCurrent);
-    release(s->mobilePackingFrontierNext);
     release(s->mobilePackingActiveCellCount);
     release(s->mobilePackingCorrectionCellCount);
-    release(s->mobilePackingFrontierCurrentCount);
-    release(s->mobilePackingFrontierNextCount);
     release(s->thetaDragAlpha);
     release(s->momRhoP);
     release(s->momRhoUPx);
@@ -1658,12 +1650,8 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->mobilePackingCorrectionCellMask, nc, "cudaMalloc mobile packing correction-cell mask");
     rc |= allocate(s->mobilePackingActiveCellList, nc, "cudaMalloc mobile packing active-cell list");
     rc |= allocate(s->mobilePackingCorrectionCellList, nc, "cudaMalloc mobile packing correction-cell list");
-    rc |= allocate(s->mobilePackingFrontierCurrent, nc, "cudaMalloc mobile packing current frontier");
-    rc |= allocate(s->mobilePackingFrontierNext, nc, "cudaMalloc mobile packing next frontier");
     rc |= allocate(s->mobilePackingActiveCellCount, 1, "cudaMalloc mobile packing active-cell count");
     rc |= allocate(s->mobilePackingCorrectionCellCount, 1, "cudaMalloc mobile packing correction-cell count");
-    rc |= allocate(s->mobilePackingFrontierCurrentCount, 1, "cudaMalloc mobile packing current-frontier count");
-    rc |= allocate(s->mobilePackingFrontierNextCount, 1, "cudaMalloc mobile packing next-frontier count");
     rc |= allocate(s->thetaDragAlpha, nc, "cudaMalloc strict thetaDragAlpha");
     rc |= allocate(s->momRhoP, nc, "cudaMalloc strict momRhoP");
     rc |= allocate(s->momRhoUPx, nc, "cudaMalloc strict momRhoUPx");

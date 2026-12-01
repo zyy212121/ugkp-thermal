@@ -8,8 +8,6 @@ __global__ void clearMobilePackingActivityCountsKernel(DeviceState* sp)
         *s.packingDirectorySize = 0;
         *s.mobilePackingActiveCellCount = 0;
         *s.mobilePackingCorrectionCellCount = 0;
-        *s.mobilePackingFrontierCurrentCount = 0;
-        *s.mobilePackingFrontierNextCount = 0;
     }
 }
 
@@ -55,14 +53,8 @@ __device__ void seedMobilePackingActivity(DeviceState& s, const int c)
         return;
     }
     const int activeSlot = atomicAdd(s.mobilePackingActiveCellCount, 1);
-    const int frontierSlot =
-        atomicAdd(s.mobilePackingFrontierCurrentCount, 1);
     if (activeSlot < s.nCells)
     {
         s.mobilePackingActiveCellList[activeSlot] = c;
-    }
-    if (frontierSlot < s.nCells)
-    {
-        s.mobilePackingFrontierCurrent[frontierSlot] = c;
     }
 }
