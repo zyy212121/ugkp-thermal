@@ -194,7 +194,15 @@ __device__ GpuReal packingRealizedParcelGain
             const auto flux=s.solidPressurePhiMomX[face];
             bool target=freeOutside;
             if (flux!=0 && ((flux>0)==(s.faceOwner[face]==cell))!=freeOutside)
-                target=packingDistance(s,plane,cap)>tol;
+            {
+                // Only this face's trial paid for an extra directed crossing.
+                // A smaller gain from a different face can cross a rounded
+                // oblique plane even when the approved trial did not.
+                const GpuReal approved = s.packingFaceResponse[face];
+                const auto endpoint = approved == maximum
+                    ? cap : packingEndpoint(s, kick, dt, approved);
+                target = packingDistance(s, plane, endpoint) > tol;
+            }
             if ((gain==0 ? freeOutside : packingDistance(s,plane,current)>tol)==target) continue;
             if (!(gain<maximum)) return GPU_R(0.0);
             gain=packingFirstPlaneGain(s,kick,plane,dt,tol,target,gain,maximum,current,cap);
