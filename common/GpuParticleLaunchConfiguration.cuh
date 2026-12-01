@@ -73,7 +73,10 @@ inline int configureTrackingWorkGrid(DeviceState* s)
 
 inline cudaError_t launchParticleTracking(DeviceState* s, GPU_OPERATOR_TIME dt)
 {
+    const auto stream=ugkp::gpu::particleRecordingStream(s);
+    const auto admission=preparePackingReception<true>(s,dt,stream);
+    if (admission!=cudaSuccess) return admission;
     void* args[] = {&s->deviceState, &dt};
     return cudaLaunchKernel(s->particleTrackingKernel,
-        dim3(s->trackingWorkGrid),dim3(s->particleBlockThreads),args,0,ugkp::gpu::particleRecordingStream(s));
+        dim3(s->trackingWorkGrid),dim3(s->particleBlockThreads),args,0,stream);
 }

@@ -102,10 +102,12 @@ __global__ void injectBoundaryParticlesKernel
 
     for (int k = 0; k < nNew; ++k)
     {
+        if (!reservePackingInlet(s,sourceCell,double(injectionParcelMass))) break;
         const int slot = atomicAdd(s.particleCountDevice, 1);
         if (slot >= s.particleCapacity)
         {
             atomicSub(s.particleCountDevice, 1);
+            cancelPackingInlet(s,sourceCell,double(injectionParcelMass));
             break;
         }
 

@@ -92,6 +92,32 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         const GPU_OPERATOR_GEOMETRY yHit = y + hitT*(y1 - y);
         const GPU_OPERATOR_GEOMETRY zHit = z + hitT*(z1 - z);
         remainingDt *= clampRange(GPU_OPERATOR_G(1.0) - hitT, GPU_OPERATOR_G(0.0), GPU_OPERATOR_G(1.0));
+        if constexpr (!Preview)
+        {
+            if ((kind==0 || kind==GPU_PERIODIC_FACE_KIND) && next>=0 && next<s.nCells
+                && s.reception.next && s.reception.next[i]==ugkp::PackingReception::denied)
+            {
+                if (pointInsideCell(s,c,xHit,yHit,zHit))
+                {
+                    x=xHit; y=yHit; z=zHit;
+                }
+                else if (!pointInsideCell(s,c,x,y,z))
+                {
+                    // The legal part of a blocked flight belongs to its donor.
+                    // Preserve the parcel even if the saved point was on an edge.
+                    x=s.Cx[c]; y=s.Cy[c]; z=s.Cz[c];
+                    if (!pointInsideCell(s,c,x,y,z))
+                    {
+                        using namespace ugkp::diagnostics;
+                        recordFatal(s.diagnostics,makeRecord(Code::TrajectoryStalled,39612,39,0,
+                            EntityKind::Particle,i,c,remainingDt,dt));
+                        return c;
+                    }
+                }
+                remainingDt=0;
+                break;
+            }
+        }
         if (kind == 0 && next >= 0 && next < s.nCells)
         {
             c = next;

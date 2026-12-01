@@ -39,6 +39,7 @@
 #define GPU_OPERATOR_R(x) x
 #include "../../../../common/GpuOperatorContract.cuh"
 #include "GpuPackingParcelKick.H"
+#include "PackingReception.H"
 #include <cuda_runtime.h>
 #include "GpuGasOperatorDependencies.cuh"
 
@@ -428,6 +429,7 @@ struct DeviceState
                                                                        
     double* mobilePackingRho = nullptr;
     double* packingStuckRho = nullptr;
+    ugkp::PackingReception reception;
     double* mobilePackingPredictedMass = nullptr;
     int* packingCellCount = nullptr;
     int* packingCellBegin = nullptr;
@@ -1154,6 +1156,10 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->solidPressurePhiEnergy);
     release(s->mobilePackingRho);
     release(s->packingStuckRho);
+    release(s->reception.mass);
+    release(s->reception.head);
+    release(s->reception.next);
+    release(s->reception.queue);
     release(s->mobilePackingPredictedMass);
     release(s->packingCellCount);
     release(s->packingCellBegin);
@@ -1487,6 +1493,10 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->packingStuckRho, nc, "cudaMalloc stuck packing density");
     if (s->jammingPressureEnabled)
     {
+        rc |= allocate(s->reception.mass, nc, "cudaMalloc receiving-cell mass");
+        rc |= allocate(s->reception.head, nc, "cudaMalloc receiving-cell arrivals");
+        rc |= allocate(s->reception.next, np, "cudaMalloc parcel arrival links");
+        rc |= allocate(s->reception.queue, 2*nc+1, "cudaMalloc oversubscribed receivers");
         rc |= allocate(s->mobilePackingPredictedMass, nc, "cudaMalloc predicted packing mass");
         rc |= allocate(s->packingCellCount, nc, "cudaMalloc packing cell counts");
         rc |= allocate(s->packingCellBegin, nc, "cudaMalloc packing cell offsets");
@@ -1962,6 +1972,7 @@ __device__ void initialiseColdWallParticleState(DeviceState&, int, double);
 __device__ void clearColdWall2DParticleState(DeviceState&, int);
 __device__ void initialiseColdWall2DParticleState(DeviceState&, int, double);
 
+#include "GpuPackingReception.cuh"
 #include "operators/injectBoundaryParticlesKernel.cuh"
 
 
@@ -3776,6 +3787,8 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     UGKP_DEV_PROBE_ENTER(ProbeInjection);
     if (s->nBoundarySources > 0)
     {
+        err=preparePackingReception<false>(s,dt,0);
+        if (err!=cudaSuccess) {setLastError("packing inlet inventory",err); return 1;}
         const int sourceGrid =
             (s->nBoundarySources + s->particleBlockThreads - 1)
            /s->particleBlockThreads;
