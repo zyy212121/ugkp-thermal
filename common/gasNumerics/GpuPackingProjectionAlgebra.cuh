@@ -43,11 +43,17 @@ __device__ GpuReal packingResponseFraction
     return clampRange(rhoMobile/rhoTotal, GPU_R(0.0), GPU_R(1.0));
 }
 
-__device__ GpuReal mobilePackingProjectedJacobiValue
+struct PackingJacobiRow
+{
+    GpuReal diagonal, neighbourSum;
+};
+
+template<class Value>
+__device__ PackingJacobiRow packingJacobiRow
 (
     const DeviceState& s,
     const int c,
-    const GpuReal* oldPressure
+    const Value* pressure
 )
 {
     GpuReal diagonal = GPU_R(0.0);
@@ -76,7 +82,7 @@ __device__ GpuReal mobilePackingProjectedJacobiValue
             const GpuReal a = geometricA*packingResponseFraction(s, own, nei, w);
             diagonal += a;
             neighbourSum +=
-                a*clampMin(finiteOr(oldPressure[other], GPU_R(0.0)), GPU_R(0.0));
+                a*clampMin(finiteOr(static_cast<GpuReal>(pressure[other]), GPU_R(0.0)), GPU_R(0.0));
         }
         else if (own == c && s.gasBoundaryKind[f] == 0)
         {
@@ -89,24 +95,41 @@ __device__ GpuReal mobilePackingProjectedJacobiValue
             );
         }
     }
-    if (diagonal <= OfVSmall)
-    {
-        return GPU_R(0.0);
-    }
+    return {diagonal, neighbourSum};
+}
 
-    const GpuReal rhs = clampRange
+__device__ GpuReal packingProjectionRhs(const DeviceState& s, int c)
+{
+    return clampRange
     (
         finiteOr(s.pressureDeltaEnergy[c], GPU_R(0.0)),
         -OfGreat,
         OfGreat
     );
-    const GpuReal candidate =
-        clampMin((rhs + neighbourSum)/diagonal, GPU_R(0.0));
+}
+
+__device__ GpuReal relaxPackingJacobiValue(GpuReal previous, GpuReal candidate)
+{
     const GpuReal relaxed =
         (GPU_R(1.0) - mobilePackingJacobiOmega)
-       *clampMin(finiteOr(oldPressure[c], GPU_R(0.0)), GPU_R(0.0))
+       *clampMin(finiteOr(previous, GPU_R(0.0)), GPU_R(0.0))
       + mobilePackingJacobiOmega*candidate;
     return clampRange(finiteOr(relaxed, GPU_R(0.0)), GPU_R(0.0), OfGreat);
+}
+
+__device__ GpuReal packingJacobiCandidate(GpuReal rhs, const PackingJacobiRow& row)
+{
+    return clampMin((rhs + row.neighbourSum)/row.diagonal, GPU_R(0.0));
+}
+
+__device__ GpuReal mobilePackingProjectedJacobiValue
+(
+    const DeviceState& s, int c, const GpuReal* oldPressure
+)
+{
+    const auto row = packingJacobiRow(s, c, oldPressure);
+    if (row.diagonal <= OfVSmall) return GPU_R(0.0);
+    return relaxPackingJacobiValue(oldPressure[c], packingJacobiCandidate(packingProjectionRhs(s, c), row));
 }
 
 __device__ void mobilePackingParticleVelocityCorrection

@@ -8,7 +8,7 @@ namespace packingCg = cooperative_groups;
 
 __device__ void addMobilePackingNeighbours
 (
-    const DeviceState& s, int cell, int* list, int* listCount, int* listed
+    const DeviceState& s, int cell, int* list, int* listCount, int* listed, int slotOffset = 0
 )
 {
     const int begin = s.cellPlaneStart[cell];
@@ -24,7 +24,7 @@ __device__ void addMobilePackingNeighbours
         if (atomicCAS(&listed[other], 0, 1) == 0)
         {
             const int slot = atomicAdd(listCount, 1);
-            list[slot] = other;
+            list[slotOffset + slot] = other;
         }
     }
 }
@@ -319,6 +319,67 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
     s.puzOld[i] = finiteOr(s.puzOld[i], GPU_R(0.0)) + duz;
 }
 
+// Predict the full Jacobi history with zero off-diagonal pressure. Accept it
+// only if the matrix proves that no seed receives another seed's pressure
+// and every adjacent nonseed stays at zero for every predicted sweep.
+__device__ bool independentPackingSweeps
+(
+    DeviceState& s, packingCg::grid_group grid, int thread, int stride, int seeds,
+    GpuReal* predicted
+)
+{
+    if (s.packingProjectionIterations < 2) return false;
+    // These buffers are zero on entry. Reconstruction later overwrites the
+    // seed pressure peaks and the parcel directory starts afresh.
+    GpuReal* peak = s.pressureDeltaMomX;
+    int* flags = s.packingDirectorySize;
+    for (int i = thread; i < seeds; i += stride)
+    {
+        const int c = s.mobilePackingActiveCellList[i];
+        const auto row = packingJacobiRow(s, c, s.mobilePackingActiveCellMask);
+        if (!isfinite(row.diagonal) || row.neighbourSum != 0)
+        {
+            atomicExch(flags, 1);
+            continue;
+        }
+        if (row.diagonal <= OfVSmall) continue;
+        const auto candidate = packingJacobiCandidate(packingProjectionRhs(s, c), row);
+        GpuReal value = GPU_R(0.0), maximum = GPU_R(0.0);
+        for (int k = 0; k < s.packingProjectionIterations; ++k)
+        {
+            const GpuReal next = relaxPackingJacobiValue(value, candidate);
+            if (next == value) break;
+            maximum = fmax(maximum, next);
+            value = next;
+        }
+        predicted[c] = value;
+        peak[c] = maximum;
+    }
+    grid.sync();
+    // Nonnegative face weights make the sum of the neighbour peaks an upper
+    // bound in the same rounded row arithmetic. Outside the first ring every
+    // neighbour is zero as long as this bound certifies the first ring.
+    for (int i = thread; i < seeds; i += stride)
+    {
+        const int c = s.mobilePackingActiveCellList[i];
+        const int begin = s.cellPlaneStart[c], end = begin + s.cellPlaneCount[c];
+        for (int j = begin; j < end; ++j)
+        {
+            const int f = s.cellFaceId[j];
+            if (f < 0 || f >= s.nFaces) continue;
+            const int other = s.faceOwner[f] == c ? s.faceNeighbour[f] : s.faceOwner[f];
+            if (other < 0 || other >= s.nCells || s.mobilePackingActiveCellMask[other]) continue;
+            const auto bound = packingJacobiRow(s, other, peak);
+            if (!isfinite(bound.diagonal) || !isfinite(bound.neighbourSum)
+                || (bound.diagonal > OfVSmall
+                    && !(packingProjectionRhs(s, other) + bound.neighbourSum <= 0)))
+                atomicExch(flags, 1);
+        }
+    }
+    grid.sync();
+    return *flags == 0;
+}
+
 __global__ void completeMobilePackingProjectionCooperativeKernel
 (
     DeviceState* sp,
@@ -339,39 +400,47 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
 
     GpuReal* oldPressure = s.collisionalPressure;
     GpuReal* newPressure = s.pressureKickScale;
-    // Outside this list both pressure buffers are zero. A row with nonpositive
-    // RHS and no positive neighbour stays zero under the projected Jacobi map.
-    // Its first possible nonzero update is one sweep after a neighbour turns
-    // positive. Keep the full sweep count and the original row arithmetic.
-    for (int iter = 0; iter < s.packingProjectionIterations; ++iter)
+    int pressureActiveCount = seedCount;
+    // Admissions for alternate sweeps use separate cumulative counters.
+    // This leaves the completed counter immutable while every block reads it.
+    // The correction count is available as scratch until reconstruction.
+    int* appendCount = s.mobilePackingCorrectionCellCount;
+    int* nextCount = s.mobilePackingActiveCellCount;
+    int previousTotal = 0, previousOtherTotal = seedCount;
+    const bool independent = independentPackingSweeps(s, grid, globalThread, globalStride, seedCount, newPressure);
+    if (independent) oldPressure = newPressure;
+    const int coupledSweeps = independent ? 0 : s.packingProjectionIterations;
+    for (int iter = 0; iter < coupledSweeps; ++iter)
     {
-        const int count = checkedMobilePackingCount(s, s.mobilePackingActiveCellCount);
-        for (int i = globalThread; i < count; i += globalStride)
+        const bool expand = iter + 1 < s.packingProjectionIterations;
+        const int slotOffset = pressureActiveCount - previousTotal;
+        for (int i = globalThread; i < pressureActiveCount; i += globalStride)
         {
             const int c = s.mobilePackingActiveCellList[i];
-            newPressure[c] = mobilePackingProjectedJacobiValue(s, c, oldPressure);
+            const GpuReal value = mobilePackingProjectedJacobiValue(s, c, oldPressure);
+            newPressure[c] = value;
+            // Discover neighbours for the next sweep while evaluating this
+            // row. Its new entries start past the current immutable prefix.
+            if (expand && value > 0 && oldPressure[c] == 0)
+                addMobilePackingNeighbours(s, c, s.mobilePackingActiveCellList,
+                    appendCount, s.mobilePackingActiveCellMask, slotOffset);
         }
         grid.sync();
-        if (iter + 1 < s.packingProjectionIterations)
+        if (expand)
         {
-            for (int i = globalThread; i < count; i += globalStride)
-            {
-                const int c = s.mobilePackingActiveCellList[i];
-                if (newPressure[c] > 0 && oldPressure[c] == 0)
-                {
-                    addMobilePackingNeighbours(s, c, s.mobilePackingActiveCellList,
-                        s.mobilePackingActiveCellCount, s.mobilePackingActiveCellMask);
-                }
-            }
-            grid.sync();
+            const int total = checkedMobilePackingCount(s, appendCount);
+            pressureActiveCount += total - previousTotal;
+            previousTotal = previousOtherTotal;
+            previousOtherTotal = total;
+            int* swapCount = appendCount;
+            appendCount = nextCount;
+            nextCount = swapCount;
         }
         GpuReal* swap = oldPressure;
         oldPressure = newPressure;
         newPressure = swap;
     }
 
-    const int pressureActiveCount =
-        checkedMobilePackingCount(s, s.mobilePackingActiveCellCount);
     for
     (
         int activeI = globalThread;
@@ -387,6 +456,11 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         );
     }
     grid.sync();
+    if (globalThread == 0)
+    {
+        *s.mobilePackingActiveCellCount = pressureActiveCount;
+        *s.packingDirectorySize = 0;
+    }
     // A nonzero pressure flux needs a positive endpoint pressure. Include
     // both adjacent cells for velocity reconstruction and face mass budgets.
     for (int i = globalThread; i < pressureActiveCount; i += globalStride)
@@ -407,6 +481,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         f += globalStride
     )
     {
+        s.packingFaceResponse[f] = GPU_R(1.0);
         computeMobilePackingFaceCorrectionFluxDevice(s, f, oldPressure, dt);
     }
     grid.sync();
@@ -430,11 +505,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     grid.sync();
 
     const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    // Cell reservations bound the number of eligible parcels. Only kicks
-    // that can change a signed face transfer enter the dense part of each
-    // cell reservation. Empty slots keep a sentinel for grid-wide publishing.
-    for (int i = globalThread; i < nParticles; i += globalStride)
-        s.packingParcelKicks[i].particle = -1;
+    // Each cell owns a reserved range. Its count is reset here and then
+    // records the number of eligible kicks written to the dense prefix.
     for (int a = globalThread; a < correctionCount; a += globalStride)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
@@ -455,17 +527,37 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         s.packingParcelKicks[slot] = kick;
     }
     grid.sync();
-    for (int face = blockIdx.x; face < s.nFaces; face += gridDim.x)
+    // Spread the blocks over the cell lists and divide each cell's faces
+    // and particles among its blocks. A face without a candidate on either
+    // side retains the unit gain written during flux reconstruction.
+    const int blocks = static_cast<int>(gridDim.x);
+    const int groups = min(correctionCount, blocks);
+    const int group = blockIdx.x % groups;
+    const int rank = blockIdx.x / groups;
+    const int groupSize = 1 + (blocks - 1 - group)/groups;
+    for (int a = group; a < correctionCount; a += groups)
     {
-        const GpuReal gain = packingFaceGain(s, face, dt);
-        if (threadIdx.x == 0) s.packingFaceResponse[face] = gain;
+        const int c = s.mobilePackingCorrectionCellList[a];
+        if (s.packingCellCount[c] == 0) continue;
+        const int begin = s.cellPlaneStart[c];
+        for (int j = rank; j < s.cellPlaneCount[c]; j += groupSize)
+        {
+            const int face = s.cellFaceId[begin + j];
+            if (s.solidPressurePhiMomX[face] == 0) continue;
+            const int owner = s.faceOwner[face];
+            if (owner != c && s.mobilePackingCorrectionCellMask[owner]
+                && s.packingCellCount[owner] > 0) continue;
+            const GpuReal gain = packingFaceGain(s, face, dt);
+            if (threadIdx.x == 0) s.packingFaceResponse[face] = gain;
+        }
     }
     grid.sync();
-    const int directorySize = *s.packingDirectorySize;
-    for (int k = globalThread; k < directorySize; k += globalStride)
+    for (int a = group; a < correctionCount; a += groups)
     {
-        const auto& kick = s.packingParcelKicks[k];
-        if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt);
+        const int c = s.mobilePackingCorrectionCellList[a];
+        const int begin = s.packingCellBegin[c], count = s.packingCellCount[c];
+        for (int k = rank*blockDim.x + threadIdx.x; k < count; k += groupSize*blockDim.x)
+            applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[begin + k], dt);
     }
 }
 
