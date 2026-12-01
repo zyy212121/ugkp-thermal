@@ -1,3 +1,4 @@
+#include "gasTransport/GasPoreGeometry.H"
 #ifndef CHMT_COUPLED_SURFACE_PIPELINE_CUH
 #define CHMT_COUPLED_SURFACE_PIPELINE_CUH
 #include "gpu/GasWallMath.H"
@@ -61,8 +62,9 @@ __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
             otherMass+=geometry[slot].area*maxValue(0,-sweepMass);
         }else if(transportReady){
             const Real sign=v.faceOwner[f]==cell?1:-1;
-            otherMass+=phase*maxValue(0,sign*v.gasPhiRho[f]);
-            for(int k=0;k<Ns;++k)other[k]+=phase*maxValue(0,sign*v.gasSpecies.flux[k*v.nFaces+f]);
+            const Real opening=ugkwp::gasFaceAperture(v,f);
+            otherMass+=opening*maxValue(0,sign*v.gasPhiRho[f]);
+            for(int k=0;k<Ns;++k)other[k]+=opening*maxValue(0,sign*v.gasSpecies.flux[k*v.nFaces+f]);
         }
     }
     Real factor=1;
