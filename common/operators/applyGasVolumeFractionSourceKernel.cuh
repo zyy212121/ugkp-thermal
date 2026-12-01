@@ -1,111 +1,39 @@
 #pragma once
-#include "ParticleResidentInterval.H"
-#include "gasTransport/GasEnergy.H"
+#include "gasTransport/GasPoreWork.H"
 
-__global__ void applyGasVolumeFractionSourceKernel
-(
-    DeviceState* sp,
-    const GPU_OPERATOR_TIME requestedDt
-)
+__global__ void applyGasVolumeFractionSourceKernel(DeviceState* sp, const GPU_OPERATOR_TIME)
 {
-    const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
-    DeviceState& s = *sp;
-    using Energy = ugkwp::GasEnergyScalar<DeviceState>;
-    const int c = blockIdx.x*blockDim.x + threadIdx.x;
-    if (c >= s.nCells)
+    DeviceState& s=*sp;
+    const int c=blockIdx.x*blockDim.x+threadIdx.x;
+    if (!ugkp::diagnostics::blockMayProceed(s.diagnostics) || c>=s.nCells) return;
+    using R=GPU_OPERATOR_REAL;
+    using namespace ugkp::diagnostics;
+    const R oldVoid=s.epsGPrev[c], newVoid=R(1)-s.momRhoP[c]/s.rhoSolid;
+    if (!(oldVoid>R(0) && oldVoid<=R(1) && newVoid>R(0) && newVoid<=R(1)))
     {
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,39610,30,0,
+            EntityKind::Cell,c,-1,newVoid,oldVoid));
         return;
     }
-
-    const GPU_OPERATOR_REAL eps = solidEpsFromMomentDevice(s, c);
-    const GPU_OPERATOR_REAL epsG = GPU_OPERATOR_R(1.0) - eps;
-    const GPU_OPERATOR_REAL epsGsafe = clampMin(epsG, OfSmall);
-    const GPU_OPERATOR_REAL epsGOld = finiteOr(s.epsGPrev[c], epsG);
-
-    GPU_OPERATOR_REAL gradEx = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL gradEy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL gradEz = GPU_OPERATOR_R(0.0);
-
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-
-    for (int i = 0; i < count; ++i)
+    if (oldVoid==newVoid) return;
+    R rho,mx,my,mz;
+    ugkwp::GasEnergyScalar<DeviceState> energy;
+    if (!ugkwp::gasPoreUpdate(s,c,oldVoid,newVoid,rho,mx,my,mz,energy))
     {
-        const int p = start + i;
-        const int f = s.cellFaceId[p];
-        if (f < 0 || f >= s.nFaces)
-        {
-            continue;
-        }
-
-        const int own = s.faceOwner[f];
-        const int neiFace = s.faceNeighbour[f];
-
-        const GPU_OPERATOR_REAL epsOwn =
-            (own >= 0 && own < s.nCells)
-          ? GPU_OPERATOR_R(1.0) - solidEpsFromMomentDevice(s, own)
-          : epsG;
-
-        const GPU_OPERATOR_REAL epsNei =
-            (neiFace >= 0 && neiFace < s.nCells)
-          ? GPU_OPERATOR_R(1.0) - solidEpsFromMomentDevice(s, neiFace)
-          : epsG;
-
-        const GPU_OPERATOR_REAL lambda = finiteOr(s.faceWeight[f], GPU_OPERATOR_R(0.5));
-        const GPU_OPERATOR_REAL epsFace = lambda*epsOwn + (GPU_OPERATOR_R(1.0) - lambda)*epsNei;
-        const GPU_OPERATOR_REAL sign = (own == c) ? GPU_OPERATOR_R(1.0) : -GPU_OPERATOR_R(1.0);
-
-        gradEx += epsFace*sign*s.Sfx[f];
-        gradEy += epsFace*sign*s.Sfy[f];
-        gradEz += epsFace*sign*s.Sfz[f];
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,39611,30,0,
+            EntityKind::Cell,c,-1,s.rhoE[c],s.rho[c]));
+        return;
     }
-
-    const GPU_OPERATOR_REAL invV = GPU_OPERATOR_R(1.0)/clampMin(s.V[c], OfSmall);
-    gradEx *= invV;
-    gradEy *= invV;
-    gradEz *= invV;
-
-    const GPU_OPERATOR_REAL ugx0 = finiteOr(s.Ux[c], GPU_OPERATOR_R(0.0));
-    const GPU_OPERATOR_REAL ugy0 = finiteOr(s.Uy[c], GPU_OPERATOR_R(0.0));
-    const GPU_OPERATOR_REAL ugz0 = finiteOr(s.Uz[c], GPU_OPERATOR_R(0.0));
-
-    const GPU_OPERATOR_REAL cepsG =
-        -((epsG - epsGOld)/(dt + OfSmall)
-          + ugx0*gradEx + ugy0*gradEy + ugz0*gradEz)/epsGsafe;
-
-    const GPU_OPERATOR_REAL mgOld =
-        clampMin(finiteOr(s.rho[c], s.rhoMin), s.rhoMin);
-    const GPU_OPERATOR_REAL pressureOld =
-        clampMin(finiteOr(s.p[c], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0));
-    const Energy enerGOld = ugkwp::gasEnergyFiniteOr(s.rhoE[c], Energy(0));
-    const GPU_OPERATOR_REAL massScale = GPU_OPERATOR_R(1.0) + dt*cepsG;
-    const GPU_OPERATOR_REAL mgCandidate = mgOld*massScale;
-    const GPU_OPERATOR_REAL momGXCandidate = s.rhoUx[c]*massScale;
-    const GPU_OPERATOR_REAL momGYCandidate = s.rhoUy[c]*massScale;
-    const GPU_OPERATOR_REAL momGZCandidate = s.rhoUz[c]*massScale;
-    const Energy enerGCandidate = std::is_same<Energy,GPU_OPERATOR_REAL>::value
-        ? enerGOld*massScale+dt*cepsG*pressureOld
-        : enerGOld+Energy(dt)*Energy(cepsG)*(enerGOld+Energy(pressureOld));
-    const GPU_OPERATOR_REAL rhoKCandidate = s.sstConfigured != 0
-      ? s.rhoK[c]*massScale : GPU_OPERATOR_R(0.0);
-    const GPU_OPERATOR_REAL rhoOmegaCandidate = s.sstConfigured != 0
-      ? s.rhoOmega[c]*massScale : GPU_OPERATOR_R(0.0);
-
-
-    if (s.sstConfigured != 0)
+    const R gain=oldVoid/newVoid;
+    if (s.sstConfigured)
     {
-
-
-        s.rhoK[c] = rhoKCandidate;
-        s.rhoOmega[c] = rhoOmegaCandidate;
+        s.rhoK[c]*=gain;
+        s.rhoOmega[c]*=gain;
     }
 #ifdef GPU_GAS_POROSITY_SPECIES
-    GPU_GAS_POROSITY_SPECIES(s,c,massScale);
+    GPU_GAS_POROSITY_SPECIES(s,c,gain);
 #endif
-    s.rho[c] = mgCandidate;
-    s.rhoUx[c] = momGXCandidate;
-    s.rhoUy[c] = momGYCandidate;
-    s.rhoUz[c] = momGZCandidate;
-    s.rhoE[c] = enerGCandidate;
-    s.epsGPrev[c] = epsG;
+    s.rho[c]=rho; s.rhoUx[c]=mx; s.rhoUy[c]=my; s.rhoUz[c]=mz;
+    s.rhoE[c]=energy;
+    s.epsGPrev[c]=newVoid;
 }

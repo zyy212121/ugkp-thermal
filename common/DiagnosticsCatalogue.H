@@ -7,6 +7,8 @@ namespace ugkp { namespace diagnostics {
 inline const std::vector<SourceDescriptor>& sourceCatalogue() {
 
     static const std::vector<SourceDescriptor> catalogue{
+        {39610,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",14,"invalid pore volume in a cell carrying intrinsic gas; observed new and reference previous gas fractions"},
+        {39611,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",23,"adiabatic pore work cannot publish an admissible gas state"},
         {39601,"common/GpuParticleFlightBudget.cuh","continueParticleFlight",18,"particle face walk made no temporal progress within the tracking hop budget"},
         {38520,"applications/CHMT/gpu/ImplicitMaterialExchange.cuh","accumulateExchange",20,"accepted material exchange batch or radiation balance"},
         {38521,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","startCells",48,"inadmissible material window initial or trial inventory"},

@@ -1,4 +1,5 @@
 #pragma once
+#include "gasTransport/GasPoreGeometry.H"
 #include "gasTransport/GasPseudoTime.H"
 #include "gasTransport/PositiveInventory.H"
 #include "GpuWallEnergySink.cuh"
@@ -51,11 +52,11 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
         const GPU_OPERATOR_REAL phi = finiteOr(s.gasPhiRho[f], GPU_OPERATOR_R(0.0));
         if (s.faceOwner[f] == c && phi > GPU_OPERATOR_R(0.0))
         {
-            outgoingMassFlux += phi;
+            outgoingMassFlux += ugkwp::gasFaceAperture(s,f)*phi;
         }
         else if (s.faceNeighbour[f] == c && phi < GPU_OPERATOR_R(0.0))
         {
-            outgoingMassFlux -= phi;
+            outgoingMassFlux -= ugkwp::gasFaceAperture(s,f)*phi;
         }
     }
 
@@ -72,6 +73,7 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
         else inventoryVolume=s.V[c];
         if(!ugkwp::gasFinite(inventoryVolume))
         {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
+        inventoryVolume*=ugkwp::gasCellAperture(s,c);
         inventoryVolumeComputed=true;
         scale=ugkwp::inventoryOutflowScale(
             clampMin(s.rho[c]-s.rhoMin,GPU_OPERATOR_R(0)),inventoryVolume,
@@ -95,8 +97,8 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
                     if(s.diagnostics)recordFatal(s.diagnostics,makeRecord(Code::NonFinite,2673,32,0,EntityKind::Face,f,k,flux));
                     ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);return;
                 }
-                    if (s.faceOwner[f]==c && flux>GPU_OPERATOR_R(0.0)) outflow+=flux;
-                    else if (s.faceNeighbour[f]==c && flux<GPU_OPERATOR_R(0.0)) outflow-=flux;
+                    if (s.faceOwner[f]==c && flux>GPU_OPERATOR_R(0.0)) outflow+=ugkwp::gasFaceAperture(s,f)*flux;
+                    else if (s.faceNeighbour[f]==c && flux<GPU_OPERATOR_R(0.0)) outflow-=ugkwp::gasFaceAperture(s,f)*flux;
                 }
                 if(!ugkwp::gasFinite(outflow))
                 {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
@@ -115,6 +117,7 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
                         else inventoryVolume=s.V[c];
                         if(!ugkwp::gasFinite(inventoryVolume))
                         {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
+                        inventoryVolume*=ugkwp::gasCellAperture(s,c);
                         inventoryVolumeComputed=true;
                     }
                     factor=ugkwp::inventoryOutflowScale(

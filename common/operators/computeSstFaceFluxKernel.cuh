@@ -1,4 +1,5 @@
 #pragma once
+#include "gasTransport/GasPoreGeometry.H"
 #include "CompressibleSstWallFace.cuh"
 #include "gasTransport/GasPseudoTime.H"
 #include <cfloat>
@@ -578,13 +579,19 @@ __global__ void computeGasConvectiveCourantByCellKernel
         if(!gasStencilFaceIndexValid(s,c,f))return;
         if(ugkwp::gasFaceFailure(s,f)==int(ugkwp::GasTransportCode::InvalidStorage))
             ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);
-        sumAmaxSf += nativeRefinement?s.gasPhiRhoE[f]:s.gasPhiRhoE[f];
+        sumAmaxSf += ugkwp::gasFaceAperture(s,f)*s.gasPhiRhoE[f];
     }
 
 
 
+    const GPU_OPERATOR_REAL aperture=ugkwp::gasCellAperture(s,c);
+    if (!(aperture>GPU_OPERATOR_R(0) && aperture<=GPU_OPERATOR_R(1)))
+    {
+        gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,aperture);
+        return;
+    }
     const GPU_OPERATOR_REAL co =
-        GPU_OPERATOR_R(0.5)*ugkwp::gasResidentStepDt(s,dt)*sumAmaxSf/clampMin(stabilityVolume, OfSmall);
+        GPU_OPERATOR_R(0.5)*ugkwp::gasResidentStepDt(s,dt)*sumAmaxSf/(aperture*clampMin(stabilityVolume, OfSmall));
     s.gasFluxPositivityScale[c] = nativeRefinement && !ugkwp::gasFinite(co) ? OfGreat : co;
     if(!ugkwp::gasFinite(co))ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);
 }
@@ -604,6 +611,12 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
 
     const GPU_OPERATOR_TIME dt = ugkwp::gasCellTimeStep(s, c, stepDt);
 
+    const GPU_OPERATOR_REAL cellAperture=ugkwp::gasCellAperture(s,c);
+    if (!(cellAperture>GPU_OPERATOR_R(0) && cellAperture<=GPU_OPERATOR_R(1)))
+    {
+        gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::InvalidPhysicalState,cellAperture);
+        return;
+    }
     GPU_OPERATOR_REAL dRho = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL dRhoUx = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL dRhoUy = GPU_OPERATOR_R(0.0);
@@ -650,6 +663,8 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             continue;
         }
 
+        const GPU_OPERATOR_REAL aperture=ugkwp::gasFaceAperture(s,faceI);
+        const GPU_OPERATOR_REAL openSign=sign*aperture;
         if constexpr(Ns>0)
         if(ugkwp::mixtureGasActive(s))
         {
@@ -667,7 +682,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 const GPU_OPERATOR_REAL flux=s.gasSpecies.flux[k*s.nFaces+faceI];
                 if(!ugkwp::gasFinite(flux))
                 {gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::NonFinite,flux,k);ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
-                trial[k]+=sign*flux;faceSum+=flux;faceMagnitude+=fabs(flux);
+                trial[k]+=openSign*flux;faceSum+=flux;faceMagnitude+=fabs(flux);
             }
             const GPU_OPERATOR_REAL massFlux=s.gasPhiRho[faceI];
             const GPU_OPERATOR_REAL faceBound=GPU_OPERATOR_R(8*Ns)*roundoff
@@ -682,11 +697,20 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 &&fabs(faceSum-massFlux)<=faceBound;
             speciesFluxMagnitude+=faceMagnitude;
         }
-        dRho += sign*s.gasPhiRho[faceI];
-        dRhoUx += sign*s.gasPhiRhoUx[faceI];
-        dRhoUy += sign*s.gasPhiRhoUy[faceI];
-        dRhoUz += sign*s.gasPhiRhoUz[faceI];
-        dRhoE += Energy(sign)*Energy(s.gasPhiRhoE[faceI]);
+        dRho += openSign*s.gasPhiRho[faceI];
+        dRhoUx += openSign*s.gasPhiRhoUx[faceI];
+        dRhoUy += openSign*s.gasPhiRhoUy[faceI];
+        dRhoUz += openSign*s.gasPhiRhoUz[faceI];
+        dRhoE += Energy(openSign)*Energy(s.gasPhiRhoE[faceI]);
+        // The pressure gradient acts over the cell gas volume. This geometric
+        // pressure force cancels the aperture change for a static uniform gas.
+        if (aperture!=cellAperture)
+        {
+            const GPU_OPERATOR_REAL pressureArea=sign*(cellAperture-aperture)*s.p[c];
+            dRhoUx+=pressureArea*s.Sfx[faceI];
+            dRhoUy+=pressureArea*s.Sfy[faceI];
+            dRhoUz+=pressureArea*s.Sfz[faceI];
+        }
     }
 
 
@@ -696,12 +720,12 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
     {
         if (s.gasSteadyMode)
         {
-            dRhoUx += s.rho[c]*s.gravityX*s.V[c];
-            dRhoUy += s.rho[c]*s.gravityY*s.V[c];
-            dRhoUz += s.rho[c]*s.gravityZ*s.V[c];
+            dRhoUx += s.rho[c]*s.gravityX*(cellAperture*s.V[c]);
+            dRhoUy += s.rho[c]*s.gravityY*(cellAperture*s.V[c]);
+            dRhoUz += s.rho[c]*s.gravityZ*(cellAperture*s.V[c]);
             dRhoE += (Energy(s.rhoUx[c])*Energy(s.gravityX)
                     + Energy(s.rhoUy[c])*Energy(s.gravityY)
-                    + Energy(s.rhoUz[c])*Energy(s.gravityZ))*Energy(s.V[c]);
+                    + Energy(s.rhoUz[c])*Energy(s.gravityZ))*Energy(cellAperture*s.V[c]);
         }
     }
 
@@ -726,7 +750,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             if(ugkwp::gasFaceFailure(s,f)!=0)
             {if(!ugkwp::gasRecordCellFailure(s,c,static_cast<ugkwp::GasTransportCode>(ugkwp::gasFaceFailure(s,f))) && nativeRefinement)asm("trap;");if(nativeRefinement)return;}
         }
-        densityRatio=oldVolume/newVolume;scale=dt/newVolume;
+        densityRatio=oldVolume/newVolume;scale=dt/(cellAperture*newVolume);
         energyAfter=s.rhoE[c]*densityRatio+scale*dRhoE;
 
     }
@@ -736,7 +760,10 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
         if constexpr(Ns>0)
             if(mixture && (!ugkwp::gasFinite(s.V[c]) || s.V[c]==GPU_OPERATOR_R(0.0)))
             {gasCellPhysicalDiagnostic(s,c,28,!ugkwp::gasFinite(s.V[c])?ugkp::diagnostics::Code::NonFinite:ugkp::diagnostics::Code::ZeroDenominator,s.V[c],-1,ugkp::diagnostics::Quantity::Denominator);return;}
-        const GPU_OPERATOR_REAL volume=mixture?s.V[c]:clampMin(s.V[c],s.rhoMin);
+        const GPU_OPERATOR_REAL volume = ugkwp::gasUsesPoreVolume(s)
+            ? cellAperture*s.V[c] : (mixture?s.V[c]:clampMin(s.V[c],s.rhoMin));
+        if (!(volume>GPU_OPERATOR_R(0)) || !ugkwp::gasFinite(volume))
+        {gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::InvalidPhysicalState,volume);return;}
         scale=dt/volume;
         Energy energyScale;
         energyScale=scale;

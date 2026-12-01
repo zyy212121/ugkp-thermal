@@ -149,8 +149,9 @@ __global__ void applySstFluxAndSourceKernel
         if (own<0 || own>=s.nCells || nei>=s.nCells)
         {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
         const GPU_OPERATOR_REAL sign = s.faceOwner[f] == c ? -GPU_OPERATOR_R(1.0) : GPU_OPERATOR_R(1.0);
-        fluxK += sign*s.sstPhiRhoK[f];
-        fluxOmega += sign*s.sstPhiRhoOmega[f];
+        const GPU_OPERATOR_REAL apertureSign=sign*ugkwp::gasFaceAperture(s,f)/ugkwp::gasCellAperture(s,c);
+        fluxK += apertureSign*s.sstPhiRhoK[f];
+        fluxOmega += apertureSign*s.sstPhiRhoOmega[f];
 
 
         GPU_OPERATOR_REAL absoluteVolumeFlux=s.gasPhiRho[f]/sstFaceDensity(s, f);
