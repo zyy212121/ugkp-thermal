@@ -308,6 +308,7 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
     }
     gain = packingRealizedParcelGain(s,kick,c,dt,gain);
     if (!(gain > 0)) return;
+    if (s.reception.next) s.reception.next[i]=ugkp::PackingReception::retrace;
     const GpuReal dux = gain*kick.dx;
     const GpuReal duy = gain*kick.dy;
     const GpuReal duz = gain*kick.dz;

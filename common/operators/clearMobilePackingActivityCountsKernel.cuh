@@ -5,6 +5,7 @@ __global__ void clearMobilePackingActivityCountsKernel(DeviceState* sp)
     DeviceState& s = *sp;
     if (blockIdx.x == 0 && threadIdx.x == 0)
     {
+        s.reception.freeFlightsReady=s.reception.next!=nullptr;
         *s.packingDirectorySize = 0;
         *s.mobilePackingActiveCellCount = 0;
         *s.mobilePackingCorrectionCellCount = 0;

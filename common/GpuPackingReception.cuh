@@ -42,11 +42,11 @@ __global__ void clearPackingReception(DeviceState* sp)
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c>=s.nCells) return;
     s.reception.mass[c]=0;
+    s.reception.queue[1+s.nCells+c]=0;
     if constexpr (!Project) s.reception.head[c]=0;
     if constexpr (Project)
     {
         s.reception.head[c]=-1;
-        s.reception.queue[1+s.nCells+c]=0;
         if (c==0) s.reception.queue[0]=0;
     }
 }
@@ -60,6 +60,23 @@ __global__ void markPackingInlets(DeviceState* sp)
         const int c=s.sourceCell[j];
         if (c>=0 && c<s.nCells) atomicExch(s.reception.head+c,1);
     }
+}
+
+// Native FP64 scatter avoids serial CAS retries at dense receivers. Each
+// downward rounding loses less than one ulp of the final positive sum.
+// Count only those additions and seal the upper bound before any decisions.
+__device__ inline void addPackingInventory(DeviceState& s,int i,int c)
+{
+    const double m=s.pm[i];
+    if (!(m>0) || !isfinite(m))
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,39613,39,0,
+            EntityKind::Particle,i,c,m));
+        return;
+    }
+    const double old=atomicAdd(s.reception.mass+c,m);
+    if (__dadd_ru(old,m)!=__dadd_rn(old,m)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
 }
 
 template<bool Project>
@@ -78,20 +95,40 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
         int destination=c;
         if constexpr (Project)
         {
+            const int cached=s.reception.freeFlightsReady
+                ? s.reception.next[i] : ugkp::PackingReception::retrace;
+            destination=cached==ugkp::PackingReception::retrace
+                ? trackOneParticleLocalFaceWalk<false,true>(s,i,dt) : cached;
             s.reception.next[i]=-1;
-            destination=trackOneParticleLocalFaceWalk<false,true>(s,i,dt);
             if (destination<0) continue;
             if (destination!=c) s.reception.next[i]=atomicExch(s.reception.head+destination,i);
         }
-        modifyPackingMass(s.reception.mass+destination,double(s.pm[i]),std::numeric_limits<double>::infinity());
+        addPackingInventory(s,i,destination);
     }
 }
 
-__global__ void findOversubscribedReceivers(DeviceState* sp)
+template<bool Project>
+__global__ void sealPackingInventory(DeviceState* sp)
 {
     auto& s=*sp;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if (c>=s.nCells || s.reception.head[c]<0 || s.reception.mass[c]<=packingMassLimit(s,c)) return;
+    if (c>=s.nCells) return;
+    int& flag=s.reception.queue[1+s.nCells+c];
+    const double sum=s.reception.mass[c];
+    if (!isfinite(sum))
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::NonFinite,39614,39,0,EntityKind::Cell,c,-1,sum));
+        return;
+    }
+    if (flag)
+    {
+        const double ulp=nextafter(sum,std::numeric_limits<double>::infinity())-sum;
+        s.reception.mass[c]=__dadd_ru(sum,__dmul_ru(double(flag),ulp));
+    }
+    flag=0;
+    if constexpr (!Project) return;
+    if (s.reception.head[c]<0 || s.reception.mass[c]<=packingMassLimit(s,c)) return;
     s.reception.queue[1+s.nCells+c]=1;
     s.reception.queue[1+atomicAdd(s.reception.queue,1)]=c;
 }
@@ -105,6 +142,7 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
     auto& s=*sp;
     auto& r=s.reception;
     if (threadIdx.x || blockIdx.x) return;
+    r.freeFlightsReady=false;
     int count=r.queue[0];
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
@@ -148,11 +186,11 @@ inline cudaError_t preparePackingReception(DeviceState* s,GPU_OPERATOR_TIME dt,c
     }
     inventoryPackingFlights<Project><<<s->particleWorkGrid,block,0,stream>>>(s->deviceState,dt);
     e=cudaGetLastError();
+    if (e!=cudaSuccess) return e;
+    sealPackingInventory<Project><<<grid,block,0,stream>>>(s->deviceState);
+    e=cudaGetLastError();
     if constexpr (Project)
     {
-        if (e!=cudaSuccess) return e;
-        findOversubscribedReceivers<<<grid,block,0,stream>>>(s->deviceState);
-        e=cudaGetLastError();
         if (e!=cudaSuccess) return e;
         resolvePackingReceivers<<<1,1,0,stream>>>(s->deviceState);
         e=cudaGetLastError();
