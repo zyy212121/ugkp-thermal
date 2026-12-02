@@ -37,15 +37,16 @@ __device__ void relaxMobileParticleThermalState
 (DeviceState& s,int i,int c,GpuReal reynolds,GpuReal diameter,GpuTime dt)
 {
     if(!s.solveParticleTemperature || !s.particleGasHeatTransferModelId)return;
-    const auto law=particleCaloricDevice(s,i);
-    const double oldT=clampRange(particleEffectiveTemperatureDevice(s,i),double(s.TpMin),double(s.TpMax));
+    // Incoming mobile parcels have no wall-profile nodes.
+    const ugkwp::ParticleCaloric law{};
+    ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i],s.pThermalEnthalpyResidual[i]};
+    const double oldT=clampRange(ugkwp::effectiveParticleTemperature(state,law),double(s.TpMin),double(s.TpMax));
     const auto gasT=clampRange(finiteOr(s.couplingTgasOld[c],s.TgasMin),s.TgasMin,GPU_R(1e30));
     const auto rate=particleGasHeatRelaxationRate(s,c,gasT,reynolds,diameter,s.rhoSolid*law.specificHeat(oldT));
 
 
     const double delta=clampRange(-expm1(-clampMin(rate,GPU_R(0))*dt)*(double(gasT)-oldT),
         double(s.TpMin)-oldT,double(s.TpMax)-oldT);
-    ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i],s.pThermalEnthalpyResidual[i]};
     const auto publication=ugkwp::publishParticleThermalHeat(state,law.enthalpyIncrement(oldT,delta),s.TpMin,s.TpMax,law);
     if(publication.valid){s.pT[i]=state.temperature;s.pThermalEnthalpyResidual[i]=state.specificEnthalpyResidual;}
 }

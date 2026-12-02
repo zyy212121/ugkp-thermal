@@ -33,7 +33,7 @@ struct CpuMaterialReport {
     std::uint64_t materialSteps=0,sourceAuditSamples=0,sourceAuditPopulation=0;
     int implicitIterations=0,geometrySolves=0,materialLinearSolves=0,materialLinearIterations=0;
     bool implicitConverged=false;
-    Real massResidual=0,thermalResidual=0,recessionVolume=0,gclResidual=0;
+    Real massResidual=0,thermalResidual=0,recessionVolume=0,thermalExpansionVolume=0,gclResidual=0;
     bool recoverable=false,geometryCorrection=false;Real eventTime=0,eventDuration=0;
     MaterialDonorPlan donorPlan{};
     WallProgramComparison wallComparison{};
@@ -59,7 +59,7 @@ public:
     bool predictWindowWall(const HostState&,const CouplingInterval&,WallProgram&,std::string&,CpuMaterialReport*,bool holdRecession)const;
     bool prepareImplicitParent(const HostState&,const CouplingInterval&,const CpuMaterialControls&,
         bool deferRadiation,MaterialBackend*&,bool& appendSolve,std::string&);
-    bool finishImplicitParent(const HostState&,const HostState&,const CouplingInterval&,
+    bool finishImplicitParent(const HostState&,HostState,const CouplingInterval&,
         const CpuMaterialControls&,const IntervalRadiationDeviceView&,bool inParent,HostState&,CpuMaterialReport&,std::string&);
     bool commitImplicitInventory(const HostState&,std::string&);
     bool prepareParentWindow(const HostState&,const WallProgram&,const ResidentMaterialDriveHistory&,

@@ -23,8 +23,8 @@ __device__ inline PressureReal pressureLocalConvexScale(DeviceState& s,int c,Pre
     if(rho<=s.epsSMin*s.rhoSolid)return 0;
     const int count=s.cellPlaneCount[c],start=s.cellPlaneStart[c];
     if(count<0||start<0){return 0;}
-    const PressureReal maxDU=s.pressureKickFraction*s.cellLength[c]/dt;
-    const PressureReal factor=dt/s.V[c];
+    const PressureReal maxDU=s.pressureKickFraction*PressureReal(s.cellLength[c])/PressureReal(dt);
+    const PressureReal factor=PressureReal(dt)/PressureReal(s.V[c]);
     if(!finiteDevice(maxDU)||!finiteDevice(factor)){return 0;}
     PressureReal lambda=1;
     for(int j=0;j<count;++j)

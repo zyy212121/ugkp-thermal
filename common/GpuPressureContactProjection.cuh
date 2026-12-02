@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "ParticleResidentInterval.H"
 
 
@@ -8,8 +9,10 @@ __device__ bool pressureDirectoryContainsContact(const DeviceState& s,int c)
 {
     bool local=false;
     if constexpr(Directory==PressureDirectory::Split) {
-        for(int i=s.preBaseCellOffset[c]+threadIdx.x;i<s.preBaseCellOffset[c+1];i+=blockDim.x)
+        for(int pos=s.preBaseCellOffset[c]+threadIdx.x;pos<s.preBaseCellOffset[c+1];pos+=blockDim.x) {
+            const int i=ugkp::particleBaseSlot(s,pos);
             if(i>=0 && i<s.particleCapacity && s.pStatus[i]!=0 && s.pCellId[i]==c && s.pStuck[i]!=0)local=true;
+        }
     }
     for(int pos=s.cellParticleOffset[c]+threadIdx.x;pos<s.cellParticleOffset[c+1];pos+=blockDim.x) {
         const int i=Compact?pos:s.sortedParticleIndex[pos];
@@ -30,8 +33,6 @@ __global__ void applyContactAwarePressureProjectionKernel(DeviceState* sp,Pressu
     if(threadIdx.x==0)sp->pressureCellHasContact[c]=contact;
     if(contact)
         runCellPressureProjection<ConstrainedPressureOperation<FullMoments>,directory,Compact>(sp,dt);
-    else if(threadIdx.x==0)
-        sp->pressureProjectionCache[c]=preparePressureProjectionCell(*sp,c,dt);
 }
 __global__ void markPressureContactCellsKernel(DeviceState* sp)
 {

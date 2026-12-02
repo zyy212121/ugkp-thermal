@@ -47,6 +47,7 @@ class ImplicitDiffusion {
 public:
     ImplicitDiffusion();~ImplicitDiffusion();
     ExecutionGraphSignature residentExecutionSignature() const;
+    ExecutionGraphSignature residentExecutionSignature(const double* deviceInterval) const;
 
 
     void assembleResident(const DiffusionInput&,const DiffusionTransientInput* transient=nullptr);

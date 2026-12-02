@@ -31,24 +31,14 @@ int applyMobilePackingProjection
 
     PACKING_LAUNCH
     (
-        (clearMobilePackingMomentsKernel<<<cellGrid, block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState)),
+        (clearMobilePackingMomentsKernel<<<std::max(cellGrid,s->particleWorkGrid), block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState)),
         "clear mobile packing moments launch"
     );
     PACKING_LAUNCH
     (
-        (clearMobilePackingActivityCountsKernel<<<1, 1,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState)),
-        "clear mobile packing activity counts launch"
-    );
-    PACKING_LAUNCH
-    (
         (accumulateMobilePackingMomentsKernel<<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
-        (s->deviceState, dt)),
+        (s->deviceState, dt, s->csrCellLocalPathEnabled ? nullptr : s->packingCellCount)),
         "accumulate mobile packing moments launch"
-    );
-    PACKING_LAUNCH
-    (
-        (normalizeMobilePackingMomentsKernel<<<cellGrid, block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState)),
-        "normalize mobile packing moments launch"
     );
     PACKING_LAUNCH
     (
@@ -63,7 +53,16 @@ int applyMobilePackingProjection
         return 1;
     }
     GasHostPolicy::Time kernelDt = dt;
-    void* cooperativeArguments[] = {&s->deviceState, &kernelDt};
+    // Capture the directory selected for this pre-transport graph branch.
+    // Initial/rebuilt steps can use full bins even when other steps use split bins.
+#if GPU_DIRECTORY_HAS_BASE_ONLY
+    const bool split = s->useSplitPreDirectory != 0;
+#else
+    const bool split = s->splitPreDirectoryActive != 0;
+#endif
+    auto directory = !s->csrCellLocalPathEnabled ? PackingKickDirectory::scan
+        : split ? PackingKickDirectory::split : PackingKickDirectory::full;
+    void* cooperativeArguments[] = {&s->deviceState, &kernelDt, &directory};
     err = cudaLaunchCooperativeKernel
     (
         reinterpret_cast<const void*>

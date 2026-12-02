@@ -37,6 +37,11 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, Real volume, const PhysicsC
         conductivity+=constituentVolume*p.condensed[c].conductivity/volume;
     }
     Real phi=1-occupied/volume;
+    if (p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && occupied>0) {
+        // The material follows its moving control volume; dilation preserves its pore fraction.
+        phi=q.porosity;
+        conductivity*=((1-phi)*volume)/occupied;
+    }
     if (!(occupied>0)||!clipPhysicsMassFraction(p,phi,3822,index))
         return failStatus(status,ErrorCode::Inventory,index,phi,ErrorLocation::Cell);
     if(phi<p.material.minimumPorosity||phi>=p.material.maximumPorosity)

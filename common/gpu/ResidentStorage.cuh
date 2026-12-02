@@ -96,3 +96,40 @@ int copyToHost(D* dst,const S* src,const size_t n,const char* name)
         return 1;
     }
 }
+
+
+// A restart can change the active gas inventory without changing an inlet.
+// Kernels and the host scheduler must see the same particle-presence flag.
+template<class State>
+int publishResidentParticlePresence(State* s, bool present)
+{
+    if (s->particlesMayBePresent == present) return 0;
+    if (copyToDevice(&s->deviceState->particlesMayBePresent, &present, 1,
+                     "cudaMemcpy particle presence")) return 1;
+    s->particlesMayBePresent = present;
+    ++s->particleGraphEpoch;
+    return 0;
+}
+
+template<class State>
+int publishRestartParticleCount(State* s, int count)
+{
+    if (copyToDevice(s->particleCountDevice, &count, 1, "cudaMemcpy restart particle count")) return 1;
+    return publishResidentParticlePresence(s,
+        count > 0 || s->nBoundarySources > 0 || s->restartHistory.hasIncomingWork());
+}
+
+template<class State, class Input>
+int uploadRestartPoreHistory(State* s, const Input* values)
+{
+    const auto n = static_cast<size_t>(s->nCells);
+    if (copyToDevice(s->epsGPrev, values, n, "cudaMemcpy strict epsGPrev upload")) return 1;
+    bool occupied = false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        if (values[i] != Input(1)) { occupied = true; break; }
+    }
+    if (occupied && publishResidentParticlePresence(s, true)) return 1;
+    s->restartHistory.acceptHistory(occupied);
+    return 0;
+}

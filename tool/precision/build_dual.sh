@@ -52,6 +52,7 @@ for bits in 64 32; do
     tree="$source_root/.build/precision/fp$bits/source"
     for solver in "${solvers[@]}"; do
         install -m 755 "$tree/bin/$solver" "$output_bin/.precision/$bits/$solver"
+        install -m 644 "$tree/bin/$solver.build.json" "$output_bin/.precision/$bits/$solver.build.json"
     done
 done
 for solver in "${solvers[@]}"; do

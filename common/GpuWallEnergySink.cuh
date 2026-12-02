@@ -1,15 +1,45 @@
 #pragma once
+#include <type_traits>
+#include <utility>
 #include "gasTransport/GasPoreGeometry.H"
+#include "gasTransport/GasBoundaryLayerState.H"
+#include "gasTransport/PositiveInventory.H"
+#include "gasTransport/WallHeatExposure.H"
+
+template<class State, class = void> struct HasBoundaryHeatPower : std::false_type {};
+template<class State> struct HasBoundaryHeatPower<State,
+    std::void_t<decltype(std::declval<State>().boundaryHeatPower)>> : std::true_type {};
+
+// ODE and projected faces supply a complete conservative exchange of their own.
 template<class State>
-__device__ __forceinline__ auto publishLimitedGasWallEnergy(State& s, const int f, int)
-    -> decltype(s.wallEnergy.gasWallEnergy, void())
+__device__ __forceinline__ bool usesExplicitWallHeat(const State& s, int f)
 {
-    if (s.wallEnergy.gasWallEnergy != nullptr
-        && s.wallEnergy.gasWallEnergyMask != nullptr
-        && s.wallEnergy.gasWallEnergyMask[f] != 0
-        && f >= s.nInternalFaces)
-        s.wallEnergy.gasWallFlux[f] = s.gasBoundaryKind[f] == 2
-            ? static_cast<double>(ugkwp::gasFaceAperture(s,f)*s.gasPhiRhoE[f]) : 0.0;
+    if (!ugkwp::wallUsesContactArea(s, f) || s.riemannBoundaryKind[f] != 2
+        || (s.facePeriodicPair && s.facePeriodicPair[f] >= 0)
+        || ugkwp::gasBoundaryLayerFaceSlot(s, f) >= 0) return false;
+    const auto& projection = s.gasBoundaryLayerModel.conservative;
+    if (projection.enabled && projection.faceSlot[f] >= 0)
+        return !projection.active[projection.faceSlot[f]];
+    return true;
 }
-template<class State>
-__device__ __forceinline__ void publishLimitedGasWallEnergy(State&, const int, long) {}
+
+template<class State, class Real>
+__device__ __forceinline__ void publishLimitedGasWallEnergy(State& s, int f, Real scale)
+{
+    if constexpr (HasBoundaryHeatPower<State>::value)
+    {
+        if (f < s.nInternalFaces) return;
+        const bool ledger = s.wallEnergy.gasWallEnergyMask && s.wallEnergy.gasWallEnergyMask[f];
+        if (usesExplicitWallHeat(s, f))
+        {
+            auto& heat = s.boundaryHeatPower[f - s.nInternalFaces];
+            if (scale != Real(1)) heat = ugkwp::scaleInventoryFlux(heat, scale);
+            if (ledger) s.wallEnergy.gasWallFlux[f] = heat;
+        }
+        else if (ledger)
+        {
+            s.wallEnergy.gasWallFlux[f] = s.gasBoundaryKind[f] == 2
+              ? ugkwp::gasFaceAperture(s, f)*s.gasPhiRhoE[f] : Real(0);
+        }
+    }
+}

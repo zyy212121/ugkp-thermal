@@ -13,6 +13,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     {
         return 1;
     }
+    s->restartHistory.finishRestore();
 
 
     if(ugkwp::mixtureGasActive(*s))return advanceChtSharedGas(s,dt,simulationTime);

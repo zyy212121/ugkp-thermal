@@ -1,5 +1,6 @@
 #pragma once
 #include <limits>
+#include "GpuWallEnergySink.cuh"
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/GasResidentInterval.H"
 
@@ -38,6 +39,16 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
                 double(s.riemannBoundaryUx[f]), double(s.riemannBoundaryUy[f]), double(s.riemannBoundaryUz[f]));
 #endif
     (void)dt;
+    GPU_OPERATOR_REAL* wallHeat = nullptr;
+    if constexpr (HasBoundaryHeatPower<GasState>::value)
+    {
+        if (f >= s.nInternalFaces)
+        {
+            auto& power = s.boundaryHeatPower[f - s.nInternalFaces];
+            power = GPU_OPERATOR_R(0.0);
+            if (usesExplicitWallHeat(s, f)) wallHeat = &power;
+        }
+    }
     computeRiemannGasFaceFluxDevice<IncludeTurbulence>
     (
         s,
@@ -46,7 +57,7 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
         s.gasPhiRhoUx[f],
         s.gasPhiRhoUy[f],
         s.gasPhiRhoUz[f],
-        s.gasPhiRhoE[f], nativeRefinement
+        s.gasPhiRhoE[f], nativeRefinement, false, wallHeat
     );
 }
 

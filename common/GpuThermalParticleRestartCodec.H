@@ -153,8 +153,12 @@ inline void currentFields(const View& v,std::size_t begin,std::size_t count,Fn f
     fields(v,begin,count,fn);
     appendCurrentCarry(v,begin,count,fn,std::integral_constant<bool,HasCarry>{});
 }
-template<bool HasCarry, class View>
-inline void writeCurrent(std::ostream& os,const char* name,const View& v)
+inline void missingRestartField(std::ostream&,std::size_t) {
+    throw std::runtime_error("missing restart source field");
+}
+using MissingFieldWriter = void(*)(std::ostream&,std::size_t);
+template<bool HasCarry, class View, class Missing = MissingFieldWriter>
+inline void writeCurrent(std::ostream& os,const char* name,const View& v,Missing missing = missingRestartField)
 {
     os << name << ' ' << v.count << ' ' << maximumChunkParticles << '\n';
     for (std::size_t begin=0;begin<v.count;)
@@ -162,7 +166,7 @@ inline void writeCurrent(std::ostream& os,const char* name,const View& v)
         const std::uint32_t chunk=std::min<std::size_t>(maximumChunkParticles,v.count-begin);
         writeArray(os,&chunk,0,1);
         currentFields<HasCarry>(v,begin,chunk,[&](const auto* p,std::size_t b,std::size_t n)
-        { writeArray(os,p,b,n); });
+        { if (p) writeArray(os,p,b,n); else missing(os,n*sizeof(*p)); });
         begin+=chunk;
     }
     if (!os.good()) throw std::runtime_error("failed writing particle restart header");
@@ -239,13 +243,17 @@ inline void readNative64ChtPayload(std::istream& is,std::uint32_t bound,const Vi
     }
 }
 
-template<class View>
-inline void writeNative32Cht(std::ostream& os,const View& v){
+template<class View,class Missing = MissingFieldWriter>
+inline void writeNative32Cht(std::ostream& os,const View& v,Missing missing = missingRestartField){
  os<<native32ChtMarker<<' '<<v.count<<' '<<maximumChunkParticles<<'\n';
  for(std::size_t begin=0;begin<v.count;){
   const std::uint32_t chunk=std::min<std::size_t>(maximumChunkParticles,v.count-begin);writeArray(os,&chunk,0,1);
-  fields(v,begin,chunk,[&](const auto* p,std::size_t b,std::size_t n){
-   if(static_cast<const void*>(p)==static_cast<const void*>(v.pColdNodeSpecificEnthalpy)){
+  fields(v,begin,chunk,[&](const auto& p,std::size_t b,std::size_t n){
+   if(!p){
+    // The FP32 wire stores 1D node enthalpy as float even for a double host view.
+    const bool nodes=static_cast<const void*>(&p)==static_cast<const void*>(&v.pColdNodeSpecificEnthalpy);
+    missing(os,n*(nodes?sizeof(float):sizeof(*p)));
+   }else if(static_cast<const void*>(p)==static_cast<const void*>(v.pColdNodeSpecificEnthalpy)){
     std::vector<float> nodes(n);for(std::size_t j=0;j<n;++j)nodes[j]=static_cast<float>(p[b+j]);writeArray(os,nodes.data(),0,n);
    }else writeArray(os,p,b,n);
   });begin+=chunk;

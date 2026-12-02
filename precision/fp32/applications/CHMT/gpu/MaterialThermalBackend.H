@@ -24,7 +24,12 @@ CHMT_HD inline MaterialThermalCoefficients materialThermalCoefficients(const Mat
     for(int j=0;j<Nc;++j){if(input.inventory.condensed[j]==0)continue;
         const ConductionReal v=input.inventory.condensed[j]/ConductionReal(p.condensed[j].rho);occupied+=v;k+=v*ConductionReal(p.condensed[j].conductivity)/input.materialVolume;}
     for(int j=0;j<Ns;++j)poreMass+=input.inventory.pore[j];
-    out.rawPorosity=1-occupied/input.materialVolume;out.porosity=out.rawPorosity;
+    out.rawPorosity=1-occupied/input.materialVolume;
+    if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && occupied>0){
+        out.rawPorosity=input.inventory.porosity;
+        k*=((1-out.rawPorosity)*input.materialVolume)/occupied;
+    }
+    out.porosity=out.rawPorosity;
     if(!std::isfinite(out.porosity)){out.error=2;return out;}
     out.porosity=fmaxf(ConductionReal(0),fminf(ConductionReal(1),out.porosity));
     out.conductivity=k+(poreMass>0?out.porosity*ConductionReal(p.gasConductivity):0);

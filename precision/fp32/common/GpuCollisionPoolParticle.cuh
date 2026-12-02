@@ -16,8 +16,6 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     float& momY,
     float& momZ,
     float& energy,
-    float& diameter,
-    float& diameter2,
     float& count
 )
 {
@@ -72,8 +70,6 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     const auto merged=mergeCollisionCentralMoments({mass,momX,momY,momZ,energy},
         particleCollisionCentralMoment(m,ux,uy,uz,theta));
     mass=merged.mass;momX=merged.ux;momY=merged.uy;momZ=merged.uz;energy=merged.q;
-    diameter += m*d;
-    diameter2 += m*d*d;
     count = collisionCountWord(collisionCountFromWord(count)+1);
     if constexpr (PoissonMode && LateThetaAndRng) s.pRng[i] = rng;
     s.pStatus[i] = 2;

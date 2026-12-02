@@ -11,6 +11,7 @@ cd "${solver_root}"
 
 cuda_home="${CUDA_HOME:-/usr/local/cuda}"
 source "$source_root/tool/cuda_build_flags.sh"
+ugkp_begin_build_record "$source_root"
 cuda_arch="${UGKWP_CUDA_ARCH:-sm_89}"
 log_phase="${UGKWP_CUDA_LOG_PHASE:-ugkpcht_upgrade}"
 log_dir="${solver_root}/.build/build_logs/${log_phase}"
@@ -82,3 +83,5 @@ log="${log_dir}/cuda_solver_build_$(date +%Y%m%d_%H%M%S).log"
 } 2>&1 | tee "${log}"
 
 echo "${log}"
+python3 "$source_root/tool/precision/build_record.py" --binary "$FOAM_USER_APPBIN/CHT" \
+    --arch "$cuda_arch" --species "${UGKWP_GAS_SPECIES:-1}" --nvcc "${NVCC:-$cuda_home/bin/nvcc}"

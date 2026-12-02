@@ -68,7 +68,7 @@ __global__ void materialRoots(int count,MieOpticalTableView table,const Radiatio
     ParticleRadiationSolveControls controls,ParticleRadiationResponseView response,const int* offsets,const int* indices,RadiationReal* next,RadiationReal* energy,diagnostics::DeviceContext* context){
     const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=count)return;
     response=resolveParticleRadiationResponse(response);
-    if(response.cellOffsets){offsets=response.cellOffsets;indices=nullptr;}
+    if(response.cellOffsets)offsets=response.cellOffsets;
     const RadiationReal old=temperature[cell];next[cell]=old;energy[cell]=0;
     if(diagnostics::hasFatal(context)||!(epsilon[cell]>cutoff))return;
     const RadiationReal capacity=mass[cell]*heatFactor;

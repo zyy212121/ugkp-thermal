@@ -6,7 +6,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState&,int,GPU_OPERATOR_TIME)
 
 // Store an upper bound on the mass of whole parcels. The rounding direction
 // also applies to releases following rejection and to a failed inlet allocation.
-__device__ inline bool modifyPackingMass(double* value, double amount, double limit)
+__device__ inline bool modifyPackingMass(double* value, double amount, double limit, double* updated=nullptr)
 {
     auto* bits=reinterpret_cast<unsigned long long*>(value);
     auto old=atomicCAS(bits,0ULL,0ULL);
@@ -15,7 +15,11 @@ __device__ inline bool modifyPackingMass(double* value, double amount, double li
         const double mass=__dadd_ru(__longlong_as_double(old),amount);
         if (!(mass<=limit)) return false;
         const auto seen=atomicCAS(bits,old,__double_as_longlong(mass));
-        if (seen==old) return true;
+        if (seen==old)
+        {
+            if (updated) *updated=mass;
+            return true;
+        }
         old=seen;
     }
 }
@@ -35,19 +39,31 @@ __device__ inline void cancelPackingInlet(DeviceState& s,int c,double mass)
     if (s.reception.mass) modifyPackingMass(s.reception.mass+c,-mass,std::numeric_limits<double>::infinity());
 }
 
+#include "GpuPackingMassGrid.cuh"
+
 template<bool Project>
 __global__ void clearPackingReception(DeviceState* sp)
 {
     auto& s=*sp;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if (c>=s.nCells) return;
-    s.reception.mass[c]=0;
-    s.reception.queue[1+s.nCells+c]=0;
-    if constexpr (!Project) s.reception.head[c]=0;
+    if (c<s.nCells)
+    {
+        s.reception.mass[c]=0;
+        s.reception.queue[1+s.nCells+c]=0;
+        if constexpr (!Project) s.reception.head[c]=0;
+        if constexpr (Project)
+        {
+            s.reception.head[c]=-1;
+            if (c==0) s.reception.queue[0]=0;
+        }
+    }
     if constexpr (Project)
     {
-        s.reception.head[c]=-1;
-        if (c==0) s.reception.queue[0]=0;
+        const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+        // Projection only changes velocities. Its mass-grid certificate is
+        // still valid when the actual receiving inventory is constructed.
+        if (!s.reception.freeFlightsReady)
+            measurePackingMassGrid(s.pm,s.pStatus,n,&s.reception.massGridLow,&s.reception.massGridHigh);
     }
 }
 
@@ -65,9 +81,9 @@ __global__ void markPackingInlets(DeviceState* sp)
 // Native FP64 scatter avoids serial CAS retries at dense receivers. Each
 // downward rounding loses less than one ulp of the final positive sum.
 // Count only those additions and seal the upper bound before any decisions.
-__device__ inline void addPackingInventory(DeviceState& s,int i,int c)
+__device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact)
 {
-    const double m=s.pm[i];
+    const double m=packingMassAsDouble(s.pm[i]);
     if (!(m>0) || !isfinite(m))
     {
         using namespace ugkp::diagnostics;
@@ -75,6 +91,7 @@ __device__ inline void addPackingInventory(DeviceState& s,int i,int c)
             EntityKind::Particle,i,c,m));
         return;
     }
+    if (exact) { addCertifiedPackingMass(s.reception.mass,c,s.pm[i],s.reception.massGridLow); return; }
     const double old=atomicAdd(s.reception.mass+c,m);
     if (__dadd_ru(old,m)!=__dadd_rn(old,m)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
 }
@@ -84,6 +101,7 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
 {
     auto& s=*sp;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    const bool exact=Project && packingMassGridExact(s.reception.massGridLow,s.reception.massGridHigh,n);
     const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
@@ -97,13 +115,15 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
         {
             const int cached=s.reception.freeFlightsReady
                 ? s.reception.next[i] : ugkp::PackingReception::retrace;
-            destination=cached==ugkp::PackingReception::retrace
+            const int flight=cached==ugkp::PackingReception::retrace
                 ? trackOneParticleLocalFaceWalk<false,true>(s,i,dt) : cached;
-            s.reception.next[i]=-1;
+            const bool inside=flight==ugkp::PackingReception::insideDonor;
+            destination=inside ? c : flight;
+            s.reception.next[i]=inside ? ugkp::PackingReception::insideDonor : -1;
             if (destination<0) continue;
             if (destination!=c) s.reception.next[i]=atomicExch(s.reception.head+destination,i);
         }
-        addPackingInventory(s,i,destination);
+        addPackingInventory(s,i,destination,exact);
     }
 }
 
@@ -113,6 +133,8 @@ __global__ void sealPackingInventory(DeviceState* sp)
     auto& s=*sp;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c>=s.nCells) return;
+    if constexpr (Project)
+        if (!c) { s.reception.massGridLow=2048; s.reception.massGridHigh=-2048; }
     int& flag=s.reception.queue[1+s.nCells+c];
     const double sum=s.reception.mass[c];
     if (!isfinite(sum))
@@ -141,30 +163,68 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
 {
     auto& s=*sp;
     auto& r=s.reception;
-    if (threadIdx.x || blockIdx.x) return;
-    r.freeFlightsReady=false;
-    int count=r.queue[0];
+    if (threadIdx.x==0) r.freeFlightsReady=false;
+    const int initial=r.queue[0];
+    if (!initial) return;
+
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
-    while (count)
+    __shared__ int count, batchEnd;
+    if (threadIdx.x==0) count=initial;
+    for (;;)
     {
-        const int c=pending[--count];
-        onQueue[c]=0;
-        const double limit=packingMassLimit(s,c);
-        while (r.head[c]>=0 && r.mass[c]>limit)
+        if (threadIdx.x==0)
         {
-            const int i=r.head[c],donor=s.pCellId[i];
-            const double parcel=s.pm[i];
-            r.head[c]=r.next[i];
-            r.next[i]=ugkp::PackingReception::denied;
-            r.mass[c]=__dsub_ru(r.mass[c],parcel);
-            r.mass[donor]=__dadd_ru(r.mass[donor],parcel);
-            if (!onQueue[donor] && r.head[donor]>=0 && r.mass[donor]>packingMassLimit(s,donor))
-            {
-                onQueue[donor]=1;
-                pending[count++]=donor;
-            }
+            batchEnd=count;
+            count=max(0,count-int(blockDim.x));
         }
+        __syncthreads();
+        if (!batchEnd) return;
+
+        const int slot=batchEnd-1-int(threadIdx.x);
+        const int c=slot>=0 ? pending[slot] : -1;
+        if (c>=0) onQueue[c]=0;
+        __syncthreads();
+
+        if (c>=0)
+        {
+            // A worker owns this receiver's list. Its mass may also be
+            // refunded by a different worker at any point in the batch.
+            int i=r.head[c];
+            const double limit=packingMassLimit(s,c);
+            double mass=__longlong_as_double(
+                atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+c),0ULL,0ULL));
+            while (i>=0 && mass>limit)
+            {
+                const int donor=s.pCellId[i];
+                // Both sums enclose the exact mass of this linked prefix.
+                // One atomic transaction per ledger covers the whole run.
+                double credit=0, debit=0;
+                do
+                {
+                    const double parcel=s.pm[i];
+                    mass=__dsub_ru(mass,parcel);
+                    debit=__dadd_rd(debit,parcel);
+                    credit=__dadd_ru(credit,parcel);
+                    const int next=r.next[i];
+                    r.next[i]=ugkp::PackingReception::denied;
+                    i=next;
+                }
+                while (i>=0 && mass>limit && s.pCellId[i]==donor);
+                double received;
+                modifyPackingMass(r.mass+c,-debit,
+                    std::numeric_limits<double>::infinity(),&mass);
+                // Even a receiver being drained must be eligible again: it
+                // may already have inspected its bound before this refund.
+                if (modifyPackingMass(r.mass+donor,credit,
+                        std::numeric_limits<double>::infinity(),&received)
+                    && received>packingMassLimit(s,donor)
+                    && !atomicExch(onQueue+donor,1))
+                    pending[atomicAdd(&count,1)]=donor;
+            }
+            r.head[c]=i;
+        }
+        __syncthreads();
     }
 }
 
@@ -173,7 +233,8 @@ inline cudaError_t preparePackingReception(DeviceState* s,GPU_OPERATOR_TIME dt,c
 {
     if (!s->reception.mass || s->particleWorkGrid<=0) return cudaSuccess;
     const int block=s->particleBlockThreads, grid=(s->nCells+block-1)/block;
-    clearPackingReception<Project><<<grid,block,0,stream>>>(s->deviceState);
+    const int clearGrid=Project && s->particleWorkGrid>grid ? s->particleWorkGrid : grid;
+    clearPackingReception<Project><<<clearGrid,block,0,stream>>>(s->deviceState);
     auto e=cudaGetLastError();
     if (e!=cudaSuccess) return e;
     if constexpr (!Project)
@@ -192,7 +253,7 @@ inline cudaError_t preparePackingReception(DeviceState* s,GPU_OPERATOR_TIME dt,c
     if constexpr (Project)
     {
         if (e!=cudaSuccess) return e;
-        resolvePackingReceivers<<<1,1,0,stream>>>(s->deviceState);
+        resolvePackingReceivers<<<1,block,0,stream>>>(s->deviceState);
         e=cudaGetLastError();
     }
     return e;

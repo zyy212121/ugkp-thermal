@@ -68,7 +68,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
         HostState candidate;CpuMaterialReport cpu;
         ++report.materialSolves;
         const auto materialRadiation=history.externalRadiationDevice();
-        if(!material.finishImplicitParent(base,gasEndpoint,interval,materialControls,materialRadiation,
+        if(!material.finishImplicitParent(base,std::move(gasEndpoint),interval,materialControls,materialRadiation,
             materialInParent,candidate,cpu,error))return false;
         if(!base.solid.empty()&&cpu.exchangeFrames!=report.acceptedGasMicrosteps){
             error="implicit material window did not consume all accepted gas frames";return false;
@@ -83,7 +83,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
             <<" cellEnergyResidualRatio="<<cpu.cellEnergyResidual<<" temperatureResidualRatio="<<cpu.temperatureResidual
             <<" radiationInterval="<<report.radiationInterval<<" radiationFaces="<<(radiate?materialRadiation.faces:0)
             <<" energyResidualRatio="<<cpu.thermalResidual<<" recessionVolume="<<cpu.recessionVolume
-            <<" gclResidual="<<cpu.gclResidual<<" exchangeFrames="<<cpu.exchangeFrames
+            <<" thermalExpansionVolume="<<cpu.thermalExpansionVolume<<" gclResidual="<<cpu.gclResidual<<" exchangeFrames="<<cpu.exchangeFrames
             <<" linearSolves="<<cpu.materialLinearSolves<<" linearIterations="<<cpu.materialLinearIterations
             <<" materialExecution="<<(materialInParent?"parent_graph":"continuation_graph")
             <<std::endl;

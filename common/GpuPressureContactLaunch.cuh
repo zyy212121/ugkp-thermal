@@ -12,7 +12,7 @@ struct ContactAwarePressureLaunch
         markPressureContactCellsKernel<<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
         return cudaGetLastError();
     }
-    static cudaError_t project(DeviceState* s,PressureTime dt,int,int,int threads,bool split,bool compact)
+    static cudaError_t project(DeviceState* s,PressureTime dt,int grid,int block,int threads,bool split,bool compact)
     {
         const size_t shared=(FullMoments?7u:4u)*static_cast<size_t>((threads+31)/32)*sizeof(PressureReal);
         if(split)applyContactAwarePressureProjectionKernel<FullMoments,true>
@@ -22,6 +22,12 @@ struct ContactAwarePressureLaunch
         else applyContactAwarePressureProjectionKernel<FullMoments,false>
             <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
         auto err=cudaGetLastError();if(err!=cudaSuccess)return err;
+        // Each free cell has one independent face sum. Compute neighboring
+        // cells in neighboring lanes after the constrained cells are known.
+        preparePressureProjectionCacheKernel<true>
+            <<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>
+            (s->deviceState,dt,s->pressureCellHasContact);
+        err=cudaGetLastError();if(err!=cudaSuccess)return err;
         if(compact)applyFreePressureProjectionParticlesKernel<true>
             <<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
         else applyFreePressureProjectionParticlesKernel<false>

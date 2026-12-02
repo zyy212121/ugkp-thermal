@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "CsrPersistentQueue.cuh"
 #include "GpuCollisionCellCentralReduction.cuh"
 
@@ -13,7 +14,7 @@ __device__ __forceinline__ int poissonSampleLogicalParcel
 (const DeviceState& s,int c,int pos,bool split) {
     if(!split)return s.sortedParticleIndex[pos];
     const int base=s.preBaseCellOffset[c],count=s.preBaseCellOffset[c+1]-base;
-    return pos<count?base+pos:s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
+    return pos<count?ugkp::particleBaseSlot(s,base+pos):s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
 }
 struct PoissonSampleTask {
     CsrReductionTask* current;GPU_OPERATOR_REAL* scratch;int thetaDrag;
@@ -26,11 +27,11 @@ struct PoissonSampleTask {
             int i;
             if(d.source==static_cast<int>(CsrReductionTaskSource::splitLogical))
                 i=poissonSampleLogicalParcel(s,d.cell,pos,true);
-            else if(d.source==static_cast<int>(CsrReductionTaskSource::splitBaseDirect))i=pos;
+            else if(d.source==static_cast<int>(CsrReductionTaskSource::splitBaseDirect))i=ugkp::particleBaseSlot(s,pos);
             else i=s.sortedParticleIndex[pos];
             sampleOnePoissonPoolParticle<false>(s,i,thetaDrag!=0,q);
         }
-        blockReduceCollisionMoments<5>(q,scratch);
+        blockReduceCollisionMoments<5>(q,scratch,d.end-d.begin);
         if(!threadIdx.x) {
             if(s.csrCellTaskCount[d.cell]==1)publishPoissonSampleMoments(s,d.cell,q);
             else for(int k=0;k<5;++k)s.csrCollisionPartials[8u*size_t(task)+k]=q[k];
@@ -54,7 +55,7 @@ struct PoissonSampleFinalize {
             for(int k=0;k<5;++k)other[k]=s.csrCollisionPartials[8u*size_t(task)+k];
             mergeCollisionMomentGroup(q,other);
         }
-        blockReduceCollisionMoments<5>(q,scratch);
+        blockReduceCollisionMoments<5>(q,scratch,end-first);
         if(!threadIdx.x)publishPoissonSampleMoments(s,c,q);
     }
 };
@@ -73,7 +74,7 @@ __global__ void samplePoissonPoolCellsCentralKernel(DeviceState* sp,int director
         sampleOnePoissonPoolParticle<false>(s,i,thetaDrag!=0,q);
     }
     extern __shared__ float scratch[];
-    blockReduceCollisionMoments(q,scratch);
+    blockReduceCollisionMoments(q,scratch,count);
     if(!threadIdx.x)publishPoissonSampleMoments(s,c,q);
 }
 #ifndef UGKP_SAMPLE_REDUCTION_DEVICE_ONLY

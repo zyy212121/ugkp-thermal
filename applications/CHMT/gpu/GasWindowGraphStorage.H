@@ -1,7 +1,18 @@
 #pragma once
 #include <cuda_runtime.h>
+#include "../../../common/gpu/ExecutionGraph.H"
 namespace chmt {
 struct ResidentMaterialDriveInterval;
+struct MaterialBackend;
+struct GuardedMaterialGraph {
+    cudaGraphExec_t executable=nullptr;
+    ugkp::gpu::ExecutionGraphSignature signature;
+    GuardedMaterialGraph()=default;
+    GuardedMaterialGraph(const GuardedMaterialGraph&)=delete;
+    GuardedMaterialGraph& operator=(const GuardedMaterialGraph&)=delete;
+    ~GuardedMaterialGraph(){if(executable)cudaGraphExecDestroy(executable);}
+};
+GuardedMaterialGraph& guardedMaterialGraph(MaterialBackend&);
 struct WindowGraph {
     cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
     const ResidentMaterialDriveInterval* storage=nullptr;

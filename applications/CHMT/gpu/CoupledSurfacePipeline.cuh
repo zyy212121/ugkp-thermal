@@ -142,7 +142,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     record.sample=readCoupledSurfaceSample(v,face,p.singleGasSpecies);
     GasWallInput input;
     input.bulk=record.sample.primitive;input.gradient=record.sample.gradient;
-    input.temperature=w.temperature;input.gasDistance=geometry.gasDistance;input.area=geometry.area;
+    input.temperature=w.temperature;input.temperatureLow=w.temperatureLow;input.gasDistance=geometry.gasDistance;input.area=geometry.area;
     input.gasArea=v.magSf[face];input.dt=dt;input.normal=geometry.normal;input.velocity=w.velocity;
     if(v.particleWall.representedContactArea&&!ugkwp::wallHeatExposedFraction(input.gasArea,
         v.particleWall.representedContactArea[face],v.particleWall.contactAreaScale[face],input.exposedGasHeatFraction)){

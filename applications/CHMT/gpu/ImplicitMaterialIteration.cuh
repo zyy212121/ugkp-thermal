@@ -115,7 +115,7 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
 __global__ void prepareState(IterationView v){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],PhysicalReal(v.mesh.volumes[c]),*v.physics,
-        v.state[c],v.caloric[c],v.transport.primitive[c])){
+        v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c])){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
     }
     auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];

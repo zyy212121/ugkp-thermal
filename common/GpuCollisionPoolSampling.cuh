@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include "wall/GpuColdWall1DHandles.cuh"
 
 template<bool AtomicMoments = true>
@@ -73,9 +74,13 @@ __device__ void sampleOnePoissonPoolParticle
      || s.pStuck[i] == Foam::gpuThermal::particleWallTransientDeposit;
     const GPU_OPERATOR_TIME finiteContactAge = wasFiniteContact ? GPU_CONTACT_AGE(s, i) : GPU_CONTACT_TIME_ZERO;
 #endif
-    s.pux[i] = finiteOr(ux, targetUx);
-    s.puy[i] = finiteOr(uy, targetUy);
-    s.puz[i] = finiteOr(uz, targetUz);
+    using StoredVelocity = std::remove_reference_t<decltype(s.pux[i])>;
+    const StoredVelocity sampledUx = finiteOr(ux, targetUx);
+    s.pux[i] = sampledUx;
+    const StoredVelocity sampledUy = finiteOr(uy, targetUy);
+    s.puy[i] = sampledUy;
+    const StoredVelocity sampledUz = finiteOr(uz, targetUz);
+    s.puz[i] = sampledUz;
     s.pTheta[i] = GPU_OPERATOR_R(0.0);
     GPU_RESET_CONTACT_AGE(s, i)
     const GPU_OPERATOR_REAL dMin = clampMin(s.particleDiameterMin, GPU_OPERATOR_R(1.0e-12));
@@ -112,9 +117,9 @@ __device__ void sampleOnePoissonPoolParticle
 #if GPU_OPERATOR_THERMAL
     const GPU_OPERATOR_REAL sampleMass = s.pm[i];
 #endif
-    const GPU_OPERATOR_REAL sampleFluctuationX = s.pux[i] - targetUx;
-    const GPU_OPERATOR_REAL sampleFluctuationY = s.puy[i] - targetUy;
-    const GPU_OPERATOR_REAL sampleFluctuationZ = s.puz[i] - targetUz;
+    const GPU_OPERATOR_REAL sampleFluctuationX = sampledUx - targetUx;
+    const GPU_OPERATOR_REAL sampleFluctuationY = sampledUy - targetUy;
+    const GPU_OPERATOR_REAL sampleFluctuationZ = sampledUz - targetUz;
     const GPU_OPERATOR_REAL contribution[4] = {
         sampleMass*sampleFluctuationX, sampleMass*sampleFluctuationY,
         sampleMass*sampleFluctuationZ,

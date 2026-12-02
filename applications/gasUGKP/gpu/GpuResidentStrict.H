@@ -9,6 +9,7 @@
 #ifndef GpuResidentStrict_H
 #define GpuResidentStrict_H
 
+#include "ParticleTrackingFace.H"
 #include "fvCFD.H"
 #include "FoamAdvanceProgress.H"
 #include "../../../common/FoamSolverScheme.H"
@@ -2273,7 +2274,7 @@ protected:
                         const polyPatch& pp = mesh.boundaryMesh()[patchI];
                         if (isA<cyclicPolyPatch>(pp))
                         {
-                            kind = 5;
+                            kind = ugkp::particleTracking::GasFaceKinds::periodic;
                             neighbor = faceNeighbour[faceI];
                         }
                         else if (isA<processorPolyPatch>(pp))

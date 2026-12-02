@@ -161,11 +161,13 @@ def materialize(root: Path, bits: int) -> Path:
     destination = base / "source"
     destination.mkdir(parents=True, exist_ok=True)
     selected = {rel: root / rel for rel in inputs(root, source_kind)}
+    overrides = []
     if bits == 32:
         overlay = root / "precision" / "fp32"
         if overlay.exists():
             for rel in overlay_inputs(root, source_kind):
                 selected[rel] = overlay / rel
+                overrides.append(str(rel))
     manifest_path = base / "source-manifest.json"
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text())
@@ -195,6 +197,7 @@ def materialize(root: Path, bits: int) -> Path:
         "precision": bits,
         "sourceRoot": str(root),
         "sourceKind": source_kind,
+        "precisionOverrides": overrides,
         "sourceCommit": source_commit,
         "files": records,
     }

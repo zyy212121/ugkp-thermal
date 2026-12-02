@@ -91,9 +91,10 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     Foam::IOdictionary scheduling(Foam::IOobject("schedulingProperties",time.constant(),time,
         Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE,false));
     const auto plan=Foam::readGpuSchedulingConfiguration(scheduling);
-    Foam::IOdictionary rawParticlePhysics(Foam::IOobject("particleProperties",time.constant(),time,
-        Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE,false));
-    const auto particlePhysics=sharedParticleInput(rawParticlePhysics);
+    Foam::IOdictionary particlePhysics(Foam::IOobject("particleProperties",time.constant(),time,
+        plan.pureGasOnly ? Foam::IOobject::READ_IF_PRESENT : Foam::IOobject::MUST_READ,
+        Foam::IOobject::NO_WRITE,false));
+    normalizeParticleInput(particlePhysics);
     const auto momentumInput=ugkp::solverControls::readMomentumTransport(time,*candidate.gasMesh,fluidProperties,&d);
     readSharedPhasePhysics(candidate.model,momentumInput,particlePhysics,!plan.pureGasOnly);
 
@@ -154,17 +155,15 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     state.surface=importedSurface.mesh;initializeDryInterfaceAux(state);
     attachCoupledSurface(*candidate.gasMesh,interfaceInput,state);
     if(candidate.model.physics.enableParticles){
-        Foam::IOdictionary particleProperties(Foam::IOobject("particleProperties",time.constant(),time,
-            Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE));
         auto& config=candidate.model.particleInlet;
         const auto& boundary=*state.gasMesh.gasBoundary;
         for(std::size_t face=0;face<boundary.faces.size();++face)
             if(boundary.faces[face].geometry==0&&boundary.faces[face].solidMode>=0
                 &&face>=std::size_t(candidate.gasMesh->nInternalFaces()))
                 config.faces.push_back(int(face));
-        config.temperature=readNumber(particleProperties,"gpuResidentInjectionTp",candidate.model.particlePhase.minimumTemperature);
-        config.theta=readNumber(particleProperties,"gpuResidentInjectionTheta",0);
-        const auto velocity=Foam::readParticleInjectionVelocity(particleProperties);
+        config.temperature=readNumber(particlePhysics,"gpuResidentInjectionTp",candidate.model.particlePhase.minimumTemperature);
+        config.theta=readNumber(particlePhysics,"gpuResidentInjectionTheta",0);
+        const auto velocity=Foam::readParticleInjectionVelocity(particlePhysics);
         config.velocitySpecified=velocity.specified;
         config.velocity[0]=velocity.value.x();config.velocity[1]=velocity.value.y();config.velocity[2]=velocity.value.z();
         state.particleSourceFaces=config.faces;state.particleSourceResidualMass.assign(config.faces.size(),0);

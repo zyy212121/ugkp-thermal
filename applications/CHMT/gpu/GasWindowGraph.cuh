@@ -88,7 +88,7 @@ bool bindGasWindowRadiation(Backend& b,ugkp::gpu::DiscreteOrdinateRadiation& rad
         ||heat.diagnostics!=b.diagnostics.device()){
         error="CHMT parent radiation storage or shared diagnostic dependency is missing";return false;
     }
-    for(int face:b.accepted.surface.gasFace)if(face>=0&&(face<b.nInternalFaces||face>=b.nFaces)){
+    for(int face:b.host.accepted.surface.gasFace)if(face>=0&&(face<b.nInternalFaces||face>=b.nFaces)){
         error="material radiation face is outside the gas boundary";return false;
     }
     b.windowTransport=&radiation;b.windowRadiationMaterial=&material;
@@ -202,7 +202,7 @@ static ugkp::gpu::ExecutionGraphNode appendGasWindowImplicitSolve(Backend& b,ugk
     auto& material=*b.windowImplicit;const auto stream=b.gasCaptureStream;
     const auto stage=b.windowTransport?b.windowRadiationStage.data():nullptr;
     cudaGraphConditionalHandle condition;checked(cudaGraphConditionalHandleCreate(&condition,graph,0,cudaGraphCondAssignDefault));
-    const auto selected=appendRecorded(graph,{dependency},stream,[&]{
+    const auto selected=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
         gas_window_detail::selectImplicitMaterial<<<1,1,0,stream>>>(b.windowProgress.data(),stage,b.diagnostics.device(),condition);
     });
     cudaGraph_t body=nullptr;const auto done=addIf(graph,condition,{selected},body);
@@ -212,7 +212,7 @@ static ugkp::gpu::ExecutionGraphNode appendGasWindowImplicitSolve(Backend& b,ugk
     });
 }
 
-ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::ExecutionGraph graph,ugkp::gpu::ExecutionGraphNode dependency){
+static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cudaGraphNode_t dependency,bool separateImplicit){
     using namespace ugkp::gpu;using namespace executionGraphDetail;
     if(!b.windowBatchPrepared)throw std::logic_error("prepare gas window storage before appending its graph");
     const auto stream=b.gasCaptureStream;const auto frame=b.windowBatch.storage;
@@ -283,7 +283,7 @@ ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::Executi
                 ||transport::CoupledTrialPolicy::validate(&b))throw std::runtime_error(b.error.empty()?transport::lastError:b.error);
             enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
                 {frame.surface,frame.wall,&b.windowProgress.data()->batchFrames,b.historyArchive->retainsHistory()},b.interfaceFailure.data(),
-                int(b.accepted.solid.size()),int(b.accepted.film.size()),b.diagnostics.device(),b.fixedFaceBlockThreads,stream);
+                int(b.host.accepted.solid.size()),int(b.host.accepted.film.size()),b.diagnostics.device(),b.fixedFaceBlockThreads,stream);
             const auto& model=b.storage.hostView().gasBoundaryLayerModel;
             if(model.acceptedHistory&&b.gasBoundaryLayer.count)
                 ::commitAcceptedWallHistory<<<(b.gasBoundaryLayer.count+b.fixedFaceBlockThreads-1)/b.fixedFaceBlockThreads,b.fixedFaceBlockThreads,0,stream>>>(b.deviceState);
@@ -304,6 +304,7 @@ ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::Executi
         });
     }
     const auto radiated=appendGasWindowRadiation(b,graph,exchanged);
+    if(separateImplicit&&b.windowImplicitSolve)return radiated;
     const auto material=b.windowImplicit?appendGasWindowImplicitSolve(b,graph,radiated):appendGasWindowMaterial(b,graph,radiated);
     if(!b.particles.active())return material;
     return appendRecorded(graph,{material},stream,[&]{
@@ -311,11 +312,36 @@ ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::Executi
             throw std::runtime_error("failed to queue bound particle mirror");
     });
 }
+ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::ExecutionGraph graph,ugkp::gpu::ExecutionGraphNode dependency){
+    return appendGasWindowBatchImpl(b,graph,dependency,false);
+}
+
+// The gas owner changes capture inputs every window. The material owner can
+// replay its conditional solve while all argument bindings and schedules match.
+static cudaGraphExec_t prepareGasWindowMaterialSolve(Backend& b){
+    if(!b.windowImplicitSolve)return nullptr;
+    auto& material=*b.windowImplicit;
+    auto& cache=guardedMaterialGraph(material);
+    ugkp::gpu::ExecutionGraphSignature signature;
+    signature.add(implicitWindowRevision(material));
+    signature.add(b.windowProgress.data());signature.add(b.diagnostics.device());
+    signature.add(b.windowTransport?b.windowRadiationStage.data():nullptr);
+    signature.add(b.windowTransport?b.windowRadiation.data():nullptr);
+    if(!cache.executable||!(signature==cache.signature)){
+        Backend::WindowGraph next;
+        using ugkp::gpu::executionGraphDetail::checked;
+        checked(cudaGraphCreate(&next.graph,0));
+        appendGasWindowImplicitSolve(b,next.graph,nullptr);
+        checked(cudaGraphInstantiateWithFlags(&next.executable,next.graph,0));
+        std::swap(cache.executable,next.executable);cache.signature=std::move(signature);
+    }
+    return cache.executable;
+}
 static void buildGasWindowBatch(Backend& b,Backend::WindowGraph& graph){
     using ugkp::gpu::executionGraphDetail::checked;
     Backend::WindowGraph next;
     checked(cudaGraphCreate(&next.graph,0));
-    appendGasWindowBatch(b,next.graph,nullptr);
+    appendGasWindowBatchImpl(b,next.graph,nullptr,true);
     bool updated=false;
     if(graph.executable){
         cudaGraphExecUpdateResultInfo info{};
@@ -338,19 +364,32 @@ static void buildGasWindowBatch(Backend& b,Backend::WindowGraph& graph){
     graph.implicitRevision=b.windowImplicit?implicitWindowRevision(*b.windowImplicit):0;
 }
 
-static bool submitGasWindowBatch(Backend& b,std::string& error){
+static bool submitGasWindowBatch(Backend& b,std::string& error,bool rebuild=false){
     using ugkp::gpu::executionGraphDetail::checked;
     const auto slot=b.windowBatch.slot;
     auto& graph=b.windowGraph[slot];
-    if(!graph.executable||graph.storage!=b.windowBatch.storage.interval||graph.radiationOwner!=b.windowTransport
+    if(rebuild||!graph.executable||graph.storage!=b.windowBatch.storage.interval||graph.radiationOwner!=b.windowTransport
         ||graph.radiationRevision!=(b.windowTransport?b.windowTransport->executionRevision():0)
         ||graph.implicitOwner!=b.windowImplicit||graph.implicitSolve!=b.windowImplicitSolve
         ||graph.retainsHistory!=b.historyArchive->retainsHistory()||graph.wallHeat!=b.windowWallHeat.data()
         ||graph.implicitRevision!=(b.windowImplicit?implicitWindowRevision(*b.windowImplicit):0))buildGasWindowBatch(b,graph);
-    orderGasRadiationInputs(b);orderGasMaterialInputs(b);checked(cudaGraphLaunch(graph.executable,b.gasCaptureStream));
-    acceptGasRadiationExecution(b,b.gasCaptureStream);
-    if(b.windowImplicit)acceptImplicitWindowExecution(*b.windowImplicit,b.gasCaptureStream);
-    if(b.windowMaterial)acceptResidentMaterialLocalExecution(*b.windowMaterial,b.gasCaptureStream);
+    const auto material=prepareGasWindowMaterialSolve(b);
+    orderGasRadiationInputs(b);orderGasMaterialInputs(b);
+    try{
+        checked(cudaGraphLaunch(graph.executable,b.gasCaptureStream));
+        if(material){
+            checked(cudaGraphLaunch(material,b.gasCaptureStream));
+            if(b.particles.active()&&ugkp::thermal::enqueueBoundParticleMirror(b.particles.owner(),b.windowParticleMirror.data(),b.gasCaptureStream))
+                throw std::runtime_error("failed to queue bound particle mirror");
+        }
+        acceptGasRadiationExecution(b,b.gasCaptureStream);
+        if(b.windowImplicit)acceptImplicitWindowExecution(*b.windowImplicit,b.gasCaptureStream);
+        if(b.windowMaterial)acceptResidentMaterialLocalExecution(*b.windowMaterial,b.gasCaptureStream);
+    }catch(...){
+        // One launch may have succeeded before the mirror or completion event
+        // failed. Finish outstanding accesses before owners unwind on error.
+        (void)cudaStreamSynchronize(b.gasCaptureStream);throw;
+    }
     b.windowBatchPending=true;return true;
 }
 
@@ -371,9 +410,9 @@ bool prepareGasWindow(Backend& b,Real cap,std::string& error,bool retainDriveHis
         controls.cfl=b.model.physics.cfl;controls.growth=Real(b.options.maximumTimeStepGrowth);
         controls.moving=b.movingWindow;controls.adaptive=b.options.adjustTimeStep;controls.courantPeriod=b.options.courantUpdateInterval;
         controls.total=residentWindowTime(intervalDuration(b.program.interval));
-        controls.gasGeometry=b.trial.gasMesh.geometryVersion;controls.solidGeometry=b.trial.solidMesh.geometryVersion;
-        controls.acceptedStep=b.trial.acceptedSteps;
-        GasWindowProgress progress;progress.elapsed=residentWindowTime(b.elapsed);progress.stepsSinceCourant=b.trial.stepsSinceCourant;
+        controls.gasGeometry=b.host.trial().gasMesh.geometryVersion;controls.solidGeometry=b.host.trial().solidMesh.geometryVersion;
+        controls.acceptedStep=b.host.trial().acceptedSteps;
+        GasWindowProgress progress;progress.elapsed=residentWindowTime(b.elapsed);progress.stepsSinceCourant=b.host.trial().stepsSinceCourant;
         progress.microSteps=b.history.records().size();progress.seed=b.nextGasSeed;
         b.windowBatch=b.historyArchive->reserveBatch(b.gasCaptureStream);
         progress.batchCapacity=b.windowBatch.capacity;
@@ -431,26 +470,26 @@ static bool retireGasWindowBatch(Backend& b,const GasWindowProgress& progress,
                 record.localBegin=gas_window_detail::hostTime(item.begin);record.localEnd=gas_window_detail::hostTime(item.end);
                 record.begin=windowAbsolute(b.program.interval.begin,record.localBegin);
                 record.end=windowAbsolute(b.program.interval.begin,record.localEnd);record.actualDt=item.actualDt;
-                record.gasGeometry=b.trial.gasMesh.geometryVersion;record.solidGeometry=b.trial.solidMesh.geometryVersion;
+                record.gasGeometry=b.host.trial().gasMesh.geometryVersion;record.solidGeometry=b.host.trial().solidMesh.geometryVersion;
                 const Real stage=b.hostGasTimeIntegrator==1?Real(0):b.hostGasTimeIntegrator==2?item.actualDt:Real(.5)*item.actualDt;
                 record.gasTraceTime=windowAbsolute(b.program.interval.begin,record.localBegin+stage);
                 return record;
             };
             if(b.historyArchive->retainsHistory()){
                 for(std::size_t i=0;i<progress.batchFrames;++i){
-                    if(b.movingWindow){++b.trial.gasMesh.geometryVersion;++b.trial.solidMesh.geometryVersion;}
+                    if(b.movingWindow){++b.host.editTrial().gasMesh.geometryVersion;++b.host.editTrial().solidMesh.geometryVersion;}
                     b.record=intervalRecord(intervals[i],b.history.records().size()+1);
                     if(!b.history.appendAccepted(b.record,error)){b.poisoned=true;return false;}
                 }
             }else if(progress.batchFrames){
-                if(b.movingWindow){b.trial.gasMesh.geometryVersion+=progress.batchFrames;b.trial.solidMesh.geometryVersion+=progress.batchFrames;}
+                if(b.movingWindow){b.host.editTrial().gasMesh.geometryVersion+=progress.batchFrames;b.host.editTrial().solidMesh.geometryVersion+=progress.batchFrames;}
                 b.record=intervalRecord({progress.lastBegin,progress.elapsed,progress.dt},progress.microSteps);
             }
             b.historyArchive->acceptedBatch(progress.batchFrames,b.gasCaptureStream);
             b.historyFrameCount+=progress.batchFrames;b.elapsed=gas_window_detail::hostTime(progress.elapsed);
-            b.trial.stepsSinceCourant=progress.stepsSinceCourant;b.nextGasSeed=progress.seed;
-            b.microDt=progress.dt;b.microTime=b.record.begin;b.trial.time=b.record.end;
-            b.trial.lastAcceptedDt=progress.dt;b.trial.nextDt=progress.seed;b.stageTime=b.record.gasTraceTime;
+            b.host.editTrial().stepsSinceCourant=progress.stepsSinceCourant;b.nextGasSeed=progress.seed;
+            b.microDt=progress.dt;b.microTime=b.record.begin;b.host.editTrial().time=b.record.end;
+            b.host.editTrial().lastAcceptedDt=progress.dt;b.host.editTrial().nextDt=progress.seed;b.stageTime=b.record.gasTraceTime;
     b.windowBatchRetired=true;return true;
 }
 
@@ -480,13 +519,8 @@ bool collectGasWindow(Backend& b,GasMicroReport& report,std::string& error){
                     }
 
 
-                    const auto slot=b.windowBatch.slot;
-                    auto& graph=b.windowGraph[slot];buildGasWindowBatch(b,graph);
-                    orderGasRadiationInputs(b);orderGasMaterialInputs(b);
-                    ugkp::gpu::executionGraphDetail::checked(cudaGraphLaunch(graph.executable,b.gasCaptureStream));
-                    acceptGasRadiationExecution(b,b.gasCaptureStream);
-                    if(b.windowImplicit)acceptImplicitWindowExecution(*b.windowImplicit,b.gasCaptureStream);
-                    if(b.windowMaterial)acceptResidentMaterialLocalExecution(*b.windowMaterial,b.gasCaptureStream);continue;
+                    if(!submitGasWindowBatch(b,error,true))return false;
+                    continue;
                 }
             }
             if(b.windowMaterial&&progress.stop==GasWindowStop::Complete&&!b.windowMaterialHistoryReady
@@ -499,24 +533,16 @@ bool collectGasWindow(Backend& b,GasMicroReport& report,std::string& error){
                 for(auto& graph:b.windowGraph)graph.clear();
                 if(!completePendingMaterialHistory(*b.windowMaterial,b.history,b.historyArchive,error))return false;
                 b.windowMaterialHistoryReady=true;
-                const auto slot=b.windowBatch.slot;
-                auto& graph=b.windowGraph[slot];buildGasWindowBatch(b,graph);
-                orderGasRadiationInputs(b);orderGasMaterialInputs(b);
-                ugkp::gpu::executionGraphDetail::checked(cudaGraphLaunch(graph.executable,b.gasCaptureStream));
-                acceptGasRadiationExecution(b,b.gasCaptureStream);
-                acceptResidentMaterialLocalExecution(*b.windowMaterial,b.gasCaptureStream);continue;
+                if(!submitGasWindowBatch(b,error,true))return false;
+                continue;
             }
             if(b.windowMaterial&&progress.stop==GasWindowStop::Complete){
                 if(!materialResult.front().complete||(material.windowStage&&materialStage.front()!=4)){
                     if(!serviceResidentMaterialLocalCapacity(*b.windowMaterial,error)){
                         b.poisoned=true;return false;
                     }
-                    const auto slot=b.windowBatch.slot;
-                    auto& graph=b.windowGraph[slot];buildGasWindowBatch(b,graph);
-                    orderGasRadiationInputs(b);orderGasMaterialInputs(b);
-                    ugkp::gpu::executionGraphDetail::checked(cudaGraphLaunch(graph.executable,b.gasCaptureStream));
-                    acceptGasRadiationExecution(b,b.gasCaptureStream);
-                    acceptResidentMaterialLocalExecution(*b.windowMaterial,b.gasCaptureStream);continue;
+                    if(!submitGasWindowBatch(b,error,true))return false;
+                    continue;
                 }
             }
             b.windowBatchPending=false;
@@ -528,7 +554,7 @@ bool collectGasWindow(Backend& b,GasMicroReport& report,std::string& error){
 
 
                 if(b.windowRadiationMaterial)b.windowRadiationMaterial->acceptExternalCompletion({});
-                report={};report.acceptedDt=progress.dt;report.nextGasDt=progress.seed;report.time=b.trial.time;
+                report={};report.acceptedDt=progress.dt;report.nextGasDt=progress.seed;report.time=b.host.trial().time;
                 report.localTime=b.elapsed;report.microSequence=progress.microSteps;report.recoverable=false;
                 b.wallHeatReady=b.windowImplicit&&!b.historyArchive->retainsHistory();
                 b.windowBatchPrepared=false;error.clear();return true;

@@ -2,6 +2,7 @@
 #define CHMT_GPU_GASWINDOWPROGRAM_H
 #include "coupling/IntervalContracts.H"
 #include <algorithm>
+#include "gpu/CompensatedArithmetic.H"
 namespace chmt {
 
 
@@ -16,7 +17,13 @@ CHMT_HD inline PhysicalReal interpolateGasWallValue(PhysicalReal a,PhysicalReal 
 }
 CHMT_HD inline WallFaceSample interpolateGasWallFace(const WallFaceSample& x,const WallFaceSample& y,Real alpha){
     WallFaceSample q=x;
-    q.temperature=interpolateGasWallValue(x.temperature,y.temperature,alpha);
+    if(x.temperatureLow!=0||y.temperatureLow!=0){
+        const ugkp::gpu::CompensatedValue<PhysicalReal> a{x.temperature,x.temperatureLow},b{y.temperature,y.temperatureLow};
+        auto value=a;
+        if(alpha==1)value=b;
+        else if(alpha!=0)value.addProduct(PhysicalReal(alpha),b.minus(a));
+        q.temperature=value.high;q.temperatureLow=value.low;
+    }else q.temperature=interpolateGasWallValue(x.temperature,y.temperature,alpha);
     q.materialEffusivity=interpolateGasWallValue(x.materialEffusivity,y.materialEffusivity,alpha);
     q.velocity={interpolateGasWallValue(x.velocity.x,y.velocity.x,alpha),
         interpolateGasWallValue(x.velocity.y,y.velocity.y,alpha),interpolateGasWallValue(x.velocity.z,y.velocity.z,alpha)};

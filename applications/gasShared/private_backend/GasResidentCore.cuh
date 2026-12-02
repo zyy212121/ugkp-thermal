@@ -1,9 +1,10 @@
+#pragma once
 #include "../../../common/gpu/WorkPlan.H"
-#include "GpuPrecisionTypes.H"
-#include "../../../common/GpuCollisionCentralMoment.H"
 #include "BoundaryInjectionApi.H"
+#include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "GpuParticlePhaseGraph.cuh"
+#include "gpu/ParticleRestartHistory.H"
 #include "ParticleResidentInterval.H"
 #include "gpu/AdvanceState.cuh"
 #include "GpuParticleExecutionContext.H"
@@ -25,7 +26,6 @@
 #define GPU_POOL_MASS_FALLBACK GPU_OPERATOR_R(0.0)
 #define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::sharedTree
 #define GPU_POOL_STATIC_DIRECTORY 1
-#define GPU_POOL_CACHED_PROBABILITY 1
 #define GPU_POOL_SPLIT_DIRECTORY (DirectoryKind == HeavyDirectoryKind::splitBaseAndInjection)
 #define GPU_POOL_DIRECT_PARTICLE_INDEX (DirectoryKind == HeavyDirectoryKind::baseOnly)
 #define GPU_POOL_SAMPLING_READY(s, c) preparePoissonPoolSamplingCell(s, c);
@@ -36,19 +36,17 @@
 #define GPU_DIRECTORY_OWNS_TILE_POLICY 1
 #define GPU_DIRECTORY_SELECTOR directoryKind
 #define GPU_DIRECTORY_FULL static_cast<int>(HeavyDirectoryKind::full)
-#define GPU_OPERATOR_TINY(x) GPU_TINY(x)
+#define GPU_OPERATOR_TINY(x) x
 #define GPU_OPERATOR_THERMAL 0
 #define GPU_RECOVERY_INLINE __forceinline__
-#define GPU_PERIODIC_FACE_KIND 5
-#define GPU_PERIODIC_COORDINATE(hit, shift, eps, normal) hit - shift + eps*normal
-#define GPU_WALL_COORDINATE(hit, eps, normal) hit - eps*normal
+#include "ParticleTrackingFace.H"
+using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #define GPU_RESET_CONTACT_AGE(s, i)
 #define GPU_CONTACT_DURATION(value) static_cast<double>(value)
-#define GPU_CONTACT_PEAK(value) static_cast<GpuReal>(value)
-#define GPU_OPERATOR_REAL GpuReal
-#define GPU_OPERATOR_GEOMETRY GpuGeometry
-#define GPU_OPERATOR_TIME GpuTime
-#define GPU_OPERATOR_R(x) GPU_R(x)
+#define GPU_CONTACT_PEAK(value) static_cast<double>(value)
+#define GPU_OPERATOR_REAL double
+#define GPU_OPERATOR_TIME double
+#define GPU_OPERATOR_R(x) x
 #include "../../../common/GpuOperatorContract.cuh"
 #include "GpuPackingParcelKick.H"
 #include "PackingReception.H"
@@ -67,17 +65,17 @@
 #include <sstream>
 #include <stdexcept>
 #include <unistd.h>
-#include "SharedGasTrialFields.H"
-#include "CharacteristicMuscl.cuh"
-#include "OpenFoamLimitedLinear.cuh"
+#include "../../gasUGKP/private_backend/SharedGasTrialFields.H"
+#include "../../gasUGKP/private_backend/CharacteristicMuscl.cuh"
+#include "../../gasUGKP/private_backend/OpenFoamLimitedLinear.cuh"
 #include "../../../common/gasNumerics/OpenFoamViscousFlux.cuh"
-#include "OpenFoamWallFunctions.cuh"
-#include "RiemannBoundaryState.cuh"
-#include "RiemannGasFlux.cuh"
-#include "GpuSstAlgebra.cuh"
+#include "../../gasUGKP/private_backend/OpenFoamWallFunctions.cuh"
+#include "../../gasUGKP/private_backend/RiemannBoundaryState.cuh"
+#include "../../gasUGKP/private_backend/RiemannGasFlux.cuh"
+#include "../../gasUGKP/private_backend/GpuSstAlgebra.cuh"
 #include "../../../common/gasNumerics/GpuLesAlgebra.cuh"
 #include "../../../common/gasNumerics/GpuParticlePhysicsAlgebra.cuh"
-#include "GpuDragModels.cuh"
+#include "../../gasUGKP/private_backend/GpuDragModels.cuh"
 
 #include <thrust/device_ptr.h>
 #include <thrust/execution_policy.h>
@@ -113,10 +111,10 @@ namespace
 {
 
 char lastError[2048] = "no GPU resident strict error";
-static constexpr GpuReal OfSmall = GPU_R(2.22044604925031308085e-16);
-static constexpr GpuReal OfVSmall = GPU_REAL_MIN;
-static constexpr GpuReal OfGreat = GPU_R(1.0)/OfSmall;
-static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
+static constexpr double OfSmall = 2.22044604925031308085e-16;
+static constexpr double OfVSmall = 2.22507385850720138309e-308;
+static constexpr double OfGreat = 1.0/OfSmall;
+static constexpr double OfPi = 3.141592653589793238462643383279502884;
 
 enum class CsrReductionTaskSource : int
 {
@@ -152,20 +150,20 @@ struct DeviceState
 
     ugkp::boundary::View gasBoundaryProgram;
     ugkp::boundary::Resident* gasBoundaryOwner=nullptr;
-    ugkwp::MolecularViscosityView<GpuReal> gasViscosity;
+    ugkwp::MolecularViscosityView<double> gasViscosity;
     ugkwp::MolecularTransportDevice* gasTransportOwner=nullptr;
     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
 #include "GpuAutomaticCsrScheduleFields.inl"
     DeviceState* deviceState = nullptr;
-    ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> gasSpecies;
-    ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> gasRejectedView;
-    ugkwp::GasBoundaryLayerState<GpuReal> gasBoundaryLayer;
-    ugkwp::GasBoundaryLayerModelState<GpuReal,ugkwp::compiledGasSpecies> gasBoundaryLayerModel;
-    GpuReal *gasWallQuadratureDistance=nullptr,*gasWallQuadratureWeight=nullptr;
-    GpuTime gasBoundaryLayerStageTime=0;
+    ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies> gasSpecies;
+    ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies> gasRejectedView;
+    ugkwp::GasBoundaryLayerState<double> gasBoundaryLayer;
+    ugkwp::GasBoundaryLayerModelState<double,ugkwp::compiledGasSpecies> gasBoundaryLayerModel;
+    double *gasWallQuadratureDistance=nullptr,*gasWallQuadratureWeight=nullptr;
+    double gasBoundaryLayerStageTime=0;
     int (*gasBoundaryLayerLaunch)(DeviceState*)=&launchBoundaryLayer<false>;
-    GpuReal gasThermalConductivity=-1;
+    double gasThermalConductivity=-1;
 
     bool gasModelPoisoned = false;
     bool gasInitialFieldsUploaded = false;
@@ -180,35 +178,36 @@ struct DeviceState
     int particleCapacity = 0;
     int particleWorkGrid = 0;
     bool particlesMayBePresent = false;
+    ugkp::gpu::ParticleRestartHistory restartHistory;
     int maxFaceWalkHops = 8;
     int* particleCountDevice = nullptr;
 #ifdef UGKP_DEVELOPMENT_PROBES
     int* diagnosticPreTransportParticleCount = nullptr;
 #endif
-    GpuReal injectionParcelMass = 0.0;
+    double injectionParcelMass = 0.0;
     unsigned long long rngSeed = 0;
-    GpuReal gammaGas = 1.4;
-    GpuReal Rgas = 287.0;
-    GpuReal gasCp = 0.0;
-    GpuReal rhoSolid = 2500.0;
-    GpuReal invRhoSolid = 0.0;
+    double gammaGas = 1.4;
+    double Rgas = 287.0;
+    double gasCp = 0.0;
+    double rhoSolid = 2500.0;
+    double invRhoSolid = 0.0;
     int solveParticleTemperature = 0;
     int particleGasHeatTransferModelId = 1;
-    GpuReal particleThermalRho = 0.0;
-    GpuReal particleCp = 0.0;
-    GpuReal particleThermalCapacity = 0.0;
-    GpuReal gasMu = 0.0;
-    GpuReal gasPr = 0.4;
-    GpuReal gasPrClamped = 0.4;
-    GpuReal gasPrOneThird = 0.0;
+    double particleThermalRho = 0.0;
+    double particleCp = 0.0;
+    double particleThermalCapacity = 0.0;
+    double gasMu = 0.0;
+    double gasPr = 0.4;
+    double gasPrClamped = 0.4;
+    double gasPrOneThird = 0.0;
     int dragModel = 0;
-    GpuReal dragParameter0 = 0.0;
-    GpuReal dragParameter1 = 0.0;
-    GpuReal dragParameter2 = 0.0;
-    GpuReal dragParameter3 = 0.0;
-    GpuReal gravityX = 0.0;
-    GpuReal gravityY = 0.0;
-    GpuReal gravityZ = 0.0;
+    double dragParameter0 = 0.0;
+    double dragParameter1 = 0.0;
+    double dragParameter2 = 0.0;
+    double dragParameter3 = 0.0;
+    double gravityX = 0.0;
+    double gravityY = 0.0;
+    double gravityZ = 0.0;
     int gasFluxScheme = 2;
     int gasReconstruction = 0;
     int gasLimiter = 1;
@@ -223,38 +222,38 @@ struct DeviceState
     int hostTurbulenceModel = 0;
     int hostDragModel = 0;
     bool hostGravityActive = false;
-    GpuReal lesDeltaCoeff = 1.0;
-    GpuReal turbulentPrandtl = 0.9;
-    GpuReal waleCw = 0.325;
-    GpuReal smagorinskyCs = 0.17;
+    double lesDeltaCoeff = 1.0;
+    double turbulentPrandtl = 0.9;
+    double waleCw = 0.325;
+    double smagorinskyCs = 0.17;
     ugkp::gasNumerics::ScalarSolverControls<GpuReal> gasScalarSolvers;
     int sstConfigured = 0;
     ugkwp::SstCoefficients sstCoefficients =
         ugkwp::defaultSstCoefficients();
-    GpuReal sstKMin = 1.0e-12;
-    GpuReal sstOmegaMin = 1.0e-6;
+    double sstKMin = 1.0e-12;
+    double sstOmegaMin = 1.0e-6;
     int sstWallTreatment = 0;
-    GpuReal sstWallKappa = 0.41;
-    GpuReal sstWallE = 9.8;
-    GpuReal sstWallCmu = 0.09;
-    GpuReal sstJayatillekeP = 0.0;
-    GpuReal sstThermalYPlus = 0.0;
-    GpuReal particleDiameterFallback = 0.0;
-    GpuReal particleDiameterMin = 0.0;
-    GpuReal particleDiameterMax = 0.0;
-    GpuReal particleDiameterN = 1.0;
-    GpuReal injectionTheta = 0.0;
-    GpuReal rhoMin = 1.0e-12;
-    GpuReal TgasMin = 1.0e-12;
-    GpuReal epsSMin = 1.0e-12;
-    GpuReal thetaMin = 1.0e-12;
-    GpuReal TpMin = 1.0e-12;
-    GpuReal TpMax = 1.0e30;
+    double sstWallKappa = 0.41;
+    double sstWallE = 9.8;
+    double sstWallCmu = 0.09;
+    double sstJayatillekeP = 0.0;
+    double sstThermalYPlus = 0.0;
+    double particleDiameterFallback = 0.0;
+    double particleDiameterMin = 0.0;
+    double particleDiameterMax = 0.0;
+    double particleDiameterN = 1.0;
+    double injectionTheta = 0.0;
+    double rhoMin = 1.0e-12;
+    double TgasMin = 1.0e-12;
+    double epsSMin = 1.0e-12;
+    double thetaMin = 1.0e-12;
+    double TpMin = 1.0e-12;
+    double TpMax = 1.0e30;
     int collisionalPressureEnabled = 0;
-    GpuReal collisionalRestitution = 0.9;
-    GpuReal pressureKickFraction = 0.25;
+    double collisionalRestitution = 0.9;
+    double pressureKickFraction = 0.25;
     int jammingPressureEnabled = 0;
-    GpuReal packingFraction = 0.63;
+    double packingFraction = 0.63;
     int packingProjectionIterations = 20;
     int csrCellLocalPathEnabled = 1;
     int fixedCellBlockThreads = 128;
@@ -278,7 +277,7 @@ struct DeviceState
     ugkwp::GasResidentInterval* gasGraphClock=nullptr;
     bool gasGraphIntervalSubmitted=false,gasGraphAdvancesInterval=false;
     bool gasGraphIncludesBoundary=false,gasGraphPreparedBoundary=false,gasGraphFrozenBoundary=false;
-    GpuTime gasGraphDt=-1;
+    double gasGraphDt=-1;
     int gasGraphMode = -1;
     int particleBlockThreads = 128;
     int reductionBlockThreads = 128;
@@ -300,85 +299,86 @@ struct DeviceState
     int* faceNeighbour = nullptr;
     int* facePeriodicPair = nullptr;
     int hasPeriodicFaces = 0;
-    GpuGeometry* facePeriodicDx = nullptr;
-    GpuGeometry* facePeriodicDy = nullptr;
-    GpuGeometry* facePeriodicDz = nullptr;
-    GpuReal* V = nullptr;
-    GpuGeometry* Cx = nullptr;
-    GpuGeometry* Cy = nullptr;
-    GpuGeometry* Cz = nullptr;
-    GpuGeometry* faceCx = nullptr;
-    GpuGeometry* faceCy = nullptr;
-    GpuGeometry* faceCz = nullptr;
-    GpuReal* Sfx = nullptr;
-    GpuReal* Sfy = nullptr;
-    GpuReal* Sfz = nullptr;
-    GpuReal* magSf = nullptr;
-    GpuReal* deltaCoeffs = nullptr;
-    GpuReal* faceWeight = nullptr;
-    GpuGeometry* cellLength = nullptr;
+    double* facePeriodicDx = nullptr;
+    double* facePeriodicDy = nullptr;
+    double* facePeriodicDz = nullptr;
+    double* V = nullptr;
+    double* Cx = nullptr;
+    double* Cy = nullptr;
+    double* Cz = nullptr;
+    double* faceCx = nullptr;
+    double* faceCy = nullptr;
+    double* faceCz = nullptr;
+    double* Sfx = nullptr;
+    double* Sfy = nullptr;
+    double* Sfz = nullptr;
+    double* magSf = nullptr;
+    double* deltaCoeffs = nullptr;
+    double* faceWeight = nullptr;
+    double* cellLength = nullptr;
     int* cellPlaneStart = nullptr;
     int* cellPlaneCount = nullptr;
     int* cellFaceId = nullptr;
     int* cellFaceNeighbor = nullptr;
     int* cellFaceKind = nullptr;
-    GpuReal* cellFaceRestitution = nullptr;
-    GpuReal* cellFaceTangential = nullptr;
-    GpuGeometry* planeNx = nullptr;
-    GpuGeometry* planeNy = nullptr;
-    GpuGeometry* planeNz = nullptr;
-    GpuGeometry* planeD = nullptr;
+    double* cellFaceRestitution = nullptr;
+    double* cellFaceTangential = nullptr;
+    double* planeNx = nullptr;
+    double* planeNy = nullptr;
+    double* planeNz = nullptr;
+    double* planeD = nullptr;
 
 #ifdef UGKWP_STEADY_APPLICATION
 
-    GpuTime* gasPseudoDt = nullptr;
-    GpuTime gasPseudoReferenceDt = 1.0;
+    double* gasPseudoDt = nullptr;
+    double gasPseudoReferenceDt = 1.0;
     bool gasSteadyMode = false;
     bool gasSteadyBoundaryFrozen = false;
-    GpuReal *steadySampleSum=nullptr,*steadySampleSquare=nullptr;
-    GpuReal *steadySampleMean=nullptr,*steadySampleBegin=nullptr;
-    GpuReal *steadySampleScratch=nullptr,*steadyBoundaryBudget=nullptr;
-    GpuReal* steadySampleReductionWorkspace=nullptr;
-    GpuReal* steadyAuditWorkspace=nullptr;
+    double *steadySampleSum=nullptr,*steadySampleSquare=nullptr;
+    double *steadySampleMean=nullptr,*steadySampleBegin=nullptr;
+    double *steadySampleScratch=nullptr,*steadyBoundaryBudget=nullptr;
+    double* steadySampleReductionWorkspace=nullptr;
+    double* steadyAuditWorkspace=nullptr;
     int steadyAuditParts=0;
-    GpuTime gasSteadyBoundaryTime = 0.0;
-    GpuReal* gasSteadyResidual = nullptr;
-    GpuReal* gasSteadyMaximumWorkspace = nullptr;
+    int steadyAuditInjectionBegin=0;
+    double gasSteadyBoundaryTime = 0.0;
+    double* gasSteadyResidual = nullptr;
+    double* gasSteadyMaximumWorkspace = nullptr;
 
 #endif
 
-    GpuReal* rho = nullptr;
-    GpuReal* rhoUx = nullptr;
-    GpuReal* rhoUy = nullptr;
-    GpuReal* rhoUz = nullptr;
-    GpuEnergy* rhoE = nullptr;
-    GpuReal* rhoNext = nullptr;
-    GpuReal* rhoUxNext = nullptr;
-    GpuReal* rhoUyNext = nullptr;
-    GpuReal* rhoUzNext = nullptr;
-    GpuEnergy* rhoENext = nullptr;
-    GpuReal* gasPhiRho = nullptr;
-    GpuReal* gasPhiRhoUx = nullptr;
-    GpuReal* gasPhiRhoUy = nullptr;
-    GpuReal* gasPhiRhoUz = nullptr;
-    GpuReal* gasPhiRhoE = nullptr;
-    GpuReal* gasFluxPositivityScale = nullptr;
-    GpuReal* gasHllcAdcSensor = nullptr;
+    double* rho = nullptr;
+    double* rhoUx = nullptr;
+    double* rhoUy = nullptr;
+    double* rhoUz = nullptr;
+    double* rhoE = nullptr;
+    double* rhoNext = nullptr;
+    double* rhoUxNext = nullptr;
+    double* rhoUyNext = nullptr;
+    double* rhoUzNext = nullptr;
+    double* rhoENext = nullptr;
+    double* gasPhiRho = nullptr;
+    double* gasPhiRhoUx = nullptr;
+    double* gasPhiRhoUy = nullptr;
+    double* gasPhiRhoUz = nullptr;
+    double* gasPhiRhoE = nullptr;
+    double* gasFluxPositivityScale = nullptr;
+    double* gasHllcAdcSensor = nullptr;
     int* gasBoundaryKind = nullptr;
     int* gasBoundaryRhoFix = nullptr;
     int* gasBoundaryUFix = nullptr;
     int* gasBoundaryPFix = nullptr;
     int* gasBoundaryTFix = nullptr;
     int* gasBoundaryPWave = nullptr;
-    GpuReal* gasBoundaryPWaveGamma = nullptr;
-    GpuReal* gasBoundaryPWaveFieldInf = nullptr;
-    GpuReal* gasBoundaryPWaveLInf = nullptr;
-    GpuReal* gasBoundaryRho = nullptr;
-    GpuReal* gasBoundaryUx = nullptr;
-    GpuReal* gasBoundaryUy = nullptr;
-    GpuReal* gasBoundaryUz = nullptr;
-    GpuReal* gasBoundaryP = nullptr;
-    GpuReal* gasBoundaryT = nullptr;
+    double* gasBoundaryPWaveGamma = nullptr;
+    double* gasBoundaryPWaveFieldInf = nullptr;
+    double* gasBoundaryPWaveLInf = nullptr;
+    double* gasBoundaryRho = nullptr;
+    double* gasBoundaryUx = nullptr;
+    double* gasBoundaryUy = nullptr;
+    double* gasBoundaryUz = nullptr;
+    double* gasBoundaryP = nullptr;
+    double* gasBoundaryT = nullptr;
 
 
 
@@ -388,113 +388,113 @@ struct DeviceState
     int* riemannBoundaryPFix = nullptr;
     int* riemannBoundaryTFix = nullptr;
     int* riemannBoundaryPWave = nullptr;
-    GpuReal* riemannBoundaryPWaveGamma = nullptr;
-    GpuReal* riemannBoundaryPWaveFieldInf = nullptr;
-    GpuReal* riemannBoundaryPWaveLInf = nullptr;
-    GpuReal* riemannBoundaryRho = nullptr;
-    GpuReal* riemannBoundaryUx = nullptr;
-    GpuReal* riemannBoundaryUy = nullptr;
-    GpuReal* riemannBoundaryUz = nullptr;
-    GpuReal* riemannBoundaryP = nullptr;
-    GpuReal* riemannBoundaryT = nullptr;
-    GpuReal* gradPx = nullptr;
-    GpuReal* gradPy = nullptr;
-    GpuReal* gradPz = nullptr;
-    GpuReal* gradRhoX = nullptr;
-    GpuReal* gradRhoY = nullptr;
-    GpuReal* gradRhoZ = nullptr;
-    GpuReal* gradUxX = nullptr;
-    GpuReal* gradUxY = nullptr;
-    GpuReal* gradUxZ = nullptr;
-    GpuReal* gradUyX = nullptr;
-    GpuReal* gradUyY = nullptr;
-    GpuReal* gradUyZ = nullptr;
-    GpuReal* gradUzX = nullptr;
-    GpuReal* gradUzY = nullptr;
-    GpuReal* gradUzZ = nullptr;
-    GpuReal* gradTX = nullptr;
-    GpuReal* gradTY = nullptr;
-    GpuReal* gradTZ = nullptr;
+    double* riemannBoundaryPWaveGamma = nullptr;
+    double* riemannBoundaryPWaveFieldInf = nullptr;
+    double* riemannBoundaryPWaveLInf = nullptr;
+    double* riemannBoundaryRho = nullptr;
+    double* riemannBoundaryUx = nullptr;
+    double* riemannBoundaryUy = nullptr;
+    double* riemannBoundaryUz = nullptr;
+    double* riemannBoundaryP = nullptr;
+    double* riemannBoundaryT = nullptr;
+    double* gradPx = nullptr;
+    double* gradPy = nullptr;
+    double* gradPz = nullptr;
+    double* gradRhoX = nullptr;
+    double* gradRhoY = nullptr;
+    double* gradRhoZ = nullptr;
+    double* gradUxX = nullptr;
+    double* gradUxY = nullptr;
+    double* gradUxZ = nullptr;
+    double* gradUyX = nullptr;
+    double* gradUyY = nullptr;
+    double* gradUyZ = nullptr;
+    double* gradUzX = nullptr;
+    double* gradUzY = nullptr;
+    double* gradUzZ = nullptr;
+    double* gradTX = nullptr;
+    double* gradTY = nullptr;
+    double* gradTZ = nullptr;
 
 
 
 
-    GpuReal* gasGradientLimiterRho = nullptr;
-    GpuReal* gasGradientLimiterUx = nullptr;
-    GpuReal* gasGradientLimiterUy = nullptr;
-    GpuReal* gasGradientLimiterUz = nullptr;
-    GpuReal* gasGradientLimiterP = nullptr;
-    GpuReal* gasGradientLimiterT = nullptr;
-    GpuReal* nut = nullptr;
-    GpuReal* rhoK = nullptr;
-    GpuReal* rhoOmega = nullptr;
-    GpuReal* rhoKInitial = nullptr;
-    GpuReal* rhoOmegaInitial = nullptr;
-    GpuReal* k = nullptr;
-    GpuReal* omega = nullptr;
-    GpuReal* sstWallDistance = nullptr;
-    GpuReal* sstF1 = nullptr;
-    GpuReal* sstF2 = nullptr;
-    GpuReal* gradKX = nullptr;
-    GpuReal* gradKY = nullptr;
-    GpuReal* gradKZ = nullptr;
-    GpuReal* gradOmegaX = nullptr;
-    GpuReal* gradOmegaY = nullptr;
-    GpuReal* gradOmegaZ = nullptr;
-    GpuReal* sstPhiRhoK = nullptr;
-    GpuReal* sstPhiRhoOmega = nullptr;
+    double* gasGradientLimiterRho = nullptr;
+    double* gasGradientLimiterUx = nullptr;
+    double* gasGradientLimiterUy = nullptr;
+    double* gasGradientLimiterUz = nullptr;
+    double* gasGradientLimiterP = nullptr;
+    double* gasGradientLimiterT = nullptr;
+    double* nut = nullptr;
+    double* rhoK = nullptr;
+    double* rhoOmega = nullptr;
+    double* rhoKInitial = nullptr;
+    double* rhoOmegaInitial = nullptr;
+    double* k = nullptr;
+    double* omega = nullptr;
+    double* sstWallDistance = nullptr;
+    double* sstF1 = nullptr;
+    double* sstF2 = nullptr;
+    double* gradKX = nullptr;
+    double* gradKY = nullptr;
+    double* gradKZ = nullptr;
+    double* gradOmegaX = nullptr;
+    double* gradOmegaY = nullptr;
+    double* gradOmegaZ = nullptr;
+    double* sstPhiRhoK = nullptr;
+    double* sstPhiRhoOmega = nullptr;
     int* sstBoundaryKMode = nullptr;
     int* sstBoundaryOmegaMode = nullptr;
-    GpuReal* sstBoundaryK = nullptr;
-    GpuReal* sstBoundaryOmega = nullptr;
-    GpuReal* Ux = nullptr;
-    GpuReal* Uy = nullptr;
-    GpuReal* Uz = nullptr;
-    GpuReal* p = nullptr;
-    GpuReal* Tgas = nullptr;
-    GpuReal* couplingRhoOld = nullptr;
-    GpuReal* couplingUxOld = nullptr;
-    GpuReal* couplingUyOld = nullptr;
-    GpuReal* couplingUzOld = nullptr;
-    GpuReal* couplingTgasOld = nullptr;
-    GpuReal* couplingGasViscosity = nullptr;
-    GpuReal* couplingGasConductivity = nullptr;
-    GpuReal* couplingGasPrandtl = nullptr;
-    GpuReal* couplingGasPrandtlOneThird = nullptr;
+    double* sstBoundaryK = nullptr;
+    double* sstBoundaryOmega = nullptr;
+    double* Ux = nullptr;
+    double* Uy = nullptr;
+    double* Uz = nullptr;
+    double* p = nullptr;
+    double* Tgas = nullptr;
+    double* couplingRhoOld = nullptr;
+    double* couplingUxOld = nullptr;
+    double* couplingUyOld = nullptr;
+    double* couplingUzOld = nullptr;
+    double* couplingTgasOld = nullptr;
+    double* couplingGasViscosity = nullptr;
+    double* couplingGasConductivity = nullptr;
+    double* couplingGasPrandtl = nullptr;
+    double* couplingGasPrandtlOneThird = nullptr;
 
-    GpuReal* epsS = nullptr;
-    GpuReal* rhoUsx = nullptr;
-    GpuReal* rhoUsy = nullptr;
-    GpuReal* rhoUsz = nullptr;
-    GpuEnergy* rhoEs = nullptr;
-    GpuReal* rhoDs = nullptr;
-    GpuEnergy* rhoHp = nullptr;
-    GpuReal* Usx = nullptr;
-    GpuReal* Usy = nullptr;
-    GpuReal* Usz = nullptr;
-    GpuReal* theta = nullptr;
-    GpuReal* Tp = nullptr;
-    GpuReal* dMeanCell = nullptr;
-    GpuReal* epsGPrev = nullptr;
-    GpuReal* collisionalPressure = nullptr;
-    GpuReal* pressureKickScale = nullptr;
-    GpuReal* pressureDeltaMomX = nullptr;
-    GpuReal* pressureDeltaMomY = nullptr;
-    GpuReal* pressureDeltaMomZ = nullptr;
-    GpuEnergy* pressureDeltaEnergy = nullptr;
-    GpuReal* solidPressurePhiMomX = nullptr;
-    GpuReal* solidPressurePhiMomY = nullptr;
-    GpuReal* solidPressurePhiMomZ = nullptr;
-    GpuEnergy* solidPressurePhiEnergy = nullptr;
+    double* epsS = nullptr;
+    double* rhoUsx = nullptr;
+    double* rhoUsy = nullptr;
+    double* rhoUsz = nullptr;
+    double* rhoEs = nullptr;
+    double* rhoDs = nullptr;
+    double* rhoHp = nullptr;
+    double* Usx = nullptr;
+    double* Usy = nullptr;
+    double* Usz = nullptr;
+    double* theta = nullptr;
+    double* Tp = nullptr;
+    double* dMeanCell = nullptr;
+    double* epsGPrev = nullptr;
+    double* collisionalPressure = nullptr;
+    double* pressureKickScale = nullptr;
+    double* pressureDeltaMomX = nullptr;
+    double* pressureDeltaMomY = nullptr;
+    double* pressureDeltaMomZ = nullptr;
+    double* pressureDeltaEnergy = nullptr;
+    double* solidPressurePhiMomX = nullptr;
+    double* solidPressurePhiMomY = nullptr;
+    double* solidPressurePhiMomZ = nullptr;
+    double* solidPressurePhiEnergy = nullptr;
 
-    GpuReal* mobilePackingRho = nullptr;
-    GpuReal* packingStuckRho = nullptr;
+    double* mobilePackingRho = nullptr;
+    double* packingStuckRho = nullptr;
     ugkp::PackingReception reception;
-    GpuReal* mobilePackingPredictedMass = nullptr;
+    double* mobilePackingPredictedMass = nullptr;
     int* packingCellCount = nullptr;
     int* packingCellBegin = nullptr;
-    PackingParcelKick<GpuReal>* packingParcelKicks = nullptr;
-    GpuReal* packingFaceResponse = nullptr;
+    PackingParcelKick<double>* packingParcelKicks = nullptr;
+    double* packingFaceResponse = nullptr;
     int* packingDirectorySize = nullptr;
     int* mobilePackingActiveCellMask = nullptr;
     int* mobilePackingCorrectionCellMask = nullptr;
@@ -506,51 +506,44 @@ struct DeviceState
 
 
 
-    GpuReal* thetaDragAlpha = nullptr;
+    double* thetaDragAlpha = nullptr;
 
-    GpuReal* momRhoP = nullptr;
-    GpuReal* momRhoUPx = nullptr;
-    GpuReal* momRhoUPy = nullptr;
-    GpuReal* momRhoUPz = nullptr;
-    GpuEnergy* momRhoEP = nullptr;
-    GpuReal* momRhoPD = nullptr;
-    GpuEnergy* momRhoHpP = nullptr;
+    double* momRhoP = nullptr;
+    double* momRhoUPx = nullptr;
+    double* momRhoUPy = nullptr;
+    double* momRhoUPz = nullptr;
+    double* momRhoEP = nullptr;
+    double* momRhoPD = nullptr;
+    double* momRhoHpP = nullptr;
     int* poolThermalCount = nullptr;
-
-    GpuReal* poolThermalSumUx = nullptr;
-    GpuReal* poolThermalSumUy = nullptr;
-    GpuReal* poolThermalSumUz = nullptr;
-    GpuReal* poolThermalSumU2 = nullptr;
-    GpuReal* poolThermalMass = nullptr;
-    CollisionCentralMoment* collisionCellMoments = nullptr;
-    GpuReal* csrCollisionPartials = nullptr;
+    double* poolThermalSumUx = nullptr;
+    double* poolThermalSumUy = nullptr;
+    double* poolThermalSumUz = nullptr;
+    double* poolThermalSumU2 = nullptr;
     int* poissonPoolSampleTargetCount = nullptr;
-    GpuReal* poissonPoolMass = nullptr;
+    double* poissonPoolMass = nullptr;
+    double* poissonPoolMomX = nullptr;
+    double* poissonPoolMomY = nullptr;
+    double* poissonPoolMomZ = nullptr;
+    double* poissonPoolEnergy = nullptr;
 
-    GpuReal* poissonPoolMomX = nullptr;
-    GpuReal* poissonPoolMomY = nullptr;
-    GpuReal* poissonPoolMomZ = nullptr;
-    GpuReal* poissonPoolEnergy = nullptr;
-    GpuReal* poissonPoolDiameter = nullptr;
-    GpuReal* poissonPoolDiameter2 = nullptr;
-
-    GpuGeometry* px = nullptr;
-    GpuGeometry* py = nullptr;
-    GpuGeometry* pz = nullptr;
-    GpuReal* pux = nullptr;
-    GpuReal* puy = nullptr;
-    GpuReal* puz = nullptr;
+    double* px = nullptr;
+    double* py = nullptr;
+    double* pz = nullptr;
+    double* pux = nullptr;
+    double* puy = nullptr;
+    double* puz = nullptr;
 
 
     GpuReal* couplingDragBeta = nullptr;
-    GpuReal* couplingResponseFraction = nullptr;
-    GpuReal* puxOld = nullptr;
-    GpuReal* puyOld = nullptr;
-    GpuReal* puzOld = nullptr;
-    GpuReal* pT = nullptr;
-    GpuReal* pTheta = nullptr;
-    GpuReal* pd = nullptr;
-    GpuReal* pm = nullptr;
+    double* couplingResponseFraction = nullptr;
+    double* puxOld = nullptr;
+    double* puyOld = nullptr;
+    double* puzOld = nullptr;
+    double* pT = nullptr;
+    double* pTheta = nullptr;
+    double* pd = nullptr;
+    double* pm = nullptr;
     int* pCellId = nullptr;
     int* pStatus = nullptr;
     unsigned long long* pRng = nullptr;
@@ -562,6 +555,7 @@ struct DeviceState
 
 
     int* preBaseCellOffset = nullptr;
+    int* preBaseParticleIndex = nullptr;
     int* preBaseParticleCountDevice = nullptr;
     int preBaseDirectoryReady = 0;
     int useSplitPreDirectory = 0;
@@ -586,7 +580,7 @@ struct DeviceState
     int* csrHeavyTaskEnd = nullptr;
     int* csrHeavyCellTaskStart = nullptr;
     int* csrHeavyCellTaskCount = nullptr;
-    GpuEnergy* csrHeavyPartials = nullptr;
+    double* csrHeavyPartials = nullptr;
 
 
 
@@ -597,44 +591,44 @@ struct DeviceState
     int* preInjectionHeavyTaskEnd = nullptr;
     int* preInjectionHeavyCellTaskStart = nullptr;
     int* preInjectionHeavyCellTaskCount = nullptr;
-    GpuEnergy* preInjectionHeavyPartials = nullptr;
+    double* preInjectionHeavyPartials = nullptr;
 
     bool particleInjectionVelocitySpecified = false;
-    GpuReal particleInjectionVelocity[3]{};
+    double particleInjectionVelocity[3]{};
     ugkwp::BoundaryInjectionStorage boundaryInjection;
     int nBoundarySources = 0;
     int* sourceCell = nullptr;
     int* sourceFace = nullptr;
-    GpuGeometry* sourcePx = nullptr;
-    GpuGeometry* sourcePy = nullptr;
-    GpuGeometry* sourcePz = nullptr;
-    GpuReal* sourceUx = nullptr;
-    GpuReal* sourceUy = nullptr;
-    GpuReal* sourceUz = nullptr;
-    GpuReal* sourceT = nullptr;
-    GpuReal* sourceTheta = nullptr;
-    GpuReal* sourceD = nullptr;
-    GpuReal* sourceMassRate = nullptr;
-    GpuReal* sourceResidualMass = nullptr;
+    double* sourcePx = nullptr;
+    double* sourcePy = nullptr;
+    double* sourcePz = nullptr;
+    double* sourceUx = nullptr;
+    double* sourceUy = nullptr;
+    double* sourceUz = nullptr;
+    double* sourceT = nullptr;
+    double* sourceTheta = nullptr;
+    double* sourceD = nullptr;
+    double* sourceMassRate = nullptr;
+    double* sourceResidualMass = nullptr;
 #ifdef UGKP_DEVELOPMENT_PROBES
     int* sourceInjectedCount = nullptr;
 #endif
 
-    GpuGeometry* compactPx = nullptr;
-    GpuGeometry* compactPy = nullptr;
-    GpuGeometry* compactPz = nullptr;
-    GpuReal* compactPux = nullptr;
-    GpuReal* compactPuy = nullptr;
-    GpuReal* compactPuz = nullptr;
-    GpuReal* compactPT = nullptr;
-    GpuReal* compactPTheta = nullptr;
-    GpuReal* compactPd = nullptr;
-    GpuReal* compactPm = nullptr;
+    double* compactPx = nullptr;
+    double* compactPy = nullptr;
+    double* compactPz = nullptr;
+    double* compactPux = nullptr;
+    double* compactPuy = nullptr;
+    double* compactPuz = nullptr;
+    double* compactPT = nullptr;
+    double* compactPTheta = nullptr;
+    double* compactPd = nullptr;
+    double* compactPm = nullptr;
     int* compactPCellId = nullptr;
     int* compactPStatus = nullptr;
     unsigned long long* compactPRng = nullptr;
     unsigned long long* compactPOrigId = nullptr;
-    GpuReal* poissonCellCollisionProbability = nullptr;
+    double* poissonCellCollisionProbability = nullptr;
     PressureProjectionCell* pressureProjectionCache = nullptr;
     int trackingWorkGrid = 0;
 #include "gpu/AdvanceOwnerFields.inl"
@@ -826,7 +820,7 @@ struct DevelopmentProbeState
     DevelopmentProbeDeviceSummary* deviceSummary = nullptr;
     std::vector<int> occupancy;
     std::vector<int> injectedBySource;
-    std::vector<GpuReal> sourceResidualMass;
+    std::vector<double> sourceResidualMass;
 };
 
 DevelopmentProbeState developmentProbe;
@@ -977,8 +971,8 @@ void scrubHostCalculationScalars(DeviceState* s)
     s->TpMax = 0.0;
 }
 
-#include "SharedGasStorage.cuh"
-#include "BoundaryLayerStorage.cuh"
+#include "../../gasUGKP/private_backend/SharedGasStorage.cuh"
+#include "../../gasUGKP/private_backend/BoundaryLayerStorage.cuh"
 
 
 
@@ -1214,9 +1208,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->poolThermalSumUy);
     release(s->poolThermalSumUz);
     release(s->poolThermalSumU2);
-    release(s->poolThermalMass);
-    release(s->collisionCellMoments);
-    release(s->csrCollisionPartials);
     release(s->poissonPoolSampleTargetCount);
     release(s->poissonPoolMass);
     release(s->poissonCellCollisionProbability);
@@ -1225,8 +1216,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->poissonPoolMomY);
     release(s->poissonPoolMomZ);
     release(s->poissonPoolEnergy);
-    release(s->poissonPoolDiameter);
-    release(s->poissonPoolDiameter2);
 
     release(s->px);
     release(s->py);
@@ -1250,6 +1239,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->cellParticleCount);
     release(s->cellParticleOffset);
     release(s->preBaseCellOffset);
+    release(s->preBaseParticleIndex);
     release(s->preBaseParticleCountDevice);
     release(s->compactCellOffset);
     release(s->cellParticleWrite);
@@ -1544,8 +1534,6 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->poolThermalSumUy, nc, "cudaMalloc strict poolThermalSumUy");
     rc |= allocate(s->poolThermalSumUz, nc, "cudaMalloc strict poolThermalSumUz");
     rc |= allocate(s->poolThermalSumU2, nc, "cudaMalloc strict poolThermalSumU2");
-    rc |= allocate(s->poolThermalMass, nc, "cudaMalloc central sample mass");
-    rc |= allocate(s->collisionCellMoments, nc, "cudaMalloc collision central cells");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
     rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc strict poissonCellCollisionProbability");
@@ -1554,8 +1542,6 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");
     rc |= allocate(s->poissonPoolMomZ, nc, "cudaMalloc strict poissonPoolMomZ");
     rc |= allocate(s->poissonPoolEnergy, nc, "cudaMalloc strict poissonPoolEnergy");
-    rc |= allocate(s->poissonPoolDiameter, nc, "cudaMalloc strict poissonPoolDiameter");
-    rc |= allocate(s->poissonPoolDiameter2, nc, "cudaMalloc strict poissonPoolDiameter2");
 
     rc |= allocate(s->px, np, "cudaMalloc strict particle x");
     rc |= allocate(s->py, np, "cudaMalloc strict particle y");
@@ -1606,23 +1592,29 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->csrHeavyCellCount, 1, "cudaMalloc CSR heavy cell count");
         rc |= allocate(s->csrMaximumOccupancy, 1, "cudaMalloc CSR maximum occupancy");
         rc |= allocate(s->csrHeavyPartials, 8u*segmentedTaskCapacity, "cudaMalloc CSR heavy partials");
-        rc |= allocate(s->csrCollisionPartials, 8u*segmentedTaskCapacity, "cudaMalloc FP32 collision partials");
     }
-    rc |= allocate(s->compactPx, np, "cudaMalloc strict compact particle x");
-    rc |= allocate(s->compactPy, np, "cudaMalloc strict compact particle y");
-    rc |= allocate(s->compactPz, np, "cudaMalloc strict compact particle z");
-    rc |= allocate(s->compactPux, np, "cudaMalloc strict compact particle ux");
-    rc |= allocate(s->compactPuy, np, "cudaMalloc strict compact particle uy");
-    rc |= allocate(s->compactPuz, np, "cudaMalloc strict compact particle uz");
-    rc |= allocate(s->compactPT, np, "cudaMalloc strict compact particle T");
-    rc |= allocate(s->compactPTheta, np, "cudaMalloc strict compact particle theta");
-    rc |= allocate(s->compactPd, np, "cudaMalloc strict compact particle d");
-    rc |= allocate(s->compactPm, np, "cudaMalloc strict compact particle m");
     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
     rc |= allocate(s->compactPStatus, np, "cudaMalloc strict compact particle status");
-    rc |= allocate(s->compactPRng, np, "cudaMalloc strict compact particle rng");
-    rc |= allocate(s->compactPOrigId, np, "cudaMalloc strict compact particle origId");
-    rc |= allocate(s->compactCountDevice, 1, "cudaMalloc strict selected particle count");
+    if (s->csrCellLocalPathEnabled != 0)
+    {
+        rc |= allocate(s->preBaseParticleIndex, np, "cudaMalloc persistent base particle indices");
+    }
+    else
+    {
+        rc |= allocate(s->compactPx, np, "cudaMalloc strict compact particle x");
+        rc |= allocate(s->compactPy, np, "cudaMalloc strict compact particle y");
+        rc |= allocate(s->compactPz, np, "cudaMalloc strict compact particle z");
+        rc |= allocate(s->compactPux, np, "cudaMalloc strict compact particle ux");
+        rc |= allocate(s->compactPuy, np, "cudaMalloc strict compact particle uy");
+        rc |= allocate(s->compactPuz, np, "cudaMalloc strict compact particle uz");
+        rc |= allocate(s->compactPT, np, "cudaMalloc strict compact particle T");
+        rc |= allocate(s->compactPTheta, np, "cudaMalloc strict compact particle theta");
+        rc |= allocate(s->compactPd, np, "cudaMalloc strict compact particle d");
+        rc |= allocate(s->compactPm, np, "cudaMalloc strict compact particle m");
+        rc |= allocate(s->compactPRng, np, "cudaMalloc strict compact particle rng");
+        rc |= allocate(s->compactPOrigId, np, "cudaMalloc strict compact particle origId");
+    }
+    rc |= allocate(s->compactCountDevice, s->csrCellLocalPathEnabled ? 2 : 1, "cudaMalloc strict selected particle count");
 
     if (rc != 0)
     {
@@ -1794,7 +1786,7 @@ __device__ void recordDevelopmentProbeParticleFailure
 
 #endif
 
-__device__ GpuReal particleHeatFactorDevice(const DeviceState& s)
+__device__ double particleHeatFactorDevice(const DeviceState& s)
 {
     if
     (
@@ -1806,8 +1798,8 @@ __device__ GpuReal particleHeatFactorDevice(const DeviceState& s)
         return 0.0;
     }
 
-    return GpuReal(s.particleThermalRho)*GpuReal(s.particleCp)
-       /clampMin(GpuReal(s.rhoSolid), GPU_REAL_TINY);
+    return s.particleThermalRho*s.particleCp
+       /clampMin(s.rhoSolid, 1.0e-300);
 }
 
 #include "operators/clearSolidCell.cuh"
@@ -1821,12 +1813,12 @@ __device__ GpuReal particleHeatFactorDevice(const DeviceState& s)
 
 struct GasPrimDevice
 {
-    GpuReal rho;
-    GpuReal ux;
-    GpuReal uy;
-    GpuReal uz;
-    GpuReal p;
-    GpuReal T;
+    double rho;
+    double ux;
+    double uy;
+    double uz;
+    double p;
+    double T;
 };
 
 #include "operators/makeGasPrimDevice.cuh"
@@ -1923,7 +1915,7 @@ int applyGasGravitySource
     return 0;
 }
 
-#include "SharedGasTrialPolicy.cuh"
+#include "../../gasUGKP/private_backend/SharedGasTrialPolicy.cuh"
 
 #include "operators/recoverPrimitivesKernel.cuh"
 
@@ -2005,8 +1997,8 @@ int launchEulerianGasSolidDrag
 
 #include "operators/computeCollisionalPressureKernel.cuh"
 
-using PressureReal = GpuEnergy;
-using PressureTime = GpuTime;
+using PressureReal = double;
+using PressureTime = double;
 #include "GpuPressureKickAccumulation.cuh"
 struct AnalyticPressureScratch
 {
@@ -2036,18 +2028,16 @@ int applyCollisionalPressureKick(DeviceState* s,const double dt,const int block,
 
 
 
-constexpr GpuReal mobilePackingJacobiOmega = 0.8;
+constexpr double mobilePackingJacobiOmega = 0.8;
 
 #define GPU_BLOCK_REDUCTION_PRUNED_TREE 1
 #include "GpuBlockComponentReduction.cuh"
 #undef GPU_BLOCK_REDUCTION_PRUNED_TREE
 
-#include "operators/clearMobilePackingActivityCountsKernel.cuh"
+#include "operators/clearMobilePackingMomentsKernel.cuh"
 
 #include "operators/pointInsideCell.cuh"
 #include "operators/accumulateMobilePackingMomentsKernel.cuh"
-
-#include "operators/normalizeMobilePackingMomentsKernel.cuh"
 
 #include "../../../common/gasNumerics/GpuPackingProjectionAlgebra.cuh"
 
@@ -2057,12 +2047,17 @@ constexpr GpuReal mobilePackingJacobiOmega = 0.8;
 
 #include "../../../common/gasNumerics/GpuPackingProjectionCooperative.cuh"
 
-#include "ConservativeWallProjection.cuh"
+#include "../../gasUGKP/private_backend/ConservativeWallProjection.cuh"
 #include "../../../common/GpuGasHostPolicy.cuh"
 
 #include "gasTransport/ResidentWallLaunch.inl"
 #ifdef UGKWP_STEADY_APPLICATION
-#include "../../gasUGKPSteady/private_backend/SteadyParticleStatistics.cuh"
+struct SteadyParcelInventory;
+struct SteadyParcelCountBeforeInjection;
+struct SteadyParcelCountAfterInjection;
+template<class Inventory=SteadyParcelInventory,bool ReuseUnchangedBlocks=false>
+int auditSteadyParcelInventory(DeviceState*,int,GpuReal);
+int auditSteadyGasBoundaryFlux(DeviceState*,double);
 using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithWallEnergy<double,double,auditSteadyGasBoundaryFlux>>;
 #else
 using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithoutWallEnergy<double,double>>;
@@ -2082,7 +2077,7 @@ using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithoutWallEnergy<double,do
 
 #include "GpuParticleGasHeatRelaxation.cuh"
 template<class DragModel>
-__device__ void relaxOneParticleToResidentGas(DeviceState& s, const int i, const GpuTime dt)
+__device__ void relaxOneParticleToResidentGas(DeviceState& s, const int i, const double dt)
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
     {
@@ -2096,47 +2091,47 @@ __device__ void relaxOneParticleToResidentGas(DeviceState& s, const int i, const
         return;
     }
 
-    const GpuReal rhoG =
+    const double rhoG =
         clampMin(finiteOr(s.couplingRhoOld[c], s.rhoMin), s.rhoMin);
-    const GpuReal ugx = finiteOr(s.couplingUxOld[c], GPU_R(0.0));
-    const GpuReal ugy = finiteOr(s.couplingUyOld[c], GPU_R(0.0));
-    const GpuReal ugz = finiteOr(s.couplingUzOld[c], GPU_R(0.0));
-    const GpuReal ux = s.pux[i];
-    const GpuReal uy = s.puy[i];
-    const GpuReal uz = s.puz[i];
+    const double ugx = finiteOr(s.couplingUxOld[c], 0.0);
+    const double ugy = finiteOr(s.couplingUyOld[c], 0.0);
+    const double ugz = finiteOr(s.couplingUzOld[c], 0.0);
+    const double ux = s.pux[i];
+    const double uy = s.puy[i];
+    const double uz = s.puz[i];
     s.puxOld[i] = ux;
     s.puyOld[i] = uy;
     s.puzOld[i] = uz;
 
-    const GpuReal relX = ugx - ux;
-    const GpuReal relY = ugy - uy;
-    const GpuReal relZ = ugz - uz;
-    const GpuReal relMag = sqrt(sqr3(relX, relY, relZ));
-    const GpuReal dPart =
+    const double relX = ugx - ux;
+    const double relY = ugy - uy;
+    const double relZ = ugz - uz;
+    const double relMag = sqrt(sqr3(relX, relY, relZ));
+    const double dPart =
         clampMin
         (
             finiteOr(s.pd[i], s.particleDiameterFallback),
-            GPU_R(1.0e-12)
+            1.0e-12
         );
-    const GpuReal mu = clampMin(s.couplingGasViscosity[c], GPU_R(1.0e-30));
+    const double mu = clampMin(s.couplingGasViscosity[c], 1.0e-30);
     const ugkwpGpuDrag::DragInput dragInput =
     {
         rhoG,
         mu,
-        GPU_R(1.0) - solidEpsFromMomentDevice(s, c),
+        1.0 - solidEpsFromMomentDevice(s, c),
         s.rhoSolid,
         dPart,
         relMag,
-        GPU_REAL_TINY,
+        1.0e-300,
         s.dragParameter0,
         s.dragParameter1,
         s.dragParameter2,
         s.dragParameter3
     };
-    const GpuReal re = DragModel::reynoldsNumber(dragInput);
+    const double re = DragModel::reynoldsNumber(dragInput);
     if (gasDragModelActive(s.dragModel))
     {
-    const GpuReal invTauDrag = DragModel::inverseResponseTime(dragInput);
+    const double invTauDrag = DragModel::inverseResponseTime(dragInput);
 
 
 #include "operators/ParticleDragMomentum.inl"
@@ -2153,12 +2148,12 @@ __device__ void relaxOneParticleToResidentGas(DeviceState& s, const int i, const
     (
         s.solveParticleTemperature != 0
      && s.particleGasHeatTransferModelId != 0
-     && s.particleThermalRho > GPU_R(0.0)
-     && s.particleCp > GPU_R(0.0)
+     && s.particleThermalRho > 0.0
+     && s.particleCp > 0.0
     )
     {
-        const GpuReal tpOld = clampRange(s.pT[i], s.TpMin, s.TpMax);
-        const GpuReal tgOld = clampRange(finiteOr(s.couplingTgasOld[c], s.TgasMin), s.TgasMin, GPU_R(1.0e30));
+        const double tpOld = clampRange(s.pT[i], s.TpMin, s.TpMax);
+        const double tgOld = clampRange(finiteOr(s.couplingTgasOld[c], s.TgasMin), s.TgasMin, 1.0e30);
         s.pT[i] = particleTemperatureAfterGasRelaxation
             (s, c, tpOld, tgOld, re, dPart, s.particleThermalCapacity, dt);
     }
@@ -2227,35 +2222,12 @@ int launchParticleDragRelaxation
 
 #include "GpuCollisionProbability.cuh"
 
-#define GPU_POOL_INITIALIZATION_WITH_PROBABILITY 1
+#define GPU_POOL_REPORT_PRETRANSPORT_COUNT 1
 #include "operators/clearPoissonThermalPoolKernel.cuh"
-#undef GPU_POOL_INITIALIZATION_WITH_PROBABILITY
+#undef GPU_POOL_REPORT_PRETRANSPORT_COUNT
 
 
 #include "GpuCollisionPoolParticle.cuh"
-
-__device__ inline void accumulateOnePoissonPoolParticle
-(
-    DeviceState& s,
-    const int i,
-    const int c,
-    const float prob,
-    float& locMass,
-    float& locMomX,
-    float& locMomY,
-    float& locMomZ,
-    float& locEnergy,
-    float& locDiameter,
-    float& locDiameter2,
-    float& locCount
-)
-{
-    accumulateOnePoolParticle<true>
-    (
-        s, c, i, prob, locMass, locMomX, locMomY, locMomZ,
-        locEnergy, locDiameter, locDiameter2, locCount
-    );
-}
 
 #include "../../../common/GpuCollisionPoolCell.cuh"
 
@@ -2394,6 +2366,7 @@ __global__ void correctPoissonThermalizedParticlesKernel
 #include "operators/swapParticlePointerDevice.cuh"
 
 #include "GpuParticleBufferCommit.cuh"
+#include "GpuDenseParticlePrefix.cuh"
 
 
 
@@ -2410,8 +2383,8 @@ void swapParticleBufferPointersHost(DeviceState* s)
 
 #include "operators/normalizeParticleMomentsAtomicKernel.cuh"
 
-constexpr bool postTransportFusePayload = true;
-#define GPU_MOMENT_REAL GpuEnergy
+constexpr bool postTransportFusePayload = false;
+#define GPU_MOMENT_REAL double
 #define GPU_MOMENT_R(x) (x)
 #define GPU_MOMENT_THERMAL 0
 #define GPU_MOMENT_GATHER 1
@@ -2419,7 +2392,7 @@ constexpr bool postTransportFusePayload = true;
 
 
 
-#define GPU_PIPELINE_REAL GpuEnergy
+#define GPU_PIPELINE_REAL double
 #include "GpuSegmentedMomentWorkers.cuh"
 
 
@@ -2650,7 +2623,7 @@ int rebuildResidentParticleMomentsFromParticles
             }
 
             const size_t momentSharedBytes =
-                8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
+                8u*static_cast<size_t>(warpCount)*sizeof(double);
 
             if (s->csrHeavyReductionEnabled != 0)
             {
@@ -2744,7 +2717,8 @@ int rebuildResidentParticleMomentsFromParticles
 
 
 
-    initialiseEpsGPrevKernel<<<grid, block>>>(s->deviceState);
+    if (s->restartHistory.initialiseFromParticles())
+        initialiseEpsGPrevKernel<<<grid, block>>>(s->deviceState);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {
@@ -2773,9 +2747,9 @@ int rebuildResidentParticleMomentsFromParticles
 
 #include "GpuMechanicalRecovery.cuh"
 
-#define GPU_PIPELINE_REAL GpuEnergy
+#define GPU_PIPELINE_REAL double
 #include "GpuMomentRecovery.cuh"
-#define GPU_PIPELINE_REAL GpuEnergy
+#define GPU_PIPELINE_REAL double
 #include "GpuMomentPipeline.cuh"
 
 
@@ -3181,7 +3155,7 @@ int collectDevelopmentProbeSample
             (
                 developmentProbe.sourceResidualMass.data(),
                 s->sourceResidualMass,
-                static_cast<size_t>(s->nBoundarySources)*sizeof(GpuReal),
+                static_cast<size_t>(s->nBoundarySources)*sizeof(double),
                 cudaMemcpyDeviceToHost
             );
         }
@@ -3425,9 +3399,9 @@ constexpr bool developmentProbeIncludesScheduling = true;
 
 #endif
 
-#include "SharedGasAdapter.cuh"
-#include "BoundaryLayerAdapter.cuh"
-#include "BoundaryLayerProfileAdapter.cuh"
+#include "../../gasUGKP/private_backend/SharedGasAdapter.cuh"
+#include "../../gasUGKP/private_backend/BoundaryLayerAdapter.cuh"
+#include "../../gasUGKP/private_backend/BoundaryLayerProfileAdapter.cuh"
 
 extern "C" const char* ugkwpGpuResidentStrictLastError()
 {
@@ -3515,9 +3489,9 @@ int configureParticleLaunchGeometry(DeviceState* s)
     }
     const int warpCount = (reductionBlock + 31)/32;
     const size_t poolSharedBytes =
-        8u*static_cast<size_t>(reductionBlock)*sizeof(GpuEnergy);
+        6u*static_cast<size_t>(reductionBlock)*sizeof(double);
     const size_t componentSharedBytes =
-        8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
+        8u*static_cast<size_t>(warpCount)*sizeof(double);
 
     int gasBlocks = 0;
     if (queryKernelBlocksPerSm(gasBlocks,
@@ -3853,10 +3827,10 @@ extern "C" int ugkwpGpuResidentStrictCreate
     s->gasPrClamped = gasPr < 1.0e-12 ? 1.0e-12 : gasPr;
     s->gasPrOneThird = std::pow(s->gasPrClamped, 1.0/3.0);
     s->dragModel = dragModel;
-    s->dragParameter0 = GpuReal(dragParameter0);
-    s->dragParameter1 = GpuReal(dragParameter1);
-    s->dragParameter2 = GpuReal(dragParameter2);
-    s->dragParameter3 = GpuReal(dragParameter3);
+    s->dragParameter0 = dragParameter0;
+    s->dragParameter1 = dragParameter1;
+    s->dragParameter2 = dragParameter2;
+    s->dragParameter3 = dragParameter3;
     s->gravityX = gravityX;
     s->gravityY = gravityY;
     s->gravityZ = gravityZ;
@@ -4186,7 +4160,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
         }
     }
 
-    cudaError_t err = cudaMemset(s->sourceResidualMass, 0, n*sizeof(GpuReal));
+    cudaError_t err = cudaMemset(s->sourceResidualMass, 0, n*sizeof(double));
     if (err != cudaSuccess)
     {
         setLastError("cudaMemset strict sourceResidualMass", err);
@@ -4322,7 +4296,7 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
     cudaError_t clearErr = cudaSuccess;
 
 #define CLEAR_SOLID_ARRAY(ptr, name)                                      \
-    clearErr = cudaMemset((ptr), 0, n*sizeof(*(ptr)));                    \
+    clearErr = cudaMemset((ptr), 0, n*sizeof(double));                    \
     if (clearErr != cudaSuccess)                                          \
     {                                                                     \
         setLastError((name), clearErr);                                   \
@@ -4495,18 +4469,18 @@ extern "C" int ugkwpGpuResidentStrictConfigureSst
     };
     s->sstCoefficients = ugkwp::SstCoefficients
     {
-        GPU_R(alphaK1),
-        GPU_R(alphaK2),
-        GPU_R(alphaOmega1),
-        GPU_R(alphaOmega2),
-        GPU_R(beta1),
-        GPU_R(beta2),
-        GPU_R(betaStar),
-        GPU_R(gamma1),
-        GPU_R(gamma2),
-        GPU_R(a1),
-        GPU_R(b1),
-        GPU_R(c1)
+        alphaK1,
+        alphaK2,
+        alphaOmega1,
+        alphaOmega2,
+        beta1,
+        beta2,
+        betaStar,
+        gamma1,
+        gamma2,
+        a1,
+        b1,
+        c1
     };
     s->sstKMin = kMin;
     s->sstOmegaMin = omegaMin;
@@ -4615,6 +4589,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     {
         return 1;
     }
+    s->restartHistory.finishRestore();
     if(s->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy
         && !(s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen && s->particlesMayBePresent)
     )
@@ -4781,7 +4756,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     UGKP_DEV_PROBE_ENTER(ProbeInjection);
     const bool runInjection = s->nBoundarySources > 0;
 #ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory(s,GpuSteadySamplingReport::gasFluxFields,-1))return 1;
+    if(auditSteadyParcelInventory<SteadyParcelCountBeforeInjection>(s,GpuSteadySamplingReport::gasFluxFields,-1))return 1;
 #endif
     if (runInjection)
     {
@@ -4802,7 +4777,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         }
     }
 #ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory(s,GpuSteadySamplingReport::gasFluxFields,1))return 1;
+    if(auditSteadyParcelInventory<SteadyParcelCountAfterInjection,true>(s,GpuSteadySamplingReport::gasFluxFields,1))return 1;
 #endif
     UGKP_DEV_PROBE_LEAVE_IF(ProbeInjection, runInjection);
 
@@ -4849,15 +4824,6 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         setCsrAutomaticTimeStep<<<1,1,0,stream>>>(s->deviceState,dt);
         err=cudaGetLastError();if(err!=cudaSuccess){setLastError("publish CSR collision interval",err);return 1;}
     }
-
-
-    if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
-    const int centralDirectory=s->csrCellLocalPathEnabled ? static_cast<int>(currentPreTransportDirectoryKind(s)) : 0;
-    const size_t centralSharedBytes=8u*size_t((block+31)/32)*sizeof(float);
-    reduceCollisionCellCentralKernel<false><<<s->nCells,block,centralSharedBytes,stream>>>
-        (s->deviceState,centralDirectory);
-    err=cudaGetLastError();
-    if(err!=cudaSuccess){setLastError("collision cell central reduction",err);return 1;}
     clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
     err = cudaGetLastError();
     if (err != cudaSuccess)
@@ -4866,7 +4832,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
     const size_t poolReduceSharedBytes =
-        8u*static_cast<size_t>(block)*sizeof(float);
+        6u*static_cast<size_t>(block)*sizeof(double);
 
     if (particleGrid > 0)
     {
@@ -4888,10 +4854,6 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         }else{
             accumulateParticlePoolAtomicKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
             err=cudaGetLastError();if(err!=cudaSuccess){setLastError("accumulateParticlePoolAtomicKernel<true> launch",err);return 1;}
-            reduceCollisionCellCentralKernel<true><<<s->nCells,block,centralSharedBytes,stream>>>
-                (s->deviceState,0);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("selected pool central reduction",err);return 1;}
             preparePoissonPoolSamplingKernel<<<grid,block,0,stream>>>(s->deviceState);
             err=cudaGetLastError();if(err!=cudaSuccess){setLastError("preparePoissonPoolSamplingKernel launch",err);return 1;}
         }
@@ -4998,53 +4960,10 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     UGKP_DEV_PROBE_ENTER(ProbeCompaction);
     if (s->csrCellLocalPathEnabled != 0)
     {
-        err = cub::DeviceScan::ExclusiveSum
-        (
-            s->cellScanTempStorage,
-            s->cellScanTempBytes,
-            s->cellParticleCount,
-            s->compactCellOffset,
-            s->nCells + 1,stream
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("cell-local compact offset scan", err);
+        if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
+        if (s->nBoundarySources == 0 && prepareCsrHeavyBaseReductionTasks(s, block) != 0)
             return 1;
-        }
-
-        if (launchDeferredSurvivorPayload<postTransportFusePayload>
-            (s, particleGrid, block) != 0)
-            return 1;
-
-        const int compactOffsetGrid = (s->nCells + 1 + block - 1)/block;
-        captureCompactedPreBaseOffsetsKernel
-            <<<compactOffsetGrid, block,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("captureCompactedPreBaseOffsetsKernel launch", err);
-            return 1;
-        }
-
-
-
-
-        if
-        (
-            s->nBoundarySources == 0
-         && prepareCsrHeavyBaseReductionTasks(s, block) != 0
-        )
-        {
-            return 1;
-        }
-
-        commitCellLocalParticleBuffersKernel<<<1, 1,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("commitCellLocalParticleBuffersKernel launch", err);
-            return 1;
-        }
+        s->preBaseDirectoryReady = 1;
     }
     else
     {
@@ -5082,7 +5001,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
             return 1;
         }
     }
-    swapParticleBufferPointersHost(s);
+    if (s->csrCellLocalPathEnabled == 0) swapParticleBufferPointersHost(s);
     s->preBaseDirectoryReady = s->csrCellLocalPathEnabled != 0 ? 1 : 0;
     s->useSplitPreDirectory = 0;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
@@ -5173,6 +5092,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
     {
         return 1;
     }
+    s->restartHistory.finishRestore();
     if (
 #ifdef UGKWP_STEADY_APPLICATION
         !s->gasSteadyBoundaryFrozen &&
@@ -5335,30 +5255,7 @@ extern "C" int ugkwpGpuResidentStrictUploadEpsGPrev
         return 1;
     }
 
-    const size_t n = static_cast<size_t>(s->nCells);
-    const int rc = copyToDevice
-    (
-        s->epsGPrev,
-        epsGPrev,
-        n,
-        "cudaMemcpy strict epsGPrev upload"
-    );
-    if (rc != 0)
-    {
-        return rc;
-    }
-
-
-
-    for (size_t cell = 0; cell < n; ++cell)
-    {
-        if (epsGPrev[cell] != 1.0)
-        {
-            s->particlesMayBePresent = true;
-            break;
-        }
-    }
-    return 0;
+    return uploadRestartPoreHistory(s,epsGPrev);
 }
 
 extern "C" int ugkwpGpuResidentStrictDownloadGasBoundaryFields
@@ -5503,11 +5400,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         return 1;
     }
     int rc = 0;
-    rc |= copyToDevice(s->particleCountDevice, &nParticles, 1, "cudaMemcpy strict particle restart count");
-    if (nParticles > 0)
-    {
-        s->particlesMayBePresent = true;
-    }
+    rc |= publishRestartParticleCount(s, nParticles);
 
     if (rc != 0)
     {
@@ -5680,13 +5573,3 @@ extern "C" int ugkwpGpuResidentStrictSetDiagnosticOperation(void* handle,std::ui
 }
 
 #include "gasTransport/MolecularTransportResident.inl"
-
-#ifdef UGKWP_STEADY_APPLICATION
-#include "../../gasUGKPSteady/private_backend/SteadyGasDriver.cuh"
-#endif
-
-#ifdef UGKWP_STEADY_APPLICATION
-#include "../../gasUGKPSteady/private_backend/SteadyParticleDriver.cuh"
-#include "../../gasUGKPSteady/private_backend/SteadyAdvance.cuh"
-#endif
-#include "../../../common/GpuAdvanceSequence.cuh"

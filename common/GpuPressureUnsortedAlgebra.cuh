@@ -23,7 +23,7 @@ __device__ __forceinline__ void accumulatePressureFaceDelta
         dpz -= sign*s.solidPressurePhiMomZ[f];
         de -= sign*s.solidPressurePhiEnergy[f];
     }
-    const PressureReal factor = kickDt/clampMin(s.V[c], OfVSmall);
+    const PressureReal factor = PressureReal(kickDt)/clampMin(PressureReal(s.V[c]), PressureReal(OfVSmall));
     dpx = finiteOr(factor*dpx, PressureReal(0.0));
     dpy = finiteOr(factor*dpy, PressureReal(0.0));
     dpz = finiteOr(factor*dpz, PressureReal(0.0));

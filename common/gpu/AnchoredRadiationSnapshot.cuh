@@ -36,8 +36,9 @@ __global__ void captureAnchoredRadiationEntriesKernel
  int cells,RadiationEntryParticle<GpuReal>* entries,int* sourceParticleIndex){
     const auto view=resolveParticleRadiationResponse(borrowed);
     const int slots=cellOffsets[cells];
+    const int* sourceSlots=radiationDirectoryIndices(view,indices);
     for(int slot=blockIdx.x*blockDim.x+threadIdx.x;slot<slots;slot+=blockDim.x*gridDim.x){
-        const int i=view.cellOffsets||!indices?slot:indices[slot];
+        const int i=ugkp::particleDirectorySlot(sourceSlots,slot);
         entries[slot]=readRadiationEntry(view,i);
         if(sourceParticleIndex)sourceParticleIndex[slot]=i;
     }

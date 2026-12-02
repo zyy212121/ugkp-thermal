@@ -45,5 +45,5 @@ struct SharedGasTrialPolicy
         }
         return 0;
     }
-    static const double* stageVolumes(DeviceState* s,bool) { return s->V; }
+    static const GpuReal* stageVolumes(DeviceState* s,bool) { return s->V; }
 };

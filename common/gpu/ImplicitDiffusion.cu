@@ -176,7 +176,8 @@ struct ImplicitDiffusion::Implementation {
 };
 ImplicitDiffusion::ImplicitDiffusion():data_(new Implementation){}
 ImplicitDiffusion::~ImplicitDiffusion()=default;
-ExecutionGraphSignature ImplicitDiffusion::residentExecutionSignature()const{
+ExecutionGraphSignature ImplicitDiffusion::residentExecutionSignature()const{return residentExecutionSignature(nullptr);}
+ExecutionGraphSignature ImplicitDiffusion::residentExecutionSignature(const double* deviceInterval)const{
     const auto& d=*data_;ExecutionGraphSignature key;key.add(this);key.add(d.wallCount);key.add(workPlan().thermalBlockThreads);
     for(const void* p:{
         static_cast<const void*>(d.offsets.ptr),static_cast<const void*>(d.faces.ptr),static_cast<const void*>(d.signs.ptr),
@@ -199,11 +200,14 @@ ExecutionGraphSignature ImplicitDiffusion::residentExecutionSignature()const{
     })key.add(p);
     key.add(d.cells);key.add(d.internal);key.add(d.owner.size());
     key.add(d.asymmetric);key.add(d.residentBoundary);key.add(d.residentConductivity);
-    key.add(d.prescribedConductivity);key.add(d.prescribedInterval);
+    key.add(d.prescribedConductivity);key.add(deviceInterval);
+    // Assembly reads the pointed-to value at execution time when supplied.
+    if(!deviceInterval)key.add(d.prescribedInterval);
     key.add(d.prepared.faces);key.add(d.prepared.valid);key.add(d.prepared.corrected);
     key.add(d.prepared.harmonic);key.add(d.prepared.transient);key.add(d.prepared.sourceFromCapacity);
     key.add(d.prepared.conductivity);key.add(d.prepared.boundaryConductivity);key.add(d.prepared.temperature);
-    key.add(d.prepared.capacity);key.add(d.prepared.rhs);key.add(d.prepared.interval);
+    key.add(d.prepared.capacity);key.add(d.prepared.rhs);
+    if(!deviceInterval)key.add(d.prepared.interval);
     return key;
 }
 void ImplicitDiffusion::assembleResident(const DiffusionInput& input,const DiffusionTransientInput* transient){

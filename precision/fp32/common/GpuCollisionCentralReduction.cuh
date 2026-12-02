@@ -1,34 +1,41 @@
 #pragma once
 #include "GpuCollisionCentralMoment.H"
+#include <climits>
 
-
-template<int N>
-__device__ void blockReduceCollisionMoments(float (&q)[N], float* scratch)
+// The descending shuffle order is also the order of the floating-point
+// central-moment tree. Only nodes with a path to lane zero need a merge.
+template<int N,bool PoolCount=false>
+__device__ __forceinline__ void reduceCollisionWarp(float (&q)[N], int inputs, unsigned mask)
 {
-    const int lane=threadIdx.x&31, warp=threadIdx.x>>5;
-    const int warps=(blockDim.x+31)/32;
-    const int width=min(32,int(blockDim.x)-32*warp);
-    // Every thread in the block contributes, including lanes returning from
-    // different particle loops. Each shuffle must wait for those lanes.
-    const unsigned mask=width==32 ? 0xffffffffu : (1u << width)-1u;
-    for(int offset=16;offset;offset>>=1)
+    const int lane=threadIdx.x&31;
+    for (int offset=16;offset;offset>>=1)
     {
+        if (offset>=inputs) continue;
         float other[N];
         #pragma unroll
-        for(int k=0;k<N;++k)other[k]=__shfl_down_sync(mask,q[k],offset);
-        if(lane+offset<width)mergeCollisionMomentGroup(q,other);
+        for (int k=0;k<N;++k) other[k]=__shfl_down_sync(mask,q[k],offset);
+        if (lane<offset && lane+offset<inputs) mergeCollisionMomentGroup<N,PoolCount>(q,other);
     }
-    if(!lane)for(int k=0;k<N;++k)scratch[k*warps+warp]=q[k];
+}
+
+template<int N,bool PoolCount=false>
+__device__ void blockReduceCollisionMoments(float (&q)[N], float* scratch, int length=INT_MAX)
+{
+    const int lanes=min(int(blockDim.x),length);
+    const int warp=threadIdx.x>>5, lane=threadIdx.x&31;
+    const int warps=(lanes+31)/32;
+    const int width=min(32,int(blockDim.x)-32*warp);
+    const unsigned mask=width==32 ? 0xffffffffu : (1u<<width)-1u;
+    if (warp<warps)
+        reduceCollisionWarp<N,PoolCount>(q,min(32,lanes-32*warp),mask);
+    if (warps<=1) return;
+
+    if (!lane && warp<warps)
+        for (int k=0;k<N;++k) scratch[k*warps+warp]=q[k];
     __syncthreads();
-    if(!warp)
+    if (!warp)
     {
-        for(int k=0;k<N;++k)q[k]=lane<warps?scratch[k*warps+lane]:0.0f;
-        for(int offset=16;offset;offset>>=1)
-        {
-            float other[N];
-            #pragma unroll
-            for(int k=0;k<N;++k)other[k]=__shfl_down_sync(mask,q[k],offset);
-            if(lane+offset<min(32,int(blockDim.x)))mergeCollisionMomentGroup(q,other);
-        }
+        for (int k=0;k<N;++k) q[k]=lane<warps?scratch[k*warps+lane]:0.0f;
+        reduceCollisionWarp<N,PoolCount>(q,warps,mask);
     }
 }

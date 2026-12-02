@@ -39,8 +39,19 @@ esac
 
 
 
+# One command log per native build, including per-translation-unit overrides.
+ugkp_begin_build_record() {
+    UGKP_BUILD_COMMAND_LOG=$(mktemp "${TMPDIR:-/tmp}/ugkp-commands.XXXXXXXX")
+    export UGKP_BUILD_COMMAND_LOG
+    trap 'rm -f -- "$UGKP_BUILD_COMMAND_LOG"' EXIT
+    python3 "$1/tool/precision/build_record.py" --begin >"$UGKP_BUILD_COMMAND_LOG"
+}
+
 ugkp_nvcc() {
     local compiler="$1"; shift
+    if [[ -n "${UGKP_BUILD_COMMAND_LOG:-}" ]]; then
+        python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$compiler" "$@" >>"$UGKP_BUILD_COMMAND_LOG"
+    fi
     local cache="${UGKP_CUDA_CACHE:-}"
     if [[ -z "$cache" ]] && command -v ccache >/dev/null 2>&1; then cache=ccache; fi
     if [[ "$cache" == 0 || -z "$cache" ]]; then

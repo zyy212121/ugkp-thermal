@@ -7,9 +7,3 @@
     const GPU_OPERATOR_REAL uy = finiteOr(s.puy[i], GPU_OPERATOR_R(0.0));
     const GPU_OPERATOR_REAL uz = finiteOr(s.puz[i], GPU_OPERATOR_R(0.0));
     GPU_POOL_LOAD_LATE_THETA()
-    const GPU_OPERATOR_REAL d =
-        clampMin
-        (
-            finiteOr(s.pd[i], s.particleDiameterFallback),
-            GPU_OPERATOR_R(1.0e-12)
-        );

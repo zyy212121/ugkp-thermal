@@ -1,4 +1,5 @@
 #include "gpu/GasTimeStepControl.H"
+#include "gpu/GasWindowHostStates.H"
 #include "../../../common/thermal/ParticleRadiationApi.H"
 #include "../../../common/gpu/WorkPlan.H"
 #include "gasNumerics/GasWindowStep.H"
@@ -57,7 +58,7 @@ struct Backend {
     ugkp::diagnostics::GpuOwner diagnostics;
     ugkp::diagnostics::DeviceContext hostDiagnostics{};
     ugkp::diagnostics::HostSink diagnosticSink;
-    ModelConfig model;GasExecutionOptions options;HostState accepted,trial;
+    ModelConfig model;GasExecutionOptions options;GasWindowHostStates host;
     bool residentAcceptedEndpoint=false,gasEndpointPublished=false,hostEndpointCurrent=true;
     Buffer<int> hostGasCells;
     Buffer<HostGasPublication> hostGasValues;
@@ -248,7 +249,7 @@ struct CoupledTrialPolicy {
     static int begin(Backend* b){
         b->preparedWallReady=false;ugkwp::invalidateGasBoundaryLayerPreparation(*b);
         b->gasStageIndex=0;b->record={};b->record.microSequence=b->history.records().size()+1;
-        b->record.begin=b->microTime;b->record.actualDt=b->microDt;b->record.localBegin=b->elapsed;b->record.localEnd=b->elapsed+b->microDt;b->record.end=windowAbsolute(b->program.interval.begin,b->record.localEnd);b->record.gasGeometry=b->trial.gasMesh.geometryVersion;b->record.solidGeometry=b->trial.solidMesh.geometryVersion;
+        b->record.begin=b->microTime;b->record.actualDt=b->microDt;b->record.localBegin=b->elapsed;b->record.localEnd=b->elapsed+b->microDt;b->record.end=windowAbsolute(b->program.interval.begin,b->record.localEnd);b->record.gasGeometry=b->host.trial().gasMesh.geometryVersion;b->record.solidGeometry=b->host.trial().solidMesh.geometryVersion;
         if(!b->storage.clearTrialStatus())return 1;
         if(!b->microGeometryPrepared&&prepareCoupledGeometry(b)!=0)return 1;
         if(b->movingWindow){
@@ -285,7 +286,7 @@ struct CoupledTrialPolicy {
         }
 
 
-        b->trial.time=b->record.end;return 0;
+        b->host.editTrial().time=b->record.end;return 0;
     }
 
 };
@@ -299,7 +300,7 @@ bool archiveCoupledRecord(Backend& b){
     const auto frame=b.historyArchive->next(b.gasCaptureStream);auto* records=frame.surface;auto* walls=frame.wall;
     archiveMaterialDriveInterval<<<1,1,0,b.gasCaptureStream>>>(b.coupledInterval.data(),frame.interval);
     enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
-        {records,walls,nullptr},b.interfaceFailure.data(),int(b.accepted.solid.size()),int(b.accepted.film.size()),
+        {records,walls,nullptr},b.interfaceFailure.data(),int(b.host.accepted.solid.size()),int(b.host.accepted.film.size()),
         b.diagnostics.device(),b.fixedFaceBlockThreads,b.gasCaptureStream);
     if(b.windowImplicit)enqueueImplicitMaterialFrame(*b.windowImplicit,records,count,b.historyFrameCount+1,
         b.particles.active(),b.gasCaptureStream);
@@ -325,7 +326,7 @@ void populateCoupledHostRecord(bool particles,bool boundaryLayer,const CoupledSu
     }
 }
 int prepareCoupledGeometry(Backend* b){
-    const auto& base=b->trial;
+    const auto& base=b->host.trial();
     if(b->movingWindow){
         if(!b->residentGeometry->prepare(b->microDt,b->interfaceKnotTime.data(),int(b->interfaceKnotTime.size()),b->wallClock.data(),
             b->interfaceFaces.data(),b->interfaceInputs.data(),b->storage,b->gasCaptureStream,b->error))return 1;
@@ -355,7 +356,7 @@ int finishCoupledGeometry(Backend* b){
     auto& geometry=*b->residentGeometry;
     if(!b->particles.mapGeometry(geometry.particleGeometry(b->storage,false),geometry.particleGeometry(b->storage,true),
         b->gasCaptureStream,b->error)||!geometry.finish(b->storage,b->gasCaptureStream,b->error))return 1;
-    b->trial.gasMesh.geometryVersion=b->endpointGasVersion;b->trial.solidMesh.geometryVersion=b->endpointSolidVersion;
+    b->host.editTrial().gasMesh.geometryVersion=b->endpointGasVersion;b->host.editTrial().solidMesh.geometryVersion=b->endpointSolidVersion;
     bindSharedGasStorage(*b);
     if(!b->particles.refreshTrackingGeometry(b->storage,b->gasCaptureStream,b->error))return 1;
     return 0;
@@ -474,7 +475,7 @@ bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error)
             bindSharedGasStorage(b);
             if(!b.particles.retainAcceptedGeometry(b.storage,b.gasCaptureStream,error))return false;
         }
-        b.trial=snapshot;error.clear();return true;
+        b.host.startFrom(snapshot);error.clear();return true;
     }
     if(!b.storage.uploadGeometry(snapshot.gasMesh,false)||!b.storage.clearGeometry()
         ||!b.storage.uploadState(snapshot,error)){
@@ -483,7 +484,7 @@ bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error)
     }
     bindSharedGasStorage(b);
     if(!b.particles.load(b.model,snapshot,b.storage,b.gasCaptureStream,error))return false;
-    b.trial=snapshot;error.clear();return true;
+    b.host.startFrom(snapshot);error.clear();return true;
 }
 Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
  const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
@@ -516,7 +517,7 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         if(code==cudaSuccess&&bytes>current)code=cudaDeviceSetLimit(cudaLimitStackSize,static_cast<std::size_t>(bytes));
         if(code!=cudaSuccess){error=std::string("configure CHMT CUDA stack: ")+cudaGetErrorString(code);return nullptr;}
     }
-    std::unique_ptr<Backend> b(new Backend);b->model=model;b->options=options;b->accepted=b->trial=state;
+    std::unique_ptr<Backend> b(new Backend);b->model=model;b->options=options;b->host.accepted=state;
     if(!b->executionStream.create(b->executionFault)){error=b->executionFault.message;return nullptr;}
     b->gasCaptureStream=b->executionStream.get();b->storage.bindStream(b->gasCaptureStream);
     const auto diagnosticInit=b->diagnostics.initialise(b->gasCaptureStream);
@@ -560,9 +561,8 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         b->residentGeometry.reset(new ResidentCoupledGeometry);
         if(!b->residentGeometry->initialize(state,b->model.physics.tolerances,b->storage,error))return nullptr;
     }
-    if(b->accepted.gasTemperature.empty()){
-        if(!b->storage.read(v.Tgas,b->nCells,b->accepted.gasTemperature)){error=b->storage.error();return nullptr;}
-        b->trial.gasTemperature=b->accepted.gasTemperature;
+    if(b->host.accepted.gasTemperature.empty()){
+        if(!b->storage.read(v.Tgas,b->nCells,b->host.accepted.gasTemperature)){error=b->storage.error();return nullptr;}
     }
     b->hostTurbulenceModel=options.turbulenceModel;b->hostGasFluxScheme=options.fluxScheme;b->hostGasTimeIntegrator=options.timeIntegrator;
     for(auto kind:state.gasMesh.boundaryKind)if(kind==BoundaryKind::Periodic)b->hasPeriodicFaces=1;
@@ -587,7 +587,7 @@ static bool beginGasWindowImpl(Backend& b,const WallProgram& program,std::string
     if(program.knots.size()<2){error="wall program sample outside interval";return false;}
 
 
-    b.trial=b.accepted;b.program=program;
+    b.host.startFrom(b.host.accepted);b.program=program;
     b.movingWindow=false;
     if(b.model.physics.meshMotion.policy!=MeshMotionPolicy::Static){
         const auto changed=[](const std::vector<Vec3>& a,const std::vector<Vec3>& initial){
@@ -597,8 +597,8 @@ static bool beginGasWindowImpl(Backend& b,const WallProgram& program,std::string
             return false;
         };
         for(const auto& knot:program.knots)b.movingWindow=b.movingWindow
-            ||changed(knot.gasPoints,b.accepted.gasMesh.points)
-            ||changed(knot.solidPoints,b.accepted.solidMesh.points);
+            ||changed(knot.gasPoints,b.host.accepted.gasMesh.points)
+            ||changed(knot.solidPoints,b.host.accepted.solidMesh.points);
     }
 
     std::vector<WallFaceSample> faces;
@@ -618,15 +618,15 @@ static bool beginGasWindowImpl(Backend& b,const WallProgram& program,std::string
     b.interfaceGeometryReady=false;
     if(!b.history.begin(program.interval,error))return false;
     if(program.donorPlan.knots.size()==1){error="material donor interpolation needs two supplied knots";return false;}
-    if(!loadGasWindowState(b,b.accepted,error))return false;
-    if(b.movingWindow&&!b.residentGeometry->install(b.accepted,program,b.storage,b.interfaceInputs.data(),error))return false;
+    if(!loadGasWindowState(b,b.host.accepted,error))return false;
+    if(b.movingWindow&&!b.residentGeometry->install(b.host.accepted,program,b.storage,b.interfaceInputs.data(),error))return false;
     b.elapsed=WindowTime{};b.nextGasSeed=b.options.adjustTimeStep
-        ?(b.accepted.nextDt>0?b.accepted.nextDt:b.accepted.lastAcceptedDt)
+        ?(b.host.accepted.nextDt>0?b.host.accepted.nextDt:b.host.accepted.lastAcceptedDt)
         :Real(b.options.fixedDeltaT);return true;
 }
 
 bool beginGasWindow(Backend& b,const WallProgram& program,std::string& error){
-    ugkp::diagnostics::beginOperation(b.hostDiagnostics,program.interval.identity.sequence,b.accepted.acceptedSteps,program.interval.begin);
+    ugkp::diagnostics::beginOperation(b.hostDiagnostics,program.interval.identity.sequence,b.host.accepted.acceptedSteps,program.interval.begin);
     const bool success=beginGasWindowImpl(b,program,error);
     const bool healthy=dispatchHostDiagnostics(b);
     if(!healthy&&error.empty())error="fatal host gas-window diagnostic";
@@ -681,20 +681,20 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
     report={};report.recoverable=false;
     if(b.poisoned){error="gas backend is unusable after a failed device operation";return false;}
     if(b.history.complete()||b.elapsed==intervalDuration(b.program.interval)){
-        report.time=b.trial.time;report.localTime=b.elapsed;report.nextGasDt=b.nextGasSeed;
+        report.time=b.host.trial().time;report.localTime=b.elapsed;report.nextGasDt=b.nextGasSeed;
         report.microSequence=b.history.records().size();error.clear();return true;
     }
     b.microTime=windowAbsolute(b.program.interval.begin,b.elapsed);
     const auto diagnosticSequence=b.history.records().size()+1;
 
 
-    ugkp::diagnostics::beginOperation(b.hostDiagnostics,diagnosticSequence,b.trial.acceptedSteps,b.microTime);
-    ugkp::diagnostics::beginOperationKernel<<<1,1,0,b.gasCaptureStream>>>(b.diagnostics.device(),diagnosticSequence,b.trial.acceptedSteps,b.microTime);
+    ugkp::diagnostics::beginOperation(b.hostDiagnostics,diagnosticSequence,b.host.trial().acceptedSteps,b.microTime);
+    ugkp::diagnostics::beginOperationKernel<<<1,1,0,b.gasCaptureStream>>>(b.diagnostics.device(),diagnosticSequence,b.host.trial().acceptedSteps,b.microTime);
     const auto metadataLaunch=cudaGetLastError();
     if(metadataLaunch!=cudaSuccess){error=std::string("gas diagnostic metadata launch: ")+cudaGetErrorString(metadataLaunch);return false;}
     const Real remaining=boundedWindowDuration(nextGasWallKnotLocal(b.program,b.elapsed),b.elapsed);
     if(!finite(cap)||!finite(b.model.physics.maxDt)||!finite(remaining)||!finite(b.nextGasSeed)||b.nextGasSeed<0
-        ||!finite(b.trial.lastAcceptedDt)||b.trial.lastAcceptedDt<0){error="invalid gas timestep input or seed";return false;}
+        ||!finite(b.host.trial().lastAcceptedDt)||b.host.trial().lastAcceptedDt<0){error="invalid gas timestep input or seed";return false;}
     const Real proposedDt=requestedGasMicrostep(b.options.adjustTimeStep,Real(b.options.fixedDeltaT),
         b.nextGasSeed,cap,b.model.physics.maxDt);
     const Real referenceDt=minValue(proposedDt,remaining);
@@ -702,7 +702,7 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
     b.microDt=referenceDt;b.error.clear();transport::lastError.clear();
     if(prepareCoupledGeometry(&b)!=0){error=b.error;return false;}
     const bool courantRefreshed=b.options.adjustTimeStep
-        &&ugkwp::courantRefreshDue(b.trial.stepsSinceCourant,b.options.courantUpdateInterval);
+        &&ugkwp::courantRefreshDue(b.host.trial().stepsSinceCourant,b.options.courantUpdateInterval);
     Real stable=proposedDt;
     if(courantRefreshed){
         transport::GasCourantMaxima co;
@@ -726,10 +726,10 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
     }
     if(!b.history.appendAccepted(b.record,error))return false;
     b.elapsed=b.record.localEnd;
-    b.trial.stepsSinceCourant=b.options.adjustTimeStep
-        ?ugkwp::acceptedCourantAge(b.trial.stepsSinceCourant,b.options.courantUpdateInterval,courantRefreshed):-1;
-    b.nextGasSeed=schedule.next;b.trial.nextDt=b.nextGasSeed;b.trial.lastAcceptedDt=dt;
-    report.acceptedDt=dt;report.nextGasDt=b.nextGasSeed;report.time=b.trial.time;report.localTime=b.elapsed;report.microSequence=b.record.microSequence;error.clear();return true;
+    b.host.editTrial().stepsSinceCourant=b.options.adjustTimeStep
+        ?ugkwp::acceptedCourantAge(b.host.trial().stepsSinceCourant,b.options.courantUpdateInterval,courantRefreshed):-1;
+    b.nextGasSeed=schedule.next;b.host.editTrial().nextDt=b.nextGasSeed;b.host.editTrial().lastAcceptedDt=dt;
+    report.acceptedDt=dt;report.nextGasDt=b.nextGasSeed;report.time=b.host.trial().time;report.localTime=b.elapsed;report.microSequence=b.record.microSequence;error.clear();return true;
 }
 bool advanceGasMicrostep(Backend& b,Real cap,GasMicroReport& report,std::string& error){
     const bool success=advanceGasMicrostepImpl(b,cap,report,error);
@@ -755,7 +755,7 @@ static bool publishWindowGeometry(Backend& b,std::string& error){
     if(!b.movingWindow||!b.residentGeometry->dirty())return true;
     if(!b.residentGeometry->queuePublication(b.storage,error))return false;
     if(!b.storage.observeDiagnostics()){error=b.storage.error();return false;}
-    b.residentGeometry->publish(b.trial);return true;
+    b.residentGeometry->publish(b.host.editTrial());return true;
 }
 bool gasWindowStageGeometry(Backend& b,std::array<HostStageGeometry,2>& gas,std::array<HostStageGeometry,2>& solid,std::string& error){
     if(!b.movingWindow){
@@ -766,10 +766,10 @@ bool gasWindowStageGeometry(Backend& b,std::array<HostStageGeometry,2>& gas,std:
             stage.cellCentre=mesh.cellCentres;stage.faceCentre=mesh.faceCentres;stage.oldPoints=stage.newPoints=mesh.points;
             stages[1]=stage;
         };
-        snapshot(b.trial.gasMesh,gas);snapshot(b.trial.solidMesh,solid);
+        snapshot(b.host.trial().gasMesh,gas);snapshot(b.host.trial().solidMesh,solid);
     }else{
         if(!publishWindowGeometry(b,error))return false;
-        gas=b.trial.gasStages;solid=b.trial.solidStages;
+        gas=b.host.trial().gasStages;solid=b.host.trial().solidStages;
     }
     error.clear();return true;
 }
@@ -826,14 +826,14 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
     if(publishHistory&&b.historyArchive)b.historyArchive->seal(b.gasCaptureStream);
     if(b.movingWindow&&!b.residentGeometry->queuePublication(b.storage,error))return false;
     if(full){
-        if(!b.storage.downloadState(b.trial,error,[&]{if(b.movingWindow)b.residentGeometry->publish(b.trial);})
-            ||!b.particles.download(b.trial,error))return false;
+        if(!b.storage.downloadState(b.host.editTrial(),error,[&]{if(b.movingWindow)b.residentGeometry->publish(b.host.editTrial());})
+            ||!b.particles.download(b.host.editTrial(),error))return false;
     }else{
         if(b.movingWindow){
             if(!b.storage.observeDiagnostics()){error=b.storage.error();return false;}
-            b.residentGeometry->publish(b.trial);
+            b.residentGeometry->publish(b.host.editTrial());
         }
-        if(!publishMaterialGasState(b,b.trial,error))return false;
+        if(!publishMaterialGasState(b,b.host.editTrial(),error))return false;
     }
     b.hostEndpointCurrent=full;
     if(publishHistory){
@@ -845,7 +845,7 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
         });
         b.historyPublishedFrames=b.historyFrameCount;
     }
-    out=b.trial;
+    out=b.host.trial();
     const bool published=gasWindowStageGeometry(b,out.gasStages,out.solidStages,error);
     b.gasEndpointPublished=published;return published;
 }
@@ -865,13 +865,13 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
 
 
 
-    bool corrected=b.trial.gasMesh.points.size()!=candidate.gasMesh.points.size();
+    bool corrected=b.host.trial().gasMesh.points.size()!=candidate.gasMesh.points.size();
     for(std::size_t i=0;!corrected&&i<candidate.gasMesh.points.size();++i){
-        const auto a=b.trial.gasMesh.points[i],c=candidate.gasMesh.points[i];
+        const auto a=b.host.trial().gasMesh.points[i],c=candidate.gasMesh.points[i];
         corrected=a.x!=c.x||a.y!=c.y||a.z!=c.z;
     }
     if(corrected){
-        if(b.particles.active()&&!b.particles.mapGeometry(b.trial.gasMesh,candidate.gasMesh,b.storage,b.gasCaptureStream,error))return false;
+        if(b.particles.active()&&!b.particles.mapGeometry(b.host.trial().gasMesh,candidate.gasMesh,b.storage,b.gasCaptureStream,error))return false;
         if(!b.storage.uploadGeometry(candidate.gasMesh,false)||!b.storage.refreshView()){
             error=b.storage.error();return false;
         }
@@ -883,11 +883,11 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
     }
 
     b.residentAcceptedEndpoint=preservePublishedEndpoint&&b.gasEndpointPublished
-        &&candidate.gasMesh.topologyHash==b.trial.gasMesh.topologyHash
-        &&candidate.gas.size()==b.trial.gas.size()
-        &&candidate.gasMesh.owner.size()==b.trial.gasMesh.owner.size();
+        &&candidate.gasMesh.topologyHash==b.host.trial().gasMesh.topologyHash
+        &&candidate.gas.size()==b.host.trial().gas.size()
+        &&candidate.gasMesh.owner.size()==b.host.trial().gasMesh.owner.size();
     if(!b.residentAcceptedEndpoint&&!b.hostEndpointCurrent){
-        HostState endpoint=b.trial;
+        HostState endpoint=b.host.trial();
         if(!b.storage.downloadState(endpoint,error)||!b.particles.download(endpoint,error))return false;
         candidate.gas=std::move(endpoint.gas);candidate.sst=std::move(endpoint.sst);
         candidate.gasTemperature=std::move(endpoint.gasTemperature);candidate.gasVoidFraction=std::move(endpoint.gasVoidFraction);
@@ -898,7 +898,7 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
     if(b.residentAcceptedEndpoint&&corrected){
         std::vector<Real> oldVolume(candidate.gas.size()),newVolume(candidate.gas.size());
         for(std::size_t c=0;c<oldVolume.size();++c){
-            oldVolume[c]=gasPhaseVolume(b.trial,c);newVolume[c]=gasPhaseVolume(candidate,c);
+            oldVolume[c]=gasPhaseVolume(b.host.trial(),c);newVolume[c]=gasPhaseVolume(candidate,c);
         }
         if(!b.acceptedOldPhaseVolume.resize(oldVolume.size(),b.surfaceTransferFault)
             ||!b.acceptedNewPhaseVolume.resize(newVolume.size(),b.surfaceTransferFault)
@@ -920,7 +920,7 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
             error=b.surfaceTransferFault.message;return false;
         }
         WindowReceipt base{},endpoint{},completed{};
-        base.window={b.accepted.time,b.accepted.commitSequence,b.accepted.acceptedSteps,true};
+        base.window={b.host.accepted.time,b.host.accepted.commitSequence,b.host.accepted.acceptedSteps,true};
         endpoint.window=*material;
         if(!material->committed){endpoint.window.time=candidate.time;endpoint.window.sequence=b.program.interval.identity.sequence;}
         if(endpoint.window.time!=b.program.interval.end||b.elapsed!=intervalDuration(b.program.interval)){
@@ -942,10 +942,10 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
         candidate.acceptedSteps=completed.window.acceptedStep;
         candidate.lastAcceptedDt=completed.dt;candidate.nextDt=completed.nextDt;
     }else b.hasCoupledReceipt=false;
-    HostState newAccepted=candidate,newTrial=candidate;
+    HostState newAccepted=candidate;
     b.residentTrajectoryAdvanced=b.movingWindow&&!corrected;
     b.acceptedGeometryChanged=b.movingWindow||corrected;
-    b.accepted=std::move(newAccepted);b.trial=std::move(newTrial);error.clear();return true;
+    b.host.accept(std::move(newAccepted));error.clear();return true;
 }
 bool commitGasWindow(Backend& b,HostState& candidate,std::string& error,bool preservePublishedEndpoint){
     const bool success=commitGasWindowImpl(b,candidate,error,preservePublishedEndpoint);
@@ -963,11 +963,11 @@ bool acceptCoupledWindow(Backend& b,HostState& candidate,const MaterialWindowCom
 bool publishAcceptedState(Backend& b,HostState& state,std::string& error){
     if(!b.hostEndpointCurrent){
         if(!b.storage.downloadState(state,error)||!b.particles.download(state,error))return false;
-        b.accepted=state;b.trial=b.accepted;b.hostEndpointCurrent=true;
+        b.host.accept(state);b.hostEndpointCurrent=true;
     }
     error.clear();return true;
 }
-bool downloadState(const Backend& b,HostState& out,std::string& error){out=b.accepted;return publishAcceptedState(const_cast<Backend&>(b),out,error);}
+bool downloadState(const Backend& b,HostState& out,std::string& error){out=b.host.accepted;return publishAcceptedState(const_cast<Backend&>(b),out,error);}
 }
 
 namespace chmt {
@@ -1019,7 +1019,7 @@ bool setWindowRadiationEnergy(Backend& b,const ugkp::gpu::RadiationMaterialDevic
     if(!radiation.enabled||radiation.boundaryFaces!=boundary||(boundary&&!radiation.boundaryEnergy)){
         error="DOM boundary energy data or face layout missing";return false;
     }
-    for(int face:b.accepted.surface.gasFace)if(face>=0&&(face<b.nInternalFaces||face>=b.nFaces)){
+    for(int face:b.host.accepted.surface.gasFace)if(face>=0&&(face<b.nInternalFaces||face>=b.nFaces)){
         error="material radiation face is outside the gas boundary";return false;
     }
     if(!b.windowRadiation.resize(count,b.executionFault)){error=b.executionFault.message;return false;}

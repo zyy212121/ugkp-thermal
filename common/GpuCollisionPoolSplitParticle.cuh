@@ -13,11 +13,9 @@ __device__ __forceinline__ void accumulateCsrSplitLogicalPoolParticle
     GPU_OPERATOR_REAL& momY,
     GPU_OPERATOR_REAL& momZ,
     GPU_OPERATOR_REAL& energy,
-    GPU_OPERATOR_REAL& diameter,
-    GPU_OPERATOR_REAL& diameter2,
     GPU_OPERATOR_REAL& count
 )
 {
     accumulateOnePoolParticle<PoissonMode>(s, c, i, collisionProbability,
-        mass, momX, momY, momZ, energy, diameter, diameter2, count);
+        mass, momX, momY, momZ, energy, count);
 }

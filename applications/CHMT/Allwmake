@@ -24,6 +24,7 @@ if $frontend; then
  printf '%s\n' "FRONTEND_ONLY: $build/CHMT-input-check; no CUDA backend was built."
 else
  source "$app/../../tool/cuda_build_flags.sh"
+ ugkp_begin_build_record "$app/../.."
  nvcc=${NVCC:-${CUDA_HOME:-/usr/local/cuda}/bin/nvcc}
  command -v "$nvcc" >/dev/null || { echo 'BLOCKED: native CHMT build requires the CUDA toolkit compiler nvcc.' >&2; exit 2; }
  cuda=${CUDA_HOME:-$(cd "$(dirname "$(command -v "$nvcc")")/.." && pwd)}
@@ -47,6 +48,8 @@ else
  done
  "${CXX:-g++}" "${flags[@]}" -DCHMT_DEVICE_GEOMETRY "$app/CHMT.C" "$app/io/MultirateEvolution.C" "$app/io/CoupledRadiation.C" "$app/materials/CpuMaterialDriver.C" "$app/materials/MaterialTransport.C" "$app/ablation/CpuSurfaceInterface.C" "$app/mesh/Geometry.C" "$app/restart/Checkpoint.C" "$build/Backend.o" "$build/MaterialBackend.o" "$build/ParticleResident.o" "$build/ParticleWallEnergy.o" "$build/SparseConjugateGradient.o" "$build/MaterialThermalBackend.o" "$build/ImplicitDiffusion.o" "$build/ThermalFieldOperators.o" "$build/PolyhedralGeometry.o" "$build/MieOpticalProperties.o" "$build/DiscreteOrdinateRadiation.o" "$build/ParticleRadiationMaterial.o" "$build/MieTable.o" "$build/MieDoRadiationSolver.o" "$build/GpuParticleRadiationCoupler.o" "${libs[@]}" -L"$cuda/lib64" -Wl,-rpath,"$cuda/lib64" -lcudart -o "$build/CHMT"
  test -x "$build/CHMT"
- if [[ -n ${FOAM_USER_APPBIN:-} ]]; then mkdir -p "$FOAM_USER_APPBIN"; cp "$build/CHMT" "$FOAM_USER_APPBIN/CHMT"; fi
+ python3 "$app/../../tool/precision/build_record.py" --binary "$build/CHMT" \
+    --arch "$cuda_arch" --species "${UGKWP_GAS_SPECIES:-2}" --nvcc "$nvcc"
+ if [[ -n ${FOAM_USER_APPBIN:-} ]]; then mkdir -p "$FOAM_USER_APPBIN"; cp "$build/CHMT" "$build/CHMT.build.json" "$FOAM_USER_APPBIN/"; fi
  printf '%s\n' "NATIVE_BUILD: $build/CHMT. Run the actual coupled acceptance cases before claiming GPU verification."
 fi

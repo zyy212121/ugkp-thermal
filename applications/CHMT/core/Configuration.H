@@ -41,11 +41,12 @@ struct ParticlePolicyConfig {
     Real contactDuration=0,emissivity=0;
     ParticleContactMode contact=ParticleContactMode::ElasticRebound;
 };
-enum class MeshMotionPolicy { Static, CoupledRecession, PrescribedSinusoidal };
+enum class MeshMotionPolicy { Static, CoupledRecession, PrescribedSinusoidal, ThermalExpansion };
 struct MeshMotionConfig {
     MeshMotionPolicy policy=MeshMotionPolicy::Static;
     Vec3 amplitude{},spatialWaveNumber{},spatialOrigin{};
     Real angularFrequency=0,timeOrigin=0;
+    Real volumetricExpansionCoefficient=0,referenceTemperature=298.15;
 };
 inline ugkwp::gaswall::WallModelConfig<Real> defaultWallModel() {
     ugkwp::gaswall::WallModelConfig<Real> value;value.family=ugkwp::gaswall::WallFamily::LowRe;return value;

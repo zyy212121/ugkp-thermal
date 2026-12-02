@@ -11,7 +11,7 @@ extern "C" int ugkwpGpuResidentStrictEnableBoundaryLayerProfilesV1(void* handle)
         &&model.config.model!=ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde))
     {setLastErrorText("node profiles are available for finiteRate/reactingSst and equilibriumOde boundary layers");return 1;}
     const std::size_t count=std::size_t(s->gasBoundaryLayer.count)*model.config.nodes*(7+ugkwp::compiledGasSpecies);
-    double* profile=model.profile;
+    GpuReal* profile=model.profile;
     if(!profile && allocateSharedGasZero(profile,count))
     {model.profile=profile;return 1;}
     auto configured=model;configured.profile=profile;
@@ -38,7 +38,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadBoundaryLayerProfilesV1
     if(!model.profile || !profiles || !stageTime || walls!=std::uint32_t(s->gasBoundaryLayer.count)
         || nodes!=std::uint32_t(model.config.nodes) || species!=ugkwp::compiledGasSpecies)
     {setLastErrorText("wall node profile storage or dimensions unavailable");return 1;}
-    std::vector<ugkwp::GasBoundaryLayerExchange<double>> exchange(walls);
+    std::vector<ugkwp::GasBoundaryLayerExchange<GpuReal>> exchange(walls);
     if(copyToHost(exchange.data(),s->gasBoundaryLayer.exchange,walls,"read wall profile readiness"))return 1;
     if(s->diagnosticOwner->completeReadback(0,walls!=0))return 1;
     for(const auto& wall:exchange)if(!wall.ready)

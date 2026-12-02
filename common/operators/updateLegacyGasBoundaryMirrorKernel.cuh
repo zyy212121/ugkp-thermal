@@ -3,106 +3,64 @@
 #include "evaluateResidentBoundary.cuh"
 #include "gasTransport/GasResidentInterval.H"
 
-template<class GasState>
-__global__ void updateLegacyGasBoundaryMirrorKernel
-(
-    GasState* sp,
-    const GPU_OPERATOR_TIME requestedTime
-)
+template<bool riemann,class GasState>
+__device__ void mirrorGasBoundaryFace(GasState& s,int face)
+{
+    const int kind=(riemann?s.riemannBoundaryKind:s.gasBoundaryKind)[face];
+    if(kind==3 || kind==4)return;
+    const int cell=kind==5?coupledFaceNeighbour(s,face):s.faceOwner[face];
+    if(cell<0 || cell>=s.nCells)return;
+
+    if(!(riemann?s.riemannBoundaryRhoFix:s.gasBoundaryRhoFix)[face])
+        (riemann?s.riemannBoundaryRho:s.gasBoundaryRho)[face]=s.rho[cell];
+    if(!(riemann?s.riemannBoundaryUFix:s.gasBoundaryUFix)[face])
+    {
+        (riemann?s.riemannBoundaryUx:s.gasBoundaryUx)[face]=s.Ux[cell];
+        (riemann?s.riemannBoundaryUy:s.gasBoundaryUy)[face]=s.Uy[cell];
+        (riemann?s.riemannBoundaryUz:s.gasBoundaryUz)[face]=s.Uz[cell];
+    }
+    if(!(riemann?s.riemannBoundaryTFix:s.gasBoundaryTFix)[face])
+        (riemann?s.riemannBoundaryT:s.gasBoundaryT)[face]=s.Tgas[cell];
+    if(!(riemann?s.riemannBoundaryPFix:s.gasBoundaryPFix)[face]
+        && !(riemann?s.riemannBoundaryPWave:s.gasBoundaryPWave)[face])
+        (riemann?s.riemannBoundaryP:s.gasBoundaryP)[face]=s.p[cell];
+}
+
+template<bool legacy,bool riemann,class GasState>
+__device__ void updateGasBoundaryMirrors(GasState* sp,GPU_OPERATOR_TIME requestedTime)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    const GPU_OPERATOR_TIME simulationTime=ugkwp::gasResidentStageTime(s,requestedTime);
-    const int f = s.nInternalFaces + blockIdx.x*blockDim.x + threadIdx.x;
-    if (f >= s.nFaces)
+    const int face=sp->nInternalFaces+blockIdx.x*blockDim.x+threadIdx.x;
+    if(face>=sp->nFaces)return;
+    const auto time=ugkwp::gasResidentStageTime(*sp,requestedTime);
+    bool scheduled=false;
+    if(evaluateResidentBoundary(*sp,face,time,legacy&&riemann?&scheduled:nullptr))return;
+    if constexpr(legacy)mirrorGasBoundaryFace<false>(*sp,face);
+    if constexpr(legacy && riemann)
     {
-        return;
+        // A scheduled component can have a different mirror flag in each view.
+        // Restore its prescribed value after updating the legacy view, as in two launches.
+        if(scheduled)evaluateResidentBoundary(*sp,face,time);
     }
-
-    if(evaluateResidentBoundary(s,f,simulationTime))return;
-
-    const int kind = s.gasBoundaryKind[f];
-    if (kind == 3 || kind == 4)
-    {
-        return;
-    }
-
-    const int own = s.faceOwner[f];
-    const int mirrorCell = kind == 5 ? coupledFaceNeighbour(s, f) : own;
-    if (mirrorCell < 0 || mirrorCell >= s.nCells)
-    {
-        return;
-    }
-
-    if (s.gasBoundaryRhoFix[f] == 0)
-    {
-        s.gasBoundaryRho[f] = s.rho[mirrorCell];
-    }
-    if (s.gasBoundaryUFix[f] == 0)
-    {
-        s.gasBoundaryUx[f] = s.Ux[mirrorCell];
-        s.gasBoundaryUy[f] = s.Uy[mirrorCell];
-        s.gasBoundaryUz[f] = s.Uz[mirrorCell];
-    }
-    if (s.gasBoundaryTFix[f] == 0)
-    {
-        s.gasBoundaryT[f] = s.Tgas[mirrorCell];
-    }
-    if (s.gasBoundaryPFix[f] == 0 && s.gasBoundaryPWave[f] == 0)
-    {
-        s.gasBoundaryP[f] = s.p[mirrorCell];
-    }
+    if constexpr(riemann)mirrorGasBoundaryFace<true>(*sp,face);
 }
 
 template<class GasState>
-__global__ void updateRiemannBoundaryMirrorKernel(GasState* sp, const GPU_OPERATOR_TIME requestedTime=GPU_OPERATOR_TIME(0))
+__global__ void updateLegacyGasBoundaryMirrorKernel(GasState* sp,GPU_OPERATOR_TIME time)
 {
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    const GPU_OPERATOR_TIME simulationTime=ugkwp::gasResidentStageTime(s,requestedTime);
-    const int f = s.nInternalFaces + blockIdx.x*blockDim.x + threadIdx.x;
-    if (f >= s.nFaces)
-    {
-        return;
-    }
+    updateGasBoundaryMirrors<true,false>(sp,time);
+}
 
-    if(evaluateResidentBoundary(s,f,simulationTime))return;
+template<class GasState>
+__global__ void updateRiemannBoundaryMirrorKernel(GasState* sp,GPU_OPERATOR_TIME time=GPU_OPERATOR_TIME(0))
+{
+    updateGasBoundaryMirrors<false,true>(sp,time);
+}
 
-    const int kind = s.riemannBoundaryKind[f];
-    if (kind == 3 || kind == 4)
-    {
-        return;
-    }
-
-    const int own = s.faceOwner[f];
-    const int mirrorCell = kind == 5 ? coupledFaceNeighbour(s, f) : own;
-    if (mirrorCell < 0 || mirrorCell >= s.nCells)
-    {
-        return;
-    }
-
-    if (s.riemannBoundaryRhoFix[f] == 0)
-    {
-        s.riemannBoundaryRho[f] = s.rho[mirrorCell];
-    }
-    if (s.riemannBoundaryUFix[f] == 0)
-    {
-        s.riemannBoundaryUx[f] = s.Ux[mirrorCell];
-        s.riemannBoundaryUy[f] = s.Uy[mirrorCell];
-        s.riemannBoundaryUz[f] = s.Uz[mirrorCell];
-    }
-    if (s.riemannBoundaryTFix[f] == 0)
-    {
-        s.riemannBoundaryT[f] = s.Tgas[mirrorCell];
-    }
-    if
-    (
-        s.riemannBoundaryPFix[f] == 0
-     && s.riemannBoundaryPWave[f] == 0
-    )
-    {
-        s.riemannBoundaryP[f] = s.p[mirrorCell];
-    }
+template<class GasState>
+__global__ void updateBothGasBoundaryMirrorsKernel(GasState* sp,GPU_OPERATOR_TIME time)
+{
+    updateGasBoundaryMirrors<true,true>(sp,time);
 }
 
 #include "reconstructGasMixtureFace.cuh"

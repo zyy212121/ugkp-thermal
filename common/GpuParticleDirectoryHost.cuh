@@ -52,34 +52,12 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
         return 1;
     }
 
-    initialiseParticleCellWritesKernel<<<cellGrid, block,0,stream>>>(s->deviceState);
+    scatterRankedParticlesByCellKernel
+        <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {
-        setLastError("initialiseParticleCellWritesKernel launch", err);
-        return 1;
-    }
-
-    if (s->csrWarpAggregatedBinning != 0)
-    {
-        if (survivorsOnly)
-            scatterParticlesByCellKernel<true, true><<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        else
-            scatterParticlesByCellKernel<true>
-            <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-    }
-    else
-    {
-        if (survivorsOnly)
-            scatterParticlesByCellKernel<false, true><<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        else
-            scatterParticlesByCellKernel<false>
-            <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-    }
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("scatterParticlesByCellKernel launch", err);
+        setLastError("scatterRankedParticlesByCellKernel launch", err);
         return 1;
     }
     return 0;

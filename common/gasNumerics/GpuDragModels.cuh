@@ -11,22 +11,22 @@ namespace ugkwpGpuDrag
                                                                          
 struct DragInput
 {
-    double gasDensity;
-    double gasViscosity;
-    double gasVolumeFraction;
-    double solidDensity;
-    double diameter;
-    double relativeSpeed;
-    double denominatorRegularization;
-    double parameter0;
-    double parameter1;
-    double parameter2;
-    double parameter3;
+    GpuReal gasDensity;
+    GpuReal gasViscosity;
+    GpuReal gasVolumeFraction;
+    GpuReal solidDensity;
+    GpuReal diameter;
+    GpuReal relativeSpeed;
+    GpuReal denominatorRegularization;
+    GpuReal parameter0;
+    GpuReal parameter1;
+    GpuReal parameter2;
+    GpuReal parameter3;
 };
 
 struct SchillerNaumannDeviceDrag
 {
-    __device__ __forceinline__ static double reynoldsNumber
+    __device__ __forceinline__ static GpuReal reynoldsNumber
     (
         const DragInput& input
     )
@@ -40,9 +40,9 @@ struct SchillerNaumannDeviceDrag
         );
     }
 
-    __device__ __forceinline__ static double dragCoefficient
+    __device__ __forceinline__ static GpuReal dragCoefficient
     (
-        const double reynolds
+        const GpuReal reynolds
     )
     {
         return
@@ -52,7 +52,7 @@ struct SchillerNaumannDeviceDrag
             );
     }
 
-    __device__ __forceinline__ static double inverseResponseTime
+    __device__ __forceinline__ static GpuReal inverseResponseTime
     (
         const DragInput& input
     )
@@ -73,7 +73,7 @@ struct SchillerNaumannDeviceDrag
 
 struct GidaspowErgunWenYuDeviceDrag
 {
-    __device__ __forceinline__ static double reynoldsNumber
+    __device__ __forceinline__ static GpuReal reynoldsNumber
     (
         const DragInput& input
     )
@@ -87,7 +87,7 @@ struct GidaspowErgunWenYuDeviceDrag
         );
     }
 
-    __device__ __forceinline__ static double cdRe
+    __device__ __forceinline__ static GpuReal cdRe
     (
         const DragInput& input
     )
@@ -103,7 +103,7 @@ struct GidaspowErgunWenYuDeviceDrag
         );
     }
 
-    __device__ __forceinline__ static double inverseResponseTime
+    __device__ __forceinline__ static GpuReal inverseResponseTime
     (
         const DragInput& input
     )

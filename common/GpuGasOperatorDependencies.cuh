@@ -4,6 +4,7 @@
 
 #include "gasTransport/GasStateView.H"
 #include "gasTransport/GasPoreGeometry.H"
+#include "gasTransport/WallHeatExposure.H"
 #include "gasTransport/GasPoreWork.H"
 #include "gasTransport/GasPseudoTime.H"
 #include "gasTransport/GasBoundaryLayerHost.H"

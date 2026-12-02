@@ -16,8 +16,6 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     GPU_OPERATOR_REAL& momY,
     GPU_OPERATOR_REAL& momZ,
     GPU_OPERATOR_REAL& energy,
-    GPU_OPERATOR_REAL& diameter,
-    GPU_OPERATOR_REAL& diameter2,
     GPU_OPERATOR_REAL& count
 )
 {
@@ -74,8 +72,6 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     momY += m*uy;
     momZ += m*uz;
     energy += m*specificEnergy;
-    diameter += m*d;
-    diameter2 += m*d*d;
     count += GPU_OPERATOR_R(1.0);
     if constexpr (PoissonMode && LateThetaAndRng) s.pRng[i] = rng;
     s.pStatus[i] = 2;

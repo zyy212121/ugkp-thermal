@@ -66,6 +66,50 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     return true;
 }
 
+bool applyThermalExpansion(const HostState& base,const PhysicsConfig& p,Real dt,
+    ThermalExpansionConnectivity& topology,HostState& next,CpuMaterialReport& report,std::string& error)
+{
+    std::vector<Real> targets;
+    if(!thermalExpansionTargets(base,next.solid,p,topology,targets,error))return false;
+    if(!validateMaterialSweepRemainder(base,error,p.diagnostics))return false;
+    bool move=false;
+    for(std::size_t f=0;f<targets.size();++f){
+        const Real remainder=base.solidSweepRemainder.empty()?0:base.solidSweepRemainder[f];
+        if(targets[f]+remainder!=0){move=true;break;}
+    }
+    if(!move){next.solidSweepRemainder.clear();return true;}
+
+    // The material window has already prepared the dry interface from base.
+    // Keep it intact until the actual mesh sweeps are available.
+    const auto& originalFront=next.filmAux;
+    std::vector<FilmAux> front;
+    front.reserve(targets.size());
+    for(std::size_t f=0;f<targets.size();++f)
+        front.push_back(materialRecessionFront(originalFront[f],targets[f],base.surface.area[f],dt));
+    auto controls=materialSweepControls(p.numerics.meshMotion);
+    controls.restrictMotionToAblatingFaces=false;
+    CoupledMeshSweeps swept;SweepConstraintReport motion;
+    if(!moveCoupledMeshesConstrained(base,front,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
+        motion,error,controls,p.tolerances,nullptr,&swept,&originalFront))return false;
+    if(!updateMaterialSweepRemainder(base,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,error,p.diagnostics))return false;
+    for(std::size_t f=0;f<targets.size();++f){
+        const int face=base.surface.solidFace[f];const Real actual=swept.solid[face];
+        next.filmAux[f]=materialRecessionFront(originalFront[f],actual,base.surface.area[f],dt);
+        next.filmAux[f].area=next.surface.area[f];
+        next.filmAux[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
+            PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
+        report.thermalExpansionVolume+=actual;
+    }
+    report.geometrySolves=1;
+    report.geometryCorrection=!identicalPoints(base.gasMesh.points,next.gasMesh.points)
+        ||!identicalPoints(base.solidMesh.points,next.solidMesh.points);
+    report.gclResidual=std::max(maximumGclResidual(base.solidMesh,next.solidMesh,swept.solid),
+        maximumGclResidual(base.gasMesh,next.gasMesh,swept.gas));
+    if(!finite(report.gclResidual)){error="nonfinite thermal expansion geometric conservation residual";return false;}
+    next.budget.gclResidual=std::max(next.budget.gclResidual,report.gclResidual);
+    return true;
+}
+
 bool prepareImplicitThermalGraph(MaterialBackend& backend,Foam::fvMesh& mesh,const HostState& endpoint,
     const PhysicsConfig& physics,const std::vector<Real>& swept,Real dt,const CpuMaterialControls& controls,
     MaterialConductionWorkspace& workspace,ugkp::gpu::SparseConjugateGradient& sparse,std::string& error){
@@ -126,7 +170,9 @@ bool CpuMaterialDriver::prepareImplicitParent(const HostState& base,const Coupli
         if(!data_->gpu&&!data_->begin(base,physics,error))return false;
         auto& device=*data_->gpu;
         if(!beginImplicitMaterialExchange(device,base,window,controls,error))return false;
-        if(physics.meshMotion.policy==MeshMotionPolicy::Static&&!deferRadiation){
+        // Thermal expansion is applied only after the accepted heat solve.
+        const auto motion=physics.meshMotion.policy;
+        if((motion==MeshMotionPolicy::Static||motion==MeshMotionPolicy::ThermalExpansion)&&!deferRadiation){
             if(!data_->conduction)data_->conduction=std::make_unique<ugkp::gpu::SparseConjugateGradient>();
             if(!prepareImplicitThermalGraph(device,*data_->mesh,base,physics,{},window.end-window.begin,
                 controls,data_->conductionWorkspace,*data_->conduction,error))return false;
@@ -137,15 +183,14 @@ bool CpuMaterialDriver::prepareImplicitParent(const HostState& base,const Coupli
     });
 }
 
-bool CpuMaterialDriver::finishImplicitParent(const HostState& base,const HostState& gasEndpoint,const CouplingInterval& window,
+bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState next,const CouplingInterval& window,
     const CpuMaterialControls& controls,const IntervalRadiationDeviceView& radiation,bool inParent,
     HostState& output,CpuMaterialReport& report,std::string& error){
     report=CpuMaterialReport{};
-    if(gasEndpoint.time!=window.end||!sameMeshConnectivity(base.solidMesh,gasEndpoint.solidMesh)
-        ||!sameMeshConnectivity(base.gasMesh,gasEndpoint.gasMesh)){
+    if(next.time!=window.end||!sameMeshConnectivity(base.solidMesh,next.solidMesh)
+        ||!sameMeshConnectivity(base.gasMesh,next.gasMesh)){
         error="resident material window endpoint does not match the gas window";return false;
     }
-    HostState next=gasEndpoint;
     if(base.solid.empty()){output=std::move(next);return true;}
     auto& device=*data_->gpu;
     if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
@@ -166,6 +211,12 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,const HostSta
     }))return false;
     ImplicitWindowReport receipt;
     if(!collectImplicitMaterialSolve(device,next.solid,receipt,error))return false;
+    if(data_->model.physics.meshMotion.policy==MeshMotionPolicy::ThermalExpansion){
+        report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
+        if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
+            return applyThermalExpansion(base,physics,window.end-window.begin,data_->expansionConnectivity,next,report,error);
+        }))return false;
+    }
     next.budget.boundaryEnergy+=receipt.boundaryEnergy;
     report.materialSteps=1;report.implicitIterations=receipt.iterations;report.implicitConverged=receipt.converged;
     report.massResidual=receipt.massResidual;report.thermalResidual=receipt.energyResidual;

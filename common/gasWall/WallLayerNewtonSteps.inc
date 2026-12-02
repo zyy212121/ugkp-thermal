@@ -12,10 +12,24 @@ UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<
 
 
     for(int line=0;line<c.numerics.maximumLineSearchIterations&&remaining>0;++line){
-        --remaining;bool feasible=true;
+        --remaining;
+        bool feasible=true, repeated=(line>0);
         for(int i=team.rank();i<c.nodes;i+=team.size()){
-            for(int j=0;j<N+4;++j)w.trial[i][j]=w.state[i][j]+alpha*w.delta[i][j];
+            for(int j=0;j<N+4;++j){
+                const R value=w.state[i][j]+alpha*w.delta[i][j];
+                if(repeated){
+                    const R old=w.trial[i][j];
+                    repeated=value==old && (value!=R(0) || std::signbit(value)==std::signbit(old));
+                }
+                w.trial[i][j]=value;
+            }
             feasible=feasibleLayerComposition<R,N>(w.trial[i])&&feasible;
+        }
+        // An improving trial would already have returned. Identical coordinates
+        // give the same feasibility and residual and consume one search attempt.
+        if(line>0 && team.all(repeated)){
+            alpha*=c.numerics.lineSearchReduction;
+            continue;
         }
         team.sync();R next=0;bool storageAvailable=true;
         const bool valid=allResidual(candidateInput,c,ctx,w.trial,w.y,w.residual,next,team,
@@ -63,16 +77,23 @@ template<class R,int B,class Team> UGKWP_GAS_HD inline bool eliminateBlockTeam(
 
         team.sync();
         for(int k=team.rank();k<active;k+=team.size()){
-            a[col][k]/=diagonal;upper[col][k]/=diagonal;
+            if(k>col)a[col][k]/=diagonal;
+            upper[col][k]/=diagonal;
         }
         if(team.leader())rhs[col]/=diagonal;
         team.sync();
-        for(int row=team.rank();row<active;row+=team.size())if(row!=col){
+        // The next pivots only read columns to the right. Leave this pivot
+        // column intact so each independent output can read its row factor.
+        const int outputs=active+1;
+        for(int entry=team.rank();entry<active*outputs;entry+=team.size()){
+            const int row=entry/outputs, k=entry%outputs;
+            if(row==col)continue;
             const R factor=a[row][col];
-            for(int k=0;k<active;++k){
-                a[row][k]-=factor*a[col][k];upper[row][k]-=factor*upper[col][k];
+            if(k==active)rhs[row]-=factor*rhs[col];
+            else{
+                if(k>col)a[row][k]-=factor*a[col][k];
+                upper[row][k]-=factor*upper[col][k];
             }
-            rhs[row]-=factor*rhs[col];
         }
         team.sync();
     }

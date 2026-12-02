@@ -10,14 +10,14 @@ __device__ __forceinline__ auto resetParticleThermalEnthalpyResidual(State& s, c
 template<class State>
 __device__ __forceinline__ void resetParticleThermalEnthalpyResidual(State&, const int, long) {}
 
-template<class State>
+template<bool InPlace = false, class State>
 __device__ __forceinline__ auto copyParticleThermalEnthalpyResidual
 (State& s, const int i, const int dst, int)
     -> decltype(s.compactPThermalEnthalpyResidual[dst] = s.pThermalEnthalpyResidual[i], void())
 {
-    s.compactPThermalEnthalpyResidual[dst] = s.pThermalEnthalpyResidual[i];
+    (InPlace ? s.pThermalEnthalpyResidual : s.compactPThermalEnthalpyResidual)[dst] = s.pThermalEnthalpyResidual[i];
 }
-template<class State>
+template<bool InPlace = false, class State>
 __device__ __forceinline__ void copyParticleThermalEnthalpyResidual(State&, const int, const int, long) {}
 
 template<class State>

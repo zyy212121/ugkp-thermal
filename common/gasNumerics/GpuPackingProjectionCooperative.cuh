@@ -3,6 +3,7 @@
 #define UGKWP_GPU_PACKING_PROJECTION_COOPERATIVE_CUH
 
 #include <cooperative_groups.h>
+#include "../gasTransport/MixtureParticleDirectory.cuh"
 
 namespace packingCg = cooperative_groups;
 
@@ -381,10 +382,26 @@ __device__ bool independentPackingSweeps
     return *flags == 0;
 }
 
+enum class PackingKickDirectory { scan, full, split };
+
+__device__ __forceinline__ void collectPackingKick
+(
+    DeviceState& s, const int i, const int c, const GpuTime dt
+)
+{
+    if (!mobilePackingParticleEligible(s, i)) return;
+    PackingParcelKick<GpuReal> kick{i};
+    mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
+    if (!packingMayChangeCrossing(s, kick, c, dt)) return;
+    const int slot = s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1);
+    s.packingParcelKicks[slot] = kick;
+}
+
 __global__ void completeMobilePackingProjectionCooperativeKernel
 (
     DeviceState* sp,
-    const GpuTime requestedDt
+    const GpuTime requestedDt,
+    const PackingKickDirectory directory
 )
 {
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
@@ -511,23 +528,17 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     for (int a = globalThread; a < correctionCount; a += globalStride)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
-        s.packingCellBegin[c] = atomicAdd(s.packingDirectorySize, s.packingCellCount[c]);
+        // Both CSR segments are ordered by cell. Their summed offsets delimit
+        // disjoint kick ranges, including newly injected and wall-bound slots.
+        if (directory == PackingKickDirectory::scan)
+            s.packingCellBegin[c] = atomicAdd(s.packingDirectorySize, s.packingCellCount[c]);
+        else
+            s.packingCellBegin[c] = s.cellParticleOffset[c]
+                + (directory == PackingKickDirectory::split ? s.preBaseCellOffset[c] : 0);
         s.packingCellCount[c] = 0;
     }
     grid.sync();
 
-    for (int i = globalThread; i < nParticles; i += globalStride)
-    {
-        if (!mobilePackingParticleEligible(s, i)) continue;
-        const int c = s.pCellId[i];
-        if (c < 0 || c >= s.nCells || !s.mobilePackingCorrectionCellMask[c]) continue;
-        PackingParcelKick<GpuReal> kick{i};
-        mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
-        if (!packingMayChangeCrossing(s, kick, c, dt)) continue;
-        const int slot = s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1);
-        s.packingParcelKicks[slot] = kick;
-    }
-    grid.sync();
     // Spread the blocks over the cell lists and divide each cell's faces
     // and particles among its blocks. A face without a candidate on either
     // side retains the unit gain written during flux reconstruction.
@@ -536,6 +547,31 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     const int group = blockIdx.x % groups;
     const int rank = blockIdx.x / groups;
     const int groupSize = 1 + (blocks - 1 - group)/groups;
+    if (directory == PackingKickDirectory::scan)
+    {
+        for (int i = globalThread; i < nParticles; i += globalStride)
+        {
+            const int c = s.pCellId[i];
+            if (c >= 0 && c < s.nCells && s.mobilePackingCorrectionCellMask[c])
+                collectPackingKick(s, i, c, dt);
+        }
+    }
+    else
+    {
+        const bool split = directory == PackingKickDirectory::split;
+        for (int a = group; a < correctionCount; a += groups)
+        {
+            const int c = s.mobilePackingCorrectionCellList[a];
+            const int count = mixtureParticles::count(s, c, true, split);
+            for (int k = rank*blockDim.x + threadIdx.x; k < count; k += groupSize*blockDim.x)
+            {
+                const int i = mixtureParticles::parcel(s, c, k, true, split);
+                if (i >= 0 && i < nParticles && s.pCellId[i] == c)
+                    collectPackingKick(s, i, c, dt);
+            }
+        }
+    }
+    grid.sync();
     for (int a = group; a < correctionCount; a += groups)
     {
         const int c = s.mobilePackingCorrectionCellList[a];

@@ -34,16 +34,7 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
     }
 
 #endif
-    __shared__ GPU_OPERATOR_REAL cellCollisionProbability;
-
-    if (threadIdx.x == 0)
-    {
-        cellCollisionProbability = poissonCollisionProbabilityForCell(s, c, dt);
-    }
-
-    __syncthreads();
-
-    const GPU_OPERATOR_REAL prob = cellCollisionProbability;
+    const GPU_OPERATOR_REAL prob = s.poissonCellCollisionProbability[c];
 
     if (prob <= GPU_OPERATOR_R(0.0))
     {
@@ -55,8 +46,6 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
     float momY = GPU_OPERATOR_R(0.0);
     float momZ = GPU_OPERATOR_R(0.0);
     float energy = GPU_OPERATOR_R(0.0);
-    float diameter = GPU_OPERATOR_R(0.0);
-    float diameter2 = GPU_OPERATOR_R(0.0);
     float count = GPU_OPERATOR_R(0.0);
 
     for (unsigned int cursor = static_cast<unsigned int>(start) + threadIdx.x;
@@ -66,13 +55,13 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
         const int i = s.sortedParticleIndex[pos];
 
         accumulateOnePoolParticle<true>
-        (s, c, i, prob, mass, momX, momY, momZ, energy, diameter, diameter2, count);
+        (s, c, i, prob, mass, momX, momY, momZ, energy, count);
 
     }
 
-    float sums[8] = {mass, momX, momY, momZ, energy, diameter, diameter2, count};
+    float sums[6] = {mass, momX, momY, momZ, energy, count};
 
     extern __shared__ float energyScratch[];
-    reducePoolMoments<PoolReductionTopology::sharedTree>(sums, energyScratch);
+    reducePoolMoments<PoolReductionTopology::sharedTree>(sums, energyScratch,end-start);
     if (threadIdx.x == 0) publishPoolCell<false>(s, c, sums);
 }

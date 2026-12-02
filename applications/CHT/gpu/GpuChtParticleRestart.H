@@ -806,8 +806,12 @@ inline void readLegacyCarryPayload(std::istream& is,std::uint32_t bound,const Mu
 { gpuThermalRestart::readFloatColdChtPayload<true>(is,bound,v); }
 inline void readSingleStatePayload(std::istream& is,std::uint32_t bound,const MutableView& v)
 { gpuThermalRestart::readFloatColdChtPayload<false>(is,bound,v); }
-inline void writeCurrent(std::ostream& os,const ConstView& v)
-{ if(native32)gpuThermalRestart::writeNative32Cht(os,v); else gpuThermalRestart::writeCurrent<true>(os,currentFormatName,v); }
+template<class Missing = gpuThermalRestart::MissingFieldWriter>
+inline void writeCurrent(std::ostream& os,const ConstView& v,Missing missing = gpuThermalRestart::missingRestartField)
+{
+    if(native32)gpuThermalRestart::writeNative32Cht(os,v,missing);
+    else gpuThermalRestart::writeCurrent<true>(os,currentFormatName,v,missing);
+}
 inline void readCurrentPayload(std::istream& is,std::uint32_t bound,const MutableView& v)
 { if(native32)gpuThermalRestart::readNative32ChtPayload(is,bound,v); else gpuThermalRestart::readCurrentPayload<true>(is,bound,v); }
 

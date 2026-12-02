@@ -60,14 +60,12 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
                 throw std::runtime_error(lastError);
         });
     }
-    auto selected=appendRecorded(body,selectionInputs,owner.stream,[&]{
+#ifdef UGKWP_STEADY_APPLICATION
+    const auto selected=appendSteadyAdvancePreparation(state,owner,body,selectionInputs,initial,retained,split);
+#else
+    const auto selected=appendRecorded(body,selectionInputs,owner.stream,[&]{
         selectAdvanceStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,
             owner.maximumWorkspace+owner.maximumParts,initial,retained,split);
-    });
-#ifdef UGKWP_STEADY_APPLICATION
-    selected=appendSteadyAdvancePreparation(state,owner,body,selected);
-    selected=appendRecorded(body,{selected},owner.stream,[&]{
-        enterSteadyPhysicalBranch<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,initial,retained,split);
     });
 #endif
     std::vector<cudaGraphNode_t> branches;
@@ -150,6 +148,7 @@ extern "C" int ugkwpGpuResidentStrictEnqueueAdvance(void* handle,const ugkp::gpu
         if(owner.pending)throw std::logic_error("device advance result lease is still active");
         if(!(request->boundary==request->boundary)||!request->maximumSteps||request->courantInterval<1)
             throw std::invalid_argument("invalid device advance boundary or step budget");
+        state->restartHistory.finishRestore();
         if(!owner.executable||owner.epoch!=state->particleGraphEpoch||(request->adjustTimeStep&&!owner.includesCourant))
             buildAdvanceSequence(state,request->adjustTimeStep||owner.includesCourant);
         auto bounded=*request;

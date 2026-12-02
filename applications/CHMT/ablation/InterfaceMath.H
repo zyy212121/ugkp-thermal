@@ -4,6 +4,7 @@
 #include "film/FilmMath.H"
 #include "gpu/CommonGasTraction.H"
 #include "../../../common/gasWall/WallModel.H"
+#include "ablation/SurfaceRootOffset.H"
 namespace chmt {
 CHMT_HD inline bool interfaceFailure(const PhysicsConfig& p,unsigned site,Real value,int component=-1,
     ugkp::diagnostics::Code code=ugkp::diagnostics::Code::InvalidPhysicalState,Real reference=0) {
@@ -236,7 +237,7 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
     Real temperature,Real distance,Vec3 velocity,Vec3 normal,Real normalSpeed,
     const Real* species,Real fluxTolerance,const PhysicsConfig& p,
     const GasWallClosureContext& context,InterfaceGasClosure& output,bool* numericalFailure=nullptr,
-    const Team& team=Team{}) {
+    const Team& team=Team{},Real temperatureLow=0) {
     InterfaceGasClosure result;
     if(p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
         if((p.material.gasContactResistance!=0))return false;
@@ -298,7 +299,7 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
         result.traction=viscousTraction(gradient,normal,gasMolecularViscosity(p,result.trace.temperature,result.trace.Y),0);
         const Real conductivity=gasMolecularConductivity(p,temperature,Y);
         const Real conductance=conductivity>0?1/(distance/conductivity+p.material.gasContactResistance):0;
-        result.conductiveHeatFlux=conductance*(temperature-bulk.temperature);
+        result.conductiveHeatFlux=conductance*((temperature-bulk.temperature)+temperatureLow);
     }
     output=result;team.sync();return true;
 }
@@ -347,7 +348,7 @@ struct SurfacePhysicsResult {
     Real gasAdvective=0, gasConductive=0, gasPressureWork=0, gasViscousWork=0;
     Real phaseAdvective=0, phaseConductive=0, phasePressureWork=0, phaseViscousWork=0;
     Real topKineticAdvection=0, bottomKineticAdvection=0;
-    Real topTemperature=0, bottomTemperature=0, solidSpeed=0, topSpeed=0;
+    Real topTemperature=0, topTemperatureLow=0, bottomTemperature=0, solidSpeed=0, topSpeed=0;
     Real radiationFlux=0, thermalResidual=0;
     Real gasWallSpeed=0, solidWallSpeed=0;
     Real liquidTopNormal=0, liquidBottomNormal=0;
@@ -778,6 +779,8 @@ template<class Evaluation,class=void> struct SurfaceBisectionProbeType {using ty
 template<class Evaluation> struct SurfaceBisectionProbeType<Evaluation,std::void_t<typename Evaluation::BisectionProbes>> {using type=typename Evaluation::BisectionProbes;};
 template<class Evaluation,class=void> struct HasSurfaceBisectionBatch:std::false_type {};
 template<class Evaluation> struct HasSurfaceBisectionBatch<Evaluation,std::void_t<decltype(&Evaluation::evaluateBisection)>>:std::true_type {};
+template<class Evaluation,class=void> struct HasSurfaceTemperatureOffset:std::false_type {};
+template<class Evaluation> struct HasSurfaceTemperatureOffset<Evaluation,std::void_t<decltype(&Evaluation::evaluateOffset)>>:std::true_type {};
 template<bool Track=false,class Evaluation=LegacySurfaceEvaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, const PhysicsConfig& p,
     const PhysicsConfig& trialPhysics,const MaterialPrimitive& material, Real filmT, Real lo, Real hi,
@@ -805,8 +808,21 @@ CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, con
             out=candidate; return true;
         }
         if (T==lo || T==hi || iteration+1==p.numerics.surface.thermalMaximumIterations) {
+            if constexpr(HasSurfaceTemperatureOffset<Evaluation>::value){
+                if((T==lo||T==hi)&&Evaluation::supportsOffset(p)){
+                    auto evaluate=[&](auto value,SurfacePhysicsResult& result){
+                        return Evaluation::evaluateOffset(in,trialPhysics,material,filmT,value,result,numericalFailure);
+                    };
+                    auto tolerance=[&](const SurfacePhysicsResult& result){return surfaceThermalFluxTolerance(in,p,result);};
+                    bool converged=false;
+                    if(!refineSurfaceRootOffset(lo,hi,left.thermalResidual,temperatureTolerance,
+                        p.numerics.surface.thermalMaximumIterations-iteration-1,converged,candidate,evaluate,tolerance))return false;
+                    if(Track){trace->completedState=candidate;trace->hasCompleted=true;}
+                    if(converged){out=candidate;return true;}
+                }
+            }
             if(team.leader())reportPhysicsWarning(p,ugkp::diagnostics::Code::AccuracyResidual,3804,
-                candidate.thermalResidual,fluxTolerance);
+                candidate.thermalResidual,surfaceThermalFluxTolerance(in,p,candidate));
             out=candidate;return true;
         }
         if ((candidate.thermalResidual>0)==(left.thermalResidual>0)) { lo=T; left=candidate; }
@@ -825,6 +841,8 @@ CHMT_HD inline bool bisectFeasibleSurface(const SurfacePhysicsInput& in,const Ph
     auto trialInput=in;trialInput.wallContext.failureStatus=nullptr;
     SurfacePhysicsResult candidate;
     if(!bisectFeasibleSurfaceImpl<Track,Evaluation>(trialInput,p,trialPhysics,material,filmT,lo,hi,left,right,candidate,trace,numericalFailure))return false;
+    if constexpr(HasSurfaceTemperatureOffset<Evaluation>::value)
+        return Evaluation::evaluateOffset(in,p,material,filmT,{candidate.topTemperature,candidate.topTemperatureLow},out,numericalFailure);
     return Evaluation::evaluate(in,p,material,filmT,candidate.topTemperature,false,out,numericalFailure);
 }
 template<bool Track=false,class Evaluation=LegacySurfaceEvaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>

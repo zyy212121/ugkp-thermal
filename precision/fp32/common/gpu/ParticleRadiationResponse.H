@@ -1,4 +1,5 @@
 #pragma once
+#include "../ParticleBaseSlot.H"
 #include "RadiationPrecision.H"
 #include "../GpuParticleCaloric.H"
 #include "RadiationImplicitMath.H"
@@ -20,6 +21,7 @@ struct ParticleRadiationResponseView {
     RadiationReal minimumTemperature=0,maximumTemperature=0;
     const ParticleRadiationResponseView* deviceView=nullptr;
     ParticleRadiationColdProfiles coldProfiles{};
+    const int* preBaseParticleIndex=nullptr;
 };
 UGKP_RAD_RESPONSE_HD inline ParticleRadiationResponseView resolveParticleRadiationResponse(ParticleRadiationResponseView view){
     return view.deviceView?*view.deviceView:view;
@@ -36,9 +38,10 @@ struct IndexedParticleRadiationResponse {
     ParticleRadiationResponseView view;const int* indices;int begin,end;
     UGKP_RAD_RESPONSE_HD CaloricRadiationSample operator()(RadiationReal fraction,bool heating)const {
         const auto current=resolveParticleRadiationResponse(view);
+        const int* slots=radiationDirectoryIndices(current,indices);
         const ugkwp::ParticleCaloric law{};CaloricRadiationSample result;
         const RadiationReal lower=law.enthalpy(current.minimumTemperature),upper=law.enthalpy(current.maximumTemperature);
-        for(int slot=begin;slot<end;++slot){const int i=indices?indices[slot]:slot;
+        for(int slot=begin;slot<end;++slot){const int i=ugkp::particleDirectorySlot(slots,slot);
             if(!radiationParticleEligible(current.status[i],current.wallState[i]))continue;
             const auto profile=current.coldProfiles.profile(i,current.wallState[i]);
             if(profile.nodes){

@@ -10,23 +10,8 @@ __global__ void invalidateParticleGeometryDirectory(DeviceState* sp){
 
 
 
-__global__ void relocateMobileParticleCellsKernel(DeviceState* sp){
-    DeviceState& s=*sp;
-    if(!ugkp::diagnostics::blockMayProceed(s.diagnostics))return;
-    const int count=*s.particleCountDevice;
-    for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<count;i+=blockDim.x*gridDim.x){
-        if(!s.pStatus[i]||s.pStuck[i])continue;
-        int cell=s.pCellId[i];
-        for(int hop=0;hop<s.nCells&&cell>=0&&cell<s.nCells;++hop){
-            if(pointInsideCell(s,cell,s.px[i],s.py[i],s.pz[i]))break;
-            const int plane=mostViolatedPlane(s,cell,s.px[i],s.py[i],s.pz[i]);
-            if(plane<0||s.cellFaceKind[plane]!=0)break;
-            const int next=s.cellFaceNeighbor[plane];if(next<0||next==cell)break;
-            cell=next;
-        }
-        s.pCellId[i]=cell;
-    }
-}
+#include "GpuParticleRelocation.cuh"
+
 int refreshParticleGeometryMoments(DeviceState* s){
     relocateMobileParticleCellsKernel<<<s->particleWorkGrid,s->particleBlockThreads>>>(s->deviceState);
     const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("relocate particles on refreshed mesh",error);return 1;}
@@ -51,7 +36,7 @@ __global__ void refreshParticleTrackingGeometryKernel(DeviceState* sp,
         const int kind=internal?0:boundary.kind[f];
         s.cellFaceKind[p]=kind;
         s.cellFaceNeighbor[p]=internal?(s.faceOwner[f]==c?s.faceNeighbour[f]:s.faceOwner[f])
-            :(kind==6?s.faceNeighbour[f]:-1);
+            :(kind==ugkp::particleTracking::ThermalFaceKinds::periodic?s.faceNeighbour[f]:-1);
         s.cellFaceRestitution[p]=internal?1.:boundary.restitution[f];
         s.cellFaceTangential[p]=internal?1.:boundary.tangential[f];
     }

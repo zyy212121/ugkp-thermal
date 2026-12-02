@@ -17,7 +17,8 @@ __device__ bool computeRiemannGasFaceFluxDevice
     GPU_OPERATOR_REAL& momFluxZArea,
     GPU_OPERATOR_REAL& energyFluxArea,
     const bool nativeRefinement=false,
-    const bool ordinaryInviscid=false
+    const bool ordinaryInviscid=false,
+    GPU_OPERATOR_REAL* const boundaryHeatPower=nullptr
 )
 {
     bool numericalSuccess=true;
@@ -1041,7 +1042,21 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 traction.x*faceUx
               + traction.y*faceUy
               + traction.z*faceUz;
-            if (directWallHeatFluxActive != 0)
+            if (boundaryHeatPower)
+            {
+                // Heat already uses the exposed wall area. Carry it apart from
+                // stress work and transport, which act on the pore opening.
+                const GPU_OPERATOR_REAL wallHeat = directWallHeatFluxActive
+                  ? wallThermalAreaFraction*directWallHeatFlux
+                  : -wallThermalAreaFraction*kEffective*normalTemperatureGradient;
+                *boundaryHeatPower = wallHeat*area;
+                if (!finiteDevice(*boundaryHeatPower))
+                {
+                    ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);
+                    return false;
+                }
+            }
+            else if (directWallHeatFluxActive != 0)
             {
                 energyFlux +=
                     wallThermalAreaFraction*directWallHeatFlux;

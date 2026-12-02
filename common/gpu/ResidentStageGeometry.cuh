@@ -222,7 +222,7 @@ void ResidentStageGeometry::prepare(const Point* old,const Point* endpoint,const
     d.old->rebuild(old,stream);d.validate(*d.old,old,StageGeometryPhase::Old,0,diagnostics,stream);
     d.boundary->emptyTrajectory(old,endpoint,stream);
     absorbEmptyStageTrajectory<<<1,1,0,stream>>>(d.boundary->emptyTrajectoryStatus(),d.status.pointer);checked(cudaGetLastError());
-    d.end->rebuild(endpoint,stream);d.validate(*d.end,endpoint,StageGeometryPhase::Endpoint,1,diagnostics,stream);
+    d.end->rebuild(endpoint,stream,{&d.execution.pointer->endpointDifferent,d.old->view().distance});d.validate(*d.end,endpoint,StageGeometryPhase::Endpoint,1,diagnostics,stream);
     d.begin(StageGeometryPhase::LinearTrajectory,d.cells,1,stream);d.trajectory->evaluate(old,endpoint,stream);const auto trajectory=d.trajectory->view();
     if(d.cells){importStageTrajectory<<<(d.cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(trajectory,d.execution.pointer,d.warnings.pointer);checked(cudaGetLastError());}
     d.publishWarnings(d.cells,false,false,diagnostics,stream);
@@ -230,7 +230,7 @@ void ResidentStageGeometry::prepare(const Point* old,const Point* endpoint,const
     for(int sample=0;sample<3;++sample){
         resetStageSample<<<1,1,0,stream>>>(d.execution.pointer);checked(cudaGetLastError());
         if(d.points){interpolateStageSample<<<(d.points+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.points,sample,d.axis,old,endpoint,d.sampledPoints.pointer,d.execution.pointer);checked(cudaGetLastError());}
-        d.sample->rebuild(d.sampledPoints.pointer,stream);
+        d.sample->rebuild(d.sampledPoints.pointer,stream,{&d.execution.pointer->sampleDifferent,d.old->view().distance});
         const auto phase=sample==0?StageGeometryPhase::Midpoint:sample==1?StageGeometryPhase::OneThird:StageGeometryPhase::TwoThird;
         d.validate(*d.sample,d.sampledPoints.pointer,phase,2,diagnostics,stream);
         if(sample&&d.cells){saveStageSampleVolumes<<<(d.cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.cells,d.sample->view().cell,sample==1?d.oneThird.pointer:d.twoThird.pointer);checked(cudaGetLastError());}

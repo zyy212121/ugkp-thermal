@@ -4,7 +4,7 @@
 #include "GpuParticleGasHeatRelaxation.cuh"
 #include "GpuParticleThermalConsumerDevice.cuh"
 
-template<class DragModel>
+template<bool Mobile, class DragModel>
 __device__ void relaxOneParticleToResidentGas
 (
     DeviceState& s,
@@ -28,7 +28,7 @@ __device__ void relaxOneParticleToResidentGas
 
 
 #if defined(GPU_PAIRED_PARTICLE_HEAT)
-    if (particleColdProfileNodeCountDevice(s,i) != 8)
+    if (Mobile || particleColdProfileNodeCountDevice(s,i) != 8)
         publishPairedParticleGasHeat(s,i,dt);
 #endif
     const GPU_OPERATOR_REAL rhoG =
@@ -36,8 +36,9 @@ __device__ void relaxOneParticleToResidentGas
     const GPU_OPERATOR_REAL ugx = finiteOr(s.couplingUxOld[c], GPU_OPERATOR_R(0.0));
     const GPU_OPERATOR_REAL ugy = finiteOr(s.couplingUyOld[c], GPU_OPERATOR_R(0.0));
     const GPU_OPERATOR_REAL ugz = finiteOr(s.couplingUzOld[c], GPU_OPERATOR_R(0.0));
-    const unsigned char wallStateAtStepStart = s.pStuck[i];
-    const bool stuck = wallStateAtStepStart != Foam::gpuThermal::particleWallMobile;
+    const unsigned char wallStateAtStepStart = Mobile
+        ? Foam::gpuThermal::particleWallMobile : s.pStuck[i];
+    const bool stuck = !Mobile;
     const bool finiteContact =
         wallStateAtStepStart == Foam::gpuThermal::particleWallTransientRebound
      || wallStateAtStepStart == Foam::gpuThermal::particleWallTransientDeposit;

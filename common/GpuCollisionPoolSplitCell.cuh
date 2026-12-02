@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "GpuPoolMomentOperations.cuh"
 #include "GpuCollisionProbability.cuh"
 
@@ -32,27 +33,18 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
 #else
     if (s.csrHeavyReductionEnabled != 0) return;
 #endif
-    __shared__ GPU_OPERATOR_REAL cellCollisionProbability;
-
-    if (threadIdx.x == 0)
-    {
-        cellCollisionProbability = poissonCollisionProbabilityForCell(s, c, dt);
-    }
-
-    __syncthreads();
-
-    const GPU_OPERATOR_REAL prob = cellCollisionProbability;
+    const GPU_OPERATOR_REAL prob = s.poissonCellCollisionProbability[c];
     if (prob <= GPU_OPERATOR_R(0.0)) return;
-    GPU_OPERATOR_REAL sums[8] = {};
+    GPU_OPERATOR_REAL sums[6] = {};
     for (unsigned int cursor = static_cast<unsigned int>(start) + threadIdx.x;
          cursor < static_cast<unsigned int>(end); cursor += blockDim.x)
     {
         const int pos = static_cast<int>(cursor);
         const int i = DirectParticleIndex
-          ? pos
+          ? ugkp::particleBaseSlot(s, pos)
           : s.sortedParticleIndex[pos];
         accumulateOnePoolParticle<true>
-        (s, c, i, prob, sums[0], sums[1], sums[2], sums[3], sums[4], sums[5], sums[6], sums[7]);
+        (s, c, i, prob, sums[0], sums[1], sums[2], sums[3], sums[4], sums[5]);
     }
 
     extern __shared__ GPU_OPERATOR_REAL scratch[];

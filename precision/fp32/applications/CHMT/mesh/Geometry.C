@@ -851,7 +851,11 @@ namespace chmt {
 
 
 
-            const Vec3 origin=worldOld.points.empty()?Vec3{}:worldOld.points.front();
+            Vec3 origin=worldOld.points.empty()?Vec3{}:worldOld.points.front();
+            if(!controls.restrictMotionToAblatingFaces&&!faces.empty()&&faces.front()>=0
+                &&std::size_t(faces.front())<worldOld.owner.size()){
+                origin=worldOld.points[worldOld.facePoints[worldOld.faceOffsets[faces.front()]]];
+            }
             HostMesh old=worldOld;
             Real coordinateMagnitude=0;
             for (auto& point:old.points) {
@@ -1040,8 +1044,11 @@ namespace chmt {
                     for (std::size_t i=0;i<faces.size();++i) {
                         const Real actual=measured[faces[i]],residual=absValue(actual-targets[i]);
                         report.maximumSweepResidual=maxValue(report.maximumSweepResidual,residual);
-                        if (residual>sweepTolerance(i,actual)) geometryWarning(tolerances.diagnostics,
-                            residual,sweepTolerance(i,actual),faces[i]);
+                        if(residual>sweepTolerance(i,actual)){
+                            geometryWarning(tolerances.diagnostics,residual,sweepTolerance(i,actual),faces[i]);
+                            if(!controls.restrictMotionToAblatingFaces)
+                                return errorAt(failure,"thermal expansion published face sweep exceeds its tolerance",faces[i]);
+                        }
                     }
                 }
                 return true;
@@ -1054,6 +1061,30 @@ namespace chmt {
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite swept-volume constraint residual");
             }
 
+            // Fixed boundary points can make an unconstrained harmonic extension warp
+            // planar internal faces. Keep the prescribed boundary, and admit interior
+            // smoothing only when the same sweep and planarity certificates allow it.
+            if(!controls.restrictMotionToAblatingFaces&&metric>1){
+                const Real harmonicMetric=metric;
+                std::vector<Vec3> boundaryOnly=start;
+                for(std::size_t p=0;p<np;++p)if(!prescribed[p])boundaryOnly[p]=old.points[p];
+                if(!evaluate(boundaryOnly,residual,sweeps,metric))
+                    return reject(SweepConstraintStatus::InvalidInput,"invalid boundary motion residual");
+                if(metric<=1){
+                    const Real scale=(1-metric)/harmonicMetric;
+                    points=boundaryOnly;
+                    if(scale>0 && scale<1){
+                        for(std::size_t p=0;p<np;++p)if(!prescribed[p]){
+                            points[p]+=(start[p]-old.points[p])*scale;
+                        }
+                        if(!evaluate(points,residual,sweeps,metric))
+                            return reject(SweepConstraintStatus::InvalidInput,"invalid constrained harmonic residual");
+                        if(metric>1)points=boundaryOnly;
+                    }
+                }
+                if(!evaluate(points,residual,sweeps,metric))
+                    return reject(SweepConstraintStatus::InvalidInput,"invalid retained geometry residual");
+            }
             if (metric<=1) {
                 HostMesh certified; std::vector<Real> measured;
                 bool recoverable=true;
@@ -1151,6 +1182,8 @@ namespace chmt {
             if(!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)){
                 report.status=SweepConstraintStatus::InvalidTrajectory;return false;
             }
+            if(metric>1&&!controls.restrictMotionToAblatingFaces)
+                return reject(SweepConstraintStatus::Nonconverged,"thermal expansion sweep/planarity constraints did not converge");
             if(metric>1)geometryWarning(tolerances.diagnostics,metric,1,-1,false);
             output=std::move(certified);actualSweeps=std::move(measured);
             report.status=SweepConstraintStatus::Success;error.clear();return true;
@@ -1270,6 +1303,8 @@ namespace chmt {
             if (!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)) {
                 report.status=SweepConstraintStatus::InvalidTrajectory; return false;
             }
+            if(metric>1&&!controls.restrictMotionToAblatingFaces)
+                return reject(SweepConstraintStatus::Nonconverged,"thermal expansion sweep/planarity constraints did not converge");
             geometryWarning(tolerances.diagnostics,metric,1,-1,false);
             output=std::move(certified); actualSweeps=std::move(measured);
             report.status=SweepConstraintStatus::Success; error.clear(); return true;
@@ -1747,7 +1782,7 @@ namespace chmt {
         Real interval,SurfaceMesh& output,std::string& error,const Tolerances& tolerances,bool* numericalFailure) {
         return rebuildTrajectorySurface(base.gasMesh,base.solidMesh,base.surface,gas,solid,interval,output,error,tolerances,numericalFailure);
     }
-    bool moveCoupledMeshesConstrainedImpl(const HostState& accepted, const std::vector<FilmAux>& candidateFilm,
+    bool moveCoupledMeshesConstrainedImpl(const HostState& accepted, const std::vector<FilmAux>& previousFilm, const std::vector<FilmAux>& candidateFilm,
         const std::vector<Real>& solidTargets, std::size_t materialCellCount, Real dt, HostMesh& gasOut, HostMesh& solidOut,
         SurfaceMesh& surfaceOut, SweepConstraintReport& report, std::string& error,
         const SweepConstraintControls& controls, const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps) {
@@ -1763,7 +1798,7 @@ namespace chmt {
         if ((reference.gasFace.size() != reference.solidFace.size()
             || solidTargets.size() != reference.solidFace.size()
             || candidateFilm.size() != reference.solidFace.size()
-            || accepted.filmAux.size() != reference.solidFace.size()))return errorAt(error,
+            || previousFilm.size() != reference.solidFace.size()))return errorAt(error,
             "coupled surface/film size mismatch", -1);
         HostMesh oldSolid = accepted.solidMesh, oldGas = accepted.gasMesh;
         if (!rebuildGeometryImpl(oldSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(oldGas,error,numericalFailure,tolerances.diagnostics))return false;
@@ -1777,7 +1812,7 @@ namespace chmt {
         std::vector<Real> acceptedThickness(ns);
         std::vector<int> gasCandidates;
         for (int i=0;i<ns;++i) {
-            acceptedThickness[i]=accepted.filmAux[i].thickness;
+            acceptedThickness[i]=previousFilm[i].thickness;
             if (reference.gasFace[i]>=0) gasCandidates.push_back(reference.gasFace[i]);
         }
         std::vector<int> mappedGasFaces,solidToGas;
@@ -1793,12 +1828,15 @@ namespace chmt {
 #ifdef CHMT_DEVICE_GEOMETRY
         std::vector<geometry_device::backend::BoundaryMotionFace> motionFaces;motionFaces.reserve(ns);
 #endif
+        if(!controls.restrictMotionToAblatingFaces&&!accepted.solidSweepRemainder.empty()
+            &&accepted.solidSweepRemainder.size()!=solidTargets.size())
+            return errorAt(error,"thermal expansion swept-volume remainder layout mismatch",-1);
         for (int i = 0; i<ns; ++i) {
             int f = reference.solidFace[i], g = reference.gasFace[i];
             if ((f<0 || f >= static_cast<int>(oldSolid.owner.size()) || g<-1
                 || g >= static_cast<int>(oldGas.owner.size()) || oldSolid.neighbour[f] >= 0 || (g >= 0
                 && oldGas.neighbour[g] >= 0)))return errorAt(error, "invalid coupled physical face", i);
-            const auto& old = accepted.filmAux[i];
+            const auto& old = previousFilm[i];
             const auto& now = candidateFilm[i];
             Vec3 n = normalized(oldSolid.areaVectors[f]);
 #ifndef CHMT_DEVICE_GEOMETRY
@@ -1810,11 +1848,17 @@ namespace chmt {
             if ((absValue(dot(toGeometry(now.baseVelocity), n))>1e-12*maxValue(1,
                 mag(now.baseVelocity))))return errorAt(error,
                 "normal moving support requires separate support trajectory (unsupported)", i);
+            // Thermal volume, quadrature and points use geometry precision. Feeding
+            // the seed through a stored physical velocity can lose several geometry ULPs.
+            const Real normalDisplacement=controls.restrictMotionToAblatingFaces
+                ?Real(now.solidFront)-Real(old.solidFront)
+                :(solidTargets[i]+(accepted.solidSweepRemainder.empty()?Real(0):accepted.solidSweepRemainder[i]))
+                    /mag(oldSolid.areaVectors[f]);
 #ifdef CHMT_DEVICE_GEOMETRY
-            motionFaces.push_back({f,old.solidFront,now.solidFront,now.thickness,
+            motionFaces.push_back({f,0,normalDisplacement,now.thickness,
                 {now.baseVelocity.x,now.baseVelocity.y,now.baseVelocity.z}});
 #else
-            const Vec3 delta = n*(now.solidFront-old.solidFront)+toGeometry(now.baseVelocity)*dt;
+            const Vec3 delta = n*normalDisplacement+toGeometry(now.baseVelocity)*dt;
             for (int k = oldSolid.faceOffsets[f]; k<oldSolid.faceOffsets[f+1]; ++k) {
                 int v = oldSolid.facePoints[k];
                 displacement[v] += delta*area;
@@ -1865,7 +1909,7 @@ namespace chmt {
         }
         for (auto& direction:directions) direction=normalized(direction);
 #endif
-        if(!reference.ablating.empty()){
+        if(controls.restrictMotionToAblatingFaces&&!reference.ablating.empty()){
             if(reference.ablating.size()!=std::size_t(ns))return errorAt(error,"surface ablation mask size mismatch",-1);
             for(int i=0;i<ns;++i)if(!reference.ablating[i]){
                 if(solidTargets[i]!=0)return errorAt(error,"fixed conjugate face has material recession",i);
@@ -1904,12 +1948,12 @@ namespace chmt {
                 geometry_device::adjacency(gasPointAdjacency,gasDefinition.offsets,gasDefinition.neighbours);
                 definition.solidTopology=geometry_device::faceTopology(oldSolid);definition.oldSolid=geometry_device::pack(oldSolid.points);
                 definition.solidFaces=reference.solidFace;definition.solidToGas=solidToGas;definition.pointThickness=newThickness;
-                for(int i=0;i<ns;++i){definition.previousFilmThickness.push_back(accepted.filmAux[i].thickness);definition.filmThickness.push_back(candidateFilm[i].thickness);}
+                for(int i=0;i<ns;++i){definition.previousFilmThickness.push_back(previousFilm[i].thickness);definition.filmThickness.push_back(candidateFilm[i].thickness);}
                 if(gasHasEmpty){definition.emptyAxis=gasExtrusion.axis;definition.emptyMate=gasExtrusion.mate;}
                 stageDefinition.wallFaces=geometry_device::meshTopology(oldGas).walls;stageDefinition.periodicPartner=oldGas.periodicPartner;
                 for(int i=0;i<ns;++i){
                     const int g=reference.gasFace[i],f=reference.solidFace[i];
-                    if(g<0||(accepted.filmAux[i].thickness==0&&candidateFilm[i].thickness==0))continue;
+                    if(g<0||(previousFilm[i].thickness==0&&candidateFilm[i].thickness==0))continue;
                     WetOffsetFace face;face.solid=f;face.gas=g;face.interfaceIndex=i;
                     const auto ga=mag(oldGas.areaVectors[g]),sa=mag(oldSolid.areaVectors[f]);
                     face.oldMismatch=absValue(ga-sa)>1e-10*maxValue(ga,sa)||
@@ -1968,7 +2012,7 @@ namespace chmt {
             for (std::size_t p=0;p<oldSolid.points.size();++p)
                 unchanged=unchanged && mag(trialSolid.points[p]-oldSolid.points[p])==0;
             for (int i=0;i<ns;++i)
-                unchanged=unchanged && candidateFilm[i].thickness==accepted.filmAux[i].thickness;
+                unchanged=unchanged && candidateFilm[i].thickness==previousFilm[i].thickness;
             if (unchanged) return stage(oldGas.points);
             std::vector<Vec3> newNormal(oldSolid.points.size());
             for (int f:reference.solidFace)
@@ -2010,7 +2054,7 @@ namespace chmt {
 
             for (int i=0;i<ns;++i) {
                 const int f=reference.solidFace[i],g=reference.gasFace[i];
-                if (g<0 || (accepted.filmAux[i].thickness==0 && candidateFilm[i].thickness==0)) continue;
+                if (g<0 || (previousFilm[i].thickness==0 && candidateFilm[i].thickness==0)) continue;
                 bool moving=false;
                 for (int k=oldSolid.faceOffsets[f];k<oldSolid.faceOffsets[f+1];++k) {
                     const int sv=oldSolid.facePoints[k],gv=solidToGas[sv];
@@ -2061,7 +2105,7 @@ namespace chmt {
             const Real requested=controls.absoluteVolumeTolerance+controls.relativeVolumeTolerance*absValue(solveTargets[f]);
             const Real floor=32*std::numeric_limits<Real>::epsilon()*mag(oldSolid.areaVectors[reference.solidFace[f]])*materialMeshScale;
             physicalLimits[f]=minValue(physicalLimits[f],maxValue(requested,floor));
-            if(solveTargets[f]!=0){
+            if(controls.restrictMotionToAblatingFaces&&solveTargets[f]!=0){
                 solveTargets[f]+=physicalLimits[f]*.5;
                 materialControls.faceVolumeTolerance[f]=physicalLimits[f]*.5;
             }else materialControls.faceVolumeTolerance[f]=physicalLimits[f];
@@ -2072,7 +2116,11 @@ namespace chmt {
             report.maximumSweepResidual=0;
             for(std::size_t f=0;f<physicalLimits.size();++f){
                 const Real residual=solidSweeps[reference.solidFace[f]]-physicalSolveTargets[f];
-                if(absValue(residual)>physicalLimits[f]) geometryWarning(tolerances.diagnostics,residual,physicalLimits[f],f);
+                if(absValue(residual)>physicalLimits[f]){
+                    geometryWarning(tolerances.diagnostics,residual,physicalLimits[f],f);
+                    if(!controls.restrictMotionToAblatingFaces)
+                        return errorAt(error,"thermal expansion physical volume exceeds its tolerance",f);
+                }
                 report.maximumSweepResidual=maxValue(report.maximumSweepResidual,absValue(residual));
             }
         }
@@ -2090,8 +2138,8 @@ namespace chmt {
     }
     bool moveCoupledMeshesConstrained(const HostState& state,const std::vector<FilmAux>& film,const std::vector<Real>& targets,
         std::size_t materialCellCount,Real dt,HostMesh& gas,HostMesh& solid,SurfaceMesh& surface,SweepConstraintReport& report,std::string& error,
-        const SweepConstraintControls& controls,const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps) {
-        try{return moveCoupledMeshesConstrainedImpl(state,film,targets,materialCellCount,dt,gas,solid,surface,report,error,controls,tolerances,numericalFailure,sweeps);}
+        const SweepConstraintControls& controls,const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps,const std::vector<FilmAux>* previousFilm) {
+        try{return moveCoupledMeshesConstrainedImpl(state,previousFilm?*previousFilm:state.filmAux,film,targets,materialCellCount,dt,gas,solid,surface,report,error,controls,tolerances,numericalFailure,sweeps);}
         catch(const std::bad_alloc&){if(numericalFailure)*numericalFailure=false;throw;}
         catch(const std::length_error&){if(numericalFailure)*numericalFailure=false;throw;}
     }

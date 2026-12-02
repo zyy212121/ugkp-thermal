@@ -1,4 +1,5 @@
 #include "BoundaryInjectionApi.H"
+#include "ParticleBaseSlot.H"
 #include "GpuFrozenParticleRelease.cuh"
 #include "gasBoundary/Resident.cuh"
 #include "gasBoundary/Evaluate.H"
@@ -12,7 +13,6 @@
 #define GPU_POOL_MASS_FALLBACK s.injectionParcelMass
 #define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::warpComponents
 #define GPU_POOL_STATIC_DIRECTORY 0
-#define GPU_POOL_CACHED_PROBABILITY 0
 #define GPU_POOL_SPLIT_DIRECTORY (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitLogical))
 #define GPU_POOL_DIRECT_PARTICLE_INDEX (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitBaseDirect))
 #define GPU_POOL_SAMPLING_READY(s, c)
@@ -28,9 +28,8 @@
 #define GPU_OPERATOR_TINY(x) x
 #define GPU_OPERATOR_THERMAL 1
 #define GPU_RECOVERY_INLINE 
-#define GPU_PERIODIC_FACE_KIND 6
-#define GPU_PERIODIC_COORDINATE(hit, shift, eps, normal) hit - shift + eps*normal
-#define GPU_WALL_COORDINATE(hit, eps, normal) hit - eps*normal
+#include "ParticleTrackingFace.H"
+using ParticleFaceKinds = ugkp::particleTracking::ThermalFaceKinds;
 #define GPU_RESET_CONTACT_AGE(s, i)
 #define GPU_CONTACT_DURATION(value) static_cast<double>(value)
 #define GPU_CONTACT_PEAK(value) static_cast<double>(value)
@@ -465,13 +464,12 @@ struct DeviceState
     double* poolThermalSumUz = nullptr;
     double* poolThermalSumU2 = nullptr;
     int* poissonPoolSampleTargetCount = nullptr;
+    double* poissonCellCollisionProbability = nullptr;
     double* poissonPoolMass = nullptr;
     double* poissonPoolMomX = nullptr;
     double* poissonPoolMomY = nullptr;
     double* poissonPoolMomZ = nullptr;
     double* poissonPoolEnergy = nullptr;
-    double* poissonPoolDiameter = nullptr;
-    double* poissonPoolDiameter2 = nullptr;
 
     double* px = nullptr;
     double* py = nullptr;
@@ -1190,13 +1188,12 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->poolThermalSumUz);
     release(s->poolThermalSumU2);
     release(s->poissonPoolSampleTargetCount);
+    release(s->poissonCellCollisionProbability);
     release(s->poissonPoolMass);
     release(s->poissonPoolMomX);
     release(s->poissonPoolMomY);
     release(s->poissonPoolMomZ);
     release(s->poissonPoolEnergy);
-    release(s->poissonPoolDiameter);
-    release(s->poissonPoolDiameter2);
 
     release(s->px);
     release(s->py);
@@ -1528,13 +1525,12 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->poolThermalSumUz, nc, "cudaMalloc strict poolThermalSumUz");
     rc |= allocate(s->poolThermalSumU2, nc, "cudaMalloc strict poolThermalSumU2");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
+    rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc poisson cell collision probability");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
     rc |= allocate(s->poissonPoolMomX, nc, "cudaMalloc strict poissonPoolMomX");
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");
     rc |= allocate(s->poissonPoolMomZ, nc, "cudaMalloc strict poissonPoolMomZ");
     rc |= allocate(s->poissonPoolEnergy, nc, "cudaMalloc strict poissonPoolEnergy");
-    rc |= allocate(s->poissonPoolDiameter, nc, "cudaMalloc strict poissonPoolDiameter");
-    rc |= allocate(s->poissonPoolDiameter2, nc, "cudaMalloc strict poissonPoolDiameter2");
 
     rc |= allocate(s->px, np, "cudaMalloc strict particle x");
     rc |= allocate(s->py, np, "cudaMalloc strict particle y");
@@ -1946,12 +1942,10 @@ int applyCollisionalPressureKick(DeviceState* s,const double dt,const int block,
                                                                        
 constexpr double mobilePackingJacobiOmega = 0.8;
 
-#include "operators/clearMobilePackingActivityCountsKernel.cuh"
+#include "operators/clearMobilePackingMomentsKernel.cuh"
 
 #include "operators/pointInsideCell.cuh"
 #include "operators/accumulateMobilePackingMomentsKernel.cuh"
-
-#include "operators/normalizeMobilePackingMomentsKernel.cuh"
 
 #include "../../../../common/gasNumerics/GpuPackingProjectionAlgebra.cuh"
 
@@ -2045,9 +2039,9 @@ int prepareParticleWallContactAreaScale(DeviceState* s, const int block)
     return 0;
 }
 
-#define GPU_POOL_INITIALIZATION_WITH_PROBABILITY 0
+#define GPU_POOL_REPORT_PRETRANSPORT_COUNT 0
 #include "operators/clearPoissonThermalPoolKernel.cuh"
-#undef GPU_POOL_INITIALIZATION_WITH_PROBABILITY
+#undef GPU_POOL_REPORT_PRETRANSPORT_COUNT
 
 #include "operators/accumulatePoissonPoolParticlesByCellKernel.cuh"
 
@@ -3840,7 +3834,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
 
-    clearPoissonThermalPoolKernel<<<grid, block>>>(s->deviceState);
+    clearPoissonThermalPoolKernel<<<grid, block>>>(s->deviceState, dt);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {
@@ -3848,7 +3842,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
     const size_t poolReduceSharedBytes =
-        8u*static_cast<size_t>(block)*sizeof(double);
+        6u*static_cast<size_t>(block)*sizeof(double);
 
     if (particleGrid > 0)
     {

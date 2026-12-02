@@ -12,19 +12,12 @@ struct CsrPoolOperation
     CsrReductionTask* current;
     GPU_OPERATOR_REAL* probability;
     float* collisionWarpPartials;
-    GPU_OPERATOR_TIME dt;
     __device__ bool prepare(DeviceState& s, const int task)
     {
         *current = s.csrReductionTasks[task];
         if constexpr (PoissonMode)
         {
-#if GPU_POOL_CACHED_PROBABILITY
-            *probability = s.csrCellTaskCount[current->cell] > 1
-                ? s.poissonCellCollisionProbability[current->cell]
-                : poissonCollisionProbabilityForCell(s, current->cell, dt);
-#else
-            *probability = poissonCollisionProbabilityForCell(s, current->cell, dt);
-#endif
+            *probability = s.poissonCellCollisionProbability[current->cell];
         }
         else *probability = GPU_OPERATOR_R(1.0);
         return true;
@@ -42,7 +35,7 @@ struct CsrPoolOperation
                 }
                 return;
             }
-            float sums[8];
+            float sums[6];
             if
             (
                 GPU_POOL_SPLIT_DIRECTORY
@@ -98,7 +91,7 @@ __global__ void accumulateCsrSegmentedPoolTasksPersistentKernel
         , DirectoryKind
 #endif
     > operation
-        {&descriptor, &probability, collisionWarpPartials, dt};
+        {&descriptor, &probability, collisionWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
@@ -111,14 +104,14 @@ struct CsrPoolFinalizeOperation
     const int c = s.csrMultiTaskCellList[multiIndex];
 
     if (s.csrCellTaskCount[c] == 1) return;
-        float sums[8] = {GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0)};
+        float sums[6] = {};
         const int firstTask = s.csrCellTaskOffset[c];
         const int endTask = GPU_POOL_END_TASK(s, c, firstTask);
         for (int task = firstTask + threadIdx.x; task < endTask; task += blockDim.x)
         {
-            float other[8];
-            for(int k=0;k<8;++k)other[k]=s.csrCollisionPartials[8u*size_t(task)+k];
-            mergeCollisionMomentGroup(sums,other);
+            float other[6];
+            for(int k=0;k<6;++k)other[k]=s.csrCollisionPartials[8u*size_t(task)+k];
+            mergeCollisionMomentGroup<6,true>(sums,other);
         }
         reducePoolMoments<PoolReductionTopology::warpComponents>(sums, collisionWarpPartials);
         if (threadIdx.x == 0)
@@ -161,7 +154,7 @@ int launchCsrSegmentedPoolReduction
     }
     const int warpCount = (block + 31)/32;
     const size_t sharedBytes =
-        8u*static_cast<size_t>(warpCount)*sizeof(float);
+        6u*static_cast<size_t>(warpCount)*sizeof(float);
     if (poissonMode)
     {
 #if GPU_POOL_STATIC_DIRECTORY

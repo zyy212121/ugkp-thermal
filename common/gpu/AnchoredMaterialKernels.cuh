@@ -120,12 +120,12 @@ struct ResidentAnchorEntries {
  int begin;
  __host__ __device__ RadiationEntryParticle<GpuReal> operator[](int i)const{
      const int slot=begin+i;
-     return readRadiationEntry(view,indices?indices[slot]:slot);
+     return readRadiationEntry(view,ugkp::particleDirectorySlot(indices,slot));
  }
 };
 __device__ ResidentAnchorEntries residentAnchorEntries(const AnchorWindowDescriptor& w,int begin){
  const auto view=resolveParticleRadiationResponse(w.residentEntries);
- return {view,view.cellOffsets?nullptr:w.residentIndices,begin};
+ return {view,radiationDirectoryIndices(view,w.residentIndices),begin};
 }
 __global__ void anchorInitializeWindow(const AnchorWindowDescriptor* window,RadiationDeviceView v){
  const auto& w=*window;const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=w.cells)return;

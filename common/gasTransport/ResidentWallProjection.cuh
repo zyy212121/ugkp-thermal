@@ -225,6 +225,9 @@ __global__ void assembleConservativeWallFlux(State *state) {
   s.gasPhiRhoUy[f] = result[2];
   s.gasPhiRhoUz[f] = result[3];
   s.gasPhiRhoE[f] = result[4];
+  if constexpr (HasBoundaryHeatPower<State>::value)
+    if (f >= s.nInternalFaces)
+      s.boundaryHeatPower[f - s.nInternalFaces] = 0;
 }
 template <class State>
 __global__ void conservativeKFluxBudget(State *state, double stepDt) {

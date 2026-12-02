@@ -1,4 +1,5 @@
 #pragma once
+#include "../ParticleBaseSlot.H"
 #include <type_traits>
 #include <utility>
 namespace mixtureParticles {
@@ -35,7 +36,7 @@ __device__ int parcel(const State&s,int c,int position,bool useCsr,bool useSplit
         if(useSplit)
         {
             const int baseCount=s.preBaseCellOffset[c+1]-s.preBaseCellOffset[c];
-            return position<baseCount?s.preBaseCellOffset[c]+position
+            return position<baseCount?ugkp::particleBaseSlot(s,s.preBaseCellOffset[c]+position)
                 :s.sortedParticleIndex[s.cellParticleOffset[c]+position-baseCount];
         }
     return useCsr?s.sortedParticleIndex[s.cellParticleOffset[c]+position]:position;

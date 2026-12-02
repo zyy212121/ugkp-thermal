@@ -1,6 +1,7 @@
 #pragma once
 
-template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GPU_OPERATOR_TIME time)
+template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GPU_OPERATOR_TIME time,
+    bool* scheduledComponents=nullptr)
 {
     if constexpr (ugkp::boundary::Capability<State>::value) {
         const auto& program=s.gasBoundaryProgram;
@@ -10,10 +11,11 @@ template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GP
         bool varying=false;
         for(int c=0;c<ugkp::boundary::Components;++c)varying=varying||b.function[c]>=0;
         if(!varying&&!total)return false;
-        double value[ugkp::boundary::Components];
+        GPU_OPERATOR_REAL value[ugkp::boundary::Components];
         for(int c=0;c<ugkp::boundary::Components;++c)
-            value[c]=ugkp::boundary::evaluate(program,b.function[c],double(time),b.value[c]);
+            value[c]=GPU_OPERATOR_REAL(ugkp::boundary::evaluate(program,b.function[c],double(time),b.value[c]));
         if(varying&&!total) {
+            if(scheduledComponents)*scheduledComponents=true;
 #define SET(component,field) if(b.function[ugkp::boundary::component]>=0) {s.gasBoundary##field[f]=value[ugkp::boundary::component];s.riemannBoundary##field[f]=value[ugkp::boundary::component];}
             SET(Density,Rho);SET(Ux,Ux);SET(Uy,Uy);SET(Uz,Uz);SET(Pressure,P);SET(Temperature,T);
 #undef SET
@@ -29,8 +31,8 @@ template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GP
         }
         GPU_OPERATOR_REAL meshNormal=0;
         if(!gasBoundaryMeshNormalSpeed(s,f,meshNormal))return true;
-        const double area=s.magSf[f];ugkp::boundary::Primitive result;
-        if(!ugkp::boundary::totalState(b,value,{owner.rho,owner.ux,owner.uy,owner.uz,owner.p,owner.T},
+        const GPU_OPERATOR_REAL area=s.magSf[f];ugkp::boundary::PrimitiveT<GPU_OPERATOR_REAL> result;
+        if(!ugkp::boundary::totalState(b,value,ugkp::boundary::PrimitiveT<GPU_OPERATOR_REAL>{owner.rho,owner.ux,owner.uy,owner.uz,owner.p,owner.T},
             R,s.Sfx[f]/area,s.Sfy[f]/area,s.Sfz[f]/area,meshNormal,result)) {
             ugkp::boundary::reportInvalidTotalState(s.diagnostics,f,R,result);
             return true;

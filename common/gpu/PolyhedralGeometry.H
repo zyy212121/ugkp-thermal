@@ -13,6 +13,11 @@ struct Topology {
     std::vector<int> faceOffsets,facePoints,cellOffsets,cellFaces,cellSigns,vertexOffsets,vertices;
 };
 struct WallDistanceResult {double distance=0;int invalidFace=-1;};
+// Both fields refer to the same topology, wall set and previous point array.
+struct CoincidentWallDistance {
+    const int* coordinatesDiffer=nullptr;
+    const WallDistanceResult* previous=nullptr;
+};
 struct BoundaryMotionFace {int face;double previousOffset,offset,thickness;Point supportVelocity;};
 struct BoundaryMotionPoint {Point displacement,direction;double weight=0,thickness=0;};
 struct BoundaryMotionDeviceInput {
@@ -62,7 +67,7 @@ public:
     ResidentPolyhedralGeometry(const Topology&,const std::vector<int>& wallFaces);
     ~ResidentPolyhedralGeometry();
     PolyhedralGeometryDeviceView view() const;
-    void rebuild(const Point* devicePoints,void* stream=nullptr);
+    void rebuild(const Point* devicePoints,void* stream=nullptr,CoincidentWallDistance reuse={});
     void sweep(const Point* deviceOld,const Point* deviceEndpoint,void* stream=nullptr);
 };
 struct TrajectoryDiagnostic {

@@ -9,15 +9,7 @@ __device__ auto gasWallExposedAreaFractionImpl
     const int f, int
 ) -> decltype(s.particleWallRepresentedContactArea, s.particleWallContactAreaScale, GPU_R(1.0))
 {
-    if
-    (
-        f < s.nInternalFaces
-     || f >= s.nFaces
-     || s.particleStuckModelConfigured == 0
-     || !s.particlesMayBePresent
-     || s.particleStuckCandidateMask == nullptr
-     || s.particleStuckCandidateMask[f] == 0
-    )
+    if (!ugkwp::wallUsesContactArea(s, f))
     {
         return GPU_R(1.0);
     }

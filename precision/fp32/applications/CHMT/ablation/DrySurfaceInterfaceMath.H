@@ -30,13 +30,13 @@ CHMT_HD inline dry::SurfaceProduction<Nc,Ns> drySurfaceProduction(const SurfaceP
 template<class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     const PhysicsConfig& p, const MaterialPrimitive& material, EnergyReal filmT, EnergyReal topT,
-    bool birth, SurfacePhysicsResult& out,bool* numericalFailure=nullptr,const Team& team=Team{}) {
+    bool birth, SurfacePhysicsResult& out,bool* numericalFailure=nullptr,const Team& team=Team{},EnergyReal temperatureLow=0) {
     if constexpr(SurfaceProbeExecution<Team>::count>1){
         auto& slots=team.template storage<SurfacePhysicsResult>();
         if(team.probe()==0){
             bool numerical=true;SurfacePhysicsResult result;
             const auto inner=team.inner();
-            const bool valid=evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,result,&numerical,inner);
+            const bool valid=evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,result,&numerical,inner,temperatureLow);
             if(inner.leader()){slots.result[0]=result;slots.valid[0]=valid;slots.numerical[0]=numerical;}
         }
         team.sync();out=slots.result[0];
@@ -54,6 +54,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     const EnergyReal solidRatio=in.hasSolid ? EnergyReal(in.solidArea)/EnergyReal(in.area) : 0;
     result.wet=false;
     result.topTemperature=topT;
+    result.topTemperatureLow=temperatureLow;
     const EnergyReal gasConductivity=gasMolecularConductivity(p,topT,in.bulk.Y);
     const EnergyReal gasConductance=gasConductivity>0
         ? EnergyReal(1)/(EnergyReal(in.gasDistance)/gasConductivity+EnergyReal(p.material.gasContactResistance)) : 0;
@@ -245,7 +246,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     result.gasAdvective+=primaryJ*gasKE;
     result.poreEnergy+=poreJ*gasKE;
     result.gasConductive=gasRatio*((p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer||p.gasTransportCoefficients.prandtlSpecies>=0)
-        ?wallClosure.conductiveHeatFlux:gasConductance*(topT-EnergyReal(in.bulk.temperature)));
+        ?wallClosure.conductiveHeatFlux:gasConductance*((topT-EnergyReal(in.bulk.temperature))+temperatureLow));
     result.gasPressureWork=gasRatio*mechanicalPressure*EnergyReal(result.gasWallSpeed);
     result.gasViscousWork=-gasRatio*surfaceEnergyDot(result.traction,result.gasState.velocity);
     result.gasEnergy=result.gasAdvective+result.gasConductive+result.gasPressureWork+result.gasViscousWork;
@@ -254,7 +255,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
 
 
     result.thermalResidual=result.gasEnergy+result.poreEnergy-solidDonorEnergy-poreDonorEnergy
-        -solidRatio*solidConductance*(EnergyReal(material.temperature)-topT)-result.radiationFlux;
+        -solidRatio*solidConductance*((EnergyReal(material.temperature)-topT)-temperatureLow)-result.radiationFlux;
     if ((!finite(result.thermalResidual) || !finite(result.phaseEnergy))) return surfaceEnergyFailure(p,result.thermalResidual,result.phaseEnergy);
     out=result; return true;
     }
@@ -266,6 +267,17 @@ struct DrySurfaceEvaluationWithTeam {
         const MaterialPrimitive& material,EnergyReal filmT,EnergyReal topT,bool birth,
         SurfacePhysicsResult& out,bool* numericalFailure) {
         return evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,out,numericalFailure,Team{});
+    }
+    CHMT_HD static bool supportsOffset(const PhysicsConfig& p){
+        // The direct Fourier operator uses temperature differences on both sides.
+        return p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
+            && p.gasTransportCoefficients.prandtlSpecies<0;
+    }
+    CHMT_HD static bool evaluateOffset(const SurfacePhysicsInput& in,const PhysicsConfig& p,
+        const MaterialPrimitive& material,EnergyReal filmT,ugkp::gpu::CompensatedValue<EnergyReal> temperature,
+        SurfacePhysicsResult& out,bool* numericalFailure){
+        return evaluateDrySurfaceTemperature(in,p,material,filmT,temperature.high,false,
+            out,numericalFailure,Team{},temperature.low);
     }
     CHMT_HD static bool evaluateBisection(const SurfacePhysicsInput& in,const PhysicsConfig& p,
         const MaterialPrimitive& material,EnergyReal filmT,EnergyReal lo,EnergyReal hi,
@@ -325,7 +337,7 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
             nullptr,numericalFailure,team))return false;
     }
     if(!evaluateDrySurfaceTemperature(in,lanePhysics,material,material.temperature,
-        candidate.topTemperature,false,candidate,numericalFailure,team))return false;
+        candidate.topTemperature,false,candidate,numericalFailure,team,candidate.topTemperatureLow))return false;
 
 
 
@@ -347,7 +359,7 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
 
 CHMT_HD inline WallFaceSample dryWallFaceSample(const SurfacePhysicsInput& input,
     const SurfacePhysicsResult& physics,const PhysicsConfig& config) {
-    WallFaceSample wall;wall.temperature=physics.topTemperature;wall.primaryKind=ExchangeKind::GasSolid;
+    WallFaceSample wall;wall.temperature=physics.topTemperature;wall.temperatureLow=physics.topTemperatureLow;wall.primaryKind=ExchangeKind::GasSolid;
     wall.velocity=physics.gasState.velocity-input.gasNormal*dot(physics.gasState.velocity,input.gasNormal);
     for(int s=0;s<Ns;++s){wall.speciesRate[s]=physics.gasSpecies[s];wall.poreRate[s]=physics.poreSpecies[s];wall.poreSweepRate[s]=physics.poreSweep[s];}
     for(int c=0;c<Nc;++c)wall.condensedRate[c]=physics.condensed[c];

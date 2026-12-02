@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 
 template<bool PoissonMode>
 __device__ void accumulateCsrSplitLogicalPoolTask
@@ -8,7 +9,7 @@ __device__ void accumulateCsrSplitLogicalPoolTask
     const int logicalBegin,
     const int logicalEnd,
     const GPU_OPERATOR_REAL collisionProbability,
-    float (&sums)[8],
+    float (&sums)[6],
     float* warpPartials
 )
 {
@@ -17,8 +18,6 @@ __device__ void accumulateCsrSplitLogicalPoolTask
     float momY = GPU_OPERATOR_R(0.0);
     float momZ = GPU_OPERATOR_R(0.0);
     float energy = GPU_OPERATOR_R(0.0);
-    float diameter = GPU_OPERATOR_R(0.0);
-    float diameter2 = GPU_OPERATOR_R(0.0);
     float count = GPU_OPERATOR_R(0.0);
 
     const int baseBegin = s.preBaseCellOffset[c];
@@ -31,8 +30,8 @@ __device__ void accumulateCsrSplitLogicalPoolTask
         const int logical = static_cast<int>(cursor);
         accumulateCsrSplitLogicalPoolParticle<PoissonMode>
         (
-            s, c, baseBegin + logical, collisionProbability,
-            mass, momX, momY, momZ, energy, diameter, diameter2, count
+            s, c, ugkp::particleBaseSlot(s, baseBegin + logical), collisionProbability,
+            mass, momX, momY, momZ, energy, count
         );
     }
 
@@ -47,7 +46,7 @@ __device__ void accumulateCsrSplitLogicalPoolTask
         (
             s, c, s.sortedParticleIndex[injectionPosition],
             collisionProbability,
-            mass, momX, momY, momZ, energy, diameter, diameter2, count
+            mass, momX, momY, momZ, energy, count
         );
     }
 
@@ -56,8 +55,6 @@ __device__ void accumulateCsrSplitLogicalPoolTask
     sums[2] = momY;
     sums[3] = momZ;
     sums[4] = energy;
-    sums[5] = diameter;
-    sums[6] = diameter2;
-    sums[7] = count;
-    blockReduceCollisionMoments<8>(sums, warpPartials);
+    sums[5] = count;
+    blockReduceCollisionMoments<6,true>(sums, warpPartials,logicalEnd-logicalBegin);
 }

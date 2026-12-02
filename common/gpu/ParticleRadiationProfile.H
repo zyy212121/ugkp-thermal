@@ -13,6 +13,15 @@
 
 namespace ugkp { namespace gpu {
 
+// A supplied cell directory can describe resident slots in physical order or
+// an explicit base map. The fallback belongs to the independently built CSR.
+template<class View>
+UGKP_RADIATION_PROFILE_HD inline const int* radiationDirectoryIndices(
+    const View& view, const int* fallback)
+{
+    return view.cellOffsets ? view.preBaseParticleIndex : fallback;
+}
+
 UGKP_RADIATION_PROFILE_HD inline bool radiationParticleEligible(int status, unsigned char wallState)
 {
     using namespace Foam::gpuThermal;

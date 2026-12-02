@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "CsrPersistentQueue.cuh"
 
 
@@ -11,7 +12,7 @@ __device__ __forceinline__ int poissonSampleLogicalParcel
 (const DeviceState& s,int c,int pos,bool split) {
     if(!split)return s.sortedParticleIndex[pos];
     const int base=s.preBaseCellOffset[c],count=s.preBaseCellOffset[c+1]-base;
-    return pos<count?base+pos:s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
+    return pos<count?ugkp::particleBaseSlot(s,base+pos):s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
 }
 struct PoissonSampleTask {
     CsrReductionTask* current;GPU_OPERATOR_REAL* scratch;int thetaDrag;
@@ -24,7 +25,7 @@ struct PoissonSampleTask {
             int i;
             if(d.source==static_cast<int>(CsrReductionTaskSource::splitLogical))
                 i=poissonSampleLogicalParcel(s,d.cell,pos,true);
-            else if(d.source==static_cast<int>(CsrReductionTaskSource::splitBaseDirect))i=pos;
+            else if(d.source==static_cast<int>(CsrReductionTaskSource::splitBaseDirect))i=ugkp::particleBaseSlot(s,pos);
             else i=s.sortedParticleIndex[pos];
             sampleOnePoissonPoolParticle<false>(s,i,thetaDrag!=0,q);
         }

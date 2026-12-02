@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "GpuCollisionCentralReduction.cuh"
 __device__ int collisionDirectoryCount(const DeviceState& s,int c,int directory)
 {
@@ -10,13 +11,13 @@ __device__ int collisionDirectoryParticle(const DeviceState& s,int c,int pos,int
 {
     if(!directory)return s.sortedParticleIndex[s.cellParticleOffset[c]+pos];
     const int base=s.preBaseCellOffset[c],count=s.preBaseCellOffset[c+1]-base;
-    return pos<count?base+pos:s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
+    return pos<count?ugkp::particleBaseSlot(s,base+pos):s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
 }
 template<bool SelectedPool>
 __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
 {
     DeviceState& s=*sp;const int c=blockIdx.x;
-    constexpr int components = SelectedPool ? 8 : 5;
+    constexpr int components = SelectedPool ? 6 : 5;
     float q[components] = {};
     const int count=collisionDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
@@ -30,15 +31,12 @@ __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
         float one[components] = {m, ux, uy, uz, 1.5f*m*theta};
         if constexpr (SelectedPool)
         {
-            const float d = clampMin(finiteOr(s.pd[i], s.particleDiameterFallback), 1.0e-12f);
-            one[5] = m*d;
-            one[6] = m*d*d;
-            one[7] = collisionCountWord(1);
+            one[5] = collisionCountWord(1);
         }
-        mergeCollisionMomentGroup(q,one);
+        mergeCollisionMomentGroup<components,SelectedPool>(q,one);
     }
     extern __shared__ float scratch[];
-    blockReduceCollisionMoments(q,scratch);
+    blockReduceCollisionMoments<components,SelectedPool>(q,scratch,count);
     if(!threadIdx.x)
     {
         if constexpr(SelectedPool)publishPoolCell<false>(s,c,q);

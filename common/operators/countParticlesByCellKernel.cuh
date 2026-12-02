@@ -10,34 +10,40 @@ __global__ void countParticlesByCellKernel(DeviceState* sp)
     {
         const int c = s.pCellId[i];
         const bool valid = (SurvivorsOnly ? s.pStatus[i] == 1 : s.pStatus[i] != 0) && c >= 0 && c < s.nCells;
-        if constexpr(SurvivorsOnly)if(!valid)Foam::gpuWall::releaseColdWall1DHandle(s,i);
-        if (!WarpAggregated)
+        if constexpr (SurvivorsOnly)
         {
+            if (!valid) Foam::gpuWall::releaseColdWall1DHandle(s, i);
+        }
+
+        int rank = -1;
+#if __CUDA_ARCH__ >= 700
+        if constexpr (WarpAggregated)
+        {
+            const unsigned activeMask = __activemask();
+            const unsigned validMask = __ballot_sync(activeMask, valid);
             if (valid)
             {
-                atomicAdd(&s.cellParticleCount[c], 1);
-            }
-            continue;
-        }
-#if __CUDA_ARCH__ >= 700
-        const unsigned int activeMask = __activemask();
-        const unsigned int validMask = __ballot_sync(activeMask, valid);
-        if (valid)
-        {
-            const unsigned int groupMask = __match_any_sync(validMask, c);
-            const int lane = threadIdx.x & 31;
-            const int leader = __ffs(groupMask) - 1;
-            if (lane == leader)
-            {
-                atomicAdd(&s.cellParticleCount[c], __popc(groupMask));
+                const unsigned groupMask = __match_any_sync(validMask, c);
+                const int lane = threadIdx.x & 31;
+                const int leader = __ffs(groupMask) - 1;
+                int first = 0;
+                if (lane == leader)
+                {
+                    first = atomicAdd(&s.cellParticleCount[c], __popc(groupMask));
+                }
+                first = __shfl_sync(groupMask, first, leader);
+                rank = first + __popc(groupMask & ((1u << lane) - 1u));
             }
         }
-#else
-        if (valid)
-        {
-            atomicAdd(&s.cellParticleCount[c], 1);
-        }
+        else
 #endif
+        if (valid)
+        {
+            rank = atomicAdd(&s.cellParticleCount[c], 1);
+        }
+
+        // The inactive cell-ID array is scratch until the next payload gather.
+        s.compactPCellId[i] = rank;
     }
 }
 
@@ -51,66 +57,17 @@ __global__ void initialiseParticleCellWritesKernel(DeviceState* sp)
     }
 }
 
-template<bool WarpAggregated, bool SurvivorsOnly = false>
-__global__ void scatterParticlesByCellKernel(DeviceState* sp)
+__global__ void scatterRankedParticlesByCellKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < nParticles; i += blockDim.x*gridDim.x)
     {
+        const int rank = s.compactPCellId[i];
+        if (rank < 0) continue;
+
         const int c = s.pCellId[i];
-        const bool valid = (SurvivorsOnly ? s.pStatus[i] == 1 : s.pStatus[i] != 0) && c >= 0 && c < s.nCells;
-        if (!WarpAggregated)
-        {
-            if (valid)
-            {
-                const int pos = atomicAdd(&s.cellParticleWrite[c], 1);
-                if
-                (
-                    pos >= s.cellParticleOffset[c]
-                 && pos < s.cellParticleOffset[c + 1]
-                )
-                {
-                    s.sortedParticleIndex[pos] = i;
-                }
-            }
-            continue;
-        }
-#if __CUDA_ARCH__ >= 700
-        const unsigned int activeMask = __activemask();
-        const unsigned int validMask = __ballot_sync(activeMask, valid);
-        if (valid)
-        {
-            const unsigned int groupMask = __match_any_sync(validMask, c);
-            const int lane = threadIdx.x & 31;
-            const int leader = __ffs(groupMask) - 1;
-            int groupBase = 0;
-            if (lane == leader)
-            {
-                groupBase = atomicAdd(&s.cellParticleWrite[c], __popc(groupMask));
-            }
-            groupBase = __shfl_sync(groupMask, groupBase, leader);
-            const unsigned int lowerLaneMask = lane == 0 ? 0u : ((1u << lane) - 1u);
-            const int laneRank = __popc(groupMask & lowerLaneMask);
-            const int pos = groupBase + laneRank;
-            if
-            (
-                pos >= s.cellParticleOffset[c]
-             && pos < s.cellParticleOffset[c + 1]
-            )
-            {
-                s.sortedParticleIndex[pos] = i;
-            }
-        }
-#else
-        if (valid)
-        {
-            const int pos = atomicAdd(&s.cellParticleWrite[c], 1);
-            if (pos >= s.cellParticleOffset[c] && pos < s.cellParticleOffset[c + 1])
-            {
-                s.sortedParticleIndex[pos] = i;
-            }
-        }
-#endif
+        const int pos = s.cellParticleOffset[c] + rank;
+        if (pos < s.cellParticleOffset[c + 1]) s.sortedParticleIndex[pos] = i;
     }
 }

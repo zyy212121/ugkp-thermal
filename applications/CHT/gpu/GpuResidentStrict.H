@@ -16,6 +16,7 @@
 #ifndef GpuResidentStrict_H
 #define GpuResidentStrict_H
 
+#include "ParticleTrackingFace.H"
 #include "fvCFD.H"
 #include "../../../common/DiagnosticsFoam.H"
 #include "GpuSchedulingConfiguration.H"
@@ -3568,7 +3569,7 @@ protected:
                         {
 
 
-                            kind = 6;
+                            kind = ugkp::particleTracking::ThermalFaceKinds::periodic;
                             neighbor = faceNeighbour[faceI];
                         }
                         else if (isA<processorPolyPatch>(pp))
@@ -3601,7 +3602,7 @@ protected:
                             const scalar coeff =
                                 particleBoundaryCoeff[patchI];
 
-                            kind = 5;
+                            kind = ugkp::particleTracking::ThermalFaceKinds::contact;
                             restitution = coeff;
                         }
                         else

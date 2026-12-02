@@ -435,6 +435,10 @@ template<class Archive,class Value> void visitMeshMotionConfigFields(Archive& a,
     a(x.spatialOrigin);
     a(x.angularFrequency);
     a(x.timeOrigin);
+    if(x.policy==MeshMotionPolicy::ThermalExpansion){
+        a(x.volumetricExpansionCoefficient);
+        a(x.referenceTemperature);
+    }
 }
 template<class Archive> void visit(Archive& a,MeshMotionConfig& x){visitMeshMotionConfigFields(a,x);}
 template<class Archive> void visit(Archive& a,const MeshMotionConfig& x){visitMeshMotionConfigFields(a,x);}
@@ -833,7 +837,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
 
             if(saved.sourceFingerprint!=expected.sourceFingerprint)
                 ugkp::diagnostics::hostWarning(ugkp::diagnostics::Code::RestartMetadata,
-                    {36004,__FILE__,__func__,__LINE__,"checkpoint configuration differs; reading named inventories with current constitutive inputs"});
+                    {36004,__FILE__,__func__,__LINE__,"checkpoint and current solver have different source fingerprints; reading named inventories with current constitutive inputs"});
 
         }
         decoder.limit=stateEnd;

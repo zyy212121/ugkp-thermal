@@ -6,11 +6,15 @@ using ugkp::gpu::AdvanceRequest;
 using ugkp::gpu::AdvanceStop;
 using ugkp::gpu::SteadyAdvanceControls;
 
-__global__ void selectSteadyWindowStart(AdvanceState* state,SteadyAdvanceControls controls,
-    const ugkp::diagnostics::DeviceContext* diagnostics,cudaGraphConditionalHandle handle){
-    if(threadIdx.x)return;
-    cudaGraphSetConditional(handle,!ugkp::diagnostics::hasFatal(diagnostics)
+template<class State>
+__global__ void selectSteadySampleStep(State* physics,AdvanceState* state,const AdvanceRequest* request,
+    const double* maximum,SteadyAdvanceControls controls,cudaGraphConditionalHandle newWindow,
+    cudaGraphConditionalHandle initial,cudaGraphConditionalHandle retained,bool split)
+{
+    ugkp::gpu::prepareAdvanceStep(physics,state,request,maximum);
+    cudaGraphSetConditional(newWindow,!ugkp::diagnostics::hasFatal(physics->diagnostics)
         &&(!state->windowSamples||state->windowSamples==controls.windowSamples));
+    ugkp::gpu::enterPhysicalBranch(physics,*state,initial,retained,split);
 }
 __global__ void resetSteadyWindowClock(AdvanceState* state){
     if(!threadIdx.x){state->windowSamples=0;state->windowDuration=0;state->windowReady=false;}
@@ -77,19 +81,25 @@ __global__ void decideSteadyWindow(AdvanceState* state,const Real* values,Steady
 }
 
 cudaGraphNode_t appendSteadyAdvancePreparation(DeviceState* state,ugkp::gpu::AdvanceGraphStorage& owner,
-    cudaGraph_t graph,cudaGraphNode_t dependency){
+    cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,cudaGraphConditionalHandle initial,
+    cudaGraphConditionalHandle retained,bool split){
     using namespace ugkp::gpu::executionGraphDetail;
     if(!owner.steadyConfigured)throw std::logic_error("steady advance controls are not configured");
     const auto controls=owner.steadyControls;
+    const auto* maximum=owner.maximumWorkspace+owner.maximumParts;
     if(state->gasSteadyMode){
-        return appendRecorded(graph,{dependency},owner.stream,[&]{
+        return appendRecorded(graph,dependencies,owner.stream,[&]{
+            ugkp::gpu::selectAdvanceStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,
+                owner.request,maximum,initial,retained,split);
             if(ugkwpGpuResidentStrictPrepareSteadyStep(state,controls.courant,controls.maximumDt))
                 throw std::runtime_error(lastError);
+            ugkp::gpu::enterSteadyPhysicalBranch<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,initial,retained,split);
         });
     }
     cudaGraphConditionalHandle handle;checked(cudaGraphConditionalHandleCreate(&handle,owner.graph,0,cudaGraphCondAssignDefault));
-    const auto select=appendRecorded(graph,{dependency},owner.stream,[&]{
-        selectSteadyWindowStart<<<1,1,0,owner.stream>>>(owner.state,controls,state->diagnostics,handle);
+    const auto select=appendRecorded(graph,dependencies,owner.stream,[&]{
+        selectSteadySampleStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,
+            maximum,controls,handle,initial,retained,split);
     });
     cudaGraph_t body=nullptr;const auto branch=addIf(graph,handle,{select},body);
     appendRecorded(body,{},owner.stream,[&]{

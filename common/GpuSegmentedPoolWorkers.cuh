@@ -12,19 +12,12 @@ struct CsrPoolOperation
     CsrReductionTask* current;
     GPU_OPERATOR_REAL* probability;
     GPU_OPERATOR_REAL* warpPartials;
-    GPU_OPERATOR_TIME dt;
     __device__ bool prepare(DeviceState& s, const int task)
     {
         *current = s.csrReductionTasks[task];
         if constexpr (PoissonMode)
         {
-#if GPU_POOL_CACHED_PROBABILITY
-            *probability = s.csrCellTaskCount[current->cell] > 1
-                ? s.poissonCellCollisionProbability[current->cell]
-                : poissonCollisionProbabilityForCell(s, current->cell, dt);
-#else
-            *probability = poissonCollisionProbabilityForCell(s, current->cell, dt);
-#endif
+            *probability = s.poissonCellCollisionProbability[current->cell];
         }
         else *probability = GPU_OPERATOR_R(1.0);
         return true;
@@ -42,7 +35,7 @@ struct CsrPoolOperation
                 }
                 return;
             }
-            GPU_OPERATOR_REAL sums[8];
+            GPU_OPERATOR_REAL sums[6];
             if
             (
                 GPU_POOL_SPLIT_DIRECTORY
@@ -98,7 +91,7 @@ __global__ void accumulateCsrSegmentedPoolTasksPersistentKernel
         , DirectoryKind
 #endif
     > operation
-        {&descriptor, &probability, warpPartials, dt};
+        {&descriptor, &probability, warpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
@@ -111,13 +104,13 @@ struct CsrPoolFinalizeOperation
     const int c = s.csrMultiTaskCellList[multiIndex];
 
     if (s.csrCellTaskCount[c] == 1) return;
-        GPU_OPERATOR_REAL sums[8] = {GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(0.0)};
+        GPU_OPERATOR_REAL sums[6] = {};
         const int firstTask = s.csrCellTaskOffset[c];
         const int endTask = GPU_POOL_END_TASK(s, c, firstTask);
         for (int task = firstTask + threadIdx.x; task < endTask; task += blockDim.x)
         {
             #pragma unroll
-            for (int component = 0; component < 8; ++component)
+            for (int component = 0; component < 6; ++component)
             {
                 sums[component] += s.csrHeavyPartials
                 [
@@ -166,7 +159,7 @@ int launchCsrSegmentedPoolReduction
     }
     const int warpCount = (block + 31)/32;
     const size_t sharedBytes =
-        8u*static_cast<size_t>(warpCount)*sizeof(GPU_OPERATOR_REAL);
+        6u*static_cast<size_t>(warpCount)*sizeof(GPU_OPERATOR_REAL);
     if (poissonMode)
     {
 #if GPU_POOL_STATIC_DIRECTORY

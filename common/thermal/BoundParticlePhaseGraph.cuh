@@ -22,6 +22,7 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
     auto* state=asState(handle);
     if(!state||!interval||!state->borrowedGasFields)
         throw std::invalid_argument("bound particle graph requires its owner, gas fields and device clock");
+    state->restartHistory.finishRestore();
     using namespace gpu;using namespace executionGraphDetail;
     if(!state->particlesMayBePresent){
         cudaGraphNode_t node=nullptr;

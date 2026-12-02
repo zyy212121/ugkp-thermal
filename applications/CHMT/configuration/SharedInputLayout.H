@@ -8,22 +8,21 @@ namespace chmt { namespace io {
 
 using ugkp::solverControls::regionalInputObject;
 
-inline Foam::dictionary sharedParticleInput(const Foam::dictionary& input) {
-    Foam::dictionary out(input);
+inline void normalizeParticleInput(Foam::dictionary& input) {
     if(input.found("gpuResidentRandomSeed")){
         Foam::token value(input.lookup("gpuResidentRandomSeed"));
         if(value.isLabel()||value.isScalar()){
             const double number=value.isLabel()?double(value.labelToken()):double(value.scalarToken());
             require(std::isfinite(number)&&number>=0&&number<18446744073709551616.0&&std::floor(number)==number,
                 "gpuResidentRandomSeed must contain a nonnegative integer within uint64 range");
-            out.set("gpuResidentRandomSeed",Foam::string(std::to_string(static_cast<std::uint64_t>(number))));
+            input.set("gpuResidentRandomSeed",Foam::string(std::to_string(static_cast<std::uint64_t>(number))));
         }
     }
     const auto number=[&](const char* current,const char* previous){
-        if(!out.found(current)&&input.found(previous))out.set(current,readNumber(input,previous));
+        if(!input.found(current)&&input.found(previous))input.set(current,readNumber(input,previous));
     };
     const auto boolean=[&](const char* current,const char* previous){
-        if(!out.found(current)&&input.found(previous))out.set(current,Foam::Switch(flag(input,previous)));
+        if(!input.found(current)&&input.found(previous))input.set(current,Foam::Switch(flag(input,previous)));
     };
     number("TpMin","particleTMin");number("TpMax","particleTMax");
     number("collisionalRestitution","gpuResidentCollisionalRestitution");
@@ -32,7 +31,6 @@ inline Foam::dictionary sharedParticleInput(const Foam::dictionary& input) {
     boolean("solveParticleTemperature","particleTemperatureTransport");
     boolean("collisionalPressure","gpuResidentCollisionalPressure");
     boolean("packingPressure","gpuResidentJammingPressure");
-    return out;
 }
 
 inline Foam::dictionary coupledSurfaceInput(const Foam::dictionary& coupled,

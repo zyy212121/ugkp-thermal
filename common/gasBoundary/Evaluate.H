@@ -2,42 +2,49 @@
 #include "Definition.H"
 #include "gasBoundary/TotalStateDiagnostic.H"
 namespace ugkp { namespace boundary {
-struct Primitive {double rho,ux,uy,uz,p,T;};
+template<class R> struct PrimitiveT {
+    using Real=R;
+    R rho,ux,uy,uz,p,T;
+};
+using Primitive=PrimitiveT<double>;
 
 
 
-UGKP_RESIDENT_BOUNDARY_HD inline bool totalState(const Face& f,const double* values,
-    const Primitive& owner,double R,double nx,double ny,double nz,double meshNormal,Primitive& out) {
+template<class R>
+UGKP_RESIDENT_BOUNDARY_HD inline bool totalState(const Face& f,const R* values,
+    const PrimitiveT<R>& owner,typename PrimitiveT<R>::Real gasConstant,
+    typename PrimitiveT<R>::Real nx,typename PrimitiveT<R>::Real ny,typename PrimitiveT<R>::Real nz,
+    typename PrimitiveT<R>::Real meshNormal,PrimitiveT<R>& out) {
     out=owner;
-    const double un=owner.ux*nx+owner.uy*ny+owner.uz*nz;
+    const R un=owner.ux*nx+owner.uy*ny+owner.uz*nz;
     const bool inflow=un-meshNormal<0;
     if(f.uMode==int(Velocity::Fixed)||(f.uMode==int(Velocity::InletOutlet)&&inflow)) {
         out.ux=values[Ux];out.uy=values[Uy];out.uz=values[Uz];
     } else if(f.uMode==int(Velocity::PressureInletOutlet)&&inflow) {
-        const double tangentNormal=values[Ux]*nx+values[Uy]*ny+values[Uz]*nz;
+        const R tangentNormal=values[Ux]*nx+values[Uy]*ny+values[Uz]*nz;
         out.ux=un*nx+values[Ux]-tangentNormal*nx;
         out.uy=un*ny+values[Uy]-tangentNormal*ny;
         out.uz=un*nz+values[Uz]-tangentNormal*nz;
     }
-    const double kinetic=inflow?.5*(out.ux*out.ux+out.uy*out.uy+out.uz*out.uz):0;
+    const R kinetic=inflow?R(.5)*(out.ux*out.ux+out.uy*out.uy+out.uz*out.uz):0;
 
 
 
-    const double pressureKinetic=kinetic-(inflow&&f.uMode==int(Velocity::PressureInletOutlet)
-        ?.5*(values[Ux]*values[Ux]+values[Uy]*values[Uy]+values[Uz]*values[Uz]):0);
+    const R pressureKinetic=kinetic-(inflow&&f.uMode==int(Velocity::PressureInletOutlet)
+        ?R(.5)*(values[Ux]*values[Ux]+values[Uy]*values[Uy]+values[Uz]*values[Uz]):0);
     if(f.tMode==int(Scalar::Fixed))out.T=values[Temperature];
     if(f.tMode==int(Scalar::Total))
-        out.T=values[Temperature]-kinetic*(f.temperatureGamma-1)/(f.temperatureGamma*R);
-    if(!(out.T>0)||!(R>0))return false;
+        out.T=values[Temperature]-kinetic*(R(f.temperatureGamma)-1)/(R(f.temperatureGamma)*gasConstant);
+    if(!(out.T>0)||!(gasConstant>0))return false;
     if(f.pMode==int(Scalar::Fixed))out.p=values[Pressure];
     if(f.pMode==int(Scalar::Total)) {
-        const double psi=1/(R*out.T);
-        if(f.compressiblePressure&&f.pressureGamma>1) {
-            const double g=(f.pressureGamma-1)/f.pressureGamma;
-            out.p=values[Pressure]/::pow(1+psi*g*pressureKinetic,1/g);
+        const R psi=1/(gasConstant*out.T);
+        if(f.compressiblePressure&&R(f.pressureGamma)>1) {
+            const R g=(R(f.pressureGamma)-1)/R(f.pressureGamma);
+            out.p=values[Pressure]/std::pow(1+psi*g*pressureKinetic,1/g);
         } else out.p=values[Pressure]/(1+psi*pressureKinetic);
-    } else if(f.rhoMode&& !f.pMode)out.p=values[Density]*R*out.T;
-    out.rho=out.p/(R*out.T);
+    } else if(f.rhoMode&& !f.pMode)out.p=values[Density]*gasConstant*out.T;
+    out.rho=out.p/(gasConstant*out.T);
     return out.p>0&&out.rho>0&&std::isfinite(out.rho)&&std::isfinite(out.p)&&std::isfinite(out.T)
         &&std::isfinite(out.ux)&&std::isfinite(out.uy)&&std::isfinite(out.uz);
 }

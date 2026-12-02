@@ -15,24 +15,20 @@ template<class BinningKernel>
 int queryParticleKernelResidency
 (DeviceState* s, BinningKernel binningKernel, int& residentBlocks)
 {
-    int trackingBlocks = 0;
-    int binningBlocks = 0;
-    cudaError_t err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-        (&trackingBlocks, s->particleTrackingKernel, s->particleBlockThreads, 0);
-    if (err == cudaSuccess)
-        err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-            (&binningBlocks, binningKernel, s->particleBlockThreads, 0);
+    // Tracking has its own occupancy-sized launch. The ordinary particle
+    // passes use grid-stride loops and may have many more resident blocks.
+    const cudaError_t err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
+        (&residentBlocks, binningKernel, s->particleBlockThreads, 0);
     if (err != cudaSuccess)
     {
-        setLastError("particle launch occupancy query", err);
+        setLastError("particle binning occupancy query", err);
         return 1;
     }
-    if (trackingBlocks <= 0 || binningBlocks <= 0)
+    if (residentBlocks <= 0)
     {
-        setLastErrorText("selected particle block has zero kernel occupancy");
+        setLastErrorText("selected particle block has zero binning occupancy");
         return 1;
     }
-    residentBlocks = trackingBlocks < binningBlocks ? trackingBlocks : binningBlocks;
     return 0;
 }
 

@@ -1,19 +1,15 @@
 #pragma once
-__device__ GPU_OPERATOR_REAL facePlaneDistance(const DeviceState& s, int p, GPU_OPERATOR_REAL x, GPU_OPERATOR_REAL y, GPU_OPERATOR_REAL z)
+#include "GpuOperatorContract.cuh"
+__device__ GPU_OPERATOR_GEOMETRY facePlaneDistance(const DeviceState& s, int p, GPU_OPERATOR_GEOMETRY x, GPU_OPERATOR_GEOMETRY y, GPU_OPERATOR_GEOMETRY z)
 {
     return s.planeNx[p]*x + s.planeNy[p]*y + s.planeNz[p]*z - s.planeD[p];
 }
-__device__ __forceinline__ GPU_OPERATOR_REAL cellClassificationTolerance(const DeviceState& s, int c)
+__device__ __forceinline__ GPU_OPERATOR_GEOMETRY cellClassificationTolerance(const DeviceState& s, int c)
 {
-    return GPU_OPERATOR_R(1e-9)*clampMin(s.cellLength[c], GPU_OPERATOR_R(1e-12));
+    return GPU_OPERATOR_G(1e-9)*clampMin(s.cellLength[c], GPU_OPERATOR_G(1e-12));
 }
-__device__ GPU_OPERATOR_REAL faceClassificationTolerance(const DeviceState& s, int c, int p, GPU_OPERATOR_REAL x, GPU_OPERATOR_REAL y, GPU_OPERATOR_REAL z)
+__device__ GPU_OPERATOR_GEOMETRY faceClassificationTolerance(const DeviceState& s, int c, int p, GPU_OPERATOR_GEOMETRY x, GPU_OPERATOR_GEOMETRY y, GPU_OPERATOR_GEOMETRY z)
 {
-    const GPU_OPERATOR_REAL legacy = cellClassificationTolerance(s, c);
+    const GPU_OPERATOR_GEOMETRY legacy = cellClassificationTolerance(s, c);
     return legacy;
-}
-__device__ GPU_OPERATOR_REAL insideFaceCoordinate(GPU_OPERATOR_REAL hit, GPU_OPERATOR_REAL normal, GPU_OPERATOR_REAL eps)
-{
-    const GPU_OPERATOR_REAL shifted = hit - eps*normal;
-    return shifted;
 }

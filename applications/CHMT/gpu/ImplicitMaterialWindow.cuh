@@ -107,12 +107,13 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
 ImplicitWindowThermalFields implicitWindowThermalFields(MaterialBackend& b){
     auto& s=b.implicit;return {s.capacity.data(),s.source.data(),s.conductivity.data(),b.stream.get()};
 }
+GuardedMaterialGraph& guardedMaterialGraph(MaterialBackend& b){return b.implicit.guardedGraph;}
 bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDiffusion& diffusion,
     ugkp::gpu::SparseConjugateGradient& sparse,std::string& error){
     auto& s=b.implicit;
     s.diffusion=&diffusion;s.sparse=&sparse;
     if(!b.waitConduction(diffusion.deviceValues().readyStream))return b.failure(error);
-    auto signature=diffusion.residentExecutionSignature();signature.append(sparse.residentExecutionSignature());
+    auto signature=diffusion.residentExecutionSignature(&s.controls.data()->interval);signature.append(sparse.residentExecutionSignature());
     signature.add(b.cells);signature.add(s.transport);signature.add(s.darcy);signature.add(s.diffusionActive);
     signature.add(b.physics.enableReactions);
     signature.add(b.initial.data());signature.add(b.next.data());signature.add(b.initialVolumes.data());
@@ -133,6 +134,10 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(s.caloric.data());signature.add(s.thermal.data());signature.add(s.splitFlux.data());signature.add(s.capacity.data());
     signature.add(s.source.data());signature.add(s.conductivity.data());signature.add(s.cellMetrics.data());signature.add(s.faceMetrics.data());
     signature.add(s.parts.data());signature.add(s.linear.data());signature.add(s.report.data());
+    signature.add(m.faces);signature.add(m.diffusionOffsets);signature.add(m.diffusionFaces);signature.add(m.diffusionSides);
+    signature.add(w.stabilityRate);signature.add(w.cellDtLimit);signature.add(w.rates);signature.add(w.cellErrors);signature.add(w.faceErrors);
+    signature.add(b.diagnostics.device());signature.add(s.surfaceCells.size());signature.add(s.surfaceCells.data());
+    signature.add(s.surfaceOffsets.data());signature.add(s.surfaceFaces.data());signature.add(s.receivers.data());
     if(!(signature==s.signature)){s.signature=std::move(signature);++s.revision;}
     error.clear();return true;
 }

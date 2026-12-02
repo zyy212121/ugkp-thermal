@@ -12,6 +12,7 @@
 #include "materials/MaterialDrive.H"
 #include "materials/MaterialSourceAudit.H"
 #include "materials/MaterialRecessionMath.H"
+#include "materials/ThermalExpansion.H"
 #include "materials/SurfacePacketAddressing.H"
 #include "materials/MaterialStepReuse.H"
 #include "ablation/CpuSurfaceInterface.H"
@@ -273,6 +274,7 @@ bool baseTrace(const HostState& base,const PhysicsConfig& p,std::vector<GasPrimi
 struct CpuMaterialDriver::Implementation {
     std::unique_ptr<ugkp::gpu::SparseConjugateGradient> conduction;
     MaterialConductionWorkspace conductionWorkspace;
+    ThermalExpansionConnectivity expansionConnectivity;
     bool parentPrepared=false,parentConduction=false;
     ModelConfig model;Foam::fvMesh* mesh;
     ugkwp::GasMechanismConfiguration mechanism;

@@ -132,7 +132,7 @@ CHMT_HD inline void applyFaceEnergy(const Face& face,EnergyReal flux,EnergyReal*
 struct CellThermal {EnergyReal anchor,minimum,capacity;};
 
 CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,PhysicalReal temperature,
-    PhysicalReal volume,const PhysicsConfig& p,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive){
+    PhysicalReal volume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive){
     for(int k=0;k<components;++k){
         if(!finite(mass[k])||mass[k]<-maxValue(p.tolerances.absoluteMass,
             PhysicalReal(32)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(initial[k]))){
@@ -141,6 +141,7 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
         if(mass[k]<0)mass[k]=0;
     }
     q=inventory(mass);
+    if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion)q.porosity=base.porosity;
     bool numerical=true;
     if(makeMaterialCaloric(q,p,caloric,numerical)!=MaterialCaloricCode::Success)
         return "invalid implicit material caloric inventory";

@@ -30,7 +30,8 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
                     s.gasSpecies.positivityScale[k*s.nCells+c]=GPU_OPERATOR_R(1.0);
         return;
     }
-    GPU_OPERATOR_REAL inventoryVolume;
+    using Geometry=std::remove_cv_t<std::remove_reference_t<decltype(s.V[0])>>;
+    Geometry inventoryVolume;
     bool inventoryVolumeComputed=false;
     GPU_OPERATOR_REAL outgoingMassFlux = GPU_OPERATOR_R(0.0);
     const int start = s.cellPlaneStart[c];
@@ -62,20 +63,21 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
     GPU_OPERATOR_REAL scale = GPU_OPERATOR_R(1.0);
     if (outgoingMassFlux > GPU_OPERATOR_R(0.0) && dt > GPU_OPERATOR_R(0.0))
     {
-        const GPU_OPERATOR_REAL* volumes;
+        bool haveVolume=s.V!=nullptr;
         if constexpr(ugkwp::GasGeometryCapability<GasState>::value)
-            volumes=ugkwp::gasMovingGeometry(s)?s.gasGeometry.oldVolume:s.V;
-        else volumes=s.V;
-        if(!volumes)
+            if(ugkwp::gasMovingGeometry(s))haveVolume=s.gasGeometry.oldVolume!=nullptr;
+        if(!haveVolume)
         {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
-        inventoryVolume=volumes[c];
+        if constexpr(ugkwp::GasGeometryCapability<GasState>::value)
+            inventoryVolume=ugkwp::gasMovingGeometry(s)?Geometry(s.gasGeometry.oldVolume[c]):Geometry(s.V[c]);
+        else inventoryVolume=s.V[c];
         if(!ugkwp::gasFinite(inventoryVolume))
         {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
         inventoryVolume*=ugkwp::gasCellAperture(s,c);
         inventoryVolumeComputed=true;
         scale=ugkwp::inventoryOutflowScale(
             clampMin(s.rho[c]-s.rhoMin,GPU_OPERATOR_R(0)),inventoryVolume,
-            GPU_OPERATOR_REAL(dt),outgoingMassFlux);
+            dt,outgoingMassFlux);
     }
     s.gasFluxPositivityScale[c] = scale;
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
@@ -105,13 +107,14 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
                 {
                     if(!inventoryVolumeComputed)
                     {
-                        const GPU_OPERATOR_REAL* volumes;
+                        bool haveVolume=s.V!=nullptr;
                         if constexpr(ugkwp::GasGeometryCapability<GasState>::value)
-                            volumes=ugkwp::gasMovingGeometry(s)?s.gasGeometry.oldVolume:s.V;
-                        else volumes=s.V;
-                        if(!volumes)
+                            if(ugkwp::gasMovingGeometry(s))haveVolume=s.gasGeometry.oldVolume!=nullptr;
+                        if(!haveVolume)
                         {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
-                        inventoryVolume=volumes[c];
+                        if constexpr(ugkwp::GasGeometryCapability<GasState>::value)
+                            inventoryVolume=ugkwp::gasMovingGeometry(s)?Geometry(s.gasGeometry.oldVolume[c]):Geometry(s.V[c]);
+                        else inventoryVolume=s.V[c];
                         if(!ugkwp::gasFinite(inventoryVolume))
                         {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
                         inventoryVolume*=ugkwp::gasCellAperture(s,c);
@@ -119,7 +122,7 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
                     }
                     factor=ugkwp::inventoryOutflowScale(
                         s.gasSpecies.rho[k*s.nCells+c],inventoryVolume,
-                        GPU_OPERATOR_REAL(dt),outflow);
+                        dt,outflow);
                 }
                 s.gasSpecies.positivityScale[k*s.nCells+c]=factor;
             }
@@ -187,14 +190,24 @@ __global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativ
                 }
                 scale=GPU_OPERATOR_R(1.0);
             }
-            for (int k=0; k<ugkwp::GasStateTraits<GasState>::speciesCount; ++k)
-                s.gasSpecies.flux[k*s.nFaces+f]=ugkwp::scaleInventoryFlux(s.gasSpecies.flux[k*s.nFaces+f],scale);
         }
     }
-    s.gasPhiRho[f] = ugkwp::scaleInventoryFlux(s.gasPhiRho[f],scale);
-    s.gasPhiRhoUx[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUx[f],scale);
-    s.gasPhiRhoUy[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUy[f],scale);
-    s.gasPhiRhoUz[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUz[f],scale);
-    s.gasPhiRhoE[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoE[f],scale);
-    publishLimitedGasWallEnergy(s, f, 0);
+
+    // Identity scaling preserves all finite fluxes, including signed zero.
+    // The wall ledger below consumes the final flux for every scale.
+    if (scale != GPU_OPERATOR_R(1.0))
+    {
+        if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
+        {
+            if (ugkwp::mixtureGasActive(s))
+                for (int k=0; k<ugkwp::GasStateTraits<GasState>::speciesCount; ++k)
+                    s.gasSpecies.flux[k*s.nFaces+f]=ugkwp::scaleInventoryFlux(s.gasSpecies.flux[k*s.nFaces+f],scale);
+        }
+        s.gasPhiRho[f] = ugkwp::scaleInventoryFlux(s.gasPhiRho[f],scale);
+        s.gasPhiRhoUx[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUx[f],scale);
+        s.gasPhiRhoUy[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUy[f],scale);
+        s.gasPhiRhoUz[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoUz[f],scale);
+        s.gasPhiRhoE[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoE[f],scale);
+    }
+    publishLimitedGasWallEnergy(s, f, scale);
 }

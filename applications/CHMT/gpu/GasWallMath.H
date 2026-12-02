@@ -18,7 +18,7 @@ struct GasWallInput {
     const ugkwp::gaswall::WallMatchingState<Real,Ns>* preparedMatching=nullptr;
     const Real* preparedMatchingPressure=nullptr;
     GasPrimitive bulk{}; GasGradient gradient{};
-    Real temperature=0,gasDistance=0,area=0,gasArea=0,dt=0,normalSpeed=0,sweptVolume=0;
+    Real temperature=0,temperatureLow=0,gasDistance=0,area=0,gasArea=0,dt=0,normalSpeed=0,sweptVolume=0;
     Real exposedGasHeatFraction=1;
     Vec3 normal{},velocity{};
     ExchangeKind primaryKind=ExchangeKind::GasSolid;
@@ -79,7 +79,8 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
     }
     if(!reuse){
         const bool evaluated=evaluateInterfaceGasClosure(in.bulk,in.gradient,in.temperature,in.gasDistance,in.velocity,in.normal,
-            in.normalSpeed,species,p.tolerances.absoluteMass/(in.dt*in.gasArea),p,in.wallContext,closure);
+            in.normalSpeed,species,p.tolerances.absoluteMass/(in.dt*in.gasArea),p,in.wallContext,closure,
+            nullptr,ugkwp::gaswall::detail::SerialWallTeam{},in.temperatureLow);
         if(!evaluated)return false;
     }
     result.trace=closure.trace;result.traction=closure.traction;

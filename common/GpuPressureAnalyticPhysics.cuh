@@ -9,16 +9,16 @@ __device__ inline void applyCollisionalPressureProjectionOneParticle
     DeviceState& s,
     const int i,
     const int c,
-    const double ux0,
-    const double uy0,
-    const double uz0,
-    const double ux1,
-    const double uy1,
-    const double uz1,
-    const double theta1,
+    const PressureReal ux0,
+    const PressureReal uy0,
+    const PressureReal uz0,
+    const PressureReal ux1,
+    const PressureReal uy1,
+    const PressureReal uz1,
+    const PressureReal theta1,
     const bool resolved,
-    const double thermalScale,
-    const double thetaScale
+    const PressureReal thermalScale,
+    const PressureReal thetaScale
 )
 {
     if
@@ -40,20 +40,21 @@ __device__ inline void applyCollisionalPressureProjectionOneParticle
 #include "GpuPressureCellTraversal.cuh"
 #include "GpuPressureAnalyticAdapter.cuh"
 template<bool SplitDirectory, bool CompactParticles = false>
-__global__ void applyAnalyticPressureProjectionKernel(DeviceState* sp,const double requestedDt)
+__global__ void applyAnalyticPressureProjectionKernel(DeviceState* sp,const PressureTime requestedDt)
 {
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
     runCellPressureProjection<AnalyticPressureOperation,
         SplitDirectory?PressureDirectory::Split:PressureDirectory::Full,CompactParticles>(sp,dt);
 }
 
+template<bool SkipMarked = false>
 __global__ void preparePressureProjectionCacheKernel
-(DeviceState* sp, const double requestedKickDt)
+(DeviceState* sp, const PressureTime requestedKickDt, const int* marked = nullptr)
 {
     const auto kickDt=ugkwp::particleResidentStepDt(*sp,requestedKickDt);
     DeviceState& s = *sp;
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
-    if (c < s.nCells)
+    if (c < s.nCells && (!SkipMarked || !marked[c]))
         s.pressureProjectionCache[c] = preparePressureProjectionCell(s, c, kickDt);
 }
 

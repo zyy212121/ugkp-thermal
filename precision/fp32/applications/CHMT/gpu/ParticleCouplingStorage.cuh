@@ -1,6 +1,7 @@
 #include <cmath>
 #pragma once
 #include "gpu/SharedGasDeviceStorage.cuh"
+#include "ParticleTrackingFace.H"
 #include "../../../common/thermal/ParticleGasBinding.H"
 #include "../../../common/thermal/ParticleGeometryApi.H"
 #include "../../../common/thermal/ParticleStateApi.H"
@@ -52,7 +53,8 @@ public:
 
         std::vector<int> kinds(faces,0);
         for(int f=0;f<faces;++f){const auto kind=state.gasMesh.boundaryKind[f];
-            kinds[f]=contact[f]?5:kind==BoundaryKind::Periodic?6:
+            kinds[f]=contact[f]?ugkp::particleTracking::ThermalFaceKinds::contact:
+                kind==BoundaryKind::Periodic?ugkp::particleTracking::ThermalFaceKinds::periodic:
                 (kind==BoundaryKind::Slip||kind==BoundaryKind::Empty)?1:kind==BoundaryKind::NoSlip?2:0;
         }
         const std::vector<double> unit(faces,1.);

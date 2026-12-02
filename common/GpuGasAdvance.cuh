@@ -407,34 +407,12 @@ int finaliseGasBoundaryStage(GasHostState* s, const GasHostPolicy::Time dt, cons
         return 0;
     }
 
-    updateLegacyGasBoundaryMirrorKernel<<<allFaceGrid, block, 0, s->gasCaptureStream>>>
-    (
-        s->deviceState,
-        simulationTime
-    );
+    updateBothGasBoundaryMirrorsKernel<<<allFaceGrid, block, 0, s->gasCaptureStream>>>
+        (s->deviceState,simulationTime);
     cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess)
     {
-        setLastError
-        (
-            "updateLegacyGasBoundaryMirrorKernel final gas boundary",
-            err
-        );
-        return 1;
-    }
-
-    updateRiemannBoundaryMirrorKernel<<<allFaceGrid, block, 0, s->gasCaptureStream>>>
-    (
-        s->deviceState,simulationTime
-    );
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError
-        (
-            "updateRiemannBoundaryMirrorKernel final gas boundary",
-            err
-        );
+        setLastError("update gas boundary mirrors at end of stage", err);
         return 1;
     }
 
@@ -658,12 +636,9 @@ int prepareGasTrialTransport(GasHostState* s,const GasHostPolicy::Time dt,
                 const int faceBlock=s->fixedFaceBlockThreads,faceGrid=(s->nFaces-s->nInternalFaces+faceBlock-1)/faceBlock;
                 if(faceGrid>0)
                 {
-                    updateLegacyGasBoundaryMirrorKernel<<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,simulationTime);
-                    auto error=cudaGetLastError();
-                    if(error!=cudaSuccess){setLastError("wall preflight boundary time",error);return 1;}
-                    updateRiemannBoundaryMirrorKernel<<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,simulationTime);
-                    error=cudaGetLastError();
-                    if(error!=cudaSuccess){setLastError("wall preflight boundary state",error);return 1;}
+                    updateBothGasBoundaryMirrorsKernel<<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,simulationTime);
+                    const auto error=cudaGetLastError();
+                    if(error!=cudaSuccess){setLastError("wall preflight boundary mirrors",error);return 1;}
                 }
                 computeGasPrimitiveGradientsKernel<<<grid,block,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
                 const auto gradientError=cudaGetLastError();

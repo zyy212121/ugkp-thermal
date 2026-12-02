@@ -20,6 +20,7 @@ struct SweepConstraintControls {
     int maximumDegreesOfFreedom=0, maximumConstraints=0;
     std::size_t maximumModeEntries=0;
     std::size_t maximumWorkspaceBytes=0;
+    bool restrictMotionToAblatingFaces=true;
 };
 inline SweepConstraintControls materialSweepControls(const MeshNumericalControls& input) {
     SweepConstraintControls controls;
@@ -159,7 +160,8 @@ bool moveCoupledMeshesConstrained(const HostState&, const std::vector<FilmAux>&,
     const std::vector<Real>& solidTargetSweeps, std::size_t materialCellCount, Real interval,
     HostMesh& gas, HostMesh& solid, SurfaceMesh&, SweepConstraintReport&,
     std::string& error, const SweepConstraintControls& controls=SweepConstraintControls{},
-    const Tolerances& tolerances=Tolerances{},bool* numericalFailure=nullptr,CoupledMeshSweeps* sweeps=nullptr);
+    const Tolerances& tolerances=Tolerances{},bool* numericalFailure=nullptr,CoupledMeshSweeps* sweeps=nullptr,
+    const std::vector<FilmAux>* previousFilm=nullptr);
 
 bool moveCoupledMeshesConstrained(const HostState&, const std::vector<FilmAux>&,
     const std::vector<Real>& solidTargetSweeps, Real interval,

@@ -25,7 +25,7 @@ __global__ void relaxMobileParticlesToResidentGasKernelStatic
          && s.pStuck[i] == Foam::gpuThermal::particleWallMobile
         )
         {
-            relaxOneParticleToResidentGas(s, i, dt, dragModel);
+            relaxOneParticleToResidentGas<true>(s, i, dt, dragModel);
         }
     }
 }
@@ -59,7 +59,7 @@ __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
          && s.pStuck[i] != Foam::gpuThermal::particleWallMobile
         )
         {
-            relaxOneParticleToResidentGas(s, i, dt, dragModel);
+            relaxOneParticleToResidentGas<false>(s, i, dt, dragModel);
         }
     }
 }

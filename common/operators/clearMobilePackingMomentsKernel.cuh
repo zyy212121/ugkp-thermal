@@ -1,16 +1,5 @@
 #pragma once
-
-__global__ void clearMobilePackingActivityCountsKernel(DeviceState* sp)
-{
-    DeviceState& s = *sp;
-    if (blockIdx.x == 0 && threadIdx.x == 0)
-    {
-        s.reception.freeFlightsReady=s.reception.next!=nullptr;
-        *s.packingDirectorySize = 0;
-        *s.mobilePackingActiveCellCount = 0;
-        *s.mobilePackingCorrectionCellCount = 0;
-    }
-}
+#include "GpuPackingMassGrid.cuh"
 
 __device__ int checkedMobilePackingCount
 (
@@ -29,13 +18,23 @@ __device__ int checkedMobilePackingCount
 __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
+    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    measurePackingMassGrid(s.pm,s.pStatus,n,&s.reception.massGridLow,&s.reception.massGridHigh);
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
     if (c >= s.nCells)
     {
         return;
     }
+    if (c == 0)
+    {
+        s.reception.freeFlightsReady = s.reception.next != nullptr;
+        *s.packingDirectorySize = 0;
+        *s.mobilePackingActiveCellCount = 0;
+        *s.mobilePackingCorrectionCellCount = 0;
+    }
     s.mobilePackingRho[c] = GPU_OPERATOR_R(0.0);
     s.packingStuckRho[c] = GPU_OPERATOR_R(0.0);
+    s.reception.mass[c] = 0;
     s.mobilePackingPredictedMass[c] = GPU_OPERATOR_R(0.0);
     s.packingCellCount[c] = 0;
     s.mobilePackingActiveCellMask[c] = 0;

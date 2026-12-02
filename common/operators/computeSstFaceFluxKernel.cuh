@@ -1,5 +1,5 @@
 #pragma once
-#include "gasTransport/GasPoreGeometry.H"
+#include "GpuWallEnergySink.cuh"
 #include "CompressibleSstWallFace.cuh"
 #include "gasTransport/GasPseudoTime.H"
 #include <cfloat>
@@ -702,6 +702,9 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
         dRhoUy += openSign*s.gasPhiRhoUy[faceI];
         dRhoUz += openSign*s.gasPhiRhoUz[faceI];
         dRhoE += Energy(openSign)*Energy(s.gasPhiRhoE[faceI]);
+        if constexpr (HasBoundaryHeatPower<GasState>::value)
+            if (faceI >= s.nInternalFaces)
+                dRhoE += Energy(sign)*Energy(s.boundaryHeatPower[faceI - s.nInternalFaces]);
         // The pressure gradient acts over the cell gas volume. This geometric
         // pressure force cancels the aperture change for a static uniform gas.
         if (aperture!=cellAperture)

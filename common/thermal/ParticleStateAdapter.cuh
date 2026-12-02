@@ -114,8 +114,8 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles) 
         err=cudaGetLastError();if(err!=cudaSuccess){setLastError("particle state unpack",err);return 1;}
         begin+=n;
     }
-    if(copyToDevice(s->particleCountDevice,&count,1,"particle state count"))return 1;
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particlesMayBePresent=count!=0 || s->nBoundarySources>0;
+    if(publishRestartParticleCount(s,count))return 1;
+    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;
     err=cudaMemset(s->wallBoundParticleCountDevice,0,sizeof(int));
     if(err!=cudaSuccess){setLastError("particle wall directory reset",err);return 1;}
     if(count)rebuildWallBoundParticleDirectoryKernel<<<s->particleWorkGrid,s->particleBlockThreads>>>(s->deviceState);

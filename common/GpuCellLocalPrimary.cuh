@@ -8,26 +8,31 @@ struct ParticleFieldExtension
 {
     template<class State>
     static __host__ __device__ __forceinline__ void swap(State&) {}
+    template<bool InPlace, class State>
+    static __device__ __forceinline__ void publish(State&, int) {}
+    template<class State>
+    static __device__ __forceinline__ void clearPublished(State&) {}
 };
 #endif
 
+template<bool InPlace = false>
 __device__ __forceinline__ void copyCellLocalParticle
 (DeviceState& s, const int i, const int c, const int dst)
 {
-#define GPU_COPY_SCALAR(src, dest, value) s.dest[dst] = value;
+#define GPU_COPY_SCALAR(src, dest, value) (InPlace ? s.src : s.dest)[dst] = value;
     GPU_PARTICLE_FIELDS_PRIMARY_BEFORE_CONTACT(GPU_COPY_SCALAR)
-    copyParticleThermalEnthalpyResidual(s, i, dst, 0);
+    copyParticleThermalEnthalpyResidual<InPlace>(s, i, dst, 0);
 #ifdef GPU_PARTICLE_EXTRA_FIELDS
-    GPU_PARTICLE_EXTRA_FIELDS::copyContactAge(s, i, dst);
+    GPU_PARTICLE_EXTRA_FIELDS::copyContactAge<InPlace>(s, i, dst);
 #endif
     GPU_PARTICLE_FIELDS_PRIMARY_AFTER_CONTACT(GPU_COPY_SCALAR)
 #ifdef GPU_PARTICLE_EXTRA_FIELDS
-    GPU_PARTICLE_EXTRA_FIELDS::copy(s, i, dst);
+    GPU_PARTICLE_EXTRA_FIELDS::copy<InPlace>(s, i, dst);
 #endif
     GPU_PARTICLE_FIELDS_IDENTITY(GPU_COPY_SCALAR)
 #undef GPU_COPY_SCALAR
 #ifdef GPU_PARTICLE_EXTRA_FIELDS
-    GPU_PARTICLE_EXTRA_FIELDS::publish(s, dst);
+    GPU_PARTICLE_EXTRA_FIELDS::publish<InPlace>(s, dst);
 #endif
 }
 

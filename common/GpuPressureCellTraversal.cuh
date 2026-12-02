@@ -1,5 +1,6 @@
 
 #pragma once
+#include "ParticleBaseSlot.H"
 #include "GpuPressureUnsortedAlgebra.cuh"
 
 
@@ -58,8 +59,8 @@ __device__ __forceinline__ void runCellPressureProjection(DeviceState* sp,const 
     if constexpr(Directory==PressureDirectory::Split || Directory==PressureDirectory::Base)
     {
         const int first=s.preBaseCellOffset[c],end=s.preBaseCellOffset[c+1];
-        for(int i=first+threadIdx.x;i<end;i+=blockDim.x)
-            Operation::template visit<true,CompactParticles>(s,c,i,q.active,q.ux0,q.uy0,q.uz0,q.ux1,q.uy1,q.uz1,
+        for(int pos=first+threadIdx.x;pos<end;pos+=blockDim.x)
+            Operation::template visit<true,CompactParticles>(s,c,ugkp::particleBaseSlot(s,pos),q.active,q.ux0,q.uy0,q.uz0,q.ux1,q.uy1,q.uz1,
                 q.theta1,q.thermalScale,q.thetaScale,q.resolved,accumulator);
     }
     if constexpr(Directory!=PressureDirectory::Base)

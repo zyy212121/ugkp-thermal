@@ -13,8 +13,8 @@ namespace ugkwp {
 
 
 
-template<class R>
-UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,R volume,R dt,R outflow)
+template<class R,class Volume,class Time>
+UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt,R outflow)
 {
     if(!(dt>R(0)) || !(outflow>R(0)))return R(1);
     if(density<=R(0))return R(0);

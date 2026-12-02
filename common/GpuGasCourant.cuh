@@ -25,33 +25,12 @@ int computeGasCurrentCourantField
 
     if (allFaceGrid > 0)
     {
-        updateLegacyGasBoundaryMirrorKernel<<<allFaceGrid, faceBlock, 0, stream>>>
-        (
-            s->deviceState,
-            scheduleTime
-        );
+        updateBothGasBoundaryMirrorsKernel<<<allFaceGrid, faceBlock, 0, stream>>>
+            (s->deviceState,scheduleTime);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
-            setLastError
-            (
-                "updateLegacyGasBoundaryMirrorKernel for gas Courant",
-                err
-            );
-            return 1;
-        }
-        updateRiemannBoundaryMirrorKernel<<<allFaceGrid, faceBlock, 0, stream>>>
-        (
-            s->deviceState,scheduleTime
-        );
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError
-            (
-                "updateRiemannBoundaryMirrorKernel for gas Courant",
-                err
-            );
+            setLastError("update gas boundary mirrors for Courant",err);
             return 1;
         }
     }

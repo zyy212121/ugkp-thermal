@@ -118,8 +118,9 @@ namespace chmt {
 using ConductionReal=GpuReal;
 using MaterialConductionCaloric=materialConductionDetail::MaterialCaloric;
 struct MaterialConductionInventory {
-    ConductionReal condensed[Nc]{},pore[Ns]{};
+    ConductionReal condensed[Nc]{},pore[Ns]{},porosity=0;
     CHMT_HD MaterialConductionInventory& operator=(const SolidQ& q){
+        porosity=ConductionReal(q.porosity);
         for(int i=0;i<Nc;++i)condensed[i]=ConductionReal(q.condensed[i]);
         for(int i=0;i<Ns;++i)pore[i]=ConductionReal(q.pore[i]);return *this;
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleBaseSlot.H"
 
 template<bool PoissonMode>
 __device__ void accumulateCsrHeavyPoolTask
@@ -9,7 +10,7 @@ __device__ void accumulateCsrHeavyPoolTask
     const int end,
     const bool directParticleIndex,
     const GPU_OPERATOR_REAL collisionProbability,
-    GPU_OPERATOR_REAL (&sums)[8],
+    GPU_OPERATOR_REAL (&sums)[6],
     GPU_OPERATOR_REAL* warpPartials
 )
 {
@@ -18,8 +19,6 @@ __device__ void accumulateCsrHeavyPoolTask
     GPU_OPERATOR_REAL momY = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL momZ = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL energy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL diameter = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL diameter2 = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL count = GPU_OPERATOR_R(0.0);
 
     if (!PoissonMode || collisionProbability > GPU_OPERATOR_R(0.0))
@@ -29,12 +28,12 @@ __device__ void accumulateCsrHeavyPoolTask
     {
         const int pos = static_cast<int>(cursor);
             const int i = directParticleIndex
-              ? pos
+              ? ugkp::particleBaseSlot(s, pos)
               : s.sortedParticleIndex[pos];
             accumulateOnePoolParticle<PoissonMode>
             (
                 s, c, i, collisionProbability,
-                mass, momX, momY, momZ, energy, diameter, diameter2, count
+                mass, momX, momY, momZ, energy, count
             );
         }
     }
@@ -44,8 +43,6 @@ __device__ void accumulateCsrHeavyPoolTask
     sums[2] = momY;
     sums[3] = momZ;
     sums[4] = energy;
-    sums[5] = diameter;
-    sums[6] = diameter2;
-    sums[7] = count;
-    blockReduceComponentSums<8>(sums, warpPartials);
+    sums[5] = count;
+    blockReduceComponentSums<6>(sums, warpPartials);
 }

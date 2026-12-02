@@ -1,4 +1,5 @@
 #pragma once
+#include "gpu/GasWindowGraphStorage.H"
 #include "gpu/Buffer.H"
 #include "gpu/ImplicitMaterialWindow.H"
 #include "gpu/GasWindowControl.H"
@@ -59,6 +60,7 @@ struct ImplicitWindowStorage {
     ugkp::gpu::ImplicitDiffusion* diffusion=nullptr;
     ugkp::gpu::SparseConjugateGradient* sparse=nullptr;
     ugkp::gpu::ExecutionGraphSignature signature,continuationSignature;
+    GuardedMaterialGraph guardedGraph;
     cudaGraphExec_t continuation=nullptr;
     cudaEvent_t ready=nullptr;
     bool transport=false,darcy=false,diffusionActive=false,hasSweepStorage=false;

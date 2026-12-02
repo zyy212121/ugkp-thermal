@@ -40,7 +40,7 @@ __global__ void accumulateParticlePoolAtomicKernel
         }
         if (PoissonMode)
         {
-            const GPU_OPERATOR_REAL probability = poissonCollisionProbabilityForCell(s, c, dt);
+            const GPU_OPERATOR_REAL probability = s.poissonCellCollisionProbability[c];
             if (probability <= GPU_OPERATOR_R(0.0))
             {
                 continue;

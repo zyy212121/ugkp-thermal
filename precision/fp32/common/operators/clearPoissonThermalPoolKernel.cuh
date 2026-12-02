@@ -1,41 +1,25 @@
 #pragma once
 
-#if GPU_POOL_INITIALIZATION_WITH_PROBABILITY
+#include "GpuCollisionProbability.cuh"
+
 __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATOR_TIME dt)
-#else
-__global__ void clearPoissonThermalPoolKernel(DeviceState* sp)
-#endif
 {
     DeviceState& s = *sp;
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
-#if GPU_POOL_INITIALIZATION_WITH_PROBABILITY
-#ifdef UGKP_DEVELOPMENT_PROBES
+#if GPU_POOL_REPORT_PRETRANSPORT_COUNT && defined(UGKP_DEVELOPMENT_PROBES)
     if (c == 0 && s.diagnosticPreTransportParticleCount != nullptr)
     {
         *s.diagnosticPreTransportParticleCount =
             clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     }
 #endif
-#endif
     if (c >= s.nCells)
     {
         return;
     }
 
-#if GPU_POOL_INITIALIZATION_WITH_PROBABILITY
-
-#ifdef UGKP_RESIDENT_CSR_CHOICE
-    const bool heavy=s.csrHeavyReductionMode==2&&s.csrAutomaticRuntime
-        ?s.csrAutomaticRuntime->active!=0:s.csrHeavyReductionEnabled!=0;
-#else
-    const bool heavy=s.csrHeavyReductionEnabled!=0;
-#endif
-    if (heavy && s.csrCellTaskCount[c] > 1)
-    {
-        s.poissonCellCollisionProbability[c] =
-            poissonCollisionProbabilityForCell(s, c, dt);
-    }
-#endif
+    // All consumers use the same pre-collision state and time interval.
+    s.poissonCellCollisionProbability[c] = poissonCollisionProbabilityForCell(s, c, dt);
 #ifdef GPU_PAIRED_PARTICLE_HEAT
 
 
@@ -53,6 +37,4 @@ __global__ void clearPoissonThermalPoolKernel(DeviceState* sp)
     s.poissonPoolMomY[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolMomZ[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolEnergy[c] = GPU_OPERATOR_R(0.0);
-    s.poissonPoolDiameter[c] = GPU_OPERATOR_R(0.0);
-    s.poissonPoolDiameter2[c] = GPU_OPERATOR_R(0.0);
 }

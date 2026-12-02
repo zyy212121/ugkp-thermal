@@ -75,8 +75,8 @@ constexpr double maximumDistance=std::numeric_limits<double>::max();
 
 
 struct WallBox {Point lo,hi;bool safe=false;};
-__global__ void wallBoxesKernel(int count,TopologyView t,const Point* points,const int* walls,WallBox* boxes){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
+__global__ void wallBoxesKernel(int count,TopologyView t,const Point* points,const int* walls,WallBox* boxes,const int* coordinatesDiffer=nullptr){
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
     WallBox box;const int face=walls[i],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
     if(end-begin<3){boxes[i]=box;return;}
     box.lo=points[t.facePoints[begin]];box.hi=box.lo;
@@ -99,8 +99,13 @@ __device__ double wallBoxLowerBound(Point p,const WallBox& box){
     return nextafter(fmax(x,fmax(y,z)),0.);
 }
 __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,const Point* centres,
-    int wallCount,const int* walls,const WallBox* boxes,WallDistanceResult* output){
+    int wallCount,const int* walls,const WallBox* boxes,WallDistanceResult* output,CoincidentWallDistance reuse={}){
     const int cell=blockIdx.x;if(cell>=count)return;
+    if(reuse.coordinatesDiffer && !*reuse.coordinatesDiffer){
+        if(!threadIdx.x)output[cell]=reuse.previous[cell];
+        return;
+    }
+    __shared__ int seedWall,seedInvalid;
     extern __shared__ double distance[];int* invalid=reinterpret_cast<int*>(distance+blockDim.x);
 
 
@@ -113,15 +118,19 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
          (distance[threadIdx.x+half]==distance[threadIdx.x]&&invalid[threadIdx.x+half]<invalid[threadIdx.x]))){
         distance[threadIdx.x]=distance[threadIdx.x+half];invalid[threadIdx.x]=invalid[threadIdx.x+half];}__syncthreads();}
     if(!threadIdx.x){double upper=maximumDistance;
+        seedWall=invalid[0];seedInvalid=0;
         if(invalid[0]!=INT_MAX){const int face=walls[invalid[0]],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
             for(int j=begin+1;j+1<end;++j){const double q=extended::triangleDistance(centres[cell],points[t.facePoints[begin]],points[t.facePoints[j]],points[t.facePoints[j+1]]);
-                if(std::isfinite(q)&&q<upper)upper=q;}}
+                if(!std::isfinite(q))seedInvalid=1;else if(q<upper)upper=q;}}
         distance[0]=upper;
     }
     __syncthreads();double best=distance[0];__syncthreads();int firstInvalid=INT_MAX;
     for(int i=threadIdx.x;i<wallCount;i+=blockDim.x){const int face=walls[i],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
         const double bound=wallBoxLowerBound(centres[cell],boxes[i]);
         if(bound>nextafter(best,maximumDistance))continue;
+        // Every lane starts with the seed minimum. Preserve the invalid-face
+        // order by replaying the seed's status at its original position.
+        if(i==seedWall){if(seedInvalid){firstInvalid=i;break;}continue;}
         for(int j=begin+1;j+1<end;++j){const double triangle=extended::triangleDistance(centres[cell],points[t.facePoints[begin]],
             points[t.facePoints[j]],points[t.facePoints[j+1]]);
             if(!std::isfinite(triangle)){firstInvalid=i;break;}if(triangle<best)best=triangle;}
@@ -253,7 +262,7 @@ PolyhedralGeometryDeviceView ResidentPolyhedralGeometry::view() const {
     return {d.faces,d.cells,d.topology(),d.face.pointer,d.cell.pointer,d.area.pointer,
         d.centre.pointer,d.distance.pointer,d.sweptFaces.pointer};
 }
-void ResidentPolyhedralGeometry::rebuild(const Point* points,void* streamHandle){
+void ResidentPolyhedralGeometry::rebuild(const Point* points,void* streamHandle,CoincidentWallDistance reuse){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(streamHandle);const auto t=d.topology();
     if(d.faces){
         rebuildFacesKernel<<<(d.faces+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.faces,t,points,d.face.pointer,d.area.pointer);
@@ -261,13 +270,13 @@ void ResidentPolyhedralGeometry::rebuild(const Point* points,void* streamHandle)
     }
     if(d.cells){
         if(d.wallCount){
-            wallBoxesKernel<<<(d.wallCount+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.wallCount,t,points,d.walls.pointer,d.boxes.pointer);
+            wallBoxesKernel<<<(d.wallCount+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.wallCount,t,points,d.walls.pointer,d.boxes.pointer,reuse.coordinatesDiffer);
             checked(cudaGetLastError());
         }
         rebuildCellsKernel<<<(d.cells+workPlan().cellBlockThreads-1)/workPlan().cellBlockThreads,workPlan().cellBlockThreads,0,stream>>>(d.cells,t,points,d.area.pointer,d.cell.pointer,d.centre.pointer);
         checked(cudaGetLastError());
         wallDistanceKernel<<<d.cells,workPlan().reductionBlockThreads,workPlan().reductionBlockThreads*(sizeof(double)+sizeof(int)),stream>>>(d.cells,t,points,d.centre.pointer,d.wallCount,
-            d.walls.pointer,d.boxes.pointer,d.distance.pointer);
+            d.walls.pointer,d.boxes.pointer,d.distance.pointer,reuse);
         checked(cudaGetLastError());
     }
 }

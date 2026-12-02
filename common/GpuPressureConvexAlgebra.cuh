@@ -2,7 +2,9 @@
 
 
 #include <cmath>
-#include <cfloat>
+
+#include <limits>
+
 
 #if defined(__CUDACC__)
 #define PRESSURE_CONVEX_HD __host__ __device__ __forceinline__
@@ -14,16 +16,16 @@ namespace pressure_convex {
 template<class Real> struct LimitResult { Real beta; bool valid; };
 template<class Real> struct InitialState { Real internal; Real floor; bool valid; };
 
-PRESSURE_CONVEX_HD double root(double x) { return ::sqrt(x); }
-PRESSURE_CONVEX_HD double fraction(double x,int* e) { return ::frexp(x,e); }
-PRESSURE_CONVEX_HD double power(double x,int e) { return ::ldexp(x,e); }
-PRESSURE_CONVEX_HD double fused(double x,double y,double z) { return ::fma(x,y,z); }
-PRESSURE_CONVEX_HD double inward(double x) { return ::nextafter(x,0.0); }
+template<class Real> PRESSURE_CONVEX_HD Real root(Real x) { return std::sqrt(x); }
+template<class Real> PRESSURE_CONVEX_HD Real fraction(Real x,int* e) { return std::frexp(x,e); }
+template<class Real> PRESSURE_CONVEX_HD Real power(Real x,int e) { return std::ldexp(x,e); }
+template<class Real> PRESSURE_CONVEX_HD Real fused(Real x,Real y,Real z) { return std::fma(x,y,z); }
+template<class Real> PRESSURE_CONVEX_HD Real inward(Real x) { return std::nextafter(x,Real(0)); }
 template<class Real> PRESSURE_CONVEX_HD Real maximum(Real a,Real b) { return a>b?a:b; }
 template<class Real> PRESSURE_CONVEX_HD Real minimum(Real a,Real b) { return a<b?a:b; }
 template<class Real> PRESSURE_CONVEX_HD Real absolute(Real a) { return a<Real(0)?-a:a; }
-template<class Real> PRESSURE_CONVEX_HD Real largest() { return Real(DBL_MAX); }
-template<class Real> PRESSURE_CONVEX_HD Real epsilon() { return Real(DBL_EPSILON); }
+template<class Real> PRESSURE_CONVEX_HD Real largest() { return std::numeric_limits<Real>::max(); }
+template<class Real> PRESSURE_CONVEX_HD Real epsilon() { return std::numeric_limits<Real>::epsilon(); }
 template<class Real> PRESSURE_CONVEX_HD bool finite(Real a) { return a==a && a<=largest<Real>() && a>=-largest<Real>(); }
 template<class Real> PRESSURE_CONVEX_HD Real maxComponent(Real x,Real y,Real z) {
     return maximum(absolute(x),maximum(absolute(y),absolute(z)));
@@ -130,13 +132,13 @@ template<class Real> PRESSURE_CONVEX_HD Real momentumRangeCap(Real rho,Real h,Re
 
 template<class Real> PRESSURE_CONVEX_HD bool admissibleIncrement
 (Real rho,Real px,Real py,Real pz,Real energy,Real floor,Real maxDeltaU,
- Real dpx,Real dpy,Real dpz,Real dEnergy) {
+ Real dpx,Real dpy,Real dpz,Real dEnergy,bool speedBounded=false) {
     if(!finite(rho) || rho<=Real(0) || !finite(px) || !finite(py) || !finite(pz)
        || !finite(energy) || !finite(floor) || floor<Real(0)
        || !finite(maxDeltaU) || maxDeltaU<Real(0)
        || !finite(dpx) || !finite(dpy) || !finite(dpz) || !finite(dEnergy)) return false;
     const Real m=maxComponent(dpx,dpy,dpz);
-    if(m>Real(0)) {
+    if(!speedBounded && m>Real(0)) {
         if(maxDeltaU==Real(0)) return false;
         const Real x=dpx/m,y=dpy/m,z=dpz/m;
         const Real norm=root(fused(x,x,fused(y,y,z*z)));
@@ -205,8 +207,14 @@ template<class Real> PRESSURE_CONVEX_HD LimitResult<Real> limitFacePrepared
 
         beta=inward(beta*(Real(1)-Real(64)*epsilon<Real>()));
     if(!finite(beta)) return {Real(0),false};
+    // A unit beta preserves the input momentum increment whose speed cap was
+    // just checked. Use the shortcut together for lanes reaching this point.
+    bool speedBounded=beta==Real(1);
+#ifdef __CUDA_ARCH__
+    speedBounded=__all_sync(__activemask(),speedBounded);
+#endif
     if(admissibleIncrement(rho,px,py,pz,energy,start.floor,maxDeltaU,
-                           beta*dpx,beta*dpy,beta*dpz,beta*dEnergy))
+                           beta*dpx,beta*dpy,beta*dpz,beta*dEnergy,speedBounded))
         return {beta,true};
 
 
