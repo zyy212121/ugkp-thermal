@@ -14,6 +14,7 @@ struct PackingReception
     int massGridLow = 2048;
     int massGridHigh = -2048;
     bool freeFlightsReady = false;
+    bool exactFlightMassReady = false;
     static constexpr int denied = -2;
     static constexpr int retrace = -3;
     // The full free-flight endpoint passed its donor's planes on the first segment.

@@ -24,7 +24,9 @@ __global__ void prepareMobilePackingProjectionKernel
     // The tracker publishes whole parcels to cells. Use its free-flight mass
     // and the immobile mass for the pressure right-hand side.
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
-    if (packingMassGridExact(s.reception.massGridLow,s.reception.massGridHigh,n))
+    const bool exact=packingMassGridExact(s.reception.massGridLow,s.reception.massGridHigh,n);
+    if (c==0) s.reception.exactFlightMassReady=s.reception.freeFlightsReady && exact;
+    if (exact)
     {
         bool excess=false;
         const double massResidual=packingCapacityResidual(s.reception.mass[c],

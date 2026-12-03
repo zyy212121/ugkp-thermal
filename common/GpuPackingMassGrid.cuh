@@ -115,6 +115,27 @@ __device__ inline void addPackingMass(Sum* field,Sum mass,int low)
     atomicAdd(field,mass);
 }
 
+// Remove a changed flight before admission counts its new destination. All
+// removals finish before any additions, so intermediate sums stay subsets of
+// the certified inventory, including for counterflow between full cells.
+template<class State>
+__device__ inline void invalidatePackingPrediction(State& s,int particle,int donor)
+{
+    auto& r=s.reception;
+    if (!r.next) return;
+    if (r.exactFlightMassReady)
+    {
+        const int flight=r.next[particle];
+        const int previous=flight==r.insideDonor ? donor : flight;
+        if (previous>=0)
+        {
+            const double mass=packingMassAsDouble(s.pm[particle]);
+            if (mass>0 && isfinite(mass)) atomicAdd(r.mass+previous,-mass);
+        }
+    }
+    r.next[particle]=r.retrace;
+}
+
 // Invoke only when every partial sum is representable in Sum.
 template<class Sum, class Real>
 __device__ inline void addCertifiedPackingMass(Sum* field, int cell, Real parcelMass, int low)
