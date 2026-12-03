@@ -244,6 +244,7 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
         const GasThermoAdapter<Ns> thermo(p.species);
         ugkwp::gaswall::WallInput<Real,Ns> input;
         input.pressure=context.matchingPressure;input.temperature=temperature;
+        input.prescribedTemperatureLow=temperatureLow;
         input.matchingDistance=context.matchingDistance;input.ownerDistance=context.ownerDistance;
         input.matching=context.matching;input.quadrature=context.quadrature;
         input.model.thermo=thermo.view();
@@ -341,6 +342,11 @@ struct SurfacePhysicsInput {
     Real acceptedGasSpecies[Ns]{}, acceptedPoreSpecies[Ns]{}, acceptedPoreSweep[Ns]{}, acceptedCondensed[Nc]{};
     Real acceptedPhaseMass=0;
 };
+// Keep unit-length and alignment tests in the precision of the mesh normals.
+CHMT_HD inline Real surfaceNormalResidual(const SurfacePhysicsInput& in) {
+    return maxValue(absValue(mag(in.normal)-1),maxValue(absValue(mag(in.gasNormal)-1),
+        in.hasSolid ? absValue(mag(in.solidNormal)-1) : Real(0)));
+}
 struct SurfacePhysicsResult {
     GasPrimitive gasState{};
     Real gasSpecies[Ns]{}, poreSpecies[Ns]{}, poreDarcy[Ns]{}, poreSweep[Ns]{}, condensed[Nc]{}, phaseMass=0;
@@ -430,11 +436,12 @@ CHMT_HD inline bool evaluateSurfaceTemperature(const SurfacePhysicsInput& in,
         ? 2*p.liquid.conductivity/thickness : 0;
     result.radiationFlux=0;
     Real bottomT=in.hasSolid ? material.temperature : filmT;
+    EnergyReal bottomLow=in.hasSolid?material.temperatureLow:EnergyReal(0);
     Real phaseRate=0;
     if (result.wet && in.hasSolid) {
         if (p.material.enableMelting) {
             if ((phase<0 || phase>=Nc)) return false;
-            bottomT=p.meltTemperature;
+            bottomT=p.meltTemperature;bottomLow=0;
             const Real latent=liquidH(p,bottomT,in.bulk.pressure)
                 -condensedE(p.condensed[phase],bottomT)-in.bulk.pressure/p.condensed[phase].rho;
             Real gasIncomingHeat=gasRatio*gasConductance*(in.bulk.temperature-bottomT);
@@ -445,16 +452,17 @@ CHMT_HD inline bool evaluateSurfaceTemperature(const SurfacePhysicsInput& in,
                 gasIncomingHeat=-gasRatio*birthClosure.conductiveHeatFlux;
             }
             const Real heat=birth
-                ? solidConductance*(material.temperature-bottomT)
+                ? solidConductance*material.temperatureDifference(bottomT,bottomLow)
                     +(gasIncomingHeat+result.radiationFlux)/solidRatio
-                : solidConductance*(material.temperature-bottomT)
+                : solidConductance*material.temperatureDifference(bottomT,bottomLow)
                     +solidProjection*liquidConductance*(filmT-bottomT);
             phaseRate=solidRatio*phaseRateFromHeat(heat,latent,1/p.liquid.rho-1/p.condensed[phase].rho);
             if ((!finite(phaseRate))) return interfaceFailure(p,3846,phaseRate,phase,ugkp::diagnostics::Code::NonFinite);
             if ((birth && phaseRate<0)) return false;
         } else if (solidConductance+solidProjection*liquidConductance>0) {
-            bottomT=(solidConductance*material.temperature+solidProjection*liquidConductance*filmT)
-                /(solidConductance+solidProjection*liquidConductance);
+            const auto delta=MaterialTemperature{material.temperature,material.temperatureLow}.shifted(-filmT);
+            const auto bottom=delta.times(solidConductance/(solidConductance+solidProjection*liquidConductance)).shifted(filmT);
+            bottomT=bottom.high;bottomLow=bottom.low;
         }
     }
     if (in.useAcceptedFlux) phaseRate=in.acceptedPhaseMass;
@@ -681,7 +689,7 @@ CHMT_HD inline bool evaluateSurfaceTemperature(const SurfacePhysicsInput& in,
     result.gasPressureWork=gasRatio*mechanicalPressure*result.gasWallSpeed;
     result.gasViscousWork=-gasRatio*dot(result.traction,result.gasState.velocity);
     result.gasEnergy=result.gasAdvective+result.gasConductive+result.gasPressureWork+result.gasViscousWork;
-    const Real solidHeat=solidRatio*solidConductance*(material.temperature-bottomT);
+    const Real solidHeat=solidRatio*solidConductance*material.temperatureDifference(bottomT,bottomLow);
     if (result.wet && in.hasSolid) {
         if (result.phaseMass!=0) {
             if ((phase<0 || phase>=Nc || !validCondensed(p.condensed[phase]))) return false;
@@ -710,7 +718,7 @@ CHMT_HD inline bool evaluateSurfaceTemperature(const SurfacePhysicsInput& in,
             solidDonorEnergy+=result.condensed[c]*condensedE(p.condensed[c],topT);
         }
         result.thermalResidual=result.gasEnergy+result.poreEnergy-solidDonorEnergy-poreDonorEnergy
-            -solidRatio*solidConductance*(material.temperature-topT)-result.radiationFlux;
+            -solidRatio*solidConductance*material.temperatureDifference(topT)-result.radiationFlux;
     }
     if ((!finite(result.thermalResidual) || !finite(result.phaseEnergy))) return surfaceEnergyFailure(p,result.thermalResidual,result.phaseEnergy);
     out=result; return true;
@@ -941,7 +949,7 @@ CHMT_HD inline bool solveSurfaceInterface(const SurfacePhysicsInput& in,
             || !finite(in.solidNormal) || mag(in.solidNormal)==0
             || dot(in.normal,in.solidNormal)<=0))
         || (in.useSweptGeometry && (!finite(in.gasSweptRate) || !finite(in.solidSweptRate))))) return surfaceGeometryFailure(p,in.area,in.gasDistance);
-    const Real normalResidual=maxValue(absValue(mag(in.normal)-1),maxValue(absValue(mag(in.gasNormal)-1),in.hasSolid?absValue(mag(in.solidNormal)-1):0));
+    const Real normalResidual=surfaceNormalResidual(in);
     if(normalResidual>1e-12)surfaceNormalWarning(p,normalResidual);
     MaterialPrimitive material;
     if (in.hasSolid && !recoverMaterial(in.solid,in.solidVolume,p,material,nullptr,-1,numericalFailure)) return false;

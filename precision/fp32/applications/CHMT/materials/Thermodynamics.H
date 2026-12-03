@@ -2,7 +2,7 @@
 #define CHMT_MATERIALS_THERMODYNAMICS_H
 #include "core/Configuration.H"
 #include "core/AuditArithmetic.H"
-#include "materials/GasThermoAdapter.H"
+#include "materials/SolidEndpointEnergy.H"
 #include <string>
 #include "../../../common/gasTransport/MolecularConductivity.H"
 namespace chmt {
@@ -132,47 +132,7 @@ CHMT_HD inline EnergyReal materialInversionEnergyTolerance(const Tolerances& tol
 CHMT_HD inline EnergyReal materialInversionTemperatureTolerance(const Tolerances& tol,EnergyReal candidate) {
     return energyArithmetic::tolerance(tol.absoluteTemperature,tol.relativeTemperature,energyArithmetic::absolute(candidate),EnergyReal(8));
 }
-template<bool Terminal=false,class OutputReal=PhysicalReal>
-CHMT_HD inline bool invertMaterialEnergy(const MaterialEnergyEvaluator& energy,EnergyReal target,
-    EnergyReal lo,EnergyReal hi,const Tolerances& tol,OutputReal& temperature,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,int maximumIterations=100) {
-    using namespace ugkp::diagnostics;
-
-
-
-    auto bracketEnergy=energy;bracketEnergy.thermo.diagnostics=nullptr;
-    EnergyReal left=lo,right=hi,leftEnergy=0,rightEnergy=0,leftCapacity=0,rightCapacity=0;
-    const bool bracket=finite(lo)&&finite(hi)&&hi>lo
-        &&bracketEnergy(lo,leftEnergy,leftCapacity)==ugkwp::ThermoStatus::Success
-        &&bracketEnergy(hi,rightEnergy,rightCapacity)==ugkwp::ThermoStatus::Success
-        &&leftEnergy<=target&&target<=rightEnergy;
-    EnergyReal candidate=bracket?left+(right-left)*EnergyReal(.5):lo,residual=0;
-    const EnergyReal energyTolerance=materialInversionEnergyTolerance(tol,target);
-    for(int iteration=0;iteration<maximumIterations;++iteration){
-        EnergyReal value=0,capacity=0;const auto status=energy(candidate,value,capacity);
-        if(status!=ugkwp::ThermoStatus::Success)return materialInversionFailure(diagnostics,3839,status,target,candidate);
-        residual=energyArithmetic::difference(value,target);
-        const bool representableCorrection=finite(residual)&&!(capacity<1&&energyArithmetic::absolute(residual)>std::numeric_limits<EnergyReal>::max()*capacity);
-        const EnergyReal correction=representableCorrection?residual/capacity:std::numeric_limits<EnergyReal>::infinity();
-        const EnergyReal temperatureTolerance=materialInversionTemperatureTolerance(tol,candidate);
-        if(energyArithmetic::absolute(residual)<=energyTolerance&&energyArithmetic::absolute(correction)<=temperatureTolerance){
-            const EnergyReal thermalScale=energyArithmetic::product(capacity,candidate);
-            if(finite(thermalScale)&&thermalScale!=0&&energyArithmetic::add(value,thermalScale)==value)
-                recordWarning(diagnostics,makeRecord(Code::AccuracyResidual,3855,38,0,EntityKind::None,-1,-1,thermalScale,value,candidate,Quantity::InternalEnergy));
-            break;
-        }
-        if(bracket){if(value<target)left=candidate;else right=candidate;}
-        EnergyReal next=energyArithmetic::difference(candidate,correction);
-        if(bracket&&(!finite(next)||next<=left||next>=right))next=left+(right-left)*EnergyReal(.5);
-        if(!finite(next))return materialInversionFailure(diagnostics,3853,ugkwp::ThermoStatus::NonFiniteInput,target,next);
-        if(iteration+1==maximumIterations||next==candidate){
-            recordWarning(diagnostics,makeRecord(Code::AccuracyResidual,3849,38,0,EntityKind::None,-1,-1,residual,energyTolerance,candidate,Quantity::InternalEnergy));break;
-        }
-        candidate=next;
-    }
-    if(candidate<lo||candidate>hi)
-        recordWarning(diagnostics,makeRecord(Code::AccuracyResidual,3821,38,0,EntityKind::None,-1,-1,candidate,candidate<lo?lo:hi,0,Quantity::Temperature));
-    temperature=candidate;return true;
-}
+#include "materials/MaterialTemperatureInversion.inc"
 CHMT_HD inline bool recoverGas(const GasQ& q,Real volume,const PhysicsConfig& p,GasPrimitive& out,DeviceStatus* status,int index) {
     const auto physicalFailure=[&](PhysicalReal value,int component,unsigned quantity) {
         using namespace ugkp::diagnostics;
@@ -247,34 +207,7 @@ CHMT_HD inline GasQ conservativeGas(const GasPrimitive& w,Real volume,const Phys
 
 
 
-template<bool Terminal=false,class OutputReal=PhysicalReal>
-CHMT_HD inline bool recoverSolid(const SolidQ& q,const PhysicsConfig& p,OutputReal& out,DeviceStatus* status,int index,bool* numericalFailure=nullptr) {
-    if(numericalFailure)*numericalFailure=true;
-    if((!finite(q.energy)||!finite(q.porosity)))return failStatus(status,ErrorCode::InvalidInput,index,q.porosity,ErrorLocation::Cell);
-    PhysicalReal mass=0;EnergyReal a0=0,a1=0,a2=0,lo=0,hi=std::numeric_limits<EnergyReal>::max();
-    for(int r=0;r<Nr;++r)if((!finite(q.progress[r])||q.progress[r]<0))return failStatus(status,ErrorCode::Inventory,index,q.progress[r],ErrorLocation::Cell);
-    for(int c=0;c<Nc;++c){
-        PhysicalReal m=q.condensed[c];if((!finite(m)||m<0))return failStatus(status,ErrorCode::Inventory,index,m,ErrorLocation::Cell);
-        if(m==0)continue;
-        if((!validCondensed(p.condensed[c])))return failStatus(status,ErrorCode::PropertyRange,index,c,ErrorLocation::Cell);
-        const auto& t=p.condensed[c];mass+=m;a0+=EnergyReal(m)*EnergyReal(t.e0);a1+=EnergyReal(m)*EnergyReal(t.cp0);a2+=EnergyReal(m)*EnergyReal(t.cp1);lo=energyArithmetic::maximum(lo,EnergyReal(t.Tmin));hi=energyArithmetic::minimum(hi,EnergyReal(t.Tmax));
-    }
-    for(int s=0;s<Ns;++s){
-        PhysicalReal m=q.pore[s];if((!finite(m)||m<0))return failStatus(status,ErrorCode::Inventory,index,m,ErrorLocation::Cell);
-        if(m==0)continue;
-        if((!validSpecies(p.species[s]))){if(numericalFailure)*numericalFailure=p.species[s].model==ugkwp::SpeciesThermoModel::LinearCp||p.species[s].model==ugkwp::SpeciesThermoModel::NASA7;return failStatus(status,ErrorCode::PropertyRange,index,s,ErrorLocation::Cell);}
-        const auto& t=p.species[s];mass+=m;lo=energyArithmetic::maximum(lo,EnergyReal(t.Tmin));hi=energyArithmetic::minimum(hi,EnergyReal(t.Tmax));
-    }
-    const GasThermoAdapter<Ns> thermo(p.species);
-    const MaterialEnergyEvaluator energy{thermo.view(p.diagnostics),q.pore,a0,a1,a2,p.species};
-    EnergyReal T=0;if((mass<=0)||!invertMaterialEnergy<Terminal>(energy,q.energy,lo,hi,p.tolerances,T,p.diagnostics,p.numerics.thermoMaximumIterations)){
-        if(numericalFailure)*numericalFailure=false;
-        return failStatus(status,ErrorCode::PropertyRange,index,q.energy,ErrorLocation::Cell);
-    }
-    out=T;return true;
-}
-template<class OutputReal>
-CHMT_HD inline bool recoverSolid(const SolidQ& q,const PhysicsConfig& p,OutputReal& out) { return recoverSolid(q,p,out,nullptr,-1); }
+#include "materials/RecoverSolidTemperature.inc"
 template<bool Terminal=false>
 CHMT_HD inline bool recoverFilm(const FilmQ& q,Real area,PhysicalReal pressure,const PhysicsConfig& p,FilmAux& out,DeviceStatus* status,int index) {
     if((!finite(q.mass)||q.mass<0||!finite(q.enthalpy)||!finite(area)||area<=0||!finite(pressure)||!validCondensed(p.liquid)||!finite(p.liquidReferencePressure)))

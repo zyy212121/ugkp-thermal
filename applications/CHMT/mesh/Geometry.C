@@ -1940,7 +1940,8 @@ namespace chmt {
             }
             if(!gasPointMotion){
                 InterfaceGasStageDefinition stageDefinition;auto& definition=stageDefinition.motion;auto& gasDefinition=definition.gas;
-                gasDefinition.topology=geometry_device::meshTopology(oldGas).topology;gasDefinition.owner=oldGas.owner;
+                auto gasTopology=geometry_device::meshTopology(oldGas);
+                gasDefinition.topology=std::move(gasTopology.topology);gasDefinition.owner=oldGas.owner;
                 gasDefinition.wallFaces=reference.gasFace;gasDefinition.points=geometry_device::pack(oldGas.points);
                 gasDefinition.reference=geometry_device::pack(oldGas.referencePoints.empty()?oldGas.points:oldGas.referencePoints);
                 gasDefinition.fixed=fixedGas;gasDefinition.geometricTolerance=controls.harmonicRelativeTolerance*meshScale(oldGas.points);
@@ -1950,7 +1951,7 @@ namespace chmt {
                 definition.solidFaces=reference.solidFace;definition.solidToGas=solidToGas;definition.pointThickness=newThickness;
                 for(int i=0;i<ns;++i){definition.previousFilmThickness.push_back(previousFilm[i].thickness);definition.filmThickness.push_back(candidateFilm[i].thickness);}
                 if(gasHasEmpty){definition.emptyAxis=gasExtrusion.axis;definition.emptyMate=gasExtrusion.mate;}
-                stageDefinition.wallFaces=geometry_device::meshTopology(oldGas).walls;stageDefinition.periodicPartner=oldGas.periodicPartner;
+                stageDefinition.wallFaces=std::move(gasTopology.walls);stageDefinition.periodicPartner=oldGas.periodicPartner;
                 for(int i=0;i<ns;++i){
                     const int g=reference.gasFace[i],f=reference.solidFace[i];
                     if(g<0||(previousFilm[i].thickness==0&&candidateFilm[i].thickness==0))continue;

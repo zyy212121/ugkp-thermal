@@ -122,11 +122,11 @@ UGKWP_GAS_HD bool refresh(const Input&in,const Config&cfg,W&w,const Ctx&ctx,doub
  for(int i=0;i<cfg.nodes;++i){points[i]={};oldFlux[i]={};if(!detail::pointState(in,cfg,ctx,w.state[i],points[i]))return false;for(int j=0;j<6;++j)low[i][j]=0;}
  for(int i=0;i<cfg.nodes-1;++i){auto a=points[i],b=points[i+1];detail::pointSst(in,cfg,w.y[i],points[i],points[i+1],w.y[i+1]-w.y[i],a);detail::pointSst(in,cfg,w.y[i+1],points[i],points[i+1],w.y[i+1]-w.y[i],b);trackOldInterval(in,cfg,points[i],points[i+1],a,w.y[i+1]-w.y[i],w.y[i]);trackOldInterval(in,cfg,points[i],points[i+1],b,w.y[i+1]-w.y[i],w.y[i+1]);if(!detail::layerFlux(in,cfg,ctx,a,b,w.y[i+1]-w.y[i],oldFlux[i],w.y[i],w.y[i+1]))return false;}
  for(int i=0;i<cfg.nodes-1;++i){auto p=points[i];if(!detail::pointReaction(in,p))return false;double volume=i==0?w.y[1]/2:(w.y[i+1]-w.y[i-1])/2;int sp=ctx.independent[0];low[i][3]=(oldFlux[i].species[sp]-(i==0?in.massFlux[sp]:oldFlux[i-1].species[sp])-volume*p.source[sp])/ctx.scale[3];}
- for(int j:{0,1,2,4,5})low[0][j]=w.state[0][j];
+ for(int j:{0,1,2,4,5})low[0][j]=w.state[0][j];low[0][2]-=in.prescribedTemperatureLow;
  if(!cfg.enableSst)low[0][5]-=1;
  int edge=cfg.nodes-1;low[edge][0]=w.state[edge][0]-ctx.edgeU[0];low[edge][1]=w.state[edge][1]-ctx.edgeU[1];low[edge][2]=w.state[edge][2]-(in.matching.temperature-in.temperature);low[edge][3]=w.state[edge][3]-in.matching.massFraction[ctx.independent[0]];low[edge][4]=w.state[edge][4]-(cfg.enableSst?std::sqrt(in.matching.k):0);low[edge][5]=w.state[edge][5]-(cfg.enableSst?1/std::sqrt(in.matching.omega):1);
  if(cfg.nodes>2&&cfg.enableSst)low[1][5]=points[1].z-points[0].z-w.y[1]*std::sqrt(points[0].rho*in.model.sstCoefficients.beta1/(6*points[0].mu));
- double wallEnergy=coherent_energy::wallTransport(in,ctx,points[0]);out={};out.conductiveHeatFlux=oldFlux[0].energy-wallEnergy;for(int d=0;d<2;++d)for(int a=0;a<3;++a)out.traction[a]-=oldFlux[0].momentum[d]*ctx.tangent[d][a];
+ double wallEnergy=coherent_energy::wallTransport(in,ctx,points[0]);out={};out.conductiveHeatFlux=oldFlux[0].energyValue().shifted(-wallEnergy).high;for(int d=0;d<2;++d)for(int a=0;a<3;++a)out.traction[a]-=oldFlux[0].momentum[d]*ctx.tangent[d][a];
  Profile p(in,cfg,w,s.transformSlope);for(int i=1;i<cfg.nodes;++i)for(int j=0;j<2;++j)cachedUslopes[i][j]=p.nodeSlope(i,j);p.setWallFlux(out);Segment seg;seg.lo=0;seg.hi=w.y[cfg.nodes-1];p.segments.push_back(seg);auto& faces=s.faces;
 
  double closure=0,scaledClosure=0;bool physicalValid=closeFirstFace(p,oldFlux[0].species,wallEnergy,out,closure,scaledClosure);
@@ -301,11 +301,11 @@ template<int M,class Team=detail::SerialWallTeam> struct Engine : ScalarEngine<M
   if(!team.all(valid))return false;
   double wallEnergy=coherent_energy::wallTransport(in,ctx,points[0]);
   if(team.leader()){
-   for(int j:{0,1,2,4,5})low[0][j]=w.state[0][j];
+   for(int j:{0,1,2,4,5})low[0][j]=w.state[0][j];low[0][2]-=in.prescribedTemperatureLow;
    if(!cfg.enableSst)low[0][5]-=1;
    low[edge][0]=w.state[edge][0]-ctx.edgeU[0];low[edge][1]=w.state[edge][1]-ctx.edgeU[1];low[edge][2]=w.state[edge][2]-(in.matching.temperature-in.temperature);low[edge][3]=w.state[edge][3]-in.matching.massFraction[ctx.independent[0]];low[edge][4]=w.state[edge][4]-(cfg.enableSst?std::sqrt(in.matching.k):0);low[edge][5]=w.state[edge][5]-(cfg.enableSst?1/std::sqrt(in.matching.omega):1);
    if(nodes>2&&cfg.enableSst)low[1][5]=points[1].z-points[0].z-w.y[1]*std::sqrt(points[0].rho*in.model.sstCoefficients.beta1/(6*points[0].mu));
-   out={};out.conductiveHeatFlux=oldFlux[0].energy-wallEnergy;for(int d=0;d<2;++d)for(int a=0;a<3;++a)out.traction[a]-=oldFlux[0].momentum[d]*ctx.tangent[d][a];
+   out={};out.conductiveHeatFlux=oldFlux[0].energyValue().shifted(-wallEnergy).high;for(int d=0;d<2;++d)for(int a=0;a<3;++a)out.traction[a]-=oldFlux[0].momentum[d]*ctx.tangent[d][a];
   }
   team.sync();Profile p(in,cfg,w,s.transformSlope,team);
   for(int i=1+team.rank();i<nodes;i+=team.size())for(int j=0;j<2;++j)cachedUslopes[i][j]=p.nodeSlope(i,j);

@@ -845,7 +845,7 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
         });
         b.historyPublishedFrames=b.historyFrameCount;
     }
-    out=b.host.trial();
+    b.host.copyEndpointFields(out);
     const bool published=gasWindowStageGeometry(b,out.gasStages,out.solidStages,error);
     b.gasEndpointPublished=published;return published;
 }

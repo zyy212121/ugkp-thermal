@@ -1,3 +1,4 @@
+#include "ablation/MaterialSurfaceInput.H"
 #include "ablation/SurfaceDonorAllocation.H"
 #include "ablation/CpuSurfaceInterface.H"
 #include "ablation/DrySurfaceInterfaceMath.H"
@@ -37,16 +38,15 @@ bool evaluateCpuSurfaceImpl(const HostState& h,const PhysicsConfig& p,
         const int gc=h.gasMesh.owner[gf];if((gc<0||static_cast<std::size_t>(gc)>=h.gasMesh.volumes.size())){error="CPU surface gas owner outside real mesh";return false;}
         SurfacePhysicsInput input;input.ablating=surface.ablating.empty()||surface.ablating.at(f);input.bulk=bulk[f];if(!gradients.empty())input.gradient=gradients[f];
         input.gasInventory=conservativeGas(bulk[f],PhysicalReal(gasPhaseVolume(h,gc))*donorShares[f],p);
-        if(wallContexts){input.wallContext=(*wallContexts)[f];input.bulk.pressure=input.wallContext.matchingPressure;}input.area=surface.area[f];input.normal=toPhysical(surface.normal[f]);
-        input.gasArea=mag(toPhysical(h.gasMesh.areaVectors[gf]));input.gasNormal=-toPhysical(h.gasMesh.areaVectors[gf])/input.gasArea;
-        input.gasDistance=surface.gasDistance[f];input.dt=dt;input.aux.pressure=input.bulk.pressure;
-        input.baseVelocity=surface.baseVelocity.empty()?PhysicalVec3{}:physicalVectorInput(surface.baseVelocity[f]);
+        if(wallContexts){input.wallContext=(*wallContexts)[f];input.bulk.pressure=input.wallContext.matchingPressure;}
+        setMaterialSurfaceGasGeometry(input,surface.area[f],surface.normal[f],h.gasMesh.areaVectors[gf],
+            surface.gasDistance[f],surface.baseVelocity.empty()?PhysicalVec3{}:physicalVectorInput(surface.baseVelocity[f]),dt);
         const int sc=surface.solidCell.empty()?-1:surface.solidCell[f];input.hasSolid=sc>=0;
         if(input.hasSolid){if(((static_cast<std::size_t>(sc)>=h.solid.size()||static_cast<std::size_t>(sc)>=h.solidMesh.volumes.size()))
                 ||(surface.solidFace.size()!=nf)||(surface.solidDistance.size()!=nf)){if(numericalFailure)*numericalFailure=surface.solidFace.size()>=nf&&surface.solidDistance.size()>=nf;error="CPU interface material owner invalid";return false;}
             const int sf=surface.solidFace[f];if((sf<0||static_cast<std::size_t>(sf)>=h.solidMesh.areaVectors.size())){error="CPU interface solid face invalid";return false;}
-            input.solid=input.solidBase=h.solid[sc];input.solidVolume=h.solidMesh.volumes[sc];input.solidDistance=surface.solidDistance[f];
-            input.solidArea=mag(toPhysical(h.solidMesh.areaVectors[sf]));input.solidNormal=toPhysical(h.solidMesh.areaVectors[sf])/input.solidArea;
+            input.solid=input.solidBase=h.solid[sc];input.solidVolume=h.solidMesh.volumes[sc];
+            setMaterialSurfaceSolidGeometry(input,surface.solidDistance[f],h.solidMesh.areaVectors[sf]);
             if(!materialRate.empty())input.solidLocalRate=materialRate[sc];}
         if(sideMeshVolumeRate){if(sideMeshVolumeRate->size()!=nf){if(numericalFailure)*numericalFailure=sideMeshVolumeRate->size()>=nf;error="surface side sweep layout mismatch";return false;}input.sideMeshVolumeRate=(*sideMeshVolumeRate)[f];}
         SurfacePhysicsResult physics;DeviceStatus status;

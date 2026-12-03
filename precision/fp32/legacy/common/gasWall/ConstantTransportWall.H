@@ -113,7 +113,7 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool evaluateConstan
         in.temperature=in.matching.temperature+adiabaticRise;
         if(!detail::trace(in,in.matching.massFraction,out,true))return detail::fail(status,WallCode::InvalidThermodynamics);
     }
-    out.conductiveHeatFlux=in.adiabatic?R(0):-thermalConductance*(in.matching.temperature-in.temperature)-heating;
+    out.conductiveHeatFlux=in.adiabatic?R(0):-thermalConductance*((in.matching.temperature-in.temperature)-in.prescribedTemperatureLow)-heating;
     for(int j=0;j<N;++j){out.matchingSpeciesFlux[j]=in.massFlux[j];
         out.chemistryMismatch[j]=in.coarseReactionIntegral?-in.coarseReactionIntegral[j]:std::numeric_limits<R>::quiet_NaN();}
     out.chemistryMismatchAvailable=in.coarseReactionIntegral!=nullptr;

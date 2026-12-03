@@ -74,13 +74,13 @@ __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding 
             binding.acceptedFlux?&record.surface[f].acceptedWall:nullptr,*physics);
         if(binding.matching)setMaterialSurfaceMatching(in,context);
         const auto metric=binding.surface[f];
-        setMaterialSurfaceGasGeometry(in,PhysicalReal(metric.area),{PhysicalReal(metric.normal.x),PhysicalReal(metric.normal.y),PhysicalReal(metric.normal.z)},toPhysical(gas.areaVectors[gf]),PhysicalReal(metric.gasDistance),
+        setMaterialSurfaceGasGeometry(in,metric.area,{metric.normal.x,metric.normal.y,metric.normal.z},gas.areaVectors[gf],metric.gasDistance,
             binding.baseVelocity?binding.baseVelocity[f]:PhysicalVec3{},step->dt);
         const int sc=binding.solidCells?binding.solidCells[f]:-1;in.hasSolid=sc>=0;
         if(in.hasSolid){
             if(sc>=solid.cells){error=MaterialSurfaceInputError::SolidCell;continue;}
             const int sf=binding.solidFaces[f];if(sf<0||sf>=solid.faces){error=MaterialSurfaceInputError::SolidFace;continue;}
-            setMaterialSurfaceSolidGeometry(in,PhysicalReal(metric.solidDistance),toPhysical(solid.areaVectors[sf]));
+            setMaterialSurfaceSolidGeometry(in,metric.solidDistance,solid.areaVectors[sf]);
         }
         if(binding.sideVolume)in.sideMeshVolumeRate=binding.sideVolume[f];
         binding.inputs[i]=in;

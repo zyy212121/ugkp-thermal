@@ -7,7 +7,7 @@
 #include "gpu/LocalFrameStageGeometry.H"
 #include "mesh/EmptyExtrusion.H"
 #include <algorithm>
-#include <map>
+#include <utility>
 #include <set>
 namespace chmt { namespace geometry_device {
 namespace backend=ugkp::gpu::geometry;
@@ -33,14 +33,42 @@ inline MeshTopologyDefinition meshTopology(const HostMesh& mesh){
     MeshTopologyDefinition definition;
     definition.topology=faceTopology(mesh);auto& t=definition.topology;t.cellOffsets=mesh.cellFaceOffsets;t.cellFaces=mesh.cellFaces;t.cellSigns=mesh.cellFaceSigns;t.vertexOffsets.push_back(0);
     const int count=mesh.cellFaceOffsets.size()-1;definition.manifold.assign(count,1);auto& manifold=definition.manifold;
-    for(int c=0;c<count;++c){std::set<int> vertices;std::map<std::pair<int,int>,std::pair<int,int>> edges;
-        for(int k=mesh.cellFaceOffsets[c];k<mesh.cellFaceOffsets[c+1];++k){
-            const int f=mesh.cellFaces[k],sign=mesh.cellFaceSigns[k],begin=mesh.faceOffsets[f],end=mesh.faceOffsets[f+1];
-            for(int j=begin;j<end;++j){const int a=mesh.facePoints[j],b=mesh.facePoints[j+1==end?begin:j+1];vertices.insert(a);
-                auto& edge=edges[std::minmax(a,b)];++edge.first;edge.second+=(a<b?1:-1)*sign;}}
-        for(const auto& edge:edges)if(edge.second.first!=2||edge.second.second!=0)manifold[c]=0;
-        t.vertices.insert(t.vertices.end(),vertices.begin(),vertices.end());t.vertexOffsets.push_back(t.vertices.size());}
-        auto& walls=definition.walls;for(std::size_t f=0;f<mesh.boundaryKind.size();++f){const auto k=mesh.boundaryKind[f];
+    struct EdgeUse {
+        std::pair<int,int> points;
+        int orientation;
+    };
+    std::vector<EdgeUse> edges;
+    std::vector<int> vertices;
+    for (int c=0; c<count; ++c) {
+        vertices.clear();
+        edges.clear();
+        for (int k=mesh.cellFaceOffsets[c]; k<mesh.cellFaceOffsets[c+1]; ++k) {
+            const int f=mesh.cellFaces[k], sign=mesh.cellFaceSigns[k];
+            const int begin=mesh.faceOffsets[f], end=mesh.faceOffsets[f+1];
+            for (int j=begin; j<end; ++j) {
+                const int a=mesh.facePoints[j], b=mesh.facePoints[j+1==end ? begin : j+1];
+                vertices.push_back(a);
+                edges.push_back({std::minmax(a,b), a<b ? sign : -sign});
+            }
+        }
+        std::sort(vertices.begin(),vertices.end());
+        t.vertices.insert(t.vertices.end(),vertices.begin(),std::unique(vertices.begin(),vertices.end()));
+        t.vertexOffsets.push_back(t.vertices.size());
+
+        std::sort(edges.begin(),edges.end(),[](const EdgeUse& a,const EdgeUse& b) {
+            return a.points<b.points;
+        });
+        for (std::size_t first=0; first<edges.size();) {
+            std::size_t end=first+1;
+            while (end<edges.size() && edges[end].points==edges[first].points) ++end;
+            if (end-first!=2 || edges[first].orientation!=-edges[first+1].orientation) {
+                manifold[c]=0;
+                break;
+            }
+            first=end;
+        }
+    }
+    auto& walls=definition.walls;for(std::size_t f=0;f<mesh.boundaryKind.size();++f){const auto k=mesh.boundaryKind[f];
             if(k==BoundaryKind::NoSlip||k==BoundaryKind::Slip||k==BoundaryKind::Interface)walls.push_back(f);}
     return definition;
 }

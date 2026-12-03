@@ -210,7 +210,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {3846,"applications/CHMT/ablation/InterfaceMath.H","evaluateSurfaceTemperature",438,"nonfinite phase rate with phase index"},
         {3847,"applications/CHMT/ablation/InterfaceMath.H","surfaceEnergyFailure",24,"nonfinite thermal residual or phase energy"},
         {3848,"applications/CHMT/materials/Thermodynamics.H","invertCaloric",74,"finite endpoint energy cancellation"},
-        {3849,"applications/CHMT/materials/Thermodynamics.H","invertMaterialEnergy",148,"finite material endpoint energy cancellation"},
+        {3849,"applications/CHMT/materials/Thermodynamics.H","invertMaterialEnergy",148,"finite temperature inversion did not meet its residual tolerance"},
         {3850,"applications/CHMT/materials/Thermodynamics.H","invertCaloric",76,"nonpositive constant heat capacity"},
         {3851,"applications/CHMT/materials/Thermodynamics.H","invertCaloric",89,"unavailable positive-capacity analytic root"},
         {3852,"applications/CHMT/materials/Thermodynamics.H","invertCaloric",95,"invalid consumed analytic caloric state"},

@@ -13,6 +13,14 @@ public:
 
     const HostState& trial() const { return trial_ ? *trial_ : accepted; }
 
+    // The publisher fills both stage arrays from the window's geometry.
+    void copyEndpointFields(HostState& out) const {
+        const auto& state = trial();
+        static_cast<HostDynamicState&>(out) = state;
+        out.gasMesh = state.gasMesh;
+        out.solidMesh = state.solidMesh;
+    }
+
     HostState& editTrial() {
         if (!trial_) trial_ = std::make_unique<HostState>(accepted);
         return *trial_;

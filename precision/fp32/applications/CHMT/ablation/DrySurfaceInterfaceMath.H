@@ -50,6 +50,9 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     if((!finite(mechanicalPressure)||mechanicalPressure<=0))return surfacePressureFailure(p,mechanicalPressure);
     SurfacePhysicsResult result;
     (void)filmT; (void)birth;
+    const PhysicalVec3 normal=toPhysical(in.normal);
+    const PhysicalVec3 gasNormal=toPhysical(in.gasNormal);
+    const PhysicalVec3 solidNormal=toPhysical(in.solidNormal);
     const EnergyReal gasRatio=EnergyReal(in.gasArea)/EnergyReal(in.area);
     const EnergyReal solidRatio=in.hasSolid ? EnergyReal(in.solidArea)/EnergyReal(in.area) : 0;
     result.wet=false;
@@ -77,7 +80,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         EnergyReal trialPoreEnergy[Ns]{};
         trial.wet=result.wet;
         GasPrimitive provisional;
-        if (!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},in.gasNormal,0,0,p,provisional,numericalFailure)) return false;
+        if (!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},gasNormal,0,0,p,provisional,numericalFailure)) return false;
         if (in.useAcceptedFlux) {
             for (int s=0; s<Ns; ++s) {
                 trial.gasSpecies[s]=in.acceptedGasSpecies[s];
@@ -112,7 +115,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             if (in.ablating && p.material.enablePoreOutflow && p.permeability>0) {
                 superficial=p.permeability/p.poreViscosity
                     *((material.pressure-in.bulk.pressure)/in.solidDistance
-                        +material.poreDensity*dot(p.gravity,in.solidNormal));
+                        +material.poreDensity*dot(p.gravity,solidNormal));
             }
             auto inside=dryAdapter::poreState(in.solid,material);
             dry::PoreFaceState<Ns> outside;
@@ -201,8 +204,8 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
                 && velocity.z==wallClosureVelocity.z;
             for(int s=0;s<Ns;++s) sameClosure=sameClosure && allSpecies[s]==wallClosureSpecies[s];
             if(!sameClosure){
-                if(!evaluateInterfaceGasClosure(in.bulk,in.gradient,topT,in.gasDistance,velocity,in.gasNormal,
-                    trial.gasWallSpeed,allSpecies,fluxTolerance,p,in.wallContext,wallClosure,numericalFailure,team))return false;
+                if(!evaluateInterfaceGasClosure(in.bulk,in.gradient,topT,in.gasDistance,velocity,gasNormal,
+                    trial.gasWallSpeed,allSpecies,fluxTolerance,p,in.wallContext,wallClosure,numericalFailure,team,temperatureLow))return false;
                 wallClosureReady=true;wallClosureSpeed=trial.gasWallSpeed;wallClosureVelocity=velocity;
                 for(int s=0;s<Ns;++s)wallClosureSpecies[s]=allSpecies[s];
             }
@@ -221,18 +224,18 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         result.solidSpeed=trial.solidSpeed; result.topSpeed=trial.topSpeed;
         result.solidWallSpeed=trial.solidWallSpeed; result.gasWallSpeed=trial.gasWallSpeed;
         result.solidRecessionResidual=trial.solidRecessionResidual;
-        if (!makeInterfacePrimitive(nextY,topT,in.bulk.pressure,in.baseVelocity,in.gasNormal,
+        if (!makeInterfacePrimitive(nextY,topT,in.bulk.pressure,in.baseVelocity,gasNormal,
             trial.gasWallSpeed,J/gasRatio,p,result.gasState,numericalFailure)) return false;
         compositionChange=change;
         if (in.useAcceptedFlux||change<=p.tolerances.relativeMass+p.numerics.surface.compositionAbsoluteTolerance) { compositionConverged=true; break; }
     }
     if (!compositionConverged) surfaceCompositionWarning(p,compositionChange,p.tolerances.relativeMass+p.numerics.surface.compositionAbsoluteTolerance);
-    GasGradient gradient=surfaceVelocityGradient(in.gradient,in.bulk.velocity,result.gasState.velocity,in.gasNormal,EnergyReal(in.gasDistance));
+    GasGradient gradient=surfaceVelocityGradient(in.gradient,in.bulk.velocity,result.gasState.velocity,gasNormal,EnergyReal(in.gasDistance));
 
     result.traction=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-        ?wallClosure.traction:surfaceViscousTraction(gradient,in.gasNormal,surfaceMolecularViscosity(p,result.gasState.temperature,result.gasState.Y));
-    result.gasShear=result.traction-in.gasNormal*dot(result.traction,in.gasNormal);
-    result.shear=(result.gasShear-in.normal*dot(result.gasShear,in.normal))*gasRatio;
+        ?wallClosure.traction:surfaceViscousTraction(gradient,gasNormal,surfaceMolecularViscosity(p,result.gasState.temperature,result.gasState.Y));
+    result.gasShear=result.traction-gasNormal*dot(result.traction,gasNormal);
+    result.shear=(result.gasShear-normal*dot(result.gasShear,normal))*gasRatio;
     EnergyReal primaryJ=0, poreJ=0, poreDonorEnergy=0, solidDonorEnergy=0;
     for (int s=0; s<Ns; ++s) {
         primaryJ+=EnergyReal(result.gasSpecies[s]); poreJ+=EnergyReal(result.poreSpecies[s]);
@@ -255,7 +258,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
 
 
     result.thermalResidual=result.gasEnergy+result.poreEnergy-solidDonorEnergy-poreDonorEnergy
-        -solidRatio*solidConductance*((EnergyReal(material.temperature)-topT)-temperatureLow)-result.radiationFlux;
+        -solidRatio*solidConductance*material.temperatureDifference(topT,temperatureLow)-result.radiationFlux;
     if ((!finite(result.thermalResidual) || !finite(result.phaseEnergy))) return surfaceEnergyFailure(p,result.thermalResidual,result.phaseEnergy);
     out=result; return true;
     }
@@ -269,9 +272,9 @@ struct DrySurfaceEvaluationWithTeam {
         return evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,out,numericalFailure,Team{});
     }
     CHMT_HD static bool supportsOffset(const PhysicsConfig& p){
-        // The direct Fourier operator uses temperature differences on both sides.
-        return p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
-            && p.gasTransportCoefficients.prandtlSpecies<0;
+        return p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+            ||(p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
+                &&p.gasTransportCoefficients.prandtlSpecies<0);
     }
     CHMT_HD static bool evaluateOffset(const SurfacePhysicsInput& in,const PhysicsConfig& p,
         const MaterialPrimitive& material,EnergyReal filmT,ugkp::gpu::CompensatedValue<EnergyReal> temperature,
@@ -316,8 +319,8 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
             || !finite(in.solidNormal) || mag(in.solidNormal)==0
             || dot(in.normal,in.solidNormal)<=0))
         || (in.useSweptGeometry && (!finite(in.gasSweptRate) || !finite(in.solidSweptRate))))) return surfaceGeometryFailure(lanePhysics,in.area,in.gasDistance);
-    const PhysicalReal normalResidual=energyArithmetic::maximum(energyArithmetic::absolute(mag(in.normal)-1),energyArithmetic::maximum(energyArithmetic::absolute(mag(in.gasNormal)-1),in.hasSolid?energyArithmetic::absolute(mag(in.solidNormal)-1):0));
-    if(normalResidual>PhysicalReal(1e-12))surfaceNormalWarning(lanePhysics,normalResidual);
+    const Real normalResidual=surfaceNormalResidual(in);
+    if(normalResidual>1e-12)surfaceNormalWarning(lanePhysics,normalResidual);
     MaterialPrimitive material;
     if (in.hasSolid && !recoverMaterial(in.solid,in.solidVolume,lanePhysics,material,nullptr,-1,numericalFailure)) return false;
     if(!in.hasSolid){if(numericalFailure)*numericalFailure=false;return false;}
@@ -360,7 +363,8 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
 CHMT_HD inline WallFaceSample dryWallFaceSample(const SurfacePhysicsInput& input,
     const SurfacePhysicsResult& physics,const PhysicsConfig& config) {
     WallFaceSample wall;wall.temperature=physics.topTemperature;wall.temperatureLow=physics.topTemperatureLow;wall.primaryKind=ExchangeKind::GasSolid;
-    wall.velocity=physics.gasState.velocity-input.gasNormal*dot(physics.gasState.velocity,input.gasNormal);
+    const auto normal=toPhysical(input.gasNormal);
+    wall.velocity=physics.gasState.velocity-normal*dot(physics.gasState.velocity,normal);
     for(int s=0;s<Ns;++s){wall.speciesRate[s]=physics.gasSpecies[s];wall.poreRate[s]=physics.poreSpecies[s];wall.poreSweepRate[s]=physics.poreSweep[s];}
     for(int c=0;c<Nc;++c)wall.condensedRate[c]=physics.condensed[c];
     wall.materialEffusivity=materialThermalEffusivity(input.solid,input.solidVolume,config);

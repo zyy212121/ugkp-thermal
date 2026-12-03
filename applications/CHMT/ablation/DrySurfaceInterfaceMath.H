@@ -202,7 +202,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             for(int s=0;s<Ns;++s) sameClosure=sameClosure && allSpecies[s]==wallClosureSpecies[s];
             if(!sameClosure){
                 if(!evaluateInterfaceGasClosure(in.bulk,in.gradient,topT,in.gasDistance,velocity,in.gasNormal,
-                    trial.gasWallSpeed,allSpecies,fluxTolerance,p,in.wallContext,wallClosure,numericalFailure,team))return false;
+                    trial.gasWallSpeed,allSpecies,fluxTolerance,p,in.wallContext,wallClosure,numericalFailure,team,temperatureLow))return false;
                 wallClosureReady=true;wallClosureSpeed=trial.gasWallSpeed;wallClosureVelocity=velocity;
                 for(int s=0;s<Ns;++s)wallClosureSpecies[s]=allSpecies[s];
             }
@@ -259,7 +259,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
 
 
     result.thermalResidual=result.gasEnergy+result.poreEnergy-solidDonorEnergy-poreDonorEnergy
-        -solidRatio*solidConductance*((material.temperature-topT)-temperatureLow)-result.radiationFlux;
+        -solidRatio*solidConductance*material.temperatureDifference(topT,temperatureLow)-result.radiationFlux;
     if ((!finite(result.thermalResidual) || !finite(result.phaseEnergy))) return surfaceEnergyFailure(p,result.thermalResidual,result.phaseEnergy);
     out=result; return true;
     }
@@ -273,9 +273,9 @@ struct DrySurfaceEvaluationWithTeam {
         return evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,out,numericalFailure,Team{});
     }
     CHMT_HD static bool supportsOffset(const PhysicsConfig& p){
-        // The direct Fourier operator uses temperature differences on both sides.
-        return p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
-            && p.gasTransportCoefficients.prandtlSpecies<0;
+        return p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+            ||(p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
+                &&p.gasTransportCoefficients.prandtlSpecies<0);
     }
     CHMT_HD static bool evaluateOffset(const SurfacePhysicsInput& in,const PhysicsConfig& p,
         const MaterialPrimitive& material,Real filmT,ugkp::gpu::CompensatedValue<Real> temperature,
@@ -320,7 +320,7 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
             || !finite(in.solidNormal) || mag(in.solidNormal)==0
             || dot(in.normal,in.solidNormal)<=0))
         || (in.useSweptGeometry && (!finite(in.gasSweptRate) || !finite(in.solidSweptRate))))) return surfaceGeometryFailure(lanePhysics,in.area,in.gasDistance);
-    const Real normalResidual=maxValue(absValue(mag(in.normal)-1),maxValue(absValue(mag(in.gasNormal)-1),in.hasSolid?absValue(mag(in.solidNormal)-1):0));
+    const Real normalResidual=surfaceNormalResidual(in);
     if(normalResidual>1e-12)surfaceNormalWarning(lanePhysics,normalResidual);
     MaterialPrimitive material;
     if (in.hasSolid && !recoverMaterial(in.solid,in.solidVolume,lanePhysics,material,nullptr,-1,numericalFailure)) return false;

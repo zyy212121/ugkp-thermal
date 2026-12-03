@@ -22,7 +22,7 @@ UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
     if(std::is_same<Team,SerialWallTeam>::value){
         if(!initialValid)return false;
         norm=0;for(int i=0;i<c.nodes;++i){
-            if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i)){if(storageAvailable)*storageAvailable=false;return false;}
+            if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i,ctx,y)){if(storageAvailable)*storageAvailable=false;return false;}
             if(!evaluateLayerRow(rowInput,c,ctx,x,y,i,f[i],cached))return false;
             for(int j=0;j<N+4;++j)norm=max(norm,abs(f[i][j]));}
         return true;
@@ -31,7 +31,7 @@ UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
     bool finiteRows=true;
     R localNorm=R(0);
     for(int i=team.rank();valid&&i<c.nodes;i+=team.size()){
-        if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i)){storageValid=false;valid=false;break;}
+        if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i,ctx,y)){storageValid=false;valid=false;break;}
         if(!evaluateLayerRow(rowInput,c,ctx,x,y,i,f[i],cached)){valid=false;break;}
         for(int j=0;j<N+4;++j) {
             const R value=abs(f[i][j]);

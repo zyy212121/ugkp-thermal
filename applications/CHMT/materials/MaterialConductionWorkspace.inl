@@ -19,11 +19,10 @@ struct MaterialConductionWorkspace {
     bool sameGeometry(const Foam::fvMesh& accepted,const HostMesh& state)const{
         if(!mesh||origin!=&accepted||topology!=state.topologyHash||points.size()!=state.points.size()
             ||mesh->nCells()!=accepted.nCells()||mesh->nFaces()!=accepted.nFaces())return false;
-        if(mesh->faces()!=accepted.faces()||mesh->faceOwner()!=accepted.faceOwner()
-            ||mesh->faceNeighbour()!=accepted.faceNeighbour()||boundaryDefinition!=boundaryPolicy(accepted))return false;
         for(std::size_t i=0;i<points.size();++i)
             if(points[i].x!=state.points[i].x||points[i].y!=state.points[i].y||points[i].z!=state.points[i].z)return false;
-        return true;
+        return mesh->faces()==accepted.faces()&&mesh->faceOwner()==accepted.faceOwner()
+            &&mesh->faceNeighbour()==accepted.faceNeighbour()&&boundaryDefinition==boundaryPolicy(accepted);
     }
     void clearFields(){
         temperature.reset();capacity.reset();conductivity.reset();source.reset();
@@ -64,13 +63,13 @@ bool prepareConductionWorkspace(Foam::fvMesh& acceptedMesh,const HostState& next
     }
     auto& temperature=*workspace.temperature;
     forAll(mesh.boundary(),patch)if(patchTypes[patch]==Foam::fixedValueFvPatchScalarField::typeName)forAll(mesh.boundary()[patch],f){const int face=mesh.boundary()[patch].start()+f;temperature.boundaryFieldRef()[patch][f]=next.solidMesh.boundaryPrimitive[face].temperature;}
-    Foam::wordList coefficientTypes(mesh.boundary().size(),Foam::zeroGradientFvPatchScalarField::typeName);
-    forAll(mesh.boundary(),patch)if(mesh.boundary()[patch].coupled()||mesh.boundary()[patch].type()=="empty")coefficientTypes[patch]=mesh.boundary()[patch].type();
-    const Foam::dimensionSet capacityDimensions=Foam::dimEnergy/Foam::dimVolume/Foam::dimTemperature;
-    const Foam::dimensionSet conductivityDimensions=Foam::dimPower/Foam::dimLength/Foam::dimTemperature;
     ugkp::gpu::installGpuImplicitDiffusion();
     mesh.schemes().setFluxRequired(temperature.name());
     if(!workspace.capacity){
+        Foam::wordList coefficientTypes(mesh.boundary().size(),Foam::zeroGradientFvPatchScalarField::typeName);
+        forAll(mesh.boundary(),patch)if(mesh.boundary()[patch].coupled()||mesh.boundary()[patch].type()=="empty")coefficientTypes[patch]=mesh.boundary()[patch].type();
+        const Foam::dimensionSet capacityDimensions=Foam::dimEnergy/Foam::dimVolume/Foam::dimTemperature;
+        const Foam::dimensionSet conductivityDimensions=Foam::dimPower/Foam::dimLength/Foam::dimTemperature;
         workspace.capacity.reset(new Foam::volScalarField(Foam::IOobject("CHMTMaterialSecant",mesh.time().timeName(),mesh,Foam::IOobject::NO_READ,Foam::IOobject::NO_WRITE,false),mesh,Foam::dimensionedScalar("zero",capacityDimensions,0),coefficientTypes));
         workspace.conductivity.reset(new Foam::volScalarField(Foam::IOobject("CHMTMaterialKappa",mesh.time().timeName(),mesh,Foam::IOobject::NO_READ,Foam::IOobject::NO_WRITE,false),mesh,Foam::dimensionedScalar("zero",conductivityDimensions,0),coefficientTypes));
         workspace.source.reset(new Foam::volScalarField(Foam::IOobject("CHMTMaterialEnergySource",mesh.time().timeName(),mesh,Foam::IOobject::NO_READ,Foam::IOobject::NO_WRITE,false),mesh,Foam::dimensionedScalar("zero",Foam::dimPower/Foam::dimVolume,0)));

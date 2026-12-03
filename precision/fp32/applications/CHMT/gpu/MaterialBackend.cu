@@ -1553,7 +1553,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 quadratureOffsets[index]=int(distances.size());
                 for(int j=0;j<q.count;++j){distances.push_back(q.distance[j]);weights.push_back(q.volumeWeight[j]);}
             }
-            setMaterialSurfaceGasGeometry(in,PhysicalReal(s.area[f]),toPhysical(s.normal[f]),toPhysical(h.gasMesh.areaVectors[gf]),PhysicalReal(s.gasDistance[f]),
+            setMaterialSurfaceGasGeometry(in,s.area[f],s.normal[f],h.gasMesh.areaVectors[gf],s.gasDistance[f],
                 s.baseVelocity.empty()?PhysicalVec3{}:s.baseVelocity[f],dt);
             const int sc=s.solidCell.empty()?-1:s.solidCell[f];solidCells[index]=sc;in.hasSolid=sc>=0;
             if(in.hasSolid){
@@ -1564,7 +1564,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 }
                 const int sf=s.solidFace[f];
                 if(sf<0||std::size_t(sf)>=h.solidMesh.areaVectors.size()){error="CPU interface solid face invalid";return false;}
-                setMaterialSurfaceSolidGeometry(in,PhysicalReal(s.solidDistance[f]),toPhysical(h.solidMesh.areaVectors[sf]));
+                setMaterialSurfaceSolidGeometry(in,s.solidDistance[f],h.solidMesh.areaVectors[sf]);
             }
             if(sideVolume){
                 if(sideVolume->size()!=nf){numerical=sideVolume->size()>=nf;error="surface side sweep layout mismatch";return false;}

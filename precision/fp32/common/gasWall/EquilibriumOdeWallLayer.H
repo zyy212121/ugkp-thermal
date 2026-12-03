@@ -39,12 +39,21 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
     const bool localStress=c.localStressCorrection&&ctx.mass!=0;
     for(int d=0;d<2;++d)ctx.equilibriumWallTraction[d]=speed>0
         ?ctx.equilibriumWallStress*ctx.edgeU[d]/speed:R(0);
+    const R edgeTemperatureOffset=in.matching.temperature-in.temperature;
+    if(!in.adiabatic)
+        ctx.temperatureCoordinate=WallTemperatureCoordinate<R>::between(edgeTemperatureOffset,in.matchingDistance);
+    const R edgeDeparture=ctx.temperatureCoordinate.departure(in.matchingDistance,edgeTemperatureOffset);
     for(int i=team.rank();i<c.nodes;i+=team.size()){
         const R fraction=::powf(R(i)/R(c.nodes-1),c.stretch);
         w.y[i]=in.matchingDistance*fraction;
-        if(accepted){for(int j=0;j<N+4;++j)w.state[i][j]=accepted[i*(N+4)+j];continue;}
+        if(accepted){
+            for(int j=0;j<N+4;++j)w.state[i][j]=accepted[i*(N+4)+j];
+            w.state[i][2]=ctx.temperatureCoordinate.departure(w.y[i],w.state[i][2]);
+            continue;
+        }
         for(int d=0;d<2;++d)w.state[i][d]=fraction*ctx.edgeU[d];
-        w.state[i][2]=fraction*(in.matching.temperature-in.temperature);
+        const R wallOffset=in.adiabatic?R(0):in.prescribedTemperatureLow;
+        w.state[i][2]=std::fma(R(1)-fraction,wallOffset,fraction*edgeDeparture);
         for(int j=0;j<N-1;++j)w.state[i][3+j]=in.matching.massFraction[ctx.independent[j]];
         w.state[i][N+2]=0;w.state[i][N+3]=1;
     }
@@ -112,7 +121,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
                 published=publishLayer(in,c,ctx,w,updates,norm,output);
                 if(!published)fail(status,WallCode::InadmissibleState);
             }
-            return team.broadcast(published);
+            return publishTemperatureOffsets(ctx.temperatureCoordinate,c.nodes,w,team,published);
         }
         if(updates>=c.maxIterations)break;
 
@@ -147,7 +156,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
             if(!published)fail(status,WallCode::InadmissibleState);
         }
     }
-    return team.broadcast(published);
+    return publishTemperatureOffsets(ctx.temperatureCoordinate,c.nodes,w,team,published);
 }
 
 template<class R,int N,int M,class TableReal=R>

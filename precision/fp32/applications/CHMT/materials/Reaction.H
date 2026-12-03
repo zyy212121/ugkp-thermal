@@ -6,6 +6,10 @@ namespace chmt {
 struct MaterialPrimitive {
     EnergyReal temperature=0, pressure=0, conductivity=0;
     PhysicalReal porosity=0, poreDensity=0;
+    EnergyReal temperatureLow=0;
+    CHMT_HD EnergyReal temperatureDifference(EnergyReal other,EnergyReal otherLow=0) const {
+        return MaterialTemperature{temperature,temperatureLow}.minus({other,otherLow}).high;
+    }
 };
 
 CHMT_HD inline SolidQ addSolid(const SolidQ& a, const SolidQ& b, PhysicalReal scale=1) {
@@ -51,7 +55,9 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const 
     SolidQ thermal=q;
     thermal.porosity=phi;
     MaterialPrimitive next;
-    if (!recoverSolid<Terminal>(thermal,p,next.temperature,status,index,numericalFailure)) return false;
+    MaterialTemperature temperature;
+    if (!recoverSolid<Terminal>(thermal,p,temperature,status,index,numericalFailure)) return false;
+    next.temperature=temperature.high;next.temperatureLow=temperature.low;
     for (int s=0; s<Ns; ++s) {
         poreMass+=q.pore[s];
         poreR+=EnergyReal(q.pore[s])*EnergyReal(p.species[s].R);

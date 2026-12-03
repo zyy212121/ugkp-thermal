@@ -51,8 +51,17 @@ UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<
 
 
     if(available){
-        for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j)w.state[i][j]=w.lower[i][0][j];
-        team.sync();acceptedAlpha=bestAlpha;
+        // The best finite trial can round back to the accepted profile.
+        // Report a zero step in that case so the caller can detect stagnation.
+        bool unchanged=true;
+        for(int i=team.rank();i<c.nodes;i+=team.size())for(int j=0;j<N+4;++j){
+            const R original=w.state[i][j],candidate=w.lower[i][0][j];
+            if(original!=candidate || (original==R(0) && std::signbit(original)!=std::signbit(candidate)))
+                unchanged=false;
+            w.state[i][j]=candidate;
+        }
+        team.sync();
+        acceptedAlpha=team.all(unchanged)?R(0):bestAlpha;
     }
     return allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team);
 }

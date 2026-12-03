@@ -17,6 +17,7 @@ struct GasWallInput {
 
     const ugkwp::gaswall::WallMatchingState<EnergyReal,Ns>* preparedMatching=nullptr;
     const EnergyReal* preparedMatchingPressure=nullptr;
+    EnergyReal preparedTemperatureLow=0;
     GasPrimitive bulk{}; GasGradient gradient{};
     EnergyReal temperature=0,temperatureLow=0;
     PhysicalReal gasDistance=0,area=0,gasArea=0,normalSpeed=0;Real dt=0,sweptVolume=0;
@@ -41,7 +42,7 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
         const auto& layer=*in.preparedLayer;
 
 
-        reuse=same(layer.traceTemperature,in.temperature);
+        reuse=same(layer.traceTemperature,in.temperature)&&same(in.preparedTemperatureLow,in.temperatureLow);
         if(in.preparedMatchingPressure)reuse=reuse&&same(*in.preparedMatchingPressure,in.wallContext.matchingPressure);
         if(in.preparedMatching){
             const auto& old=*in.preparedMatching;const auto& now=in.wallContext.matching;

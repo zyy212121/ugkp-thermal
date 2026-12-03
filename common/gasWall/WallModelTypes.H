@@ -70,6 +70,8 @@ template<class R,int N,class TableReal=R> struct WallInput {
 
 
     const TableReal* coarseReactionIntegral=nullptr;
+    // Temperatures in the wall state are offsets from temperature (the high part).
+    R prescribedTemperatureLow=0;
 };
 template<class R,int N> struct WallExchangeOutput {
     R traceTemperature=0,traceDensity=0,traceMassFraction[N]{},traceVelocity[3]{};

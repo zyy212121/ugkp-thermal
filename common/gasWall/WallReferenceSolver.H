@@ -52,7 +52,7 @@ UGKWP_GAS_HD inline bool evaluateWallReference(
         if(accepted){for(int j=0;j<B;++j)w.state[i][j]=accepted[i*B+j];}
         else{
             w.state[i][0]=f*ctx.edgeU[0];w.state[i][1]=f*ctx.edgeU[1];
-            w.state[i][2]=f*(in.matching.temperature-in.temperature);
+            w.state[i][2]=std::fma(R(1)-f,in.adiabatic?R(0):in.prescribedTemperatureLow,f*(in.matching.temperature-in.temperature));
             for(int j=0;j<N-1;++j)w.state[i][3+j]=in.matching.massFraction[ctx.independent[j]];
             w.state[i][N+2]=c.enableSst?std::sqrt(in.matching.k)*f:R(0);
             w.state[i][N+3]=c.enableSst?f/std::sqrt(in.matching.omega):R(1);

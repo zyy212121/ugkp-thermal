@@ -69,7 +69,7 @@ __global__ void startCells(IterationView v){
     }
     const EnergyReal reference=energyAtReference(q,*v.physics,caloricReference(law,origin));
     CaloricOffset offset;
-    if(!recoverCaloricOffset(law,origin,reference,q.energy,*v.physics,c,CaloricOffset{initial.temperature,0}.shifted(-origin),offset)){
+    if(!recoverCaloricOffset(law,origin,reference,q.energy,*v.physics,c,CaloricOffset{initial.temperature,initial.temperatureLow}.shifted(-origin),offset)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,q.energy);return;
     }
     v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=offset.shifted(origin).high;
@@ -130,6 +130,7 @@ __global__ void prepareState(IterationView v){
     }
     primitive.pressure*=v.temperature[c]/primitive.temperature;
     primitive.temperature=v.temperature[c];
+    primitive.temperatureLow=CaloricOffset{v.temperatureOffset[c],v.temperatureOffsetLow[c]}.shifted(origin).low;
 }
 
 __global__ void porePressure(IterationView v){

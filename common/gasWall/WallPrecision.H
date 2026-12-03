@@ -6,7 +6,7 @@ namespace ugkwp { namespace gaswall { namespace detail {
 template<class S,int N> UGKWP_GAS_HD inline WallInput<WallReal,N,S> wallComputationInput(const WallInput<S,N>& src){
     WallInput<WallReal,N,S> dst;
     dst.diagnostics=src.diagnostics;dst.diagnosticEntity=src.diagnosticEntity;dst.diagnosticNode=src.diagnosticNode;
-    dst.pressure=src.pressure;dst.temperature=src.temperature;
+    dst.pressure=src.pressure;dst.temperature=src.temperature;dst.prescribedTemperatureLow=src.prescribedTemperatureLow;
     dst.matchingDistance=src.matchingDistance;dst.ownerDistance=src.ownerDistance;
     dst.matching.temperature=src.matching.temperature;dst.matching.k=src.matching.k;dst.matching.omega=src.matching.omega;
     for(int d=0;d<3;++d){dst.velocity[d]=src.velocity[d];dst.normal[d]=src.normal[d];dst.matching.velocity[d]=src.matching.velocity[d];}

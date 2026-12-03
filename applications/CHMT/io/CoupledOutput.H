@@ -62,7 +62,7 @@ inline bool writeAcceptedParticleFields(std::ostream& stream,const HostState& st
 }
 inline bool writeAcceptedMaterialFields(std::ostream& stream,const HostState& state,
     const ModelConfig& model,std::string& error){
-    std::vector<PhysicalReal> temperature(state.solid.size());
+    std::vector<Real> temperature(state.solid.size());
     for(std::size_t c=0;c<state.solid.size();++c)if(!recoverSolid(state.solid[c],model.physics,temperature[c])){error="invalid accepted material output";return false;}
     stream<<std::setprecision(17)<<"cell,volume,total_energy,temperature,porosity";
     for(const auto& name:model.condensedNames)stream<<','<<std::quoted("mass_"+name);

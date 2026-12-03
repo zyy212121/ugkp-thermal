@@ -23,10 +23,14 @@ template<class R> struct MolecularViscosityView {
     const PowerLawDiffusivity<R>* diffusion=nullptr;
     int diffusionCount=0;
 };
+template<class R> struct MolecularTransportMath {
+    UGKWP_GAS_HD static R root(R value){return std::sqrt(value);}
+    UGKWP_GAS_HD static R invalid(){return gasThermoDetail::invalidValue<R>();}
+};
 template<int N,class R> UGKWP_GAS_HD inline R transportMassFraction(int index,const R* mass) noexcept {
-    if(index<0||index>=N||!mass)return gasThermoDetail::invalidValue<R>();
-    R sum=0;for(int i=0;i<N;++i){if(!gasFinite(mass[i])||mass[i]<0)return gasThermoDetail::invalidValue<R>();sum+=mass[i];}
-    return sum>0?mass[index]/sum:gasThermoDetail::invalidValue<R>();
+    if(index<0||index>=N||!mass)return MolecularTransportMath<R>::invalid();
+    R sum=0;for(int i=0;i<N;++i){if(!gasFinite(mass[i])||mass[i]<0)return MolecularTransportMath<R>::invalid();sum+=mass[i];}
+    return sum>0?mass[index]/sum:MolecularTransportMath<R>::invalid();
 }
 template<class R,class T> UGKWP_GAS_HD inline R transportPolynomial(const T* a,R y) noexcept {
     return R(a[0])+y*(R(a[1])+y*R(a[2]));
@@ -39,28 +43,28 @@ template<class R,class T> UGKWP_GAS_HD inline R molecularDiffusivity(
     const MolecularViscosityView<T>& model,int species,R constant,R temperature,R pressure) noexcept {
     if(!model.diffusion)return constant;
     if(species<0||species>=model.diffusionCount||!gasFinite(temperature)||temperature<=0||!gasFinite(pressure)||pressure<=0)
-        return gasThermoDetail::invalidValue<R>();
+        return MolecularTransportMath<R>::invalid();
     const auto& d=model.diffusion[species];
     return R(d.DRef)*std::pow(temperature/R(d.TRef),R(d.temperatureExponent))*std::pow(pressure/R(d.pRef),R(d.pressureExponent));
 }
 template<class R,class T> UGKWP_GAS_HD inline R sutherlandViscosity(
     R temperature,const SutherlandSpecies<T>& sp) noexcept {
-    if(!gasFinite(temperature)||!(temperature>0))return gasThermoDetail::invalidValue<R>();
+    if(!gasFinite(temperature)||!(temperature>0))return MolecularTransportMath<R>::invalid();
     const R ratio=temperature/R(sp.TRef);
-    return R(sp.muRef)*ratio*std::sqrt(ratio)*(R(sp.TRef)+R(sp.S))/(temperature+R(sp.S));
+    return R(sp.muRef)*ratio*MolecularTransportMath<R>::root(ratio)*(R(sp.TRef)+R(sp.S))/(temperature+R(sp.S));
 }
 
 
 template<int N,class R,class T> UGKWP_GAS_HD inline R molecularViscosity(
     const MolecularViscosityView<T>& model,R constant,R temperature,const R* mass) noexcept {
     if(model.model==MolecularViscosityModel::Constant)return constant;
-    const R invalid=gasThermoDetail::invalidValue<R>();
+    const R invalid=MolecularTransportMath<R>::invalid();
     if(model.model==MolecularViscosityModel::MassFractionSutherland){
         const R y=transportMassFraction<N>(model.compositionSpecies,mass);
         const R mu=transportPolynomial(model.muCoefficients,y),S=transportPolynomial(model.sCoefficients,y);
         if(!gasFinite(y)||!gasFinite(temperature)||temperature<=0||mu<=0||temperature+S<=0)return invalid;
         const R theta=temperature/R(model.compositionTRef);
-        return mu*theta*std::sqrt(theta)*(R(model.compositionTRef)+S)/(temperature+S);
+        return mu*theta*MolecularTransportMath<R>::root(theta)*(R(model.compositionTRef)+S)/(temperature+S);
     }
     if(model.model!=MolecularViscosityModel::SutherlandWilke||!model.species)return invalid;
     if(model.count==1)return sutherlandViscosity(temperature,model.species[0]);
@@ -72,7 +76,7 @@ template<int N,class R,class T> UGKWP_GAS_HD inline R molecularViscosity(
         amount[i]=mass[i]/R(model.species[i].molarMass);
         mu[i]=sutherlandViscosity(temperature,model.species[i]);
         if(!gasFinite(amount[i])||!gasFinite(mu[i])||!(mu[i]>0))return invalid;
-        root[i]=std::sqrt(mu[i]);++active;last=i;
+        root[i]=MolecularTransportMath<R>::root(mu[i]);++active;last=i;
     }
     if(!active)return invalid;
     if(active==1)return mu[last];

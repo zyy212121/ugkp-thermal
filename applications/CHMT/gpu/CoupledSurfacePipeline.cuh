@@ -111,7 +111,8 @@ __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const in
     if(v.gasBoundaryLayer.enabled){
         const int wallSlot=v.gasBoundaryLayer.faceSlot[face];if(wallSlot<0)return;
         auto& in=v.gasBoundaryLayerModel.input[wallSlot];
-        bool dirty=in.temperature!=w.temperature;
+        bool dirty=in.temperature!=w.temperature||in.prescribedTemperatureLow!=w.temperatureLow;
+        in.prescribedTemperatureLow=w.temperatureLow;
         in.temperature=w.temperature;const Vec3 n={in.normal[0],in.normal[1],in.normal[2]};
         const auto velocity=w.velocity-n*dot(w.velocity,n)+n*w.normalVelocity;
         dirty=dirty||in.velocity[0]!=velocity.x||in.velocity[1]!=velocity.y||in.velocity[2]!=velocity.z;
@@ -162,6 +163,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
         const auto& prepared=v.gasBoundaryLayerModel.input[wallSlot];
         input.normal={-v.Sfx[face]/input.gasArea,-v.Sfy[face]/input.gasArea,-v.Sfz[face]/input.gasArea};
         input.preparedLayer=&v.gasBoundaryLayerModel.output[wallSlot];
+        input.preparedTemperatureLow=prepared.prescribedTemperatureLow;
         input.wallContext.matchingPressure=prepared.pressure;input.wallContext.matching=prepared.matching;
         input.preparedMatching=&prepared.matching;input.preparedMatchingPressure=&prepared.pressure;
         const auto& layer=*input.preparedLayer;const Vec3 outward=-input.normal;
