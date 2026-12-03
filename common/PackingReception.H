@@ -1,10 +1,13 @@
 #pragma once
+#include "ParticleInteriorBounds.H"
 
 namespace ugkp
 {
 struct PackingReception
 {
     double* mass = nullptr;
+    particleTracking::InteriorBounds* donorStorage = nullptr;
+    particleTracking::InteriorBounds* donorBounds = nullptr;
     int* head = nullptr;
     int* next = nullptr;
     int* queue = nullptr;

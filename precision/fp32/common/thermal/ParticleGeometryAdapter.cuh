@@ -1,8 +1,9 @@
 #pragma once
 #include "ParticleGeometryApi.H"
 namespace {
-__global__ void invalidateParticleGeometryDirectory(DeviceState* sp){
+__global__ void invalidateParticleGeometryDirectory(DeviceState* sp,bool planesChanged=false){
     if(threadIdx.x||blockIdx.x)return;
+    if(planesChanged) sp->reception.donorBounds=nullptr;
     sp->preBaseDirectoryReady=0;sp->splitPreDirectoryActive=0;
     sp->csrTasksReady=0;sp->csrPreparedDirectoryKind=-1;
 }
@@ -78,9 +79,10 @@ int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryVi
         const auto error=cudaGetLastError();
         if(error!=cudaSuccess){setLastError("refresh resident particle tracking geometry",error);return 1;}
     }
-    invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState);
+    invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState,true);
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
+    s->reception.donorBounds=nullptr;
     s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
     return 0;
 }

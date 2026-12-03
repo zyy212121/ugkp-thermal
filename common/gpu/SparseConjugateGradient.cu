@@ -1,4 +1,5 @@
 #include "SparseConjugateGradient.H"
+#include "SparseLduLayout.H"
 #include "CompensatedArithmetic.H"
 #include <type_traits>
 #include "PhysicalDiffusionOperator.cuh"
@@ -1766,30 +1767,18 @@ void SparseConjugateGradient::prepareLdu(const SparseLduView& matrix,const Spars
     };
     if(d.cachedRows!=n||!same(d.cachedOwner,matrix.owner,nf)||!same(d.cachedNeighbour,matrix.neighbour,nf)
         ||!same(d.cachedBoundaryOwner,matrix.boundaryOwner,nb)||!same(d.cachedBoundaryNeighbour,matrix.boundaryNeighbour,nb)){
-        struct Entry {int column,source,kind;};std::vector<std::vector<Entry>> rows(n);
-        std::vector<std::vector<int>> boundaries(n);
-        for(int f=0;f<nf;++f){rows[matrix.neighbour[f]].push_back({matrix.owner[f],f,1});rows[matrix.owner[f]].push_back({matrix.neighbour[f],f,2});}
-        for(int f=0;f<nb;++f){
-            const int own=matrix.boundaryOwner[f],neighbour=matrix.boundaryNeighbour[f];boundaries[own].push_back(f);
-            if(neighbour>=0)rows[own].push_back({neighbour,f,3});
-        }
-        std::vector<int> offsets(1,0),columns,indices,kinds,bOffsets(1,0),bIndices;
-        for(int c=0;c<n;++c){
-            columns.push_back(c);indices.push_back(c);kinds.push_back(0);
-            for(const auto& entry:rows[c]){columns.push_back(entry.column);indices.push_back(entry.source);kinds.push_back(entry.kind);}
-            offsets.push_back(columns.size());bIndices.insert(bIndices.end(),boundaries[c].begin(),boundaries[c].end());bOffsets.push_back(bIndices.size());
-        }
-        d.offsets.upload(offsets.data(),offsets.size(),d.transfers);d.columns.upload(columns.data(),columns.size(),d.transfers);
-        if(n>32)d.buildHierarchy(n,offsets,columns);
-        d.entrySource.upload(indices.data(),indices.size(),d.transfers);d.entryKind.upload(kinds.data(),kinds.size(),d.transfers);
-        d.boundaryOffsets.upload(bOffsets.data(),bOffsets.size(),d.transfers);d.boundaryIndices.upload(bIndices.data(),bIndices.size(),d.transfers);
+        const auto layout=sparseLduDetail::buildLayout(matrix);
+        d.offsets.upload(layout.offsets.data(),layout.offsets.size(),d.transfers);d.columns.upload(layout.columns.data(),layout.columns.size(),d.transfers);
+        if(n>32)d.buildHierarchy(n,layout.offsets,layout.columns);
+        d.entrySource.upload(layout.entrySource.data(),layout.entrySource.size(),d.transfers);d.entryKind.upload(layout.entryKind.data(),layout.entryKind.size(),d.transfers);
+        d.boundaryOffsets.upload(layout.boundaryOffsets.data(),layout.boundaryOffsets.size(),d.transfers);d.boundaryIndices.upload(layout.boundaryIndices.data(),layout.boundaryIndices.size(),d.transfers);
         d.boundaryNeighbour.upload(matrix.boundaryNeighbour,nb,d.transfers);
 
         d.transfers.finish();
         const auto copy=[](std::vector<int>& out,const int* input,int count){out.clear();if(count)out.assign(input,input+count);};
         copy(d.cachedOwner,matrix.owner,nf);copy(d.cachedNeighbour,matrix.neighbour,nf);
         copy(d.cachedBoundaryOwner,matrix.boundaryOwner,nb);copy(d.cachedBoundaryNeighbour,matrix.boundaryNeighbour,nb);
-        d.cachedRows=n;d.cachedEntries=columns.size();
+        d.cachedRows=n;d.cachedEntries=layout.offsets.back();
     }
     if(!resident){
         d.diagonal.upload(matrix.diagonal,n,d.transfers);d.upper.upload(matrix.upper,nf,d.transfers);d.lower.upload(matrix.lower,nf,d.transfers);

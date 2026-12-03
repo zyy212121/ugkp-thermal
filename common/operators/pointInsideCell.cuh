@@ -63,6 +63,10 @@ __device__ bool segmentEndpointInside
     GPU_OPERATOR_GEOMETRY& hitT
 )
 {
+    if(s.reception.donorBounds && s.reception.donorBounds[c].contains(x1,y1,z1))
+    {
+        plane=-1;hitT=GPU_OPERATOR_G(1.0);return true;
+    }
     const int start = s.cellPlaneStart[c];
     const int count = s.cellPlaneCount[c];
     const GPU_OPERATOR_GEOMETRY tol = cellClassificationTolerance(s, c);

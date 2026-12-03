@@ -913,6 +913,7 @@ void setLastErrorText(const char* text)
 #include "GpuCsrConditionalGraph.cuh"
 
 #include "gpu/ResidentStorage.cuh"
+#include "GpuParticleInteriorBounds.cuh"
 
 int syncDeviceState(DeviceState* s, const char* name, bool invalidateParticleGraph=true)
 {
@@ -1281,6 +1282,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->solidPressurePhiEnergy);
     release(s->mobilePackingRho);
     release(s->packingStuckRho);
+    release(s->reception.donorStorage);
     release(s->reception.mass);
     release(s->reception.head);
     release(s->reception.next);
@@ -3478,6 +3480,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
 
     if (prepareParticleCellFaceUpload(s) != 0) return 1;
 
+    if(setUploadedDonorBounds(s,nullptr)) return 1;
     s->hasPeriodicFaces = 0;
     for (int f = 0; f < s->nFaces; ++f)
     {
@@ -3525,7 +3528,9 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     rc |= copyToDevice(s->planeNy, planeNy, nPlanes, "cudaMemcpy strict planeNy");
     rc |= copyToDevice(s->planeNz, planeNz, nPlanes, "cudaMemcpy strict planeNz");
     rc |= copyToDevice(s->planeD, planeD, nPlanes, "cudaMemcpy strict planeD");
-    return rc == 0 ? 0 : 1;
+    if(rc) return 1;
+    if(s->borrowedGasFields) return 0;
+    return publishUploadedDonorBounds(s,{cellPlaneStart,cellPlaneCount,Cx,Cy,Cz,cellLength,planeNx,planeNy,planeNz,planeD});
 }
 
 #include "GpuParticleInjectionVelocityConfiguration.cuh"
@@ -4806,7 +4811,8 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
 
 
 
-    bool changed=!s->borrowedGasFields||!s->borrowedGasSpecies;
+    bool changed=!s->borrowedGasFields||!s->borrowedGasSpecies||s->reception.donorBounds;
+    s->reception.donorBounds=nullptr;
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
     changed=changed||(s->Name!=gas.Name)||!(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name));
 #include "ParticleGasFields.inc"
