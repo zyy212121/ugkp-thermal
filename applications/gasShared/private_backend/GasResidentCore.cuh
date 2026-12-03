@@ -333,6 +333,8 @@ struct DeviceState
     double* gasPseudoDt = nullptr;
     double gasPseudoReferenceDt = 1.0;
     bool gasSteadyMode = false;
+    double* steadyFluxRoundoff = nullptr;
+    double* steadyInitialFluxRoundoff = nullptr;
     bool gasSteadyBoundaryFrozen = false;
     double *steadySampleSum=nullptr,*steadySampleSquare=nullptr;
     double *steadySampleMean=nullptr,*steadySampleBegin=nullptr;
@@ -1043,6 +1045,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->steadyAuditWorkspace);
     release(s->steadySampleReductionWorkspace);
     release(s->gasPseudoDt);
+    release(s->steadyFluxRoundoff);
+    release(s->steadyInitialFluxRoundoff);
     release(s->gasSteadyResidual);
     release(s->gasSteadyMaximumWorkspace);
 #endif

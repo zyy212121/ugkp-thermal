@@ -336,6 +336,8 @@ struct DeviceState
     GpuTime* gasPseudoDt = nullptr;
     GpuTime gasPseudoReferenceDt = 1.0;
     bool gasSteadyMode = false;
+    GpuReal* steadyFluxRoundoff = nullptr;
+    GpuReal* steadyInitialFluxRoundoff = nullptr;
     bool gasSteadyBoundaryFrozen = false;
     GpuReal *steadySampleSum=nullptr,*steadySampleSquare=nullptr;
     GpuReal *steadySampleMean=nullptr,*steadySampleBegin=nullptr;
@@ -1051,6 +1053,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->steadyAuditWorkspace);
     release(s->steadySampleReductionWorkspace);
     release(s->gasPseudoDt);
+    release(s->steadyFluxRoundoff);
+    release(s->steadyInitialFluxRoundoff);
     release(s->gasSteadyResidual);
     release(s->gasSteadyMaximumWorkspace);
 #endif
