@@ -901,13 +901,15 @@ __global__ void prepareQrProblem(const MinimumNormDeviceProblem* input,int rows,
 __global__ void copyQrProblem(const MinimumNormDeviceProblem* operation,double* matrix,double* rhs,double* delta){
     const auto problem=*operation;const std::size_t entries=std::size_t(problem.rows)*problem.columns;
     const auto index=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x,stride=std::size_t(blockDim.x)*gridDim.x;
-    if(qrParallelRows(problem.rows,problem.columns)){
-        const auto layout=qrLayout<true>(problem.rows,problem.columns);
-        for(std::size_t i=index;i<entries;i+=stride){
-            const int row=int(i/problem.columns),column=int(i%problem.columns);
-            matrix[layout.index(row,column)]=problem.matrix[i];
-        }
-    }else for(std::size_t i=index;i<entries;i+=stride)matrix[i]=problem.matrix[i];
+    if(problem.matrix!=matrix){
+        if(qrParallelRows(problem.rows,problem.columns)){
+            const auto layout=qrLayout<true>(problem.rows,problem.columns);
+            for(std::size_t i=index;i<entries;i+=stride){
+                const int row=int(i/problem.columns),column=int(i%problem.columns);
+                matrix[layout.index(row,column)]=problem.matrix[i];
+            }
+        }else for(std::size_t i=index;i<entries;i+=stride)matrix[i]=problem.matrix[i];
+    }
     for(std::size_t i=index;i<std::size_t(problem.rows);i+=stride)rhs[i]=problem.rhs[i];
     for(std::size_t i=index;i<std::size_t(problem.columns);i+=stride)delta[i]=0;
 }
@@ -931,6 +933,7 @@ struct ResidentDenseMinimumNorm::Implementation {
 };
 ResidentDenseMinimumNorm::ResidentDenseMinimumNorm(int nr,int nc):data_(new Implementation(nr,nc)){}
 ResidentDenseMinimumNorm::~ResidentDenseMinimumNorm()=default;
+double* ResidentDenseMinimumNorm::assemblyMatrix()const{return data_->matrix.pointer;}
 MinimumNormDeviceView ResidentDenseMinimumNorm::view()const{
     const auto& d=*data_;return {d.delta.pointer,d.rhs.pointer,d.control.pointer};
 }
@@ -992,6 +995,7 @@ ResidentSweepLinearization::ResidentSweepLinearization(const Topology& topology,
     d.correction.reserve(points);d.polynomials.reserve(planarCount);transfer.finish();
 }
 ResidentSweepLinearization::~ResidentSweepLinearization()=default;
+Point* ResidentSweepLinearization::correctionStorage()const{return data_->correction.pointer;}
 SweepLinearizationDeviceView ResidentSweepLinearization::view()const{
     const auto& d=*data_;return {d.polynomials.pointer,d.column.pointer,d.correction.pointer};
 }
