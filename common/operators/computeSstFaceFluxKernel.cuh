@@ -1087,13 +1087,15 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
                 gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,int(status),-1,ugkp::diagnostics::Quantity::Unspecified);
                 ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);return;
             }
+            ugkwp::MixtureCaloricPrimitive<Energy> caloricPrimitive;
             Energy cpDensity = Energy(0.0);
             for (int k = 0; k < Ns; ++k)
             {
                 gasConstantDensity += partialDensity[k]*ugkwp::universalGasConstant<Energy>()
                     /species.thermo.species[k].molarMass;
+                Energy componentCp;
                 if(nativeRefinement)
-                    cpDensity += partialDensity[k]*ugkwp::speciesCp(k, temperature, species.thermo);
+                    componentCp=ugkwp::speciesCp(k, temperature, species.thermo);
                 else
                 {
                     ugkwp::gasThermoDetail::SpeciesValues<Energy> values;
@@ -1103,12 +1105,16 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
                     {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);return;}
                     if(property!=ugkwp::ThermoStatus::Success)
                     {gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,int(property),k);return;}
-                    cpDensity += partialDensity[k]*values.cp;
+                    componentCp=values.cp;
                 }
+                cpDensity += partialDensity[k]*componentCp;
+                caloricPrimitive.add(k,partialDensity[k],temperature,Energy(componentCp),species.thermo);
             }
-            const Energy R = gasConstantDensity/density;
-            const Energy cp = cpDensity/density;
-            const Energy pressure = gasConstantDensity*temperature;
+            Energy R = gasConstantDensity/density;
+            Energy cp = cpDensity/density;
+            Energy pressure = gasConstantDensity*temperature;
+            caloricPrimitive.refine(partialDensity, internalEnergy, density, species.thermo,
+                ugkwp::castThermoControls<Energy>(species.thermoControls), temperature, pressure, cp, R);
             const Energy a2 = cp/(cp-R)*R*temperature;
             if (!ugkwp::gasFinite(ux) || !ugkwp::gasFinite(uy) || !ugkwp::gasFinite(uz)
                 || !ugkwp::gasFinite(pressure)
