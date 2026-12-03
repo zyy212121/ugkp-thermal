@@ -4,15 +4,25 @@ namespace chmt {
 enum class MaterialRecessionError : int {None,DonorEos,Constituent};
 
 
+CHMT_HD inline Real recessionVolumeScale(const PhysicsConfig& p,const MaterialPrimitive& material){
+    if(!hasThermalExpansion(p.meshMotion.policy))return 1;
+    const Real temperature=Real(material.temperature)+Real(material.temperatureLow);
+    return ::exp(p.meshMotion.volumetricExpansionCoefficient*(temperature-p.meshMotion.referenceTemperature));
+}
+
 template<class Mass>
 CHMT_HD inline MaterialRecessionError addMaterialRecessionTarget(
-    const Mass* condensed,const SolidQ& donor,Real volume,const PhysicsConfig& physics,Real& target){
+    const Mass* condensed,const SolidQ& donor,Real volume,const PhysicsConfig& physics,Real& target,Real* removedReferenceVolume=nullptr){
     MaterialPrimitive material;
     if(!recoverMaterial(donor,volume,physics,material))return MaterialRecessionError::DonorEos;
+    const Real scale=recessionVolumeScale(physics,material);
+    if(!finite(scale)||!(scale>0))return MaterialRecessionError::DonorEos;
     for(int c=0;c<Nc;++c)if(condensed[c]!=0){
         if(!finite(condensed[c])||!finite(physics.condensed[c].rho)||!(physics.condensed[c].rho>0))
             return MaterialRecessionError::Constituent;
-        target-=Real(condensed[c])/Real(physics.condensed[c].rho)/(Real(1)-Real(material.porosity));
+        const Real reference=Real(condensed[c])/Real(physics.condensed[c].rho)/(Real(1)-Real(material.porosity));
+        if(removedReferenceVolume)*removedReferenceVolume+=reference;
+        target-=reference*scale;
     }
     return MaterialRecessionError::None;
 }

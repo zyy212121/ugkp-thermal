@@ -5,6 +5,7 @@
 #include "coupling/IntervalContracts.H"
 #include "materials/dry/DrySurfaceResponse.H"
 #include "materials/DryMaterialAdapter.H"
+#include "materials/MaterialRecessionMath.H"
 #include "materials/dry/PoreTransport.H"
 namespace chmt {
 
@@ -104,6 +105,11 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             const auto geometry=dry::congruentDryInterfaceFlux(geometryProduction,noPore,
                 dryAdapter::condensed(p),material.porosity);
             trial.solidSpeed=geometry.normalInterfaceSpeed;
+            if(trial.solidSpeed!=0 && hasThermalExpansion(p.meshMotion.policy)){
+                const Real scale=recessionVolumeScale(p,material);
+                if(!finite(scale)||!(scale>0))return false;
+                trial.solidSpeed=PhysicalReal(geometry.normalInterfaceSpeed*scale);
+            }
         }
         trial.solidWallSpeed=in.hasSolid && in.useSweptGeometry
             ? in.solidSweptRate/in.solidArea : trial.solidSpeed;

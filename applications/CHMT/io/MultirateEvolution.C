@@ -83,7 +83,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
             <<" cellEnergyResidualRatio="<<cpu.cellEnergyResidual<<" temperatureResidualRatio="<<cpu.temperatureResidual
             <<" radiationInterval="<<report.radiationInterval<<" radiationFaces="<<(radiate?materialRadiation.faces:0)
             <<" energyResidualRatio="<<cpu.thermalResidual<<" recessionVolume="<<cpu.recessionVolume
-            <<" thermalExpansionVolume="<<cpu.thermalExpansionVolume<<" gclResidual="<<cpu.gclResidual<<" exchangeFrames="<<cpu.exchangeFrames
+            <<" thermalExpansionVolume="<<cpu.thermalExpansionVolume<<" netSweptVolume="<<cpu.netSweptVolume<<" gclResidual="<<cpu.gclResidual<<" exchangeFrames="<<cpu.exchangeFrames
             <<" linearSolves="<<cpu.materialLinearSolves<<" linearIterations="<<cpu.materialLinearIterations
             <<" materialExecution="<<(materialInParent?"parent_graph":"continuation_graph")
             <<std::endl;

@@ -1,6 +1,6 @@
 #ifndef CHMT_CORE_CONFIGURATION_H
 #define CHMT_CORE_CONFIGURATION_H
-#include "Types.H"
+#include "core/MeshMotionPolicy.H"
 #include "NumericalControls.H"
 #include "../../../common/gasNumerics/GasScalarSolverControls.H"
 #include "../../../common/thermal/ParticleNumericalControls.H"
@@ -40,13 +40,6 @@ struct ParticlePolicyConfig {
     PhysicalReal heatTransferCoefficient=0,contactHeatTransferCoefficient=0;
     Real contactDuration=0;PhysicalReal emissivity=0;
     ParticleContactMode contact=ParticleContactMode::ElasticRebound;
-};
-enum class MeshMotionPolicy { Static, CoupledRecession, PrescribedSinusoidal, ThermalExpansion };
-struct MeshMotionConfig {
-    MeshMotionPolicy policy=MeshMotionPolicy::Static;
-    Vec3 amplitude{},spatialWaveNumber{},spatialOrigin{};
-    Real angularFrequency=0,timeOrigin=0;
-    Real volumetricExpansionCoefficient=0,referenceTemperature=298.15;
 };
 inline ugkwp::gaswall::WallModelConfig<PhysicalReal> defaultWallModel() {
     ugkwp::gaswall::WallModelConfig<PhysicalReal> value;value.family=ugkwp::gaswall::WallFamily::LowRe;return value;

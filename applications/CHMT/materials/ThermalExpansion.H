@@ -44,12 +44,14 @@ struct ThermalExpansionConnectivity {
 // motion is uniform on its free interface; the mesh solver distributes motion
 // inside it. This kinematic closure requires no elastic moduli or stresses.
 inline bool thermalExpansionTargets(const HostState& base,const std::vector<SolidQ>& heated,
-    const PhysicsConfig& physics,ThermalExpansionConnectivity& topology,std::vector<Real>& targets,std::string& error)
+    const PhysicsConfig& physics,ThermalExpansionConnectivity& topology,std::vector<Real>& targets,std::string& error,
+    const std::vector<Real>& removedReferenceVolume={},const SurfaceMesh* exposedSurface=nullptr)
 {
     const auto& mesh=base.solidMesh;
-    const auto& surface=base.surface;
+    const auto& surface=exposedSurface?*exposedSurface:base.surface;
     const std::size_t cells=base.solid.size();
-    if(heated.size()!=cells||mesh.volumes.size()!=cells||mesh.cellFaceOffsets.size()!=cells+1
+    if((!removedReferenceVolume.empty()&&removedReferenceVolume.size()!=cells)
+        ||heated.size()!=cells||mesh.volumes.size()!=cells||mesh.cellFaceOffsets.size()!=cells+1
         ||mesh.owner.size()!=mesh.neighbour.size()||(!mesh.periodicPartner.empty()&&mesh.periodicPartner.size()!=mesh.owner.size())
         ||mesh.cellFaceOffsets.front()!=0||mesh.cellFaceOffsets.back()!=int(mesh.cellFaces.size())
         ||surface.solidCell.size()!=surface.solidFace.size()||surface.area.size()!=surface.solidFace.size()){
@@ -58,38 +60,76 @@ inline bool thermalExpansionTargets(const HostState& base,const std::vector<Soli
     if(!topology.update(mesh,error))return false;
     const auto& component=topology.component;
     std::vector<long double> change(topology.bodies),area(topology.bodies);
+    const bool coupled=hasSurfaceRecession(physics.meshMotion.policy);
+    const long double beta=physics.meshMotion.volumetricExpansionCoefficient;
+    const long double reference=physics.meshMotion.referenceTemperature;
+    bool redistributes=coupled && !removedReferenceVolume.empty();
+    if(coupled && !redistributes)for(std::size_t c=0;c<cells && !redistributes;++c){
+        redistributes=heated[c].porosity!=base.solid[c].porosity;
+        for(int k=0;k<Nc;++k)redistributes|=heated[c].condensed[k]!=base.solid[c].condensed[k];
+    }
+    struct RetainedBulk {
+        Real anchor=0;
+        long double volume=0,thermalMoment=0,volumeChange=0;
+    };
+    std::vector<RetainedBulk> retained(redistributes?topology.bodies:0);
     for(std::size_t c=0;c<cells;++c){
         const int body=component[c];
         const auto& previous=base.solid[c];
         const auto& current=heated[c];
-        bool unchanged=previous.energy==current.energy;
-        for(int k=0;k<Nc;++k){
-            if(previous.condensed[k]!=current.condensed[k]){error="thermal expansion requires unchanged condensed mass";return false;}
+        const Real removed=removedReferenceVolume.empty()?0:removedReferenceVolume[c];
+        bool unchanged=previous.energy==current.energy && previous.porosity==current.porosity && removed==0;
+        for(int k=0;k<Nc;++k)if(previous.condensed[k]!=current.condensed[k]){
+            if(!coupled){error="thermal expansion requires unchanged condensed mass";return false;}
+            unchanged=false;
         }
         for(int k=0;k<Ns;++k)unchanged=unchanged&&previous.pore[k]==current.pore[k];
-        if(unchanged)continue;
-        const long double solidFraction=1.0L-previous.porosity;
-        if(!std::isfinite(solidFraction)||solidFraction<=0||solidFraction>1){
+        if(unchanged && !redistributes)continue;
+        const long double oldFraction=1.0L-previous.porosity;
+        const long double newFraction=coupled?1.0L-current.porosity:oldFraction;
+        if(!(oldFraction>0 && oldFraction<=1 && newFraction>0 && newFraction<=1)){
             error="thermal expansion requires a positive condensed fraction";return false;
         }
-        long double referenceVolume=0;
-        for(int k=0;k<Nc;++k)if(previous.condensed[k]!=0)
-            referenceVolume+=static_cast<long double>(previous.condensed[k])/physics.condensed[k].rho;
+        long double oldVolume=0,newVolume=0;
+        for(int k=0;k<Nc;++k){
+            if(previous.condensed[k]==0 && current.condensed[k]==0)continue;
+            const long double density=physics.condensed[k].rho;
+            oldVolume+=previous.condensed[k]/density;
+            newVolume+=current.condensed[k]/density;
+        }
+        oldVolume/=oldFraction;
+        newVolume/=newFraction;
         Real oldTemperature=0,newTemperature=0;
-        if(!(referenceVolume>0)||!std::isfinite(referenceVolume)
-            ||!recoverSolid(previous,physics,oldTemperature)||!recoverSolid(current,physics,newTemperature)){
+        if(!(oldVolume>0 && newVolume>0)||!std::isfinite(oldVolume)||!std::isfinite(newVolume)
+            ||!recoverSolid(previous,physics,oldTemperature)||(!unchanged && !recoverSolid(current,physics,newTemperature))){
             error="thermal expansion could not recover temperature or reference volume";return false;
         }
-        const long double beta=physics.meshMotion.volumetricExpansionCoefficient;
-        if(oldTemperature!=newTemperature){
-            const long double startFactor=std::exp(beta*(static_cast<long double>(oldTemperature)-physics.meshMotion.referenceTemperature));
-            const long double increment=std::expm1(beta*(static_cast<long double>(newTemperature)-oldTemperature));
-            change[body]+=(referenceVolume/solidFraction)*startFactor*increment;
-            if(!std::isfinite(change[body])||!std::isfinite(startFactor)||!(startFactor>0)
-                ||!std::isfinite(increment)||!(increment>-1)){
-                error="thermal expansion produced an unrepresentable bulk volume";return false;
-            }
+        if(unchanged)newTemperature=oldTemperature;
+        const long double startFactor=std::exp(beta*(oldTemperature-reference));
+        const long double increment=std::expm1(beta*(static_cast<long double>(newTemperature)-oldTemperature));
+        change[body]+=newVolume*startFactor*increment;
+        if(redistributes){
+            // Compare the volume-weighted dilation of the same retained body
+            // before and after ALE remapping. The anchor only conditions the sum.
+            auto& bulk=retained[body];
+            if(bulk.anchor==0)bulk.anchor=oldTemperature;
+            const long double fromAnchor=-startFactor*std::expm1(beta*(static_cast<long double>(bulk.anchor)-oldTemperature));
+            const long double oldRetained=oldVolume-removed;
+            const long double difference=newVolume-oldRetained;
+            bulk.volume+=oldRetained;
+            bulk.thermalMoment+=oldRetained*fromAnchor;
+            bulk.volumeChange+=difference;
+            change[body]+=difference*fromAnchor;
         }
+        if(!std::isfinite(change[body])||!std::isfinite(startFactor)||!(startFactor>0)
+            ||!std::isfinite(increment)||!(increment>-1)){
+            error="thermal expansion produced an unrepresentable bulk volume";return false;
+        }
+    }
+    for(std::size_t body=0;body<retained.size();++body){
+        const auto& bulk=retained[body];
+        if(!(bulk.volume>0)){error="no retained material volume for coupled thermal motion";return false;}
+        change[body]-=bulk.volumeChange*(bulk.thermalMoment/bulk.volume);
     }
     for(std::size_t f=0;f<surface.area.size();++f){
         const int c=surface.solidCell[f];
