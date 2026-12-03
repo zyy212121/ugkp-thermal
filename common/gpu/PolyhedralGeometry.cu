@@ -129,13 +129,27 @@ void prepareWallBounds(int count,TopologyView topology,const Point* points,const
     }
 }
 
-__device__ double wallBoxLowerBound(Point p,const WallBox& box){
+__device__ bool usableWallBox(Point p,const WallBox& box){
     const double safe=maximumDistance/8;
-    if(!box.safe||!finite(p)||fabs(p.x)>safe||fabs(p.y)>safe||fabs(p.z)>safe)return -1;
+    return box.safe&&finite(p)&&fabs(p.x)<=safe&&fabs(p.y)<=safe&&fabs(p.z)<=safe;
+}
+__device__ double wallBoxLowerBound(Point p,const WallBox& box){
+    if(!usableWallBox(p,box))return -1;
     const double x=fmax(0.,fmax(box.lo.x-p.x,p.x-box.hi.x));
     const double y=fmax(0.,fmax(box.lo.y-p.y,p.y-box.hi.y));
     const double z=fmax(0.,fmax(box.lo.z-p.z,p.z-box.hi.z));
     return nextafter(fmax(x,fmax(y,z)),0.);
+}
+
+// Every triangle of the face lies in its box. Round the squared box distance
+// down and the squared incumbent up, so equality and overflow retain the face.
+__device__ bool wallBoxOutsideRadius(Point centre,const WallBox& box,double radius){
+    if(!usableWallBox(centre,box))return false;
+    const double x=fmax(0.,fmax(__dsub_rd(box.lo.x,centre.x),__dsub_rd(centre.x,box.hi.x)));
+    const double y=fmax(0.,fmax(__dsub_rd(box.lo.y,centre.y),__dsub_rd(centre.y,box.hi.y)));
+    const double z=fmax(0.,fmax(__dsub_rd(box.lo.z,centre.z),__dsub_rd(centre.z,box.hi.z)));
+    if(fmax(x,fmax(y,z))>radius)return true;
+    return __fma_rd(x,x,__fma_rd(y,y,__dmul_rd(z,z)))>__dmul_ru(radius,radius);
 }
 // One representative bound per group supplies an attainable upper bound for the
 // minimum face-box bound. The exact seed is still found by the fine scan.
@@ -209,7 +223,7 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
     }
     __syncthreads();double best=distance[0];__syncthreads();int firstInvalid=INT_MAX;
     visitWallCandidates(centre,boxes,wallCount,nextafter(best,maximumDistance),[&](int i){
-        if(wallBoxLowerBound(centre,boxes[i])>nextafter(best,maximumDistance))return false;
+        if(wallBoxOutsideRadius(centre,boxes[i],nextafter(best,maximumDistance)))return false;
         // Visit surviving groups in the original order for this lane, including
         // the seed's original position, to retain the first invalid wall.
         if(i==seedWall){
