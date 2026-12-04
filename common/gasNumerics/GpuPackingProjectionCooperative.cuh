@@ -362,11 +362,14 @@ __device__ bool independentPackingSweeps
     // Nonnegative face weights make the sum of the neighbour peaks an upper
     // bound in the same rounded row arithmetic. Outside the first ring every
     // neighbour is zero as long as this bound certifies the first ring.
-    for (int i = thread; i < seeds; i += stride)
+    // Neighbour rows are independent reads of the completed seed peak.
+    // A warp shares its seed; each lane evaluates complete rows in face order.
+    const long long jobs = static_cast<long long>(seeds)*warpSize;
+    for (long long job = thread; job < jobs; job += stride)
     {
-        const int c = s.mobilePackingActiveCellList[i];
+        const int c = s.mobilePackingActiveCellList[job/warpSize];
         const int begin = s.cellPlaneStart[c], end = begin + s.cellPlaneCount[c];
-        for (int j = begin; j < end; ++j)
+        for (int j = begin + int(job%warpSize); j < end; j += warpSize)
         {
             const int f = s.cellFaceId[j];
             if (f < 0 || f >= s.nFaces) continue;
