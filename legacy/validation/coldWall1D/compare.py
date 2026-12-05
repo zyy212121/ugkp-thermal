@@ -116,7 +116,6 @@ def main():
     ap.add_argument('results',type=Path)
     ap.add_argument('archive',nargs='?',type=Path)
     ap.add_argument('--case', choices=('case1','low','high','all'))
-    ap.add_argument('--baseline', choices=('before','axial'), default='before')
     args=ap.parse_args()
     root=args.results.resolve()
     if args.archive is None:
@@ -144,7 +143,7 @@ def main():
         readers['high']=parse_particle_restart
     fig,axes=plt.subplots(1,len(cases),figsize=(7.4 if len(cases)==1 else 5.5*len(cases),4.8),
                          squeeze=False,layout='constrained')
-    colors={'before':'#a54b28','axial':'#a54b28','after':'#00756f','experiment':'#193c91'}
+    colors={'before':'#a54b28','after':'#00756f','experiment':'#193c91'}
     summary={}
     samples=[]
     histories=[]
@@ -155,11 +154,10 @@ def main():
         summary[case]={}
         ax.plot(tx,ex,'o-',lw=1.0,color=colors['experiment'],markersize=5.4,zorder=5,
                 label='照片近壁接触宽度' if case!='high' else '实验铺展因子')
-        baseline_label = '轴向时间下限' if args.baseline == 'axial' else '原回缩模型'
-        for law,label,style in [(args.baseline, baseline_label,'--'),('after','热黏回缩修正','-')]:
+        for law,label,style in [('before', '原回缩模型','--'),('after','热黏回缩修正','-')]:
             t,b,m=collect(case,law,readers[case],root/'tests')
             ax.plot(t,b,color=colors[law],lw=2.2,ls=style,label=label,
-                    zorder=3 if law==args.baseline else 2)
+                    zorder=3 if law=='before' else 2)
             for tt,bb in zip(t,b):
                 histories.append([case,law,tt,bb])
             if m.get('detach_age_ms') is not None:
@@ -203,7 +201,7 @@ def main():
             ax.set_xticks([0,1,2,3,4,5,6,8,10])
         ax.legend(frameon=False,loc='lower right' if case=='high' else 'lower left',fontsize=9,
                   bbox_to_anchor=(1.0,.06) if case=='high' else (0,.035))
-    if 'high' in summary and args.baseline == 'before':
+    if 'high' in summary:
         ref=args.archive/'examples/thermal/results/single_drop_spreading_comparison.csv'
         with ref.open() as stream:
             original=[r for r in csv.DictReader(stream) if r['record_type']=='coldWall']

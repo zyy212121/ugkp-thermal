@@ -77,10 +77,6 @@ def main():
         spreadingDuration = times.spreading;
         recoilDuration = times.recoil;
     }
-    else if (coldWall1D && coldWallValidation::data().law == coldWallValidation::Controls::axial)
-    {
-        recoilDuration = coldWallValidation::axialFloorDuration(recoilDuration, capillaryTime, beta);
-    }
     const double duration = spreadingDuration + recoilDuration;""")
     anchor='const double normalizedAge,\n    const double peakTimeFraction\n)'
     replace_one(header,anchor,anchor.replace('peakTimeFraction\n','peakTimeFraction,\n    const double maximumArea = 0., const double diameter = 0., const bool coldWall1D = false\n'))

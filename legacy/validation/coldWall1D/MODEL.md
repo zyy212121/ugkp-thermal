@@ -53,16 +53,16 @@ A/A_m=u^2+S u(1-u)^2,\qquad S=w\frac{2x}{x+2/3}.
 
 Li Case 1 与 Case 2 使用各自原输入的石墨壁，启用颗粒壁面换热和共轭换热。两例的名义 \(We,Re\) 来自论文，沿用独立验证输入中的等效机械物性。对应粒径和撞击速度为 1.22 mm、0.97 m/s 和 0.61 mm、1.57 m/s。两例的石墨平衡接触角均为 145°。Goutier 案例沿用 473.15 K 钢壁及原换热设置，保留历史 FSH 构建。两种验证程序的回缩公式使用同一份头文件。历史 FSH 保留归档的最大铺展实现，high 例覆盖大铺展有根区。正根消失点用现行 FP32 CHT 的撞击入口核对。归档及独立验证入口位于本目录。[Li 等的 Fig. 7](https://doi.org/10.1016/j.ast.2023.108126) · [Goutier 等的毫米液滴实验](https://doi.org/10.1088/1742-6596/275/1/012003)
 
-验证程序的 after 为本版，axial 为上一版厚宽比时限，before 为历史有限接触径向时钟。每例的 assets/spreading-experiment.csv 保存实验值。Fig. 7 的首次离壁观测是一个时间区间的上界。Goutier 数据以凝固平台代替离壁点。
+验证程序的 after 为本版，before 为历史有限接触径向时钟。每例的 assets/spreading-experiment.csv 保存实验值。Fig. 7 的首次离壁观测是一个时间区间的上界。Goutier 数据以凝固平台代替离壁点。
 
 ~~~bash
 out=/mnt/d/tempt/coldwall-pair
 bash build.sh "$out/cht"
 bash build_fsh.sh "$out/fsh"
-for law in axial after; do
+for law in before after; do
     bash run_pair.sh case1 "$out/cht/bin/CHT" "$out/tests" "$law"
     bash run_pair.sh low "$out/cht/bin/CHT" "$out/tests" "$law"
     bash run_pair.sh high "$out/fsh/bin/FSH" "$out/tests" "$law"
 done
-TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1 python3 -B compare.py "$out" --case all --baseline axial
+TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1 python3 -B compare.py "$out" --case all
 ~~~

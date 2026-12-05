@@ -14,12 +14,6 @@ def instrument_recoil(impact, area):
     replace_one(impact, match, match + " && coldWallValidation::data().law == coldWallValidation::Controls::coupled")
     coupled = "coldWall1D && maximumArea > GPU_R(0)"
     replace_one(impact, coupled, coupled + " && coldWallValidation::data().law == coldWallValidation::Controls::coupled")
-    end = "    const GpuTime duration = spreadingDuration + recoilDuration;"
-    replace_one(impact, end, """    if (coldWall1D && coldWallValidation::data().law == coldWallValidation::Controls::axial)
-    {
-        recoilDuration = coldWallValidation::axialFloorDuration(recoilDuration, capillaryTime, beta);
-    }
-""" + end)
     patch_recoil_area(area)
 
 def patch_recoil_area(area):
@@ -27,8 +21,6 @@ def patch_recoil_area(area):
         find=f"if (coldWall1D) return coldWallRecoilArea({phase}, maximumArea, diameter);"
         replace_one(area, find, f"""if (coldWall1D && coldWallValidation::data().law != coldWallValidation::Controls::original)
     {{
-        if (coldWallValidation::data().law == coldWallValidation::Controls::axial)
-            return coldWallValidation::axialFloorArea(std::cos(decltype({phase})(0.5)*finiteContactPi*{phase}), maximumArea, diameter);
         return coldWallRecoilArea({phase}, maximumArea, diameter);
     }}""")
 
