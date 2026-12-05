@@ -63,12 +63,14 @@ def main():
                 '    const ColdWallContactCooling<double>& cooling = {}\n)')
     replace_one(header, 'const double spreadingDuration =', 'double spreadingDuration =')
     replace_one(header, 'const double recoilDuration =', 'double recoilDuration =')
-    replace_one(header, 'const double duration = spreadingDuration + recoilDuration;', """
+    area = '    const double maximumArea =\n        (finiteContactPi/4.0)*beta*beta*diameterM*diameterM;\n'
+    replace_one(header, area, '')
+    replace_one(header, '    const double duration = spreadingDuration + recoilDuration;', area + """
     if (coldWall1D && coldWallValidation::data().law == coldWallValidation::Controls::coupled)
     {
         const auto times = coldWallContactTimes
         (
-            capillaryTime, beta, diameterM, {spreadingDuration, recoilDuration},
+            capillaryTime, maximumArea, diameterM, normalSpeedMps, recoilDuration,
             contactAngleCosine, ohnesorge, material,
             aluminaMolarMassKgMol, 9743.0, cooling
         );

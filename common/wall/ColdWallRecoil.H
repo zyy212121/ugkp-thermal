@@ -31,12 +31,28 @@ struct ColdWallContactTimes
 };
 
 template<class Real>
-UGKP_RECOIL_HD inline Real coldWallRoundedWeight(const Real thicknessToRadius) noexcept
+struct ColdWallFootprint
 {
-    constexpr Real quarterCycle = Real(3.14159265358979323846/16.0);
-    const Real aspectSquared = thicknessToRadius*thicknessToRadius;
-    return aspectSquared/(aspectSquared + quarterCycle*quarterCycle);
-}
+    Real spreadSquared;
+
+    UGKP_RECOIL_HD ColdWallFootprint(const Real area, const Real diameter) noexcept
+    :
+        spreadSquared(area/((Real(3.14159265358979323846/4.0)*diameter)*diameter))
+    {}
+
+    UGKP_RECOIL_HD Real roundedWeight() const noexcept
+    {
+        // h_f/a = 4/(3 beta^3), with h_f = V/A. Write the weight in terms of beta^2.
+        const Real scaled = Real(3.0*3.14159265358979323846/64.0)*spreadSquared;
+        return Real(1)/std::fma(scaled*scaled, spreadSquared, Real(1));
+    }
+
+    UGKP_RECOIL_HD Real roundedAreaScale() const noexcept
+    {
+        // 1/(1 - curvature) = 2/(1 + h_f/D).
+        return Real(2)*(spreadSquared/(spreadSquared + Real(2.0/3.0)));
+    }
+};
 
 template<class Time>
 UGKP_RECOIL_HD inline Time coldWallHalfCycle
@@ -108,9 +124,10 @@ template<class Time, class Real, class Material>
 UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
 (
     const Time capillaryTime,
-    const Real maximumSpread,
+    const Real maximumArea,
     const Real diameter,
-    const ColdWallContactTimes<Time>& filmTimes,
+    const Real normalSpeed,
+    const Time filmRecoilTime,
     const Real contactAngleCosine,
     const Real ohnesorge,
     const Material& material,
@@ -121,14 +138,16 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
 {
     constexpr Time pi = Time(3.14159265358979323846);
     constexpr Time avogadro = Time(6.02214076e23);
-    const Time beta = std::fmax(Time(maximumSpread), Time(1));
+    const ColdWallFootprint<Time> footprint(maximumArea, diameter);
+    const Time beta = std::sqrt(footprint.spreadSquared);
+    const Time diameterM = Time(diameter);
+    const Time radius = beta*diameterM/Time(2);
+    const Time filmSpreadingRate = Time(normalSpeed)/radius;
+    const Time roundedWeight = footprint.roundedWeight();
+    if (roundedWeight == Time(0)) return {Time(1)/filmSpreadingRate, filmRecoilTime};
     const Time inverseBeta = Time(1)/beta;
     const Time inverseBetaCubed = inverseBeta*inverseBeta*inverseBeta;
-    const Time diameterM = Time(diameter);
-    const Time filmThickness = Time(2.0/3.0)*diameterM*inverseBeta*inverseBeta;
-    const Time aspect = Time(4.0/3.0)*inverseBetaCubed;
-    const Time roundedWeight = coldWallRoundedWeight(aspect);
-    if (!(roundedWeight > Time(0))) return filmTimes;
+    const Time filmThickness = Time(2.0/3.0)*diameterM/footprint.spreadSquared;
 
     // Volume of a spherical cap with the same liquid volume and peak footprint.
     const Time capHeightToRadius = Time(2)*std::sinh
@@ -142,7 +161,6 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
     const Time stiffness = Time(12)*(Time(1) - Time(contactAngleCosine)
         + Time(8.0/3.0)*inverseBetaCubed);
     const Time inverseFrequency = capillaryTime*std::sqrt(radialMassFraction/stiffness);
-    const Time radius = beta*diameterM/Time(2);
     const Time wedgeExtent = radius*std::fmin(Time(1), capHeightToRadius);
     const Time molecularLength =
         std::cbrt(Time(aluminaMolarMass)/(Time(material.densityKgM3)*avogadro));
@@ -191,9 +209,10 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
         };
 
         // Mean wet age is the integral of the normalized rounded footprint.
-        const Time curvature = (Time(1) - filmThickness/diameterM)/Time(2);
-        const Time meanRecoilArea =
-            (Time(10)/(Time(3)*pi) - (Time(1) + curvature)/Time(2))/(Time(1) - curvature);
+        const Time meanRecoilArea = std::fma
+        (
+            footprint.roundedAreaScale(), Time(10)/(Time(3)*pi) - Time(1), Time(0.5)
+        );
         const Time wetFraction = std::fma
         (
             spreadingFraction, Time(2.0/3.0) - meanRecoilArea, meanRecoilArea
@@ -215,8 +234,8 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
     const Time filmWeight = Time(1) - roundedWeight;
     return
     {
-        Time(1)/(filmWeight/filmTimes.spreading + roundedWeight/(spreadingFraction*roundTime)),
-        Time(1)/(filmWeight/filmTimes.recoil + roundedWeight/((Time(1) - spreadingFraction)*roundTime))
+        Time(1)/(filmWeight*filmSpreadingRate + roundedWeight/(spreadingFraction*roundTime)),
+        Time(1)/(filmWeight/filmRecoilTime + roundedWeight/((Time(1) - spreadingFraction)*roundTime))
     };
 }
 
@@ -229,17 +248,11 @@ UGKP_RECOIL_HD inline Real coldWallRecoilArea
     if (!(phase > Real(0))) return Real(1);
     if (phase >= Real(1)) return Real(0);
     constexpr Real pi = Real(3.14159265358979323846);
-    const Real inverseSpreadSquared = std::fmin
-    (
-        ((pi/Real(4))*diameter*diameter)/maximumArea, Real(1)
-    );
-    const Real aspect = Real(4.0/3.0)*inverseSpreadSquared*std::sqrt(inverseSpreadSquared);
-    const Real roundedWeight = coldWallRoundedWeight(aspect);
+    const ColdWallFootprint<Real> footprint(maximumArea, diameter);
     const Real cosine = std::fmax(std::cos((pi/Real(2))*phase), Real(0));
-    const Real curvature = (Real(1) - Real(2.0/3.0)*inverseSpreadSquared)/Real(2);
-    const Real roundedArea = cosine*std::fma(cosine, cosine - (Real(1) + curvature), Real(1))
-        /(Real(1) - curvature);
-    return std::fma(roundedWeight, roundedArea, (Real(1) - roundedWeight)*cosine*cosine);
+    const Real offset = Real(1) - cosine;
+    const Real shape = footprint.roundedWeight()*footprint.roundedAreaScale();
+    return std::fma(shape*cosine, offset*offset, cosine*cosine);
 }
 
 } }

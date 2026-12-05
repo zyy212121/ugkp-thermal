@@ -252,17 +252,21 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     {
         recoilDuration = nonOscillatingRecoilDuration(-frequencyRatioSquared, inverseNaturalFrequency);
     }
-    if (!useSphericalCap) spreadingDuration = GpuTime(0.5)*beta*diameterM/normalSpeedMps;
-    if (coldWall1D && !useSphericalCap)
+    // The footprint selection is complete. Both positive footprints use the same dynamics.
+    if (coldWall1D && maximumArea > GPU_R(0))
     {
         const auto times = coldWallContactTimes
         (
-            capillaryTime, beta, diameterM, {spreadingDuration, recoilDuration},
+            capillaryTime, maximumArea, diameterM, normalSpeedMps, recoilDuration,
             contactAngleCosine, ohnesorge, material,
             aluminaMolarMassKgMol, aluminaViscosityActivationK, cooling
         );
         spreadingDuration = times.spreading;
         recoilDuration = times.recoil;
+    }
+    else if (!useSphericalCap)
+    {
+        spreadingDuration = GpuTime(0.5)*beta*diameterM/normalSpeedMps;
     }
     const GpuTime duration = spreadingDuration + recoilDuration;
     const GpuReal peakTimeFraction = static_cast<GpuReal>(spreadingDuration/duration);

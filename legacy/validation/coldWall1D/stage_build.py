@@ -10,12 +10,14 @@ def replace_one(path, old, new):
     path.write_text(src.replace(old,new))
 
 def instrument_recoil(impact, area):
-    replace_one(impact, "    if (coldWall1D && !useSphericalCap)", """    if (coldWall1D && coldWallValidation::data().law == coldWallValidation::Controls::axial)
+    coupled = "coldWall1D && maximumArea > GPU_R(0)"
+    replace_one(impact, coupled, coupled + " && coldWallValidation::data().law == coldWallValidation::Controls::coupled")
+    end = "    const GpuTime duration = spreadingDuration + recoilDuration;"
+    replace_one(impact, end, """    if (coldWall1D && coldWallValidation::data().law == coldWallValidation::Controls::axial)
     {
         recoilDuration = coldWallValidation::axialFloorDuration(recoilDuration, capillaryTime, beta);
     }
-    if (coldWall1D && !useSphericalCap &&
-        coldWallValidation::data().law == coldWallValidation::Controls::coupled)""")
+""" + end)
     patch_recoil_area(area)
 
 def patch_recoil_area(area):
