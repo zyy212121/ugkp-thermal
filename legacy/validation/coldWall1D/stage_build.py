@@ -10,6 +10,8 @@ def replace_one(path, old, new):
     path.write_text(src.replace(old,new))
 
 def instrument_recoil(impact, area):
+    match = "coldWall1D && weber > GPU_R(0)"
+    replace_one(impact, match, match + " && coldWallValidation::data().law == coldWallValidation::Controls::coupled")
     coupled = "coldWall1D && maximumArea > GPU_R(0)"
     replace_one(impact, coupled, coupled + " && coldWallValidation::data().law == coldWallValidation::Controls::coupled")
     end = "    const GpuTime duration = spreadingDuration + recoilDuration;"

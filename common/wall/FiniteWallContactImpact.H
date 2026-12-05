@@ -127,9 +127,65 @@ GPU_CONTACT_IMPACT_HD inline GpuReal correctedSpreadResidual
          + GPU_R(12)*finiteContactPhi(beta, oneMinusCosContactAngle);
 }
 
+// The minimum of G(beta) satisfies beta^3 (3 viscous beta^4 + surface) = 4.
+// A Halley step on this increasing polynomial seeds the critical footprint.
+template<class Real>
+GPU_CONTACT_IMPACT_HD inline Real criticalSpreadUpdate
+(
+    const CorrectedSpreadBalance<Real>& balance, const Real beta
+) noexcept
+{
+    const Real beta2 = beta*beta;
+    const Real v = Real(3)*balance.viscous*beta2*beta2;
+    const Real residual = std::fma(beta*beta2, v + balance.surface, Real(-4));
+    const Real slope = beta2*(Real(7)*v + Real(3)*balance.surface);
+    const Real halfCurvature = beta*(Real(21)*v + Real(3)*balance.surface);
+    return beta - residual*slope/std::fma(-residual, halfCurvature, slope*slope);
+}
+
+struct SubcriticalSpread
+{
+    double criticalSpread;
+    double speedFraction;
+};
+
+GPU_CONTACT_IMPACT_HD inline GpuReal weakMaximumSpreadFactor
+(
+    const CorrectedSpreadBalance<GpuReal>& estimate, const CorrectedSpreadBalance<double>& balance,
+    const GpuReal weber, SubcriticalSpread* subcritical
+) noexcept
+{
+    const double roundoff = DBL_EPSILON*(balance.energy() + 8.0);
+    const GpuReal first = criticalSpreadUpdate(estimate, GPU_R(1));
+    double beta = criticalSpreadUpdate(estimate, first);
+    double residual = balance.residualTimesBeta(beta);
+    for (int i = 0; residual >= -roundoff && i < std::numeric_limits<double>::digits; ++i)
+    {
+        const double beta2 = beta*beta;
+        const double v = 3.0*balance.viscous*beta2*beta2;
+        const double force = std::fma(beta*beta2, v + balance.surface, -4.0);
+        const double correction = force/(beta2*(7.0*v + 3.0*balance.surface));
+        if (std::abs(correction) <= DBL_EPSILON*beta) break;
+        beta -= correction;
+        residual = balance.residualTimesBeta(beta);
+    }
+    if (residual < -roundoff)
+    {
+        return static_cast<GpuReal>(balance.upperRoot(beta, 1.0));
+    }
+    if (residual <= roundoff) return static_cast<GpuReal>(beta);
+    // residual/beta = We_critical - We. The harmonic area amplitude scales with speed.
+    if (subcritical)
+    {
+        *subcritical = {beta, std::sqrt(weber/(weber + residual/beta))};
+    }
+    return GPU_R(0);
+}
+
 GPU_CONTACT_IMPACT_HD inline GpuReal correctedMaximumSpreadFactor
 (
-    const GpuReal weber, const GpuReal ohnesorge, const GpuReal contactAngleCosine
+    const GpuReal weber, const GpuReal ohnesorge, const GpuReal contactAngleCosine,
+    SubcriticalSpread* subcritical = nullptr
 ) noexcept
 {
     if (!finiteContactValue(weber) || !finiteContactValue(ohnesorge)
@@ -152,29 +208,12 @@ GPU_CONTACT_IMPACT_HD inline GpuReal correctedMaximumSpreadFactor
     {
         return static_cast<GpuReal>(precise.upperRoot(1.0, precise.upperBound()));
     }
-    const double scaledEnergy = precise.energy()/12.0;
-    if (scaledEnergy*scaledEnergy*scaledEnergy < 0.25*precise.surface)
+    if (!subcritical)
     {
-        return GPU_R(0);
+        const double scaledEnergy = precise.energy()/12.0;
+        if (scaledEnergy*scaledEnergy*scaledEnergy < 0.25*precise.surface) return GPU_R(0);
     }
-
-    double beta = 1.0;
-    const double roundoff = DBL_EPSILON*(precise.energy() + 8.0);
-    for (int i = 0; i < std::numeric_limits<double>::digits; ++i)
-    {
-        const double beta2 = beta*beta;
-        const double viscous = precise.viscous*beta2*beta2;
-        const double slope = (7.0*viscous + 3.0*precise.surface)*beta2 - precise.energy();
-        const double curvature = (42.0*viscous + 6.0*precise.surface)*beta;
-        const double next = beta - slope/curvature;
-        if (!(next < beta)) break;
-        beta = next;
-        if (precise.residualTimesBeta(beta) < -roundoff)
-        {
-            return static_cast<GpuReal>(precise.upperRoot(beta, 1.0));
-        }
-    }
-    return precise.residualTimesBeta(beta) <= roundoff ? static_cast<GpuReal>(beta) : GPU_R(0);
+    return weakMaximumSpreadFactor(balance, precise, weber, subcritical);
 }
 
 GPU_CONTACT_IMPACT_HD inline GpuTime nonOscillatingRecoilDuration
@@ -212,7 +251,12 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
         /material.surfaceTensionNM;
     const GpuReal ohnesorge = material.viscosityPaS
         /std::sqrt(material.densityKgM3*material.surfaceTensionNM*diameterM);
-    const GpuReal spreadRoot = correctedMaximumSpreadFactor(weber, ohnesorge, contactAngleCosine);
+    const bool matchSubcritical = coldWall1D && weber > GPU_R(0);
+    SubcriticalSpread subcritical;
+    const GpuReal spreadRoot = correctedMaximumSpreadFactor
+    (
+        weber, ohnesorge, contactAngleCosine, matchSubcritical ? &subcritical : nullptr
+    );
     const bool useSphericalCap = spreadRoot == GPU_R(0);
     const GpuReal projectedArea = (finiteContactPi/GPU_R(4))*diameterM*diameterM;
     GpuReal beta = spreadRoot;
@@ -223,6 +267,14 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
         (
             particleTemperatureK, diameterM, GPU_R(1), contactAngleCosine
         ).equilibriumContactAreaM2;
+        if (matchSubcritical)
+        {
+            const double criticalArea = projectedArea*(subcritical.criticalSpread*subcritical.criticalSpread);
+            maximumArea = static_cast<GpuReal>
+            (
+                std::fma(subcritical.speedFraction, criticalArea - maximumArea, maximumArea)
+            );
+        }
         beta = std::sqrt(maximumArea/projectedArea);
     }
     else
