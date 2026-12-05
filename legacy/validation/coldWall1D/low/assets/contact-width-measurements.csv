@@ -1,0 +1,8 @@
+time_ms,contact_width_px,beta,kind,initial_diameter_label_px
+0.00,0,0,first_touch,69
+0.15,71,1.129,value,69
+0.30,78,1.240,value,69
+0.45,73,1.161,value,69
+0.60,61,0.970,value,69
+0.75,34,0.541,value,69
+0.90,0,0,first_detached,69

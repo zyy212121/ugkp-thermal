@@ -1,0 +1,17 @@
+{
+  "surface_tension_multiplier": 0.9407596430234585,
+  "viscosity_multiplier": 1.3909557283740173,
+  "source": "Li et al. (2023) Fig. 7(a) reported We and Re, projected onto the existing impact-only material interface. Neither factor is fitted to spreading or rebound measurements.",
+  "We": 5.63,
+  "Re": 71.95,
+  "diameter_m": 0.00122,
+  "impact_velocity_m_s": 0.97,
+  "drop_temperature_K": 2383.15,
+  "wall_initial_temperature_K": 298.15,
+  "contact_angle_deg": 145,
+  "paper_density_kg_m3": 2803.7576853,
+  "paper_correlations_sigma_N_m": 0.65455715,
+  "paper_correlations_mu_Pa_s": 0.046092553764794666,
+  "paper_correlations_We_at_nominal_inputs": 4.916954676059224,
+  "paper_correlations_Re_at_nominal_inputs": 71.98487768144172
+}

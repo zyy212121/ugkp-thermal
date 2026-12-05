@@ -23,6 +23,8 @@ constexpr GpuReal aluminaCpAtMeltingMolarJMolK = GPU_R(153.5);
 constexpr GpuReal aluminaCpMolarSlopeJMolK2 = GPU_R(3.1e-3);
 constexpr GpuReal aluminaThermalConductivityWmK = GPU_R(2.70);
 
+constexpr GpuReal aluminaViscosityActivationK = GPU_R(9743.0);
+
 struct AluminaLiquidProperties
 {
     bool valid;
@@ -159,7 +161,7 @@ GPU_ALUMINA_HD inline AluminaLiquidProperties liquidAluminaProperties
     const GpuReal surfaceTensionNM =
         GPU_R(0.632) - GPU_R(2.310e-5)*(temperatureK - GPU_R(2327.0));
     const GpuReal viscosityPaS =
-        GPU_R(5.77e-4)*::exp(GPU_R(9743.0)/temperatureK);
+        GPU_R(5.77e-4)*::exp(aluminaViscosityActivationK/temperatureK);
     const GpuReal specificHeatJkgK = aluminaSpecificHeatJkgK(temperatureK);
     const GpuReal thermalConductivityWmK = aluminaThermalConductivityWmK;
 

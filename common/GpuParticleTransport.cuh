@@ -206,13 +206,43 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
               + (vzStep - ugkwp::particleWallVelocityZ(s,globalFaceId))*nz
             );
 
+            const bool coldWall1D =
+                wallInteractionType == Foam::gpuThermal::particleWallSolidifyingDeposition;
+            Foam::gpuThermal::ColdWallContactCooling<GpuReal> cooling;
+            if (coldWall1D && s.particleWallHeatTransferEnabled != 0)
+            {
+                const auto& parameters = s.coldWallSolidificationParameters;
+                const GpuReal wallEffusivity = ugkwp::particleWallEffusivity
+                (
+                    s, globalFaceId, s.particleWallEffusivityByFace != nullptr
+                  ? s.particleWallEffusivityByFace[globalFaceId]
+                  : sqrt
+                    (
+                        s.particleWallDensityKgM3*s.particleWallSpecificHeatJkgK
+                       *s.particleWallConductivityWmK
+                    )
+                );
+                cooling =
+                {
+                    static_cast<GpuReal>(ugkwp::particleWallTemperature(s, globalFaceId)),
+                    wallEffusivity,
+                    s.particleWallReflectionHeatTransferEfficiency
+                   *s.particleWallContactAreaScale[globalFaceId],
+                    parameters.interfaceResistanceM2KW,
+                    parameters.meltingTemperatureK,
+                    parameters.latentHeatJkg,
+                    parameters.solidDensityKgM3,
+                    parameters.wallTransientResistance != 0
+                };
+            }
             const Foam::gpuThermal::FiniteWallContactImpact finiteImpact =
                 Foam::gpuThermal::evaluateFiniteWallContactImpact
                 (
                     s.pT[i],
                     s.pd[i],
                     normalSpeed,
-                    s.particleWallContactAngleCosine
+                    s.particleWallContactAngleCosine,
+                    coldWall1D, cooling
                 );
             const auto contactDuration = GPU_CONTACT_DURATION(finiteImpact.contactDurationS);
             const double contactMaximumArea = finiteImpact.maximumAreaM2;
@@ -245,11 +275,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                 contactMaximumArea;
             s.pContactPeakFraction[i] =
                 contactPeakFraction;
-            if
-            (
-                wallInteractionType
-             == Foam::gpuThermal::particleWallSolidifyingDeposition
-            )
+            if (coldWall1D)
             {
                 initialiseColdWallParticleState(s, i, s.pT[i]);
                 clearColdWall2DParticleState(s, i);

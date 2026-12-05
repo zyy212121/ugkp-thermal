@@ -2,6 +2,7 @@
 #define GPU_THERMAL_FINITE_WALL_CONTACT_IMPACT_H
 
 #include "wall/GpuCapillaryDetachment.H"
+#include "wall/ColdWallRecoil.H"
 
 #include <cfloat>
 #include <cmath>
@@ -201,7 +202,9 @@ GPU_CONTACT_IMPACT_HD inline GpuTime nonOscillatingRecoilDuration
 GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactImpact
 (
     const GpuReal particleTemperatureK, const GpuReal diameterM,
-    const GpuReal normalSpeedMps, const GpuReal contactAngleCosine
+    const GpuReal normalSpeedMps, const GpuReal contactAngleCosine,
+    const bool coldWall1D = false,
+    const ColdWallContactCooling<GpuReal>& cooling = {}
 ) noexcept
 {
     const AluminaLiquidProperties material = liquidAluminaProperties(particleTemperatureK);
@@ -250,6 +253,17 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
         recoilDuration = nonOscillatingRecoilDuration(-frequencyRatioSquared, inverseNaturalFrequency);
     }
     if (!useSphericalCap) spreadingDuration = GpuTime(0.5)*beta*diameterM/normalSpeedMps;
+    if (coldWall1D && !useSphericalCap)
+    {
+        const auto times = coldWallContactTimes
+        (
+            capillaryTime, beta, diameterM, {spreadingDuration, recoilDuration},
+            contactAngleCosine, ohnesorge, material,
+            aluminaMolarMassKgMol, aluminaViscosityActivationK, cooling
+        );
+        spreadingDuration = times.spreading;
+        recoilDuration = times.recoil;
+    }
     const GpuTime duration = spreadingDuration + recoilDuration;
     const GpuReal peakTimeFraction = static_cast<GpuReal>(spreadingDuration/duration);
     const GpuReal physicalMass = (finiteContactPi/GPU_R(6))*material.densityKgM3

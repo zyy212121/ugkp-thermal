@@ -1,0 +1,17 @@
+FoamFile { version 2.0; format ascii; class dictionary; location "constant"; object solidRegionProperties; }
+schemaVersion 1;
+enabled true;
+solidThermalCoupling
+{
+    formatVersion 1;
+    mapping oneToOneConformal;
+    solidRegion graphite;
+    coupledInterfaces ({ fluidPatch impactWall; solidPatch graphiteInterface; });
+    properties
+    {
+        rho {type constant; value 1770;}
+        Cp {type constant; value 710;}
+        kappa {type constant; value 120;}
+        emissivity {type constant; value 0.8;}
+    }
+}
