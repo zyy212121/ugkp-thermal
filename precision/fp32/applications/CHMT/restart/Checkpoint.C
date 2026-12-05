@@ -435,7 +435,7 @@ template<class Archive,class Value> void visitMeshMotionConfigFields(Archive& a,
     a(x.spatialOrigin);
     a(x.angularFrequency);
     a(x.timeOrigin);
-    if(x.policy==MeshMotionPolicy::ThermalExpansion){
+    if(hasThermalExpansion(x.policy)){
         a(x.volumetricExpansionCoefficient);
         a(x.referenceTemperature);
     }
@@ -708,8 +708,10 @@ void decodeParticleHistory(Decoder& a,ParticleQ& p,const ugkwp::legacyRestart::P
         ugkwp::legacyRestart::importParticleThermalHistory(p,originalTemperature,carry,contactModel,law);
 }
 
+#include "restart/CheckpointMotion.inl"
 template<class Archive> void encodeStatePayload(Archive& payload,const HostState& state){
         payload(state);
+        writeMotionCarry(payload,state);
         if(state.gasMesh.gasBoundary&&ugkp::boundary::needsCheckpoint(*state.gasMesh.gasBoundary)) {
             std::vector<int> integers;std::vector<double> values;
             ugkp::boundary::encode(*state.gasMesh.gasBoundary,integers,values);
@@ -842,6 +844,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
         }
         decoder.limit=stateEnd;
         HostState candidate;decoder(candidate);
+        readMotionCarry(decoder,saved.physics.meshMotion.policy,expected.physics.meshMotion.policy,candidate);
         if(stateEnd-decoder.offset>=8) {
             const auto start=decoder.offset;
             if(decoder.integer(8)==0x31444e42474b5055ULL) {

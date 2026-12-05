@@ -63,12 +63,12 @@ public:
         }
     }
 
-    bool prepare(const std::vector<PhysicalReal>& temperatures,const std::vector<Real>& volumes,
+    bool prepare(const HostState& base,const std::vector<PhysicalReal>& temperatures,const std::vector<Real>& volumes,
         const PhysicsConfig& p,std::vector<SolidQ>& state,std::vector<MaterialCaloric>& caloric,
         std::vector<MaterialPrimitive>& primitive,std::string& error) const {
         for(std::size_t i=0;i<masses_.size();++i)
             if(const auto* failure=implicitMaterial::prepareCell(masses_[i],initial_[i],temperatures[i],
-                PhysicalReal(volumes[i]),p,state[i],caloric[i],primitive[i])){
+                volumes[i],base.solidMesh.volumes[i],p,base.solid[i],state[i],caloric[i],primitive[i])){
                 error=std::string(failure)+" in cell "+std::to_string(i);return false;
             }
         return true;

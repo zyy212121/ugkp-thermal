@@ -183,6 +183,8 @@ struct SweepLinearizationDeviceView {
     const Point* correction=nullptr;
 };
 class ResidentSweepLinearization {
+    friend class HarmonicSweepCorrection;
+    Point* correctionStorage() const;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     ResidentSweepLinearization(const Topology&,int pointCount,
@@ -228,6 +230,9 @@ struct MinimumNormDeviceView {
     const MinimumNormDeviceStatus* status=nullptr;
 };
 class ResidentDenseMinimumNorm {
+    friend class HarmonicSweepCorrection;
+    // Graph producers assemble directly in the native qrLayout for the active shape.
+    double* assemblyMatrix() const;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     ResidentDenseMinimumNorm(int rowCapacity,int columnCapacity);

@@ -4,6 +4,7 @@
 
 #include <cooperative_groups.h>
 #include "../gasTransport/MixtureParticleDirectory.cuh"
+#include "../GpuPackingMassGrid.cuh"
 
 namespace packingCg = cooperative_groups;
 
@@ -309,7 +310,7 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
     }
     gain = packingRealizedParcelGain(s,kick,c,dt,gain);
     if (!(gain > 0)) return;
-    if (s.reception.next) s.reception.next[i]=ugkp::PackingReception::retrace;
+    invalidatePackingPrediction(s,i,c);
     const GpuReal dux = gain*kick.dx;
     const GpuReal duy = gain*kick.dy;
     const GpuReal duz = gain*kick.dz;
@@ -361,11 +362,14 @@ __device__ bool independentPackingSweeps
     // Nonnegative face weights make the sum of the neighbour peaks an upper
     // bound in the same rounded row arithmetic. Outside the first ring every
     // neighbour is zero as long as this bound certifies the first ring.
-    for (int i = thread; i < seeds; i += stride)
+    // Neighbour rows are independent reads of the completed seed peak.
+    // A warp shares its seed; each lane evaluates complete rows in face order.
+    const long long jobs = static_cast<long long>(seeds)*warpSize;
+    for (long long job = thread; job < jobs; job += stride)
     {
-        const int c = s.mobilePackingActiveCellList[i];
+        const int c = s.mobilePackingActiveCellList[job/warpSize];
         const int begin = s.cellPlaneStart[c], end = begin + s.cellPlaneCount[c];
-        for (int j = begin; j < end; ++j)
+        for (int j = begin + int(job%warpSize); j < end; j += warpSize)
         {
             const int f = s.cellFaceId[j];
             if (f < 0 || f >= s.nFaces) continue;

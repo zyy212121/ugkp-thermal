@@ -129,13 +129,27 @@ void prepareWallBounds(int count,TopologyView topology,const Point* points,const
     }
 }
 
-__device__ double wallBoxLowerBound(Point p,const WallBox& box){
+__device__ bool usableWallBox(Point p,const WallBox& box){
     const double safe=maximumDistance/8;
-    if(!box.safe||!finite(p)||fabs(p.x)>safe||fabs(p.y)>safe||fabs(p.z)>safe)return -1;
+    return box.safe&&finite(p)&&fabs(p.x)<=safe&&fabs(p.y)<=safe&&fabs(p.z)<=safe;
+}
+__device__ double wallBoxLowerBound(Point p,const WallBox& box){
+    if(!usableWallBox(p,box))return -1;
     const double x=fmax(0.,fmax(box.lo.x-p.x,p.x-box.hi.x));
     const double y=fmax(0.,fmax(box.lo.y-p.y,p.y-box.hi.y));
     const double z=fmax(0.,fmax(box.lo.z-p.z,p.z-box.hi.z));
     return nextafter(fmax(x,fmax(y,z)),0.);
+}
+
+// Every triangle of the face lies in its box. Round the squared box distance
+// down and the squared incumbent up, so equality and overflow retain the face.
+__device__ bool wallBoxOutsideRadius(Point centre,const WallBox& box,double radius){
+    if(!usableWallBox(centre,box))return false;
+    const double x=fmax(0.,fmax(__dsub_rd(box.lo.x,centre.x),__dsub_rd(centre.x,box.hi.x)));
+    const double y=fmax(0.,fmax(__dsub_rd(box.lo.y,centre.y),__dsub_rd(centre.y,box.hi.y)));
+    const double z=fmax(0.,fmax(__dsub_rd(box.lo.z,centre.z),__dsub_rd(centre.z,box.hi.z)));
+    if(fmax(x,fmax(y,z))>radius)return true;
+    return __fma_rd(x,x,__fma_rd(y,y,__dmul_rd(z,z)))>__dmul_ru(radius,radius);
 }
 // One representative bound per group supplies an attainable upper bound for the
 // minimum face-box bound. The exact seed is still found by the fine scan.
@@ -209,7 +223,7 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
     }
     __syncthreads();double best=distance[0];__syncthreads();int firstInvalid=INT_MAX;
     visitWallCandidates(centre,boxes,wallCount,nextafter(best,maximumDistance),[&](int i){
-        if(wallBoxLowerBound(centre,boxes[i])>nextafter(best,maximumDistance))return false;
+        if(wallBoxOutsideRadius(centre,boxes[i],nextafter(best,maximumDistance)))return false;
         // Visit surviving groups in the original order for this lane, including
         // the seed's original position, to retain the first invalid wall.
         if(i==seedWall){
@@ -901,13 +915,15 @@ __global__ void prepareQrProblem(const MinimumNormDeviceProblem* input,int rows,
 __global__ void copyQrProblem(const MinimumNormDeviceProblem* operation,double* matrix,double* rhs,double* delta){
     const auto problem=*operation;const std::size_t entries=std::size_t(problem.rows)*problem.columns;
     const auto index=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x,stride=std::size_t(blockDim.x)*gridDim.x;
-    if(qrParallelRows(problem.rows,problem.columns)){
-        const auto layout=qrLayout<true>(problem.rows,problem.columns);
-        for(std::size_t i=index;i<entries;i+=stride){
-            const int row=int(i/problem.columns),column=int(i%problem.columns);
-            matrix[layout.index(row,column)]=problem.matrix[i];
-        }
-    }else for(std::size_t i=index;i<entries;i+=stride)matrix[i]=problem.matrix[i];
+    if(problem.matrix!=matrix){
+        if(qrParallelRows(problem.rows,problem.columns)){
+            const auto layout=qrLayout<true>(problem.rows,problem.columns);
+            for(std::size_t i=index;i<entries;i+=stride){
+                const int row=int(i/problem.columns),column=int(i%problem.columns);
+                matrix[layout.index(row,column)]=problem.matrix[i];
+            }
+        }else for(std::size_t i=index;i<entries;i+=stride)matrix[i]=problem.matrix[i];
+    }
     for(std::size_t i=index;i<std::size_t(problem.rows);i+=stride)rhs[i]=problem.rhs[i];
     for(std::size_t i=index;i<std::size_t(problem.columns);i+=stride)delta[i]=0;
 }
@@ -931,6 +947,7 @@ struct ResidentDenseMinimumNorm::Implementation {
 };
 ResidentDenseMinimumNorm::ResidentDenseMinimumNorm(int nr,int nc):data_(new Implementation(nr,nc)){}
 ResidentDenseMinimumNorm::~ResidentDenseMinimumNorm()=default;
+double* ResidentDenseMinimumNorm::assemblyMatrix()const{return data_->matrix.pointer;}
 MinimumNormDeviceView ResidentDenseMinimumNorm::view()const{
     const auto& d=*data_;return {d.delta.pointer,d.rhs.pointer,d.control.pointer};
 }
@@ -992,6 +1009,7 @@ ResidentSweepLinearization::ResidentSweepLinearization(const Topology& topology,
     d.correction.reserve(points);d.polynomials.reserve(planarCount);transfer.finish();
 }
 ResidentSweepLinearization::~ResidentSweepLinearization()=default;
+Point* ResidentSweepLinearization::correctionStorage()const{return data_->correction.pointer;}
 SweepLinearizationDeviceView ResidentSweepLinearization::view()const{
     const auto& d=*data_;return {d.polynomials.pointer,d.column.pointer,d.correction.pointer};
 }

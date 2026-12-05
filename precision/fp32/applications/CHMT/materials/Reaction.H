@@ -43,7 +43,7 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const 
         conductivity+=EnergyReal(constituentVolume)*EnergyReal(p.condensed[c].conductivity)/EnergyReal(volume);
     }
     PhysicalReal phi=1-occupied/volume;
-    if (p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && occupied>0) {
+    if (hasThermalExpansion(p.meshMotion.policy) && occupied>0) {
         // The material follows its moving control volume; dilation preserves its pore fraction.
         phi=q.porosity;
         conductivity*=((1-phi)*volume)/occupied;

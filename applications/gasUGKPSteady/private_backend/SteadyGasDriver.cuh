@@ -14,6 +14,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureSteady(void* handle,double boundar
 
 
     invalidateSharedGasConfiguration(s);
+    if(initializeSteadyFluxRoundoff(s))return 1;
     if(!s->gasPseudoDt&&allocate(s->gasPseudoDt,s->nCells,"allocate local pseudo time"))return 1;
     if(!s->gasSteadyResidual&&allocate(s->gasSteadyResidual,
         size_t(s->nCells)*(7+ugkwp::compiledGasSpecies),"allocate steady residual"))return 1;

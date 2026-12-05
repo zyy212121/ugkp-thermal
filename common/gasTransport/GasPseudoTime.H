@@ -1,5 +1,8 @@
 #pragma once
 #include "GasResidentInterval.H"
+#ifdef __CUDACC__
+#include "SteadyFluxRoundoff.cuh"
+#endif
 #include <type_traits>
 #include <utility>
 

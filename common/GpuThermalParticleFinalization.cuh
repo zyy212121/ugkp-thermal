@@ -56,13 +56,14 @@ __device__ void finalizeOneThermalizedStuckParticle
             static_cast<GPU_OPERATOR_REAL>(s.pContactPeakFraction[i]);
         const GPU_OPERATOR_REAL oldDamage = static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
 
+        const unsigned char interactionType =
+            particleWallFaceInteraction(s,faceI);
         const GPU_OPERATOR_REAL kinematicArea =
             maximumArea*Foam::gpuThermal::normalizedKinematicArea
             (
-                contactAge/duration, peakTimeFraction
+                contactAge/duration, peakTimeFraction, maximumArea, s.pd[i],
+                interactionType == Foam::gpuThermal::particleWallSolidifyingDeposition
             );
-        const unsigned char interactionType =
-            particleWallFaceInteraction(s,faceI);
         const GPU_OPERATOR_REAL frozenArea =
             interactionType
          == Foam::gpuThermal::particleWallSolidifyingDeposition

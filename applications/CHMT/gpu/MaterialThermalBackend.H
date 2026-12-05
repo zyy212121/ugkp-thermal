@@ -25,7 +25,7 @@ CHMT_HD inline MaterialThermalCoefficients materialThermalCoefficients(const Mat
         const Real v=input.inventory.condensed[j]/p.condensed[j].rho;occupied+=v;k+=v*p.condensed[j].conductivity/input.materialVolume;}
     for(int j=0;j<Ns;++j)poreMass+=input.inventory.pore[j];
     out.rawPorosity=1-occupied/input.materialVolume;
-    if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && occupied>0){
+    if(hasThermalExpansion(p.meshMotion.policy) && occupied>0){
         out.rawPorosity=input.inventory.porosity;
         k*=((1-out.rawPorosity)*input.materialVolume)/occupied;
     }

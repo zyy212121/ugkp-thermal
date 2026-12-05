@@ -101,7 +101,7 @@
             maximumArea
            *Foam::gpuThermal::normalizedKinematicArea
             (
-                theta1, peakTimeFraction
+                theta1, peakTimeFraction, maximumArea, s.pd[i], coldWallContact
             );
         const GPU_OPERATOR_REAL frozenArea = coldWallContact
           ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])

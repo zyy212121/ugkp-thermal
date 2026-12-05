@@ -14,8 +14,37 @@ struct Controls { R tolerance=R(1e-6),relativeTolerance=R(0),small=R(1e-30);int 
 enum class StopReason {NotStarted=0,Converged=1,IterationLimit=2,Breakdown=3,NonFinite=4,Stagnation=5,WorkLimit=6};
 struct Report {int iterations=0,residualChecks=0;R initialResidual=0,finalResidual=0,relativeResidual=0;StopReason stopReason=StopReason::NotStarted;bool converged=false;int breakdowns=0;bool nonFinite=false;unsigned long long negativeIntensityBits=0;};
 struct State {R beta,initialNorm,target;int used,active,changed;unsigned long long workLimit;Report report;};
-__device__ R sum(R a,R* shared){int t=threadIdx.x;shared[t]=a;__syncthreads();for(int s=blockDim.x/2;s;s/=2){if(t<s)shared[t]+=shared[t+s];__syncthreads();}return shared[0];}
-__device__ R maximum(R a,R* shared){int t=threadIdx.x;shared[t]=a;__syncthreads();for(int s=blockDim.x/2;s;s/=2){if(t<s)shared[t]=propagatingMax(shared[t],shared[t+s]);__syncthreads();}return shared[0];}
+template<bool Maximum>
+__device__ inline R joinReduction(R a,R b){
+ if constexpr(Maximum)return propagatingMax(a,b);
+ else return a+b;
+}
+
+// Keep the existing upper-half/lower-half pairings. Once one warp owns
+// the remainder of the tree its lanes can exchange registers directly.
+template<bool Maximum>
+__device__ inline R blockReduction(R value,R* shared){
+ const int lane=threadIdx.x;
+ shared[lane]=value;
+ __syncthreads();
+ for(int offset=blockDim.x/2;offset>=warpSize;offset/=2){
+     if(lane<offset)shared[lane]=joinReduction<Maximum>(shared[lane],shared[lane+offset]);
+     __syncthreads();
+ }
+ if(lane<warpSize){
+     value=shared[lane];
+     const unsigned mask=__activemask();
+     for(int offset=min(int(blockDim.x),warpSize)/2;offset>0;offset/=2){
+         const R right=__shfl_down_sync(mask,value,offset);
+         if(lane<offset)value=joinReduction<Maximum>(value,right);
+     }
+     if(!lane)shared[0]=value;
+ }
+ __syncthreads();
+ return shared[0];
+}
+__device__ inline R sum(R value,R* shared){return blockReduction<false>(value,shared);}
+__device__ inline R maximum(R value,R* shared){return blockReduction<true>(value,shared);}
 __device__ inline bool affordable(const State& state){
  return 3ULL*state.report.iterations+state.report.residualChecks+4<=state.workLimit;
 }
@@ -118,26 +147,57 @@ __global__ void finishDots(int blocks,int j,const R* partial,R* dots,R* h){
 __global__ void subtractDots(int n,int j,const R* v,R* w,const R* dots){
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){R q=w[i];for(int k=0;k<=j;++k)q-=dots[k]*v[k*n+i];w[i]=q;}
 }
-__global__ void vectorStats(int n,const R* rowScale,const R* values,R* output,R* partial,bool residualMode){
- extern __shared__ R tmp[];R m=0,den=0,q=0;
+// The second orthogonalization pass already owns each updated vector entry.
+// Collect its block norm before reading the vector back from global memory.
+template<bool Residual>
+__global__ void vectorStats(int n,const R* rowScale,const R* values,R* output,R* partial,
+    const R* basis=nullptr,const R* dots=nullptr,int column=-1){
+ extern __shared__ R tmp[];
+ R localMax=0,localDen=0,localSum=0;
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){
- R value=values[i];if(residualMode)output[i]=value;
- m=propagatingMax(m,fabs(value));if(residualMode)den=propagatingMax(den,rowScale[i]);}
- R maximumValue=maximum(m,tmp);__syncthreads();
- for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){R value=residualMode?output[i]:values[i];R t=maximumValue>0?value/maximumValue:R(0);q+=t*t;}
- R ss=sum(q,tmp);__syncthreads();R dd=maximum(den,tmp);
- if(!threadIdx.x){partial[blockIdx.x]=maximumValue;partial[gridDim.x+blockIdx.x]=ss;partial[2*gridDim.x+blockIdx.x]=dd;}
+     R value=values[i];
+     if constexpr(!Residual)
+         for(int k=0;k<=column;++k)value-=dots[k]*basis[k*n+i];
+     output[i]=value;
+     localMax=propagatingMax(localMax,fabs(value));
+     if constexpr(Residual)localDen=propagatingMax(localDen,rowScale[i]);
+ }
+ const R blockMax=maximum(localMax,tmp);__syncthreads();
+ for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x){
+     const R scaled=blockMax>0?output[i]/blockMax:R(0);
+     localSum+=scaled*scaled;
+ }
+ const R blockSum=sum(localSum,tmp);
+ if(!threadIdx.x){partial[blockIdx.x]=blockMax;partial[gridDim.x+blockIdx.x]=blockSum;}
+ if constexpr(Residual){
+     __syncthreads();
+     const R den=maximum(localDen,tmp);
+     if(!threadIdx.x)partial[2*gridDim.x+blockIdx.x]=den;
+ }
 }
-__global__ void finishStats(int blocks,const R* partial,R* stats){
- extern __shared__ R tmp[];R m=0,den=0,q=0;
- for(int i=threadIdx.x;i<blocks;i+=blockDim.x){m=propagatingMax(m,partial[i]);den=propagatingMax(den,partial[2*blocks+i]);}
- R mm=maximum(m,tmp);__syncthreads();
- for(int i=threadIdx.x;i<blocks;i+=blockDim.x){R t=mm>0?partial[i]/mm:R(0);q+=t*t*partial[blocks+i];}
- R ss=sum(q,tmp);__syncthreads();R dd=maximum(den,tmp);
- if(!threadIdx.x){stats[0]=mm;stats[1]=mm*sqrt(ss);stats[2]=dd;}
+
+template<bool Residual>
+__device__ void completeVectorStats(int blocks,const R* partial,R* tmp,R& maxr,R& norm,R& den){
+ R localMax=0,localDen=0,localSum=0;
+ for(int i=threadIdx.x;i<blocks;i+=blockDim.x){
+     localMax=propagatingMax(localMax,partial[i]);
+     if constexpr(Residual)localDen=propagatingMax(localDen,partial[2*blocks+i]);
+ }
+ maxr=maximum(localMax,tmp);__syncthreads();
+ for(int i=threadIdx.x;i<blocks;i+=blockDim.x){
+     const R scaled=maxr>0?partial[i]/maxr:R(0);
+     localSum+=scaled*scaled*partial[blocks+i];
+ }
+ norm=maxr*sqrt(sum(localSum,tmp));
+ if constexpr(Residual){__syncthreads();den=maximum(localDen,tmp);}
 }
-__global__ void finishResidual(const R* stats,State* s,Controls c,bool first,cudaGraphConditionalHandle loop){
- if(threadIdx.x)return;R maxr=stats[0],norm=stats[1],den=stats[2];s->beta=norm;
+
+__global__ void finishResidual(int blocks,const R* partial,State* s,Controls c,bool first,cudaGraphConditionalHandle loop){
+ extern __shared__ R tmp[];
+ R maxr,norm,den;
+ completeVectorStats<true>(blocks,partial,tmp,maxr,norm,den);
+ if(threadIdx.x)return;
+ s->beta=norm;
  s->report.finalResidual=maxr/propagatingMax(den,c.small);
  if(first){s->initialNorm=norm;s->report.initialResidual=s->report.finalResidual;}
  s->target=propagatingMax(c.tolerance*propagatingMax(den,c.small),c.relativeTolerance*s->initialNorm);
@@ -151,8 +211,12 @@ __global__ void parallelBegin(int n,R* v,R* h,R* g,R* cs,R* sn,State* s){
  for(int i=threadIdx.x;i<=16;i+=blockDim.x)g[i]=i?R(0):s->beta;
  for(int i=threadIdx.x;i<16;i+=blockDim.x){cs[i]=0;sn[i]=0;}}
 }
-__global__ void finishArnoldi(int j,const R* stats,R* h,R* g,R* cs,R* sn,State* s,Controls c){
- if(threadIdx.x)return;R norm=stats[1];R* col=h+j*17;col[j+1]=norm;
+__global__ void finishArnoldi(int j,int blocks,const R* partial,R* nextNorm,R* h,R* g,R* cs,R* sn,State* s,Controls c){
+ extern __shared__ R tmp[];
+ R maxr,norm,den;
+ completeVectorStats<false>(blocks,partial,tmp,maxr,norm,den);
+ if(threadIdx.x)return;
+ *nextNorm=norm;R* col=h+j*17;col[j+1]=norm;
  for(int k=0;k<j;++k){R a=col[k],b=col[k+1];col[k]=cs[k]*a+sn[k]*b;col[k+1]=-sn[k]*a+cs[k]*b;}
  R a=col[j],b=col[j+1],r=hypot(a,b);cs[j]=r>0?a/r:R(1);sn[j]=r>0?b/r:R(0);col[j]=r;col[j+1]=0;
  R gj=g[j];g[j]=cs[j]*gj;g[j+1]=-sn[j]*gj;s->used=j+1;++s->report.iterations;
@@ -160,8 +224,8 @@ __global__ void finishArnoldi(int j,const R* stats,R* h,R* g,R* cs,R* sn,State* 
  if(!(r>0)||!(norm>0))++s->report.breakdowns;
  s->active=isfinite(r)&&r>0&&norm>0&&fabs(g[j+1])>s->target&&canIterate(*s,c);
 }
-__global__ void normalizeVector(int n,const R* w,R* v,const R* stats){
- for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x)v[i]=stats[1]>0?w[i]/stats[1]:R(0);
+__global__ void normalizeVector(int n,const R* w,R* v,const R* nextNorm){
+ for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x)v[i]=*nextNorm>0?w[i]/(*nextNorm):R(0);
 }
 __global__ void triangular(const R* h,R* g,State* s){
  if(threadIdx.x)return;s->changed=0;for(int k=s->used-1;k>=0;--k){R q=g[k];for(int j=k+1;j<s->used;++j)q-=h[j*17+k]*g[j];R d=h[k*17+k];g[k]=d!=0?q/d:R(0);}
@@ -173,25 +237,24 @@ __global__ void parallelUpdate(int n,CompensatedField<R> x,const R* z,const R* g
 }
 class RadiationFgmres {
  using R=RadiationReal;using State=radiationFgmresDetail::State;
- int n_=0,blocks_=0;R *partial_=nullptr,*dots_=nullptr,*stats_=nullptr;R *v_=nullptr,*z_=nullptr,*w_=nullptr,*h_=nullptr,*g_=nullptr,*cs_=nullptr,*sn_=nullptr;State* state_=nullptr;
+ int n_=0,blocks_=0;R *partial_=nullptr,*dots_=nullptr,*nextNorm_=nullptr;R *v_=nullptr,*z_=nullptr,*w_=nullptr,*h_=nullptr,*g_=nullptr,*cs_=nullptr,*sn_=nullptr;State* state_=nullptr;
  template<class T> static void allocate(T*& p,size_t n){executionGraphDetail::checked(cudaMalloc(reinterpret_cast<void**>(&p),(n?n:1)*sizeof(T)));}
- void release(){for(R* p:{v_,z_,w_,h_,g_,cs_,sn_,partial_,dots_,stats_})if(p)cudaFree(p);if(state_)cudaFree(state_);v_=z_=w_=h_=g_=cs_=sn_=nullptr;state_=nullptr;partial_=dots_=stats_=nullptr;n_=0;}
+ void release(){for(R* p:{v_,z_,w_,h_,g_,cs_,sn_,partial_,dots_,nextNorm_})if(p)cudaFree(p);if(state_)cudaFree(state_);v_=z_=w_=h_=g_=cs_=sn_=nullptr;state_=nullptr;partial_=dots_=nextNorm_=nullptr;n_=0;}
  public:
  using Controls=radiationFgmresDetail::Controls;using Report=radiationFgmresDetail::Report;
  using Operation=std::function<ExecutionGraphNode(ExecutionGraph,ExecutionGraphNode,const R*,R*)>;
  using ResidualOperation=std::function<ExecutionGraphNode(ExecutionGraph,ExecutionGraphNode,CompensatedField<R>,R*,R*)>;
  RadiationFgmres()=default;~RadiationFgmres(){release();}
  RadiationFgmres(const RadiationFgmres&)=delete;RadiationFgmres& operator=(const RadiationFgmres&)=delete;
- void configure(int n){if(n==n_&&state_)return;release();n_=n;allocate(v_,size_t(n)*17);allocate(z_,size_t(n)*16);allocate(w_,n);allocate(h_,17*16);allocate(g_,17);allocate(cs_,16);allocate(sn_,16);allocate(state_,1);blocks_=std::min(256,(n+127)/128);allocate(partial_,size_t(blocks_)*16);allocate(dots_,16);allocate(stats_,3);}
+ void configure(int n){if(n==n_&&state_)return;release();n_=n;allocate(v_,size_t(n)*17);allocate(z_,size_t(n)*16);allocate(w_,n);allocate(h_,17*16);allocate(g_,17);allocate(cs_,16);allocate(sn_,16);allocate(state_,1);blocks_=std::min(256,(n+127)/128);allocate(partial_,size_t(blocks_)*16);allocate(dots_,16);allocate(nextNorm_,1);}
  const Report* report()const{return &state_->report;}
  ExecutionGraphNode append(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,CompensatedField<R> x,R* rowScale,Controls controls,const Operation& apply,const Operation& precondition,const ResidualOperation& measure){
  using namespace radiationFgmresDetail;using namespace executionGraphDetail;auto st=static_cast<cudaStream_t>(stream);
  auto capture=[&](ExecutionGraph gr,ExecutionGraphNode d,auto fn){return appendCaptured(gr,d?std::vector<cudaGraphNode_t>{d}:std::vector<cudaGraphNode_t>{},st,fn);};
  auto norm=[&](bool first,cudaGraphConditionalHandle handle){
  if(n_<512){residual<<<1,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,state_,controls,first,handle);return;}
- vectorStats<<<blocks_,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,partial_,true);
- finishStats<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,stats_);
- finishResidual<<<1,1,0,st>>>(stats_,state_,controls,first,handle);
+ vectorStats<true><<<blocks_,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,partial_);
+ finishResidual<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,state_,controls,first,handle);
  };
  cudaGraphConditionalHandle loop;checked(cudaGraphConditionalHandleCreate(&loop,graph,0,cudaGraphCondAssignDefault));
  auto node=capture(graph,dep,[&]{initialize<<<1,1,0,st>>>(state_,controls);});
@@ -210,12 +273,11 @@ class RadiationFgmres {
  for(int pass=0;pass<2;++pass){
  parallelDots<<<dim3(blocks_,j+1),128,128*sizeof(R),st>>>(n_,j,v_,w_,partial_);
  finishDots<<<j+1,128,128*sizeof(R),st>>>(blocks_,j,partial_,dots_,h_);
- subtractDots<<<blocks_,128,0,st>>>(n_,j,v_,w_,dots_);
+ if(pass==0)subtractDots<<<blocks_,128,0,st>>>(n_,j,v_,w_,dots_);
+ else vectorStats<false><<<blocks_,128,128*sizeof(R),st>>>(n_,nullptr,w_,w_,partial_,v_,dots_,j);
  }
- vectorStats<<<blocks_,128,128*sizeof(R),st>>>(n_,nullptr,w_,nullptr,partial_,false);
- finishStats<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,stats_);
- finishArnoldi<<<1,1,0,st>>>(j,stats_,h_,g_,cs_,sn_,state_,controls);
- normalizeVector<<<blocks_,128,0,st>>>(n_,w_,v_+size_t(j+1)*n_,stats_);
+ finishArnoldi<<<1,128,128*sizeof(R),st>>>(j,blocks_,partial_,nextNorm_,h_,g_,cs_,sn_,state_,controls);
+ normalizeVector<<<blocks_,128,0,st>>>(n_,w_,v_+size_t(j+1)*n_,nextNorm_);
  }});
  inner=conditional;
  }

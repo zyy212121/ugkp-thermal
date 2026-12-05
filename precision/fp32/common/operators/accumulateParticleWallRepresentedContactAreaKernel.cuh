@@ -62,13 +62,14 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
             const GPU_OPERATOR_TIME age =
                 clampRange(finiteOr(particleContactAgeStorage(s, i, 0), GPU_OPERATOR_TIME(0)), GPU_OPERATOR_TIME(0), duration);
 
+            const unsigned char interactionType =
+                s.particleStuckCandidateMask[faceI];
             const GPU_OPERATOR_GEOMETRY kinematicArea =
                 maximumArea*Foam::gpuThermal::normalizedKinematicArea
                 (
-                    age/duration, peakTimeFraction
+                    age/duration, peakTimeFraction, maximumArea, s.pd[i],
+                    interactionType == Foam::gpuThermal::particleWallSolidifyingDeposition
                 );
-            const unsigned char interactionType =
-                s.particleStuckCandidateMask[faceI];
             const GPU_OPERATOR_GEOMETRY frozenArea =
                 interactionType
              == Foam::gpuThermal::particleWallSolidifyingDeposition

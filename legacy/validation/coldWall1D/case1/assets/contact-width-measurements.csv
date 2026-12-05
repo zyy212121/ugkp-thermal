@@ -1,0 +1,13 @@
+time_ms,contact_width_px,beta,kind,initial_diameter_px,threshold_row_min_px,threshold_row_max_px
+0.00,0,0.000,first_touch,52,0,0
+0.15,41,0.788,value,52,39,43
+0.30,66,1.269,value,52,62,67
+0.45,70,1.346,value,52,66,72
+0.60,67,1.288,value,52,63,68
+0.75,58,1.115,value,52,55,60
+0.90,52,1.000,value,52,42,52
+1.05,44,0.846,value,52,39,52
+1.20,34,0.654,value,52,30,41
+1.35,35,0.673,value,52,33,38
+1.50,0,0.000,first_detached,52,0,0
+1.65,0,0.000,detached,52,0,0

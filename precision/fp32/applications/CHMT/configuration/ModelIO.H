@@ -2,7 +2,7 @@
 #include "FoamParticleDiameterDistribution.H"
 #ifndef CHMT_CONFIGURATION_MODELIO_H
 #define CHMT_CONFIGURATION_MODELIO_H
-#include "configuration/InputValues.H"
+#include "configuration/MeshMotionIO.H"
 #include "core/HostState.H"
 #include "materials/Thermodynamics.H"
 #include "configuration/SharedGasModel.H"
@@ -93,24 +93,7 @@ namespace chmt {
                     }
                 }
             }
-            if (d.found("meshMotion")) {
-                const auto& a = d.subDict("meshMotion");
-                const auto policy = text(a, "policy");
-                auto& t = p.meshMotion;
-
-                t.policy = policy == "Static"?MeshMotionPolicy::Static:policy == "CoupledRecession"?MeshMotionPolicy::CoupledRecession:MeshMotionPolicy::PrescribedSinusoidal;
-                if (policy == "ThermalExpansion") {
-                    require(a.found("volumetricExpansionCoefficient"),"thermal expansion requires volumetricExpansionCoefficient [1/K]");
-                    t.volumetricExpansionCoefficient = readNumber(a, "volumetricExpansionCoefficient", 0);
-                    t.referenceTemperature = readNumber(a, "referenceTemperature", 298.15);
-                    t.policy = t.volumetricExpansionCoefficient == 0 ? MeshMotionPolicy::Static : MeshMotionPolicy::ThermalExpansion;
-                }
-                t.amplitude = readVector(a, "amplitude");
-                t.spatialWaveNumber = readVector(a, "spatialWaveNumber");
-                t.spatialOrigin = readVector(a, "spatialOrigin");
-                t.angularFrequency = readNumber(a, "angularFrequency", 0);
-                t.timeOrigin = readNumber(a, "timeOrigin", 0);
-            }
+            if (d.found("meshMotion")) readMeshMotion(d.subDict("meshMotion"),p.meshMotion);
             if(gas.mode==ugkwp::GasMode::SingleLegacy){
                 auto metadata=gas;metadata.mode=ugkwp::GasMode::MixtureFrozen;
                 require(bindSingleGasModel(metadata,text(d,"singleGasSpecies"),m,error),error);

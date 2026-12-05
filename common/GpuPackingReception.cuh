@@ -48,9 +48,17 @@ __global__ void clearPackingReception(DeviceState* sp)
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c<s.nCells)
     {
-        s.reception.mass[c]=0;
+        if (!Project || !s.reception.exactFlightMassReady) s.reception.mass[c]=0;
         s.reception.queue[1+s.nCells+c]=0;
-        if constexpr (!Project) s.reception.head[c]=0;
+        if constexpr (!Project)
+        {
+            s.reception.head[c]=0;
+            if (!c)
+            {
+                s.reception.freeFlightsReady=false;
+                s.reception.exactFlightMassReady=false;
+            }
+        }
         if constexpr (Project)
         {
             s.reception.head[c]=-1;
@@ -81,7 +89,7 @@ __global__ void markPackingInlets(DeviceState* sp)
 // Native FP64 scatter avoids serial CAS retries at dense receivers. Each
 // downward rounding loses less than one ulp of the final positive sum.
 // Count only those additions and seal the upper bound before any decisions.
-__device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact)
+__device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact,bool alreadyCounted)
 {
     const double m=packingMassAsDouble(s.pm[i]);
     if (!(m>0) || !isfinite(m))
@@ -91,6 +99,8 @@ __device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact
             EntityKind::Particle,i,c,m));
         return;
     }
+    // Unchanged flights still undergo the same physical-mass validation.
+    if (alreadyCounted) return;
     if (exact) { addCertifiedPackingMass(s.reception.mass,c,s.pm[i],s.reception.massGridLow); return; }
     const double old=atomicAdd(s.reception.mass+c,m);
     if (__dadd_ru(old,m)!=__dadd_rn(old,m)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
@@ -111,10 +121,12 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
         if constexpr (!Project)
             if (!s.reception.head[c]) continue;
         int destination=c;
+        bool alreadyCounted=false;
         if constexpr (Project)
         {
             const int cached=s.reception.freeFlightsReady
                 ? s.reception.next[i] : ugkp::PackingReception::retrace;
+            alreadyCounted=s.reception.exactFlightMassReady && cached!=ugkp::PackingReception::retrace;
             const int flight=cached==ugkp::PackingReception::retrace
                 ? trackOneParticleLocalFaceWalk<false,true>(s,i,dt) : cached;
             const bool inside=flight==ugkp::PackingReception::insideDonor;
@@ -123,7 +135,7 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
             if (destination<0) continue;
             if (destination!=c) s.reception.next[i]=atomicExch(s.reception.head+destination,i);
         }
-        addPackingInventory(s,i,destination,exact);
+        addPackingInventory(s,i,destination,exact,alreadyCounted);
     }
 }
 
@@ -163,7 +175,11 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
 {
     auto& s=*sp;
     auto& r=s.reception;
-    if (threadIdx.x==0) r.freeFlightsReady=false;
+    if (threadIdx.x==0)
+    {
+        r.freeFlightsReady=false;
+        r.exactFlightMassReady=false;
+    }
     const int initial=r.queue[0];
     if (!initial) return;
 

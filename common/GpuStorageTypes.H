@@ -1,4 +1,9 @@
 #pragma once
+#include "PrecisionBuild.H"
+#include <climits>
+
+static_assert(sizeof(GpuReal)*CHAR_BIT == ugkp::precision::compiledBits,
+    "GpuReal width disagrees with the selected build precision");
 
 // The precision-specific header selects GpuReal before importing these aliases.
 // Time and particle tracking coordinates keep binary64 in both builds.

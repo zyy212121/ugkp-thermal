@@ -83,8 +83,7 @@
             const GpuReal kinematicAreaMid = maximumArea
               *Foam::gpuThermal::normalizedKinematicArea
                 (
-                    ageMid/duration,
-                    peakTimeFraction
+                    ageMid/duration, peakTimeFraction, maximumArea, s.pd[i], true
                 );
 
             intrinsicArea = clampMin

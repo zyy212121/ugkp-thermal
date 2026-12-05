@@ -1,0 +1,69 @@
+FoamFile
+{
+    version 2.0;
+    format ascii;
+    class dictionary;
+    location "constant";
+    object particleProperties;
+}
+
+schemaVersion 1;
+gpuResidentRandomSeed 12345;
+rhoS 2803.7576853;
+particleRho 2803.7576853;
+particleCp 1505.5;
+particleTemperatureTransport true;
+particleTMin 300;
+particleTMax 4000;
+TgasMin 1;
+dS 0.00061;
+dMin 0.00061;
+dMax 0.00061;
+parcelMass 3.33218115841379e-07;
+injectionParcelMass 3.33218115841379e-07;
+legacyRestartParcelMass 3.33218115841379e-07;
+gpuResidentCollisionalPressure false;
+gpuResidentJammingPressure false;
+epsSMin 1e-12;
+thetaMin 1e-12;
+gpuResidentInjectionTheta 0;
+gpuResidentInjectionTp 2383.15;
+
+particleWallCoeffs
+{
+    default 1;
+    impactWall 1;
+}
+
+gpuResidentStuckWallPatches (impactWall);
+
+gpuResidentStuckModel
+{
+    wallInteractionModel coldWall1D;
+    sommerfeldThreshold 20;
+    heatTransfer true;
+    maximumCoverage 0.63;
+    depositionHeatTransferEfficiency 1;
+    reflectionHeatTransferEfficiency 1;
+    adhesionEnergyScale 1;
+    contactAngleDegree 145;
+    wallDensity 1770;
+    wallSpecificHeat 710;
+    wallThermalConductivity 120;
+    meltingTemperature 2327;
+    mushyRange 20;
+    latentHeat 1.16e6;
+    solidDensity 3990;
+    solidSpecificHeat 1273;
+    solidThermalConductivity 5.9;
+    pinningThicknessFraction 0.25;
+    interfaceThermalResistance 0;
+    wallTransientResistance true;
+    solidificationIterations 4;
+    heatFluxField particleStuckWallHeatFlux;
+    reflectionHeatFluxField particleReflectedWallHeatFlux;
+}
+
+dragModel none;
+particleGasHeatTransferModel none;
+gpuResidentSolidThermalCoupling true;

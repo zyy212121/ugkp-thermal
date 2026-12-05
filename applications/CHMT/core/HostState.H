@@ -66,6 +66,7 @@ struct HostDynamicState {
 
 
     std::vector<Real> solidSweepRemainder{};
+    std::vector<Real> thermalSweepRemainder{}; // independent carry in combined motion
     std::vector<Real> gasVoidFraction{},normalEnthalpy{};
     std::vector<Real> normalLiquidFraction{};
     std::vector<Real> normalAcceptedWallHeat{};

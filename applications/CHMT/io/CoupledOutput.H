@@ -2,6 +2,7 @@
 #define CHMT_IO_COUPLEDOUTPUT_H
 #include "core/WallHeatIntegral.H"
 #include "core/HostState.H"
+#include "io/NumericCsv.H"
 #include "configuration/CouplingEntry.H"
 #include "coupling/ExchangeLedger.H"
 #include "materials/Thermodynamics.H"
@@ -52,12 +53,13 @@ inline bool writeAcceptedParticleFields(std::ostream& stream,const HostState& st
         if constexpr(std::is_same_v<PhysicalReal,float>)return 0.0;
         else return thermal.specificEnthalpyResidual;
     };
-    for(const auto& p:state.particles){
-        stream<<p.id<<','<<p.thermal.status<<','<<p.state<<','<<p.cell<<','<<p.face<<','
-            <<p.position.x<<','<<p.position.y<<','<<p.position.z<<','<<p.velocity.x<<','<<p.velocity.y<<','<<p.velocity.z<<','
-            <<p.mass<<','<<p.diameter<<','<<p.thermal.temperature<<','<<p.energy<<','<<p.thermal.theta<<','<<carry(p.thermal)<<','
-            <<p.contactAge<<','<<p.contactDuration<<','<<p.contactArea<<','<<p.contactMechanicalEnergy<<'\n';
-    }
+    writeNumericCsvRows(stream,[&](auto row){
+        for(const auto& p:state.particles){
+            row(p.id,p.thermal.status,p.state,p.cell,p.face,p.position.x,p.position.y,p.position.z,
+                p.velocity.x,p.velocity.y,p.velocity.z,p.mass,p.diameter,p.thermal.temperature,
+                p.energy,p.thermal.theta,carry(p.thermal),p.contactAge,p.contactDuration,p.contactArea,p.contactMechanicalEnergy);
+        }
+    });
     if(!stream){error="particle field output write failed";return false;}error.clear();return true;
 }
 inline bool writeAcceptedMaterialFields(std::ostream& stream,const HostState& state,

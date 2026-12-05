@@ -213,6 +213,97 @@ __device__ GpuReal packingRealizedParcelGain
     }
 }
 
+// Certify a constant classification throughout the remaining gain interval.
+// Rounded endpoints are coordinatewise monotone. Both corners use the same
+// plane evaluation as transport, including on oblique faces with mixed signs.
+__device__ int packingIntervalContribution
+(
+    const DeviceState& s, int plane, bool outward, GPU_OPERATOR_GEOMETRY tolerance,
+    PackingEndpoint a, PackingEndpoint b
+)
+{
+    const auto favourable = packingFavourableCorner(s,plane,outward,a,b);
+    const auto adverse = packingFavourableCorner(s,plane,!outward,a,b);
+    const auto best = packingDistance(s,plane,favourable);
+    const auto worst = packingDistance(s,plane,adverse);
+    if (!isfinite(best) || !isfinite(worst) || !isfinite(tolerance)) return -1;
+    if ((best>tolerance)!=outward) return 0;
+    if ((worst>tolerance)==outward) return 1;
+    return -1;
+}
+
+__device__ __noinline__ GpuReal packingLimitedFaceGain
+(
+    const DeviceState& s, GpuTime dt, bool positive, GpuReal budget,
+    const int* planes, const int* counts, const int* starts,
+    const GPU_OPERATOR_GEOMETRY* tolerance, GpuReal* partials
+)
+{
+    // When every positive parcel alone exceeds the budget, the exact mass
+    // decision is a block vote, regardless of the number of parcels.
+    bool weighted = false;
+    for (int side=0; side<2; ++side)
+        for (int k=threadIdx.x; k<counts[side]; k+=blockDim.x)
+        {
+            const GpuReal m=s.pm[s.packingParcelKicks[starts[side]+k].particle];
+            weighted = weighted || !(m==0 || (isfinite(m) && m>budget));
+        }
+    const bool useMass = __syncthreads_or(weighted);
+    const bool regularBudget = isfinite(budget) && budget>=0;
+    GpuReal lower=0, upper=1, cached=0;
+    bool fixed=false;
+    constexpr int digits=sizeof(GpuReal)==sizeof(float) ? FLT_MANT_DIG : DBL_MANT_DIG;
+    for (int iteration=1; iteration<=digits; ++iteration)
+    {
+        const GpuReal trial=lower+GPU_R(0.5)*(upper-lower);
+        if (!(trial>lower && trial<upper)) break;
+        GpuReal mass[1]={cached};
+        if (!fixed)
+        {
+            const bool checkInterval = (iteration & (iteration-1))==0;
+            bool constant=checkInterval;
+            mass[0]=0;
+            for (int side=0; side<2; ++side)
+            {
+                const bool outward=positive==(side==0);
+                for (int k=threadIdx.x; k<counts[side]; k+=blockDim.x)
+                {
+                    const auto kick=s.packingParcelKicks[starts[side]+k];
+                    const auto free=packingEndpoint(s,kick,dt,0);
+                    const int plane=planes[side];
+                    if ((packingDistance(s,plane,free)>tolerance[side])==outward) continue;
+                    int crosses=-1;
+                    if (checkInterval)
+                    {
+                        const auto a=lower==0 ? free : packingEndpoint(s,kick,dt,lower);
+                        const auto b=packingEndpoint(s,kick,dt,upper);
+                        if (isfinite(a.x) && isfinite(a.y) && isfinite(a.z)
+                         && isfinite(b.x) && isfinite(b.y) && isfinite(b.z))
+                            crosses=packingIntervalContribution(s,plane,outward,tolerance[side],a,b);
+                        if (crosses<0) constant=false;
+                    }
+                    if (crosses<0)
+                        crosses=packingEndpointOutside(s,kick,plane,dt,trial,tolerance[side])==outward;
+                    if (crosses) mass[0]+=s.pm[kick.particle];
+                }
+            }
+            if (constant) {cached=mass[0];fixed=true;}
+        }
+        bool over;
+        if (useMass || !regularBudget)
+        {
+            blockReduceComponentSums<1>(mass,partials);
+            // Lane zero holds the original rounded sum. Broadcast its
+            // decision with a single block vote.
+            over=__syncthreads_or(threadIdx.x==0 && !(mass[0]<=budget));
+        }
+        else over=__syncthreads_or(mass[0]>0);
+        if (over) upper=trial;
+        else lower=trial;
+    }
+    return lower;
+}
+
 __device__ GpuReal packingFaceGain(const DeviceState& s, int face, GpuTime dt)
 {
     const GpuReal flux = s.solidPressurePhiMomX[face];
@@ -220,15 +311,12 @@ __device__ GpuReal packingFaceGain(const DeviceState& s, int face, GpuTime dt)
 
     __shared__ int planes[2], counts[2], starts[2];
     __shared__ GPU_OPERATOR_GEOMETRY tolerance[2];
-    __shared__ GpuReal partialMass[32], lower, upper, trial;
+    __shared__ GpuReal partialMass[32];
     __shared__ bool done;
     const int cells[] = {s.faceOwner[face], s.faceNeighbour[face]};
     const GpuReal budget = static_cast<GpuReal>(fabs(flux)*dt*s.rhoSolid);
     if (threadIdx.x == 0)
     {
-        lower = GPU_R(0.0);
-        upper = trial = GPU_R(1.0);
-        done = false;
         for (int side = 0; side < 2; ++side)
         {
             const int c = cells[side];
@@ -240,38 +328,26 @@ __device__ GpuReal packingFaceGain(const DeviceState& s, int face, GpuTime dt)
         }
     }
     __syncthreads();
-    // Trial zero is always feasible. Retain an explicitly checked lower
-    // endpoint even when a group of coincident parcels crosses as a unit.
-    constexpr int digits = sizeof(GpuReal) == sizeof(float) ? FLT_MANT_DIG : DBL_MANT_DIG;
-    for (int iteration = 0; iteration <= digits; ++iteration)
+    GpuReal mass[1] = {};
+    for (int side = 0; side < 2; ++side)
     {
-        GpuReal mass[1] = {};
-        for (int side = 0; side < 2; ++side)
+        const bool outward = (flux > 0) == (side == 0);
+        for (int k = threadIdx.x; k < counts[side]; k += blockDim.x)
         {
-            const bool outward = (flux > 0) == (side == 0);
-            for (int k = threadIdx.x; k < counts[side]; k += blockDim.x)
-            {
-                const auto kick = s.packingParcelKicks[starts[side]+k];
-                const bool freeOutside = packingEndpointOutside(
-                    s, kick, planes[side], dt, GPU_R(0.0), tolerance[side]);
-                if (freeOutside == outward) continue;
-                const bool trialOutside = packingEndpointOutside(
-                    s, kick, planes[side], dt, trial, tolerance[side]);
-                if (trialOutside == outward) mass[0] += s.pm[kick.particle];
-            }
+            const auto kick = s.packingParcelKicks[starts[side]+k];
+            const bool freeOutside = packingEndpointOutside(
+                s, kick, planes[side], dt, GPU_R(0.0), tolerance[side]);
+            if (freeOutside == outward) continue;
+            const bool trialOutside = packingEndpointOutside(
+                s, kick, planes[side], dt, GPU_R(1.0), tolerance[side]);
+            if (trialOutside == outward) mass[0] += s.pm[kick.particle];
         }
-        blockReduceComponentSums<1>(mass, partialMass);
-        if (threadIdx.x == 0)
-        {
-            if (mass[0] <= budget) lower = trial;
-            else upper = trial;
-            trial = lower + GPU_R(0.5)*(upper-lower);
-            done = !(trial > lower && trial < upper);
-        }
-        __syncthreads();
-        if (done) break;
     }
-    const GpuReal gain = lower;
+    blockReduceComponentSums<1>(mass, partialMass);
+    if (threadIdx.x==0) done=mass[0]<=budget;
+    __syncthreads();
+    const GpuReal gain=done ? GPU_R(1.0) :
+        packingLimitedFaceGain(s,dt,flux>0,budget,planes,counts,starts,tolerance,partialMass);
     __syncthreads();
     return gain;
 }

@@ -7,6 +7,7 @@
 #include "gasTransport/WallHeatExposure.H"
 #include "gasTransport/GasPoreWork.H"
 #include "gasTransport/GasPseudoTime.H"
+#include "gasTransport/MixtureCaloricPrimitive.H"
 #include "gasTransport/GasBoundaryLayerHost.H"
 #include "gasTransport/GasConservativeMatching.H"
 #include "gasTransport/GasCapabilities.H"

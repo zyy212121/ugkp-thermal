@@ -58,7 +58,8 @@ GPU_FINITE_CONTACT_HD inline GpuReal clampFiniteContact
 GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
 (
     const GpuReal normalizedAge,
-    const GpuReal peakTimeFraction
+    const GpuReal peakTimeFraction,
+    const GpuReal maximumArea = 0, const GpuReal diameter = 0, const bool coldWall1D = false
 ) noexcept
 {
     if (!(normalizedAge > GPU_R(0.0f)) || normalizedAge >= GPU_R(1.0f))
@@ -69,6 +70,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
     const GpuReal peak = clampFiniteContact(peakTimeFraction, GPU_R(0.0f), GPU_R(1.0f));
     if (!(peak > GPU_R(0.0f)))
     {
+        if (coldWall1D) return coldWallRecoilArea(theta, maximumArea, diameter);
         const GpuReal cosine = std::cos(GPU_R(0.5f)*finiteContactPi*theta);
         return cosine*cosine;
     }
@@ -82,6 +84,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
         return x*(GPU_R(2.0f) - x);
     }
     const GpuReal y = (theta - peak)/(GPU_R(1.0f) - peak);
+    if (coldWall1D) return coldWallRecoilArea(y, maximumArea, diameter);
     const GpuReal cosine = std::cos(GPU_R(0.5f)*finiteContactPi*y);
     return cosine*cosine;
 }

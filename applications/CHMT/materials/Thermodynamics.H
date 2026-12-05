@@ -343,11 +343,11 @@ inline bool validatePhysicsConfig(const PhysicsConfig& p,const ValidationContext
     }
     if(p.reconstruction!=ReconstructionMode::LimitedLinear&&p.reconstruction!=ReconstructionMode::SmoothVerification){error="configuration reconstruction: unsupported policy";return false;}
     if(p.filmThermalMode!=FilmThermalMode::ThicknessAveraged&&p.filmThermalMode!=FilmThermalMode::ResolvedNormal){error="configuration film: unsupported thermal mode";return false;}
-    if(p.meshMotion.policy!=MeshMotionPolicy::Static&&p.meshMotion.policy!=MeshMotionPolicy::CoupledRecession&&p.meshMotion.policy!=MeshMotionPolicy::PrescribedSinusoidal&&p.meshMotion.policy!=MeshMotionPolicy::ThermalExpansion){error="configuration mesh motion: unsupported policy";return false;}
-    if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion){
+    if(p.meshMotion.policy!=MeshMotionPolicy::Static&&p.meshMotion.policy!=MeshMotionPolicy::CoupledRecession&&p.meshMotion.policy!=MeshMotionPolicy::PrescribedSinusoidal&&!hasThermalExpansion(p.meshMotion.policy)){error="configuration mesh motion: unsupported policy";return false;}
+    if(hasThermalExpansion(p.meshMotion.policy)){
         if(!finite(p.meshMotion.volumetricExpansionCoefficient)||!finite(p.meshMotion.referenceTemperature)
             ||p.meshMotion.referenceTemperature<=0){error="invalid volumetric thermal expansion coefficient or reference temperature";return false;}
-        if(p.enableReactions||p.material.enableSurfaceReactions||p.material.enableMelting||p.material.enablePoreOutflow||p.enableFilm){
+        if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && (p.enableReactions||p.material.enableSurfaceReactions||p.material.enableMelting||p.material.enablePoreOutflow||p.enableFilm)){
             error="thermal expansion assumes a fixed nonreacting condensed inventory";return false;}
     }
     if(!finite(p.meshMotion.amplitude)||!finite(p.meshMotion.spatialWaveNumber)||!finite(p.meshMotion.spatialOrigin)||!finite(p.meshMotion.angularFrequency)||!finite(p.meshMotion.timeOrigin)){error="configuration mesh motion: nonfinite input";return false;}

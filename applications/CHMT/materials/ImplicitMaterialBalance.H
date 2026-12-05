@@ -132,7 +132,7 @@ CHMT_HD inline void applyFaceEnergy(const Face& face,EnergyReal flux,EnergyReal*
 struct CellThermal {EnergyReal anchor,minimum,capacity;};
 
 CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,PhysicalReal temperature,
-    PhysicalReal volume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive){
+    Real volume,Real baseVolume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive){
     for(int k=0;k<components;++k){
         if(!finite(mass[k])||mass[k]<-maxValue(p.tolerances.absoluteMass,
             PhysicalReal(32)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(initial[k]))){
@@ -141,7 +141,25 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
         if(mass[k]<0)mass[k]=0;
     }
     q=inventory(mass);
-    if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion)q.porosity=base.porosity;
+    if(hasThermalExpansion(p.meshMotion.policy)){
+        q.porosity=base.porosity;
+        if(hasSurfaceRecession(p.meshMotion.policy)){
+            // The material solve sees the recession-only mesh. Change its packing
+            // with inventory and cell volume; subsequent dilation transports this porosity.
+            Real occupied=0,change=0;
+            for(int k=0;k<Nc;++k){
+                if(base.condensed[k]==0 && q.condensed[k]==0)continue;
+                const Real density=p.condensed[k].rho;
+                if(!(density>0))return "invalid condensed reference density";
+                occupied+=Real(base.condensed[k])/density;
+                change+=(Real(q.condensed[k])-Real(base.condensed[k]))/density;
+            }
+            if(!(occupied>0 && baseVolume>0 && volume>0))return "invalid initial condensed or mesh volume";
+            const Real dilation=(volume-baseVolume)/baseVolume;
+            q.porosity=PhysicalReal(Real(base.porosity)-(1-Real(base.porosity))
+                *(change/occupied-dilation)/(volume/baseVolume));
+        }
+    }
     bool numerical=true;
     if(makeMaterialCaloric(q,p,caloric,numerical)!=MaterialCaloricCode::Success)
         return "invalid implicit material caloric inventory";
