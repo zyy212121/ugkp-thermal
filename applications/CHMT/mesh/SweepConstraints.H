@@ -156,14 +156,14 @@ struct CoupledMeshSweeps {
     std::vector<Real> gas,solid;
 };
 
-bool moveCoupledMeshesConstrained(const HostState&, const std::vector<FilmAux>&,
+bool moveCoupledMeshesConstrained(const HostState&, const std::vector<SurfaceFront>&,
     const std::vector<Real>& solidTargetSweeps, std::size_t materialCellCount, Real interval,
     HostMesh& gas, HostMesh& solid, SurfaceMesh&, SweepConstraintReport&,
     std::string& error, const SweepConstraintControls& controls=SweepConstraintControls{},
     const Tolerances& tolerances=Tolerances{},bool* numericalFailure=nullptr,CoupledMeshSweeps* sweeps=nullptr,
-    const std::vector<FilmAux>* previousFilm=nullptr);
+    const std::vector<SurfaceFront>* previousFront=nullptr);
 
-bool moveCoupledMeshesConstrained(const HostState&, const std::vector<FilmAux>&,
+bool moveCoupledMeshesConstrained(const HostState&, const std::vector<SurfaceFront>&,
     const std::vector<Real>& solidTargetSweeps, Real interval,
     HostMesh& gas, HostMesh& solid, SurfaceMesh&, SweepConstraintReport&,
     std::string& error, const SweepConstraintControls& controls=SweepConstraintControls{},

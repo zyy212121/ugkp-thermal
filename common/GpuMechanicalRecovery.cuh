@@ -42,7 +42,7 @@ __device__ GPU_RECOVERY_INLINE void solidRecoveryFromParticleMomentsCell(DeviceS
     if (s.solveParticleTemperature != 0)
     {
         const GPU_OPERATOR_REAL specificEnthalpy =
-            finiteOr(totalHeat/(rhoP + OfSmall), -GPU_OPERATOR_R(1.0));
+            finiteOr(totalHeat/(GPU_OPERATOR_REAL(rhoP) + GPU_OPERATOR_REAL(OfSmall)), -GPU_OPERATOR_R(1.0));
         s.Tp[c] = clampRange
         (
             finiteOr

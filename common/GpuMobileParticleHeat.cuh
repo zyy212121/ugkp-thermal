@@ -21,8 +21,8 @@ __global__ void subtractContactParticleHeatMomentsKernel(DeviceState* sp)
         if(!s.particleContactHeatEpoch[i])continue;
         const int c=s.pCellId[i];if(c<0||c>=s.nCells)continue;
         const auto m=clampMin(finiteOr(s.pm[i],GPU_R(0)),GPU_R(0));
-        const auto invV=GPU_R(1)/clampMin(s.V[c],s.rhoMin);
-        const auto d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12));
+        const GpuReal invV=GPU_R(1)/clampMin(GpuReal(s.V[c]),s.rhoMin);
+        const auto d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12f));
         const auto t=clampRange(finiteOr(s.pT[i],s.TpMin),s.TpMin,s.TpMax);
         auto* out=s.particleMobileHeatMoments+6*c;
         atomicAdd(out,-m*invV);
@@ -39,14 +39,13 @@ __device__ void relaxMobileParticleThermalState
     if(!s.solveParticleTemperature || !s.particleGasHeatTransferModelId)return;
     // Incoming mobile parcels have no wall-profile nodes.
     const ugkwp::ParticleCaloric law{};
-    ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i],s.pThermalEnthalpyResidual[i]};
-    const double oldT=clampRange(ugkwp::effectiveParticleTemperature(state,law),double(s.TpMin),double(s.TpMax));
-    const auto gasT=clampRange(finiteOr(s.couplingTgasOld[c],s.TgasMin),s.TgasMin,GPU_R(1e30));
+    ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i]};
+    const GpuReal oldT=clampRange(ugkwp::effectiveParticleTemperature(state,law),GpuReal(s.TpMin),GpuReal(s.TpMax));
+    const auto gasT=clampRange(finiteOr(s.couplingTgasOld[c],s.TgasMin),s.TgasMin,GPU_R(1e30f));
     const auto rate=particleGasHeatRelaxationRate(s,c,gasT,reynolds,diameter,s.rhoSolid*law.specificHeat(oldT));
 
-
-    const double delta=clampRange(-expm1(-clampMin(rate,GPU_R(0))*dt)*(double(gasT)-oldT),
-        double(s.TpMin)-oldT,double(s.TpMax)-oldT);
+    const GpuReal delta=clampRange(-expm1(-clampMin(rate,GPU_R(0))*GpuReal(dt))*(GpuReal(gasT)-oldT),
+        GpuReal(s.TpMin)-oldT,GpuReal(s.TpMax)-oldT);
     const auto publication=ugkwp::publishParticleThermalHeat(state,law.enthalpyIncrement(oldT,delta),s.TpMin,s.TpMax,law);
-    if(publication.valid){s.pT[i]=state.temperature;s.pThermalEnthalpyResidual[i]=state.specificEnthalpyResidual;}
+    if(publication.valid){s.pT[i]=state.temperature;}
 }

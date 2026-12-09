@@ -4,6 +4,9 @@
 **/log.*
 **/core
 **/core.*
+# The CHMT source directory named core is code, not a core dump (the fp32 overlay too).
+!/precision/fp32/applications/CHMT/core/
+!/precision/fp32/applications/CHMT/core/**
 **/*.tmp
 **/*.foam
 **/*:Zone.Identifier

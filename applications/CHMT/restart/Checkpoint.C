@@ -2,6 +2,7 @@
 #include "Checkpoint.H"
 #include "CheckpointFields.H"
 #include "../../../common/PrecisionRestart.H"
+#include "../../../common/GpuParticleRestartConversion.H"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -25,10 +26,8 @@ template<class Archive> void visit(Archive&, GasPrimitive&);
 template<class Archive> void visit(Archive&, const GasPrimitive&);
 template<class Archive> void visit(Archive&, SolidQ&);
 template<class Archive> void visit(Archive&, const SolidQ&);
-template<class Archive> void visit(Archive&, FilmQ&);
-template<class Archive> void visit(Archive&, const FilmQ&);
-template<class Archive> void visit(Archive&, FilmAux&);
-template<class Archive> void visit(Archive&, const FilmAux&);
+template<class Archive> void visit(Archive&, SurfaceFront&);
+template<class Archive> void visit(Archive&, const SurfaceFront&);
 template<class Archive> void visit(Archive&, ParticleQ&);
 template<class Archive> void visit(Archive&, const ParticleQ&);
 template<class Archive> void visit(Archive&, SstQ&);
@@ -45,8 +44,6 @@ template<class Archive> void visit(Archive&, Reaction&);
 template<class Archive> void visit(Archive&, const Reaction&);
 template<class Archive> void visit(Archive&, ExchangePacket&);
 template<class Archive> void visit(Archive&, const ExchangePacket&);
-template<class Archive> void visit(Archive&, FilmPressureVolumeUpdate&);
-template<class Archive> void visit(Archive&, const FilmPressureVolumeUpdate&);
 template<class Archive> void visit(Archive&, Tolerances&);
 template<class Archive> void visit(Archive&, const Tolerances&);
 template<class Archive> void visit(Archive&, Budget&);
@@ -146,6 +143,17 @@ struct Decoder {
     template<class T>typename std::enable_if<std::is_enum<T>::value>::type operator()(T& x){int value=0;(*this)(value);x=static_cast<T>(value);}
     template<class T>typename std::enable_if<!std::is_enum<T>::value>::type operator()(T& x){visit(*this,x);}
 };
+template<class Archive,class T> void retiredSetting(Archive& a,T& slot){a(slot);}
+template<class T> void retiredSetting(Decoder& a,T& slot){
+    Encoder expected;expected(slot);a(slot);
+    Encoder found;found(slot);
+    if(found.data!=expected.data)throw std::runtime_error("checkpoint carries data of the removed film, melting or evaporation model");
+}
+template<class Archive> void retiredEmptyVector(Archive& a){a.integer(0,8);}
+inline void retiredEmptyVector(Decoder& a){
+    if(a.integer(8))throw std::runtime_error("checkpoint carries data of the removed film, melting or evaporation model");
+}
+template<class Archive,class T> void retiredDerived(Archive& a,const T& value){T slot=value;a(slot);}
 template<class Archive,class Value> void visitVec3Fields(Archive& a,Value& x){
     a(x.x);
     a(x.y);
@@ -186,20 +194,12 @@ template<class Archive,class Value> void visitSolidQFields(Archive& a,Value& x){
 }
 template<class Archive> void visit(Archive& a,SolidQ& x){visitSolidQFields(a,x);}
 template<class Archive> void visit(Archive& a,const SolidQ& x){visitSolidQFields(a,x);}
-template<class Archive,class Value> void visitFilmQFields(Archive& a,Value& x){
-    a(x.mass);
-    a(x.enthalpy);
-    a(x.species);
-}
-template<class Archive> void visit(Archive& a,FilmQ& x){visitFilmQFields(a,x);}
-template<class Archive> void visit(Archive& a,const FilmQ& x){visitFilmQFields(a,x);}
-template<class Archive,class Value> void visitFilmAuxFields(Archive& a,Value& x){
-    a(x.pressure);
-    a(x.thickness);
-    a(x.temperature);
+template<class Archive,class Value> void visitSurfaceFrontFields(Archive& a,Value& x){
+    Real retiredPressure=0,retiredThickness=0;retiredSetting(a,retiredPressure);retiredSetting(a,retiredThickness);
+    retiredDerived(a,undefinedValue());
     a(x.baseVelocity);
-    a(x.meanVelocity);
-    a(x.topVelocity);
+    retiredDerived(a,x.baseVelocity);
+    retiredDerived(a,x.baseVelocity);
     a(x.normal);
     a(x.area);
     Real reserved=0;a(reserved);
@@ -208,8 +208,8 @@ template<class Archive,class Value> void visitFilmAuxFields(Archive& a,Value& x)
     a(x.solidFront);
     a(x.gasFront);
 }
-template<class Archive> void visit(Archive& a,FilmAux& x){visitFilmAuxFields(a,x);}
-template<class Archive> void visit(Archive& a,const FilmAux& x){visitFilmAuxFields(a,x);}
+template<class Archive> void visit(Archive& a,SurfaceFront& x){visitSurfaceFrontFields(a,x);}
+template<class Archive> void visit(Archive& a,const SurfaceFront& x){visitSurfaceFrontFields(a,x);}
 template<class Archive,class Value> void visitParticleQFields(Archive& a,Value& x){
     a(x.contactRelativeVelocity);
     a(x.contactMechanicalEnergy);
@@ -292,7 +292,7 @@ template<class Archive,class Value> void visitExchangePacketFields(Archive& a,Va
     a(x.kind);
     a(x.gasCell);
     a(x.solidCell);
-    a(x.filmFace);
+    int retiredFilmFace=-1;retiredSetting(a,retiredFilmFace);
     a(x.particleIndex);
     a(x.mass);
     a(x.species);
@@ -306,23 +306,11 @@ template<class Archive,class Value> void visitExchangePacketFields(Archive& a,Va
     a(x.pressureWork);
     a(x.viscousWork);
     a(x.radiation);
-    a(x.liquidKineticAdvection);
+    Real retiredLiquidKinetic=0;retiredSetting(a,retiredLiquidKinetic);
     a(x.consumerMask);
 }
 template<class Archive> void visit(Archive& a,ExchangePacket& x){visitExchangePacketFields(a,x);}
 template<class Archive> void visit(Archive& a,const ExchangePacket& x){visitExchangePacketFields(a,x);}
-template<class Archive,class Value> void visitFilmPressureVolumeUpdateFields(Archive& a,Value& x){
-    a(x.step);
-    a(x.geometry);
-    a(x.face);
-    a(x.stage);
-    a(x.filmFace);
-    a(x.oldPV);
-    a(x.newPV);
-    a(x.consumed);
-}
-template<class Archive> void visit(Archive& a,FilmPressureVolumeUpdate& x){visitFilmPressureVolumeUpdateFields(a,x);}
-template<class Archive> void visit(Archive& a,const FilmPressureVolumeUpdate& x){visitFilmPressureVolumeUpdateFields(a,x);}
 template<class Archive,class Value> void visitTolerancesFields(Archive& a,Value& x){
     a(x.absoluteMass);
     a(x.relativeMass);
@@ -349,15 +337,9 @@ template<class Archive,class Value> void visitBudgetFields(Archive& a,Value& x){
     EnergyReal retiredRadiation=0;
     a(retiredRadiation);
     a(x.gclResidual);
-    a(x.exchangeMass);
-    a(x.exchangeSpecies);
-    a(x.exchangeEnergy);
-    a(x.exchangeMomentum);
-    a(x.filmPressureVolume);
-    a(x.filmKineticAdvection);
-    a(x.filmKineticStorage);
-    a(x.filmReducedResidual);
-    a(x.filmKineticDefect);
+    Real retiredExchangeMass[4]{},retiredExchangeSpecies[4][Ns]{},retiredExchangeEnergy[4]{};Vec3 retiredExchangeMomentum[4]{};
+    retiredSetting(a,retiredExchangeMass);retiredSetting(a,retiredExchangeSpecies);retiredSetting(a,retiredExchangeEnergy);retiredSetting(a,retiredExchangeMomentum);
+    Real retiredFilmBudget[5]{};retiredSetting(a,retiredFilmBudget);
     a(x.thinLayerGeometryDefect);
     a(x.thinLayerStressDefect);
     a(x.numericalEnergyResidual);
@@ -392,18 +374,16 @@ template<class Archive> void visit(Archive& a,const SstConfig& x){visitSstConfig
 template<class Archive,class Value> void visitMaterialPolicyConfigFields(Archive& a,Value& x){
     a(x.minimumPorosity);
     a(x.maximumPorosity);
-    a(x.phaseCondensed);
-    a(x.enableMelting);
+    int retiredPhase=-1;retiredSetting(a,retiredPhase);
+    bool retiredMelting=false;retiredSetting(a,retiredMelting);
     a(x.enableSurfaceReactions);
     a(x.enablePoreOutflow);
-    a(x.phaseFilmY);
+    PhysicalReal retiredPhaseY[Ns]{};retiredSetting(a,retiredPhaseY);
     a(x.nSurfaceReactions);
     a(x.surfaceReactions);
     a(x.surfaceGasOrder);
-    a(x.evaporation);
-    a(x.evaporationAccommodation);
-    a(x.saturationPressureScale);
-    a(x.saturationTemperature);
+    int retiredEvaporation=0;retiredSetting(a,retiredEvaporation);
+    PhysicalReal retiredEvaporationTables[3*Ns]{};retiredSetting(a,retiredEvaporationTables);
     a(x.gasContactResistance);
     a(x.solidContactResistance);
 }
@@ -471,10 +451,8 @@ template<class Archive,class Value> void visitPhysicsConfigFields(Archive& a,Val
     a(x.reactions);
     a(x.nReactions);
     a(x.nElements);
-    a(x.liquid);
-    a(x.liquidViscosity);
-    a(x.liquidReferencePressure);
-    a(x.meltTemperature);
+    CondensedThermo retiredLiquid{};retiredSetting(a,retiredLiquid);
+    PhysicalReal retiredLiquidScalars[3]{};retiredSetting(a,retiredLiquidScalars);
     a(x.permeability);
     a(x.poreViscosity);
     if(a.configurationVersion>=8)a(x.poreEffectiveDiffusivity);
@@ -489,12 +467,12 @@ template<class Archive,class Value> void visitPhysicsConfigFields(Archive& a,Val
     a(x.emissivity);
     a(x.ambientTemperature);
     a(x.gravity);
-    a(x.enableFilm);
+    bool retiredFilm=false;retiredSetting(a,retiredFilm);
     a(x.enableReactions);
     a(x.enableParticles);
     a(x.enableSst);
     a(x.enableRadiation);
-    a(x.filmThermalMode);
+    int retiredFilmMode=0;retiredSetting(a,retiredFilmMode);
     a(x.reconstruction);
     a(x.sst);
     a(x.tolerances);
@@ -628,17 +606,17 @@ template<class Archive,class Value> void visitHostStateFields(Archive& a,Value& 
     a(x.gas);
     a(x.gasChemistryAudit);
     a(x.solid);
-    a(x.film);
-    a(x.filmAux);
+    retiredEmptyVector(a);
+    a(x.surfaceFront);
     a(x.particles);
     a(x.sst);
     a(x.solidSweepRemainder);
     a(x.gasVoidFraction);
     a(x.normalEnthalpy);
-    a(x.normalLiquidFraction);
+    retiredEmptyVector(a);
     a(x.normalAcceptedWallHeat);
     visitRetiredExchangeRecords(a);
-    a(x.filmStorage);
+    retiredEmptyVector(a);
     a(x.gasSstAudit);
 
     a(x.time);
@@ -662,15 +640,25 @@ std::string parentDirectory(std::string path){
     while(path.size()>1&&path.back()=='/')path.pop_back();
     const auto slash=path.find_last_of('/');return slash==std::string::npos?".":(slash==0?"/":path.substr(0,slash));
 }
-void decodeParticleHistory(Decoder& a,ParticleQ& p){
-    auto& h=p.thermal;
-    a(h.initialized);a(h.status);a(h.temperature);a(h.theta);a(h.specificEnthalpyResidual);
+template<class Archive> void encodeParticleHistory(Archive& a,const ugkp::thermal::ParticleThermalHistory& h){
+    a(h.initialized);a(h.status);a(h.temperature);a(h.theta);
+    const double removedCarry=0;a(removedCarry);
+    a(h.savedVelocity);a(h.contactMaximumArea);a(h.contactPeakFraction);
+    a(h.coldNodeSpecificEnthalpy);a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);
+    a(h.cold2DNodeSpecificEnthalpy);a(h.cold2DRingContactAge);a(h.cold2DFrozenArea);
+}
+void decodeParticleHistory(Decoder& a,ParticleQ& p,const ugkwp::legacyRestart::ParticleCaloric& law,int contactModel){
+    auto& h=p.thermal;double originalTemperature=0,carry=0;
+    a(h.initialized);a(h.status);a(originalTemperature);a(h.theta);a(carry);
+    h.temperature=originalTemperature;
     a(h.savedVelocity);a(h.contactMaximumArea);a(h.contactPeakFraction);
     for(auto& value:h.coldNodeSpecificEnthalpy){
         if(a.coldBinary64)a(value);else{float stored;a(stored);value=stored;}
     }
     a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);
     a(h.cold2DNodeSpecificEnthalpy);a(h.cold2DRingContactAge);a(h.cold2DFrozenArea);
+    if(!(p.state&&contactModel==3))
+        ugkwp::legacyRestart::importParticleThermalHistory(p,originalTemperature,carry,contactModel,law);
 }
 #include "restart/CheckpointMotion.inl"
 template<class Archive> void encodeStatePayload(Archive& payload,const HostState& state,const ModelConfig& config){
@@ -683,12 +671,12 @@ template<class Archive> void encodeStatePayload(Archive& payload,const HostState
             payload(integers);payload(values);
         }
         if(!state.particles.empty()) {
-            payload.integer(0x31524150504b4755ULL,8);
+            payload.integer(0x33524150504b4755ULL,8);
             payload.integer(state.particles.size(),8);
             for(const auto& particle:state.particles){
-                auto history=particle.thermal;
-                if(particle.state&&config.particleContact.model==3)history.specificEnthalpyResidual=0;
-                ugkp::thermal::visitParticleThermalHistory(payload,history);
+                encodeParticleHistory(payload,particle.thermal);
+                payload(particle.thermal.coldEnthalpyDatum);
+                payload(double(particle.thermal.coldProfileRemainder));
             }
         }
         if(!state.gasTemperature.empty()){
@@ -769,6 +757,12 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             throw std::runtime_error("checkpoint checksum mismatch");
         const auto configEnd=decoder.offset+configSize,stateEnd=configEnd+stateSize;
         ModelConfig saved;decoder.limit=configEnd;
+        ugkwp::legacyRestart::ParticleCaloric legacyLaw;
+        legacyLaw.phaseChange=true;legacyLaw.meltingTemperature=expected.particleContact.meltingTemperature;
+        legacyLaw.mushyRange=expected.particleContact.mushyRange;
+        legacyLaw.latentHeat=expected.particleContact.latentHeat;
+        legacyLaw.solidCp=expected.particleContact.solidSpecificHeat;
+        const int legacyContactModel=expected.particleContact.model;
         {
 
 
@@ -808,7 +802,10 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
         }
         if(!candidate.particles.empty() && stateEnd-decoder.offset>=16) {
             const auto start=decoder.offset;
-            if(decoder.integer(8)==0x31524150504b4755ULL) {
+            const auto historyTag=decoder.integer(8);
+            const bool hasProfileRemainder=historyTag==0x33524150504b4755ULL;
+            const bool hasDatum=hasProfileRemainder || historyTag==0x32524150504b4755ULL;
+            if(hasDatum || historyTag==0x31524150504b4755ULL) {
                 const auto count=decoder.integer(8);
                 if(count!=candidate.particles.size())throw std::runtime_error("particle thermal history count differs from particle fields");
 
@@ -822,11 +819,25 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
                     historyEnd=stateEnd-16-numericalBytes;
                 }
                 const auto extent=historyEnd-decoder.offset;
-                if(extent/count==541 && extent%count==0)decoder.coldBinary64=true;
-                else if(extent/count==509 && extent%count==0)decoder.coldBinary64=false;
-                else throw std::runtime_error("particle thermal history fields missing or malformed (expected 509/541 bytes per particle)");
-                for(auto& particle:candidate.particles)
-                    decodeParticleHistory(decoder,particle);
+                const auto datumBytes = hasProfileRemainder ? 16u : hasDatum ? 8u : 0u;
+                if(extent/count==541u+datumBytes && extent%count==0)decoder.coldBinary64=true;
+                else if(extent/count==509u+datumBytes && extent%count==0)decoder.coldBinary64=false;
+                else throw std::runtime_error("particle thermal history length disagrees with the layout tag");
+                for(auto& particle:candidate.particles) {
+                    decodeParticleHistory(decoder,particle,legacyLaw,legacyContactModel);
+                    if(hasDatum) {
+                        double datum; decoder(datum);
+                        particle.thermal.coldEnthalpyDatum=datum;
+                        if(!std::isfinite(particle.thermal.coldEnthalpyDatum))
+                            throw std::runtime_error("non-finite particle caloric datum");
+                    }
+                    if(hasProfileRemainder) {
+                        double remainder; decoder(remainder);
+                        particle.thermal.coldProfileRemainder=remainder;
+                        if(!std::isfinite(particle.thermal.coldProfileRemainder))
+                            throw std::runtime_error("non-finite particle cold-profile mean remainder");
+                    }
+                }
             } else decoder.offset=start;
         }
         if(schema<14)candidate.radiationTime=candidate.time;
@@ -844,6 +855,12 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             if(output.surface.ablating.size()!=candidate.surface.solidFace.size())
                 throw std::runtime_error("ablation selection does not cover checkpoint surface faces");
             candidate.surface.ablating=output.surface.ablating;
+        }
+        for(auto meshes:{std::make_pair(&output.gasMesh,&candidate.gasMesh),std::make_pair(&output.solidMesh,&candidate.solidMesh)}){
+            if(meshes.first->boundaryPatch.empty())continue;
+            if(meshes.first->boundaryPatch.size()!=meshes.second->owner.size())
+                throw std::runtime_error("checkpoint boundary patches differ from configured input");
+            meshes.second->boundaryPatch=meshes.first->boundaryPatch;
         }
         checkpointFields::mapInventories(saved,expected,candidate);
         checkpointFields::requireParticleHistory(candidate,expected);

@@ -296,8 +296,14 @@ ThermalInterfaceStateDeviceView SolidThermalProperties::prepareResidentInterface
     return residentInterface();
 }
 ThermalInterfaceStateDeviceView SolidThermalProperties::residentInterface()const{
-    const auto& d=*data_;return {true,d.interfaceCount,d.interfaceTemperature.ptr,d.interfaceEffusivity.ptr,
+    const auto& d=*data_;
+    ThermalInterfaceStateDeviceView result{true,d.interfaceCount,d.interfaceTemperature.ptr,d.interfaceEffusivity.ptr,
         d.interfaceContact.ptr,d.stream,d.interfaceIncludesEmissivity?d.interfaceEmissivity.ptr:nullptr};
+    result.particleContact.tables=d.tables.ptr;
+    result.particleContact.knots=d.knots.ptr;
+    result.particleContact.knotCount=d.knotCount;
+    result.particleContact.boundaryFaces=d.interfaceFaces.ptr;
+    return result;
 }
 void SolidThermalProperties::enqueueResidentInterface(const double* temperature,
     diagnostics::DeviceContext* context,void* executionStream,FixedGradientBoundary wall){

@@ -19,7 +19,7 @@ class InterfaceGasStage;
 struct SweepNewtonReport {
     SweepResidualStatus retained{};
     diagnostics::Record fatal{};
-    int iterations=0,modeSolves=0,lineSearchTrials=0,rank=0,correctionError=0,index=-1,wetFace=-1,rankRow=-1;
+    int iterations=0,modeSolves=0,lineSearchTrials=0,rank=0,correctionError=0,index=-1,rankRow=-1;
     unsigned long long modeWarnings=0,rankWarnings=0;
     double modeResidual=0,rankResidual=0,rankTolerance=0;
     bool certificateCurrent=false;

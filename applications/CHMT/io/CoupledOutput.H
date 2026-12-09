@@ -49,10 +49,7 @@ inline bool writeAcceptedGasFields(std::ostream& stream,const HostState& state,
 }
 inline bool writeAcceptedParticleFields(std::ostream& stream,const HostState& state,std::string& error){
     stream<<std::setprecision(17)<<"id,status,state,cell,face,x,y,z,ux,uy,uz,mass,diameter,temperature,thermal_energy,theta,thermal_carry,contact_age,contact_duration,contact_area,contact_mechanical_energy\n";
-    const auto carry=[](const auto& thermal){
-        if constexpr(std::is_same_v<PhysicalReal,float>)return 0.0;
-        else return thermal.specificEnthalpyResidual;
-    };
+    const auto carry=[](const auto&){return 0.0;};
     writeNumericCsvRows(stream,[&](auto row){
         for(const auto& p:state.particles){
             row(p.id,p.thermal.status,p.state,p.cell,p.face,p.position.x,p.position.y,p.position.z,

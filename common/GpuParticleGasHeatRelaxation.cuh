@@ -20,7 +20,7 @@ __device__ __forceinline__ GPU_OPERATOR_REAL particleTemperatureAfterGasRelaxati
  const GPU_OPERATOR_TIME dt)
 {
     const auto rate=particleGasHeatRelaxationRate(s,c,gasTemperature,reynolds,diameter,volumetricHeatCapacity);
-    const GPU_OPERATOR_REAL decay = exp(-clampMin(rate, GPU_OPERATOR_R(0.0))*dt);
+    const GPU_OPERATOR_REAL decay = exp(-clampMin(rate, GPU_OPERATOR_R(0.0))*GPU_OPERATOR_REAL(dt));
     return clampRange(gasTemperature + (oldTemperature-gasTemperature)*decay, s.TpMin, s.TpMax);
 }
 __device__ __forceinline__ void decayParticleUnresolvedTheta(DeviceState& s, const int i, const int c)

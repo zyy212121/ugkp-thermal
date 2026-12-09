@@ -4,14 +4,14 @@
 namespace ugkwp { namespace gaswall {
 namespace detail {
 template<class R> UGKWP_GAS_HD inline R scaledExponentialIntegral(R x){
-    const R a=abs(x);return a==0?R(1):-::expm1(-a)/a;
+    const R a=abs(x);return a==0?R(1):-std::expm1(-a)/a;
 }
 
 
 template<class R> UGKWP_GAS_HD inline bool constantWallHeatingEvaluation(R a,R b,R& value,bool normalizeConductance,bool logarithmic){
     const R aa=abs(a);
     if(abs(b)>=R(.01)){
-        const R da=-::expm1(-aa),db=-::expm1(-abs(b));
+        const R da=-std::expm1(-aa),db=-std::expm1(-abs(b));
         const R ratio=aa==0?R(1):aa/da;
         const R positive=R(2)*max(a,R(0)),negative=R(2)*min(a,R(0));
         const R e0=b>0?(normalizeConductance?max(b-positive,negative):max(-positive,negative-b)):R(0);
@@ -19,35 +19,40 @@ template<class R> UGKWP_GAS_HD inline bool constantWallHeatingEvaluation(R a,R b
         const R e=max(e0,e1);
         const R f0=scaledExponentialIntegral(b>0?R(2)*a-b:R(2)*a);
         const R f1=scaledExponentialIntegral(b>0?R(2)*a:R(2)*a-b);
-        const R integral=(::exp(e0-e)*f0-::exp(e1-e)*f1)/db;
+        const R integral=(std::exp(e0-e)*f0-std::exp(e1-e)*f1)/db;
         if(!(integral>0))return false;
 
 
-        const R normalization=normalizeConductance?::log(abs(b)/db):R(0);
-        value=e+R(2)*::log(ratio)+::log(integral)-normalization;
-        if(!logarithmic)value=::exp(value);
+        const R normalization=normalizeConductance?std::log(abs(b)/db):R(0);
+        value=e+R(2)*std::log(ratio)+std::log(integral)-normalization;
+        if(!logarithmic)value=std::exp(value);
         return gasFinite(value);
     }
 
 
 
     const R scale=max(R(1),R(2)*aa),end=min(scale,R(80));
-    const R ratio=aa==0?R(1):aa/(-::expm1(-aa));
+    const R ratio=aa==0?R(1):aa/(-std::expm1(-aa));
+
+
+    R relativeTolerance,minimumScale;
+    if constexpr(std::is_same<R,float>::value){relativeTolerance=R(32)*std::numeric_limits<R>::epsilon();minimumScale=std::numeric_limits<R>::min();}
+    else {relativeTolerance=R(1e-12);minimumScale=R(1e-300);}
     R previous=-1;
     for(int intervals=16;intervals<=32768;intervals*=2){
         R sum=0;
         for(int i=0;i<=intervals;++i){
             const R z=end*R(i)/R(intervals),x=a>0?R(1)-z/scale:z/scale;
             const R t=R(1)-x;
-            const R kernel=b==0?t:(::expm1(b*t)/::expm1(b));
-            const R f=::exp(R(2)*a*x-R(2)*max(a,R(0)))*kernel;
+            const R kernel=b==0?t:(std::expm1(b*t)/std::expm1(b));
+            const R f=std::exp(R(2)*a*x-R(2)*max(a,R(0)))*kernel;
             sum+=R(i==0||i==intervals?1:i%2?4:2)*f;
         }
         const R current=sum*end/(R(3)*R(intervals)*scale);
-        if(previous>=0&&abs(current-previous)/R(15)<=R(1e-12)*max(abs(current),R(1e-300))){
+        if(previous>=0&&abs(current-previous)/R(15)<=relativeTolerance*max(abs(current),minimumScale)){
             if(logarithmic){
-                value=R(2)*::log(ratio)+::log(current);
-                if(normalizeConductance)value-=::log(expRatio(b));
+                value=R(2)*std::log(ratio)+std::log(current);
+                if(normalizeConductance)value-=std::log(expRatio(b));
             }else{
                 value=ratio*(ratio*current);
                 if(normalizeConductance)value/=expRatio(b);
@@ -91,8 +96,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool evaluateConstan
         for(int d=0;d<3;++d){const R component=du[d]/speedScale;scaledSpeed2+=component*component;}
         if(!detail::constantWallHeatingLogFactor(a,b,logFactor,in.adiabatic))return detail::fail(status,WallCode::InadmissibleState);
 
-        const R logSpeed2=R(2)*::log(speedScale)+::log(scaledSpeed2);
-        const R value=::exp(logFactor+logSpeed2+::log(mu)-::log(in.adiabatic?lambda:length));
+        const R logSpeed2=R(2)*std::log(speedScale)+std::log(scaledSpeed2);
+        const R value=std::exp(logFactor+logSpeed2+std::log(mu)-std::log(in.adiabatic?lambda:length));
         if(!gasFinite(value))return detail::fail(status,WallCode::InadmissibleState);
         adiabaticRise=value;
     }else if(!in.adiabatic){

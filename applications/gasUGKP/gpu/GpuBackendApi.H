@@ -31,7 +31,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double lesDeltaCoeff,
     double turbulentPrandtl, double waleCw, double smagorinskyCs,
     int csrCellLocalPathEnabled,
-    int csrHeavyReductionMode, int csrHeavyAutoInterval,
+    int csrHeavyReductionMode,
     int particleBlockThreads, int reductionBlockThreads,
     int csrWarpAggregatedBinning,
     int csrSplitPreDirectoryEnabled, int dragModel,

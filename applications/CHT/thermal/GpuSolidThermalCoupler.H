@@ -45,6 +45,7 @@ struct GpuSolidThermalControls
     GpuReal nonlinearInitialRelaxation{1};
     GpuReal nonlinearMinimumRelaxation{GpuReal(0.05)};
     GpuReal nonlinearMaximumRelaxation{1};
+    bool particleContactPicard{false};
 };
 
 scalar clampedAitkenRelaxation
@@ -98,6 +99,7 @@ class GpuSolidThermalCandidateSolver
     GpuSolidThermalControls controls_;
     dictionary normalLinearControls_, finalLinearControls_;
     const dictionary& selectedLinearControls() const;
+    void bindParticleContact(ugkp::gpu::ThermalInterfaceStateDeviceView&,const std::vector<int>&)const;
     mutable std::unique_ptr<ugkp::gpu::SparseConjugateGradient> sparse_;
     mutable std::unique_ptr<ugkp::gpu::SolidThermalProperties> deviceProperties_;
     mutable std::unique_ptr<ugkp::gpu::ImplicitDiffusion> residentDiffusion_;

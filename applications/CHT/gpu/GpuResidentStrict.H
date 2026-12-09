@@ -102,7 +102,6 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double smagorinskyCs,
     int csrCellLocalPathEnabled,
     int csrHeavyReductionMode,
-    int csrHeavyAutoInterval,
     int particleBlockThreads,
     int reductionBlockThreads,
     int csrWarpAggregatedBinning,
@@ -405,6 +404,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdRingSolidMass,
     const double* pColdFrozenArea,
     const double* pColdContactAge,
+    const double* pColdEnthalpyDatum,
+    const double* pColdProfileRemainder,
     const float* pCold2DNodeSpecificEnthalpy,
     const double* pCold2DRingContactAge,
     const double* pCold2DFrozenArea,
@@ -440,6 +441,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdRingSolidMass,
     double* pColdFrozenArea,
     double* pColdContactAge,
+    double* pColdEnthalpyDatum,
+    double* pColdProfileRemainder,
     float* pCold2DNodeSpecificEnthalpy,
     double* pCold2DRingContactAge,
     double* pCold2DFrozenArea,
@@ -1182,7 +1185,8 @@ public:
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr,
                 nullptr, nullptr,
-                nullptr
+                nullptr,
+                nullptr, nullptr
             ),
             "query GPU resident particle count"
         );
@@ -1476,8 +1480,6 @@ protected:
                 << " warpAggregatedBinning=" << csrWarpAggregatedBinning
                 << " B2=" << scheduling.particleBlockThreads
                 << " B3=" << scheduling.reductionBlockThreads
-                << " heavyAutoInterval="
-                << scheduling.heavyReductionAutoInterval
                 << endl;
         }
 
@@ -1531,7 +1533,6 @@ protected:
             smagorinskyCs,
             csrCellLocalPathEnabled ? 1 : 0,
             csrHeavyReductionMode,
-            int(scheduling.heavyReductionAutoInterval),
             int(scheduling.particleBlockThreads),
             int(scheduling.reductionBlockThreads),
             csrWarpAggregatedBinning ? 1 : 0,
@@ -1555,7 +1556,8 @@ protected:
             (
                 mesh,
                 *particleWallProps,
-                solveParticleTemperature
+                solveParticleTemperature,
+                scheduling.csrLevel
             );
         }
         uploadGasBoundaryFields
@@ -1745,7 +1747,6 @@ protected:
             smagorinskyCs,
             scheduling.csrCellLocalPath ? 1 : 0,
             int(scheduling.heavyReductionMode),
-            int(scheduling.heavyReductionAutoInterval),
             int(scheduling.particleBlockThreads),
             int(scheduling.reductionBlockThreads),
             scheduling.warpAggregatedBinning ? 1 : 0,
@@ -2125,45 +2126,7 @@ public:
 
         mkDir(runTime.timePath());
 
-        int nParticles = 0;
-        check
-        (
-            ugkwpGpuResidentStrictDownloadParticleRestartMirror
-            (
-                handle_,
-                &nParticles,
-                0,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr
-            ),
-            "query GPU resident particle restart mirror count"
-        );
+        int nParticles=particleCount();
 
         scalarField px(nParticles);
         scalarField py(nParticles);
@@ -2198,6 +2161,8 @@ public:
         );
         List<double> pColdFrozenArea(nParticles, 0.0);
         List<double> pColdContactAge(nParticles, 0.0);
+        List<double> pColdEnthalpyDatum(nParticles, 0.0);
+        List<double> pColdProfileRemainder(nParticles, 0.0);
         List<float> pCold2DNodeSpecificEnthalpy
         (
             nParticles*gpuFshRestart::coldWall2DNodeCount,
@@ -2243,6 +2208,8 @@ public:
                     pColdRingSolidMass.begin(),
                     pColdFrozenArea.begin(),
                     pColdContactAge.begin(),
+                    pColdEnthalpyDatum.begin(),
+                    pColdProfileRemainder.begin(),
                     pCold2DNodeSpecificEnthalpy.begin(),
                     pCold2DRingContactAge.begin(),
                     pCold2DFrozenArea.begin(),
@@ -2290,7 +2257,7 @@ public:
             , pCold2DRingContactAge.cdata()
             , pCold2DFrozenArea.cdata()
             , puxOld.cdata(), puyOld.cdata(), puzOld.cdata()
-            , pThermalEnthalpyResidual.cdata()
+            , pThermalEnthalpyResidual.cdata(), pColdEnthalpyDatum.cdata(), pColdProfileRemainder.cdata()
         };
         try
         {
@@ -2753,6 +2720,8 @@ protected:
         );
         List<double> pColdFrozenArea(nParticles, 0.0);
         List<double> pColdContactAge(nParticles, 0.0);
+        List<double> pColdEnthalpyDatum(nParticles, 0.0);
+        List<double> pColdProfileRemainder(nParticles, 0.0);
         List<float> pCold2DNodeSpecificEnthalpy
         (
             nParticles*gpuFshRestart::coldWall2DNodeCount,
@@ -2793,7 +2762,7 @@ protected:
                 , pCold2DRingContactAge.begin()
                 , pCold2DFrozenArea.begin()
                 , puxOld.begin(), puyOld.begin(), puzOld.begin()
-                , pThermalEnthalpyResidual.begin()
+                , pThermalEnthalpyResidual.begin(), pColdEnthalpyDatum.begin(), pColdProfileRemainder.begin()
             };
             try
             {
@@ -2964,6 +2933,8 @@ protected:
                 pColdRingSolidMass.begin(),
                 pColdFrozenArea.begin(),
                 pColdContactAge.begin(),
+                pColdEnthalpyDatum.begin(),
+                pColdProfileRemainder.begin(),
                 pCold2DNodeSpecificEnthalpy.begin(),
                 pCold2DRingContactAge.begin(),
                 pCold2DFrozenArea.begin(),
@@ -3083,7 +3054,8 @@ protected:
     (
         const fvMesh& mesh,
         const dictionary& ugkwpProps,
-        const bool solveParticleTemperature
+        const bool solveParticleTemperature,
+        const GpuCsrLevel csrLevel
     )
     {
         const dictionary* model = nullptr;
@@ -3123,10 +3095,7 @@ protected:
         const scalar adhesionEnergyScale =
             model == nullptr
           ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "adhesionEnergyScale", scalar(1)
-            );
+          : readAdhesionEnergyScale(*model);
         const scalar contactAngleDegree =
             model == nullptr
           ? scalar(145)
@@ -3218,7 +3187,20 @@ protected:
         {
             if (name == "reboundContact") return 1;
             if (name == "solidifyingDeposition" || name == "coldWall1D") return 3;
-            if (name == "coldWall2D") return 4;
+            if (name == "coldWall2D")
+            {
+                if (csrLevel != GpuCsrLevel::L0)
+                {
+                    FatalErrorInFunction
+                        << "coldWall2D is a legacy, unmaintained contact model "
+                        << "and only runs with workDistribution/gasCell L0; "
+                        << "current gasCell is " << gpuCsrLevelName(csrLevel)
+                        << " (the default is L1; set "
+                        << "workDistribution { gasCell L0; } explicitly)."
+                        << exit(FatalError);
+                }
+                return 4;
+            }
             return 0;
         };
         const unsigned char defaultInteractionCode =
@@ -3322,14 +3304,16 @@ protected:
 
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
-            << " SommerfeldThreshold=" << sommerfeldThreshold
+            << " SommerfeldThreshold="
+            << (std::isinf(sommerfeldThreshold) ? word("false") : Foam::name(sommerfeldThreshold))
             << " heatTransfer=" << heatTransfer
             << " aluminaWallProperties=temperatureDependent"
             << " depositionHeatTransferEfficiency="
             << depositionHeatTransferEfficiency
             << " reflectionHeatTransferEfficiency="
             << reflectionHeatTransferEfficiency
-            << " adhesionEnergyScale=" << adhesionEnergyScale
+            << " adhesionEnergyScale="
+            << (std::isinf(adhesionEnergyScale) ? word("false") : Foam::name(adhesionEnergyScale))
             << " contactAngleDegree=" << contactAngleDegree
             << " defaultWallInteractionModel="
             << defaultWallInteractionModel

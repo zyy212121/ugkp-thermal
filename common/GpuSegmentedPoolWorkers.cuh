@@ -11,7 +11,7 @@ struct CsrPoolOperation
 {
     CsrReductionTask* current;
     GPU_OPERATOR_REAL* probability;
-    GPU_OPERATOR_REAL* warpPartials;
+    GpuReal* collisionWarpPartials;
     __device__ bool prepare(DeviceState& s, const int task)
     {
         *current = s.csrReductionTasks[task];
@@ -35,7 +35,7 @@ struct CsrPoolOperation
                 }
                 return;
             }
-            GPU_OPERATOR_REAL sums[6];
+            GpuReal sums[6];
             if
             (
                 GPU_POOL_SPLIT_DIRECTORY
@@ -44,7 +44,7 @@ struct CsrPoolOperation
                 accumulateCsrSplitLogicalPoolTask<PoissonMode>
                 (
                     s, c, descriptor.begin, descriptor.end,
-                    collisionProbability, sums, warpPartials
+                    collisionProbability, sums, collisionWarpPartials
                 );
             }
             else
@@ -55,7 +55,7 @@ struct CsrPoolOperation
                 (
                     s, c, descriptor.begin, descriptor.end,
                     directParticleIndex, collisionProbability,
-                    sums, warpPartials
+                    sums, collisionWarpPartials
                 );
             }
             if (threadIdx.x == 0)
@@ -85,41 +85,35 @@ __global__ void accumulateCsrSegmentedPoolTasksPersistentKernel
     DeviceState& s = *sp;
     __shared__ CsrReductionTask descriptor;
     __shared__ GPU_OPERATOR_REAL probability;
-    extern __shared__ GPU_OPERATOR_REAL warpPartials[];
+    extern __shared__ GpuReal collisionWarpPartials[];
     CsrPoolOperation<PoissonMode
 #if GPU_POOL_STATIC_DIRECTORY
         , DirectoryKind
 #endif
     > operation
-        {&descriptor, &probability, warpPartials};
+        {&descriptor, &probability, collisionWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
 struct CsrPoolFinalizeOperation
 {
-    GPU_OPERATOR_REAL* warpPartials;
+    GpuReal* collisionWarpPartials;
     __device__ bool prepare(DeviceState&, int) { return true; }
     __device__ void execute(DeviceState& s, const int multiIndex)
     {
     const int c = s.csrMultiTaskCellList[multiIndex];
 
     if (s.csrCellTaskCount[c] == 1) return;
-        GPU_OPERATOR_REAL sums[6] = {};
+        GpuReal sums[6] = {};
         const int firstTask = s.csrCellTaskOffset[c];
         const int endTask = GPU_POOL_END_TASK(s, c, firstTask);
         for (int task = firstTask + threadIdx.x; task < endTask; task += blockDim.x)
         {
-            #pragma unroll
-            for (int component = 0; component < 6; ++component)
-            {
-                sums[component] += s.csrHeavyPartials
-                [
-                    8u*static_cast<size_t>(task)
-                  + static_cast<size_t>(component)
-                ];
-            }
+            GpuReal other[6];
+            for(int k=0;k<6;++k)other[k]=s.csrCollisionPartials[8u*size_t(task)+k];
+            mergeCollisionMomentGroup<6,true>(sums,other);
         }
-        reducePoolMoments<PoolReductionTopology::warpComponents>(sums, warpPartials);
+        reducePoolMoments<PoolReductionTopology::warpComponents>(sums, collisionWarpPartials);
         if (threadIdx.x == 0)
         {
             publishPoolCell<false>(s, c, sums);
@@ -132,11 +126,12 @@ struct CsrPoolFinalizeOperation
 __global__ void finalizeCsrSegmentedPoolCellsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
-    extern __shared__ GPU_OPERATOR_REAL warpPartials[];
-    CsrPoolFinalizeOperation operation{warpPartials};
+    extern __shared__ GpuReal collisionWarpPartials[];
+    CsrPoolFinalizeOperation operation{collisionWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
 }
 
+#ifndef UGKP_POOL_REDUCTION_DEVICE_ONLY
 int launchCsrSegmentedPoolReduction
 (
     DeviceState* s,
@@ -159,7 +154,7 @@ int launchCsrSegmentedPoolReduction
     }
     const int warpCount = (block + 31)/32;
     const size_t sharedBytes =
-        6u*static_cast<size_t>(warpCount)*sizeof(GPU_OPERATOR_REAL);
+        6u*static_cast<size_t>(warpCount)*sizeof(GpuReal);
     if (poissonMode)
     {
 #if GPU_POOL_STATIC_DIRECTORY
@@ -240,4 +235,6 @@ cudaError_t thermalPoolLaunchOccupancy(int* count, int block, size_t sharedBytes
     return cudaOccupancyMaxActiveBlocksPerMultiprocessor
         (count, accumulateCsrSegmentedPoolTasksPersistentKernel<true>, block, sharedBytes);
 }
+#endif
+
 #endif

@@ -25,7 +25,7 @@ CHMT_HD inline ExchangePacket materialHistoryPacket(const CoupledSurfaceDownload
     ExchangePacket p{};p.kind=ExchangeKind::ParticleWall;
     p.step=r.primary.step;p.geometry=r.primary.geometry;p.face=r.primary.face;
     p.stage=2;p.gasCell=r.primary.gasCell;p.solidCell=r.primary.solidCell;
-    p.filmFace=r.primary.filmFace;p.consumerMask=ConsumeParticle;
+    p.consumerMask=ConsumeParticle;
     p.energy=p.conductive=r.particleWallEnergy;return p;
 }
 inline void appendCoupledHostPackets(std::vector<ExchangePacket>& result,const CoupledSurfaceDownload& surface,bool particles){
@@ -37,16 +37,15 @@ inline void appendCoupledHostPackets(std::vector<ExchangePacket>& result,const C
     }
 }
 struct CoupledRecordFailure {int wall,owner;};
-CHMT_HD inline int coupledPacketOwnerFailure(const ExchangePacket& packet,int solids,int films){
+CHMT_HD inline int coupledPacketOwnerFailure(const ExchangePacket& packet,int solids){
     const auto consumers=requiredConsumers(packet.kind);
     if((consumers&ConsumeSolid)&&(packet.solidCell<0||packet.solidCell>=solids))return 3;
-    if((consumers&ConsumeFilm)&&(packet.filmFace<0||packet.filmFace>=films))return 4;
     return 0;
 }
-CHMT_HD inline int coupledRecordOwnerFailure(const CoupledSurfaceDownload& record,int solids,int films){
-    int error=coupledPacketOwnerFailure(record.primary,solids,films);if(error)return error;
+CHMT_HD inline int coupledRecordOwnerFailure(const CoupledSurfaceDownload& record,int solids){
+    int error=coupledPacketOwnerFailure(record.primary,solids);if(error)return error;
     if(hasPacketTransfer(record.pore)){
-        error=coupledPacketOwnerFailure(record.pore,solids,films);if(error)return error;
+        error=coupledPacketOwnerFailure(record.pore,solids);if(error)return error;
     }
     if(record.particleWallEnergy!=0&&(record.primary.solidCell<0||record.primary.solidCell>=solids))return 3;
     return 0;
@@ -57,7 +56,7 @@ CHMT_HD inline int coupledRecordOwnerFailure(const CoupledSurfaceDownload& recor
 
 CHMT_HD inline void reportCoupledRecordFailure(const CoupledRecordFailure& failure,int count,
     const CoupledSurfaceDownload* records,const CoupledWallDownload* walls,const int* faces,
-    int solids,int films,ugkp::diagnostics::DeviceContext* context){
+    int solids,ugkp::diagnostics::DeviceContext* context){
     using namespace ugkp::diagnostics;
     if(hasFatal(context))return;
     if(failure.wall<count){
@@ -69,11 +68,10 @@ CHMT_HD inline void reportCoupledRecordFailure(const CoupledRecordFailure& failu
         }else recordFatal(context,makeRecord(Code::InvalidPhysicalState,2631,26,0,EntityKind::Face,faces[slot],-1,item.failed));
     }else if(failure.owner<count){
         const int slot=failure.owner;const auto& item=records[slot];
-        const int code=coupledRecordOwnerFailure(item,solids,films);
-        const auto& packet=coupledPacketOwnerFailure(item.primary,solids,films)?item.primary:
-            (hasPacketTransfer(item.pore)&&coupledPacketOwnerFailure(item.pore,solids,films)?item.pore:item.primary);
-        recordFatal(context,makeRecord(Code::InvalidIndex,code==3?2633:2634,26,0,EntityKind::Face,faces[slot],-1,
-            code==3?packet.solidCell:packet.filmFace,code==3?solids:films,0,Quantity::Index));
+        const auto& packet=coupledPacketOwnerFailure(item.primary,solids)?item.primary:
+            (hasPacketTransfer(item.pore)&&coupledPacketOwnerFailure(item.pore,solids)?item.pore:item.primary);
+        recordFatal(context,makeRecord(Code::InvalidIndex,2633,26,0,EntityKind::Face,faces[slot],-1,
+            packet.solidCell,solids,0,Quantity::Index));
     }
 }
 #if defined(__CUDACC__)

@@ -12,7 +12,7 @@ struct HostMesh {
     std::vector<Vec3> points{},oldPoints{},cellCentres{},faceCentres{},areaVectors{},meshVelocity{};
     std::vector<Real> volumes{},oldVolumes{},wallDistance{};
     std::vector<int> faceOffsets{},facePoints{},owner{},neighbour{},periodicPartner{},cellFaceOffsets{},cellFaces{},cellFaceSigns{};
-    std::vector<BoundaryKind> boundaryKind{};std::vector<GasPrimitive> boundaryPrimitive{};
+    std::vector<BoundaryKind> boundaryKind{};std::vector<GasPrimitive> boundaryPrimitive{};std::vector<int> boundaryPatch{};
 
 
     std::vector<ThermalBoundaryKind> thermalBoundary{};
@@ -62,9 +62,9 @@ struct HostDynamicState {
     std::vector<PhysicalReal> particleSourceResidualMass;
     SurfaceMesh surface{};
     std::vector<ugkwp::ChemistryAudit<PhysicalReal,Ns>> gasChemistryAudit{};
-    std::vector<GasQ> gas{};std::vector<SolidQ> solid{};std::vector<FilmQ> film{};
+    std::vector<GasQ> gas{};std::vector<SolidQ> solid{};
     std::vector<EnergyReal> gasTemperature{};
-    std::vector<FilmAux> filmAux{};std::vector<ParticleQ> particles{};std::vector<SstQ> sst{};
+    std::vector<SurfaceFront> surfaceFront{};std::vector<ParticleQ> particles{};std::vector<SstQ> sst{};
 
 
 
@@ -72,11 +72,9 @@ struct HostDynamicState {
     std::vector<Real> thermalSweepRemainder{}; // independent carry in combined motion
     std::vector<PhysicalReal> gasVoidFraction{};
     std::vector<EnergyReal> normalEnthalpy{};
-    std::vector<PhysicalReal> normalLiquidFraction{};
     std::vector<EnergyReal> normalAcceptedWallHeat{};
 
 
-    std::vector<FilmPressureVolumeUpdate> filmStorage{};
 
 
 
@@ -94,7 +92,7 @@ inline Real gasPhaseVolume(const HostState& state,std::size_t cell) {
 }
 struct StepReport {
     Real acceptedDt=0,nextDt=0,couplingResidual=0,gclResidual=0,minimumVolume=0,minimumMass=0,minimumTemperature=0;
-    Real filmReducedResidual=0,filmKineticDefect=0;int iterations=0,rejectedTrials=0;
+    int iterations=0,rejectedTrials=0;
     std::uint64_t commitSequence=0;Budget budget{};
 };
 }

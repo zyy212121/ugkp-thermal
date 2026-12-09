@@ -13,28 +13,28 @@ __device__ bool member(const State& s,int i,int c) {
     return mixtureParticles::member(s,i,c) && s.pStuck[i]==0;
 }
 template<class State>
-__device__ ugkwp::ParticleCaloricHeatResponse response(const State& s,int i,double dt,
+__device__ ugkwp::ParticleCaloricHeatResponse response(const State& s,int i,GpuTime dt,
     const mixtureParticles::HeatCellProperties& properties) {
     const auto law=particleCaloricDevice(s,i);
-    const double oldT=particleEffectiveTemperatureDevice(s,i);
-    const double d=s.pd[i];
+    const GpuReal oldT=particleEffectiveTemperatureDevice(s,i);
+    const GpuReal d=s.pd[i];
     const auto& gas=properties.gas;
-    const double dx=gas.ux-s.pux[i],dy=gas.uy-s.puy[i],dz=gas.uz-s.puz[i];
-    const double mu=gas.viscosity;
-    const double re=gas.rho*d*sqrt(dx*dx+dy*dy+dz*dz)/fmax(mu,1e-30);
-    const double rate=mixtureParticles::caloricHeatRate(properties,re,d,
+    const GpuReal dx=gas.ux-s.pux[i],dy=gas.uy-s.puy[i],dz=gas.uz-s.puz[i];
+    const GpuReal mu=gas.viscosity;
+    const GpuReal re=gas.rho*d*sqrt(dx*dx+dy*dy+dz*dz)/fmax(mu,1e-30f);
+    const GpuReal rate=mixtureParticles::caloricHeatRate(properties,re,d,
         s.rhoSolid*law.specificHeat(oldT));
-    return {law,oldT,-expm1(-fmax(0.,rate)*dt),s.TpMin,s.TpMax};
+    return {law,oldT,-expm1(-fmax(0.f,rate)*GpuReal(dt)),s.TpMin,s.TpMax};
 }
 template<class State>
-__device__ ugkwp::ParticleCaloricHeatResponse response(const State& s,int c,int i,double dt) {
+__device__ ugkwp::ParticleCaloricHeatResponse response(const State& s,int c,int i,GpuTime dt) {
     return response(s,i,dt,mixtureParticles::heatCellProperties(s,c));
 }
 
 
 
 template<class State,class Team>
-__device__ void prepareCell(State& s,int c,double dt,bool csr,bool split,const Team& team) {
+__device__ void prepareCell(State& s,int c,GpuTime dt,bool csr,bool split,const Team& team) {
     mixtureParticles::HeatCellProperties properties{};
     bool propertiesReady=false;
     const int n=mixtureParticles::count(s,c,csr,split);
@@ -64,10 +64,10 @@ __device__ ugkwp::ParticleCaloricHeatResponse cachedResponse(const State& s,int 
 
 
 template<class State>
-__global__ void prepareMixtureThermalParticleHeatKernel(State*sp,double requestedDt){
+__global__ void prepareMixtureThermalParticleHeatKernel(State*sp,GpuTime requestedDt){
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
     State&s=*sp;
-    if(!s.solveParticleTemperature||!s.particleGasHeatTransferModelId||dt==0.)return;
+    if(!s.solveParticleTemperature||!s.particleGasHeatTransferModelId||dt==0.f)return;
     const int count=mixtureParticles::activeCount(s);
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<count;i+=blockDim.x*gridDim.x){
         const int c=s.pCellId[i];
@@ -78,16 +78,16 @@ __global__ void prepareMixtureThermalParticleHeatKernel(State*sp,double requeste
     }
 }
 template<class State,class Team>
-__device__ void mixtureThermalParticleHeatCell(State&s,int c,double dt,bool csr,bool split,const Team&team) {
+__device__ void mixtureThermalParticleHeatCell(State&s,int c,GpuTime dt,bool csr,bool split,const Team&team) {
     mixtureThermalParticles::prepareCell(s,c,dt,csr,split,team);
     constexpr int Ns=ugkwp::GasStateTraits<State>::speciesCount;
-    double species[Ns];for(int k=0;k<Ns;++k)species[k]=s.gasSpecies.rho[k*s.nCells+c];
-    const double volume=s.epsGPrev[c]*s.V[c];
-    const double kinetic=ugkwp::gasKineticEnergyFromMomentum(
-        double(s.rho[c]), double(s.rhoUx[c]), double(s.rhoUy[c]), double(s.rhoUz[c]));
-    const double oldInternal=s.rhoE[c]-kinetic;
+    GpuReal species[Ns];for(int k=0;k<Ns;++k)species[k]=s.gasSpecies.rho[k*s.nCells+c];
+    const GpuReal volume=s.epsGPrev[c]*GpuReal(s.V[c]);
+    const GpuReal kinetic=ugkwp::gasKineticEnergyFromMomentum(
+        GpuReal(s.rho[c]), GpuReal(s.rhoUx[c]), GpuReal(s.rhoUy[c]), GpuReal(s.rhoUz[c]));
+    const GpuReal oldInternal=s.rhoE[c]-kinetic;
     const mixtureThermalParticles::Response<State,Team> response{s,c,dt,volume,csr,split,team};
-    double target=s.Tgas[c];
+    GpuReal target=s.Tgas[c];
     const auto status=ugkwp::invertMixtureParticleHeatExchange(species,oldInternal,response,
         s.gasSpecies.thermo,s.gasSpecies.thermoControls,target);
     if(status!=ugkwp::ThermoStatus::Success) {
@@ -98,20 +98,20 @@ __device__ void mixtureThermalParticleHeatCell(State&s,int c,double dt,bool csr,
         failure.metadata=static_cast<unsigned>(status);recordFatal(s.diagnostics,failure);}
         return;
     }
-    double heat=0.;bool failed=false;
+    GpuReal heat=0.f;bool failed=false;
     const int n=mixtureParticles::count(s,c,csr,split);
     for(int pos=team.rank();pos<n;pos+=team.width()) {
         const int i=mixtureParticles::parcel(s,c,pos,csr,split);
         if(!mixtureThermalParticles::member(s,i,c))continue;
         const auto response=mixtureThermalParticles::cachedResponse(s,i);
-        double q,derivative;response(target,q,derivative);
-        ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i],s.pThermalEnthalpyResidual[i]};
+        GpuReal q,derivative;response(target,q,derivative);
+        ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i]};
         const auto publication=ugkwp::publishParticleThermalHeat(state,q,s.TpMin,s.TpMax,response.law);
         if(!publication.valid){failed=true;break;}
-        s.pT[i]=state.temperature;s.pThermalEnthalpyResidual[i]=state.specificEnthalpyResidual;
+        s.pT[i]=state.temperature;
         heat+=s.pm[i]*publication.acceptedSpecificHeat;
     }
-    heat=team.sum(heat);const bool anyFailure=team.sum(failed?1.:0.)>0;
+    heat=team.sum(heat);const bool anyFailure=team.sum(failed?1.f:0.f)>0;
     if(team.rank()==0){
         s.rhoE[c]-=heat/volume;recoverGasPrimitiveCell(s,c);
         if(anyFailure){

@@ -7,7 +7,7 @@ from thermal_particle_restart_schema7 import field_specs as legacy_specs
 from particle_restart_io import ParticleRestartError, binary_chunks, read_header, validate_particle_mass
 from gas_particle_restart import ALL_FIELDS as REQUIRED_FIELDS
 
-CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA9_FLOAT_COLD_PROFILES_BIN"
+CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE64_COLD_PROFILE_BIN"
 SINGLE_STATE_CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA10_FP32_SINGLE_STATE_BIN"
 FSH_MARKER = "UGKP_FSH_PARTICLES_SCHEMA8_FP64_FIELDS_BIN"
 LEGACY_CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA8_THERMAL_CARRY_BIN"
@@ -22,6 +22,12 @@ def field_specs(marker):
         return legacy_specs(f"UGKP_THERMAL_PARTICLES_SCHEMA7_{layout}_BIN")
     if layout == "THERMAL_CARRY":
         return legacy_specs("UGKP_THERMAL_PARTICLES_SCHEMA7_T64_BIN") + [("pThermalEnthalpyResidual", "<f8", 1)]
+    with_profile = layout in ("NATIVE32_COLD_PROFILE", "NATIVE64_COLD_PROFILE")
+    if with_profile:
+        layout = layout.replace("COLD_PROFILE", "COLD_DATUM")
+    with_datum = layout in ("NATIVE32_COLD_DATUM", "NATIVE64_COLD_DATUM")
+    if with_datum:
+        layout = layout.replace("COLD_DATUM", "RAW_COLD")
     float_profiles = set()
     if layout in ("FLOAT_COLD_PROFILES", "FP32_SINGLE_STATE", "NATIVE32_RAW_COLD"):
         float_profiles = PROFILES
@@ -34,6 +40,10 @@ def field_specs(marker):
              for name, dtype, width in legacy_specs("UGKP_THERMAL_PARTICLES_SCHEMA7_T64_BIN")]
     if layout in ("FLOAT_COLD_PROFILES", "NATIVE64_RAW_COLD"):
         specs.append(("pThermalEnthalpyResidual", "<f8", 1))
+    if with_datum:
+        specs.append(("pColdEnthalpyDatum", "<f8", 1))
+    if with_profile:
+        specs.append(("pColdProfileRemainder", "<f8", 1))
     return specs
 
 
@@ -51,9 +61,18 @@ def normalize(chunk, marker):
     missing = [name for name in REQUIRED_FIELDS if name not in chunk]
     if missing:
         raise ParticleRestartError("missing particle fields " + ", ".join(missing))
+    specs = field_specs(marker)
+    if ("pColdEnthalpyDatum" in chunk
+            and all(name != "pColdEnthalpyDatum" for name, _, _ in specs)
+            and np.any(chunk["pColdEnthalpyDatum"] != 0)):
+        raise ParticleRestartError("destination format cannot carry this parcel's caloric datum")
+    if ("pColdProfileRemainder" in chunk
+            and all(name != "pColdProfileRemainder" for name, _, _ in specs)
+            and np.any(chunk["pColdProfileRemainder"] != 0)):
+        raise ParticleRestartError("destination format cannot carry the profile mean remainder")
     count = len(chunk["pm"])
     result = {}
-    for name, dtype, width in field_specs(marker):
+    for name, dtype, width in specs:
         shape = (count,) if width == 1 else (count, width)
         if name in chunk:
             values = np.asarray(chunk[name], dtype=dtype)

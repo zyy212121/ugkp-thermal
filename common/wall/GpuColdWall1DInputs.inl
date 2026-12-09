@@ -9,20 +9,14 @@
             finiteOr(s.pd[i], s.particleDiameterFallback),
             GPU_R(1.0e-12)
         );
-        const GpuReal tpOld = clampRange(s.pT[i], s.TpMin, s.TpMax);
+        const GpuReal tpOld = clampRange(incidentTemperature, s.TpMin, s.TpMax);
         const Foam::gpuThermal::AluminaLiquidProperties material =
             Foam::gpuThermal::liquidAluminaProperties(tpOld);
         const GpuReal physicalVolume =
             (Foam::gpuThermal::finiteContactPi/GPU_R(6.0))*dPart*dPart*dPart;
         const GpuReal physicalMass = material.densityKgM3*physicalVolume;
         const GpuReal parcelMultiplicity = s.pm[i]/physicalMass;
-#ifdef GPU_PAIRED_PARTICLE_HEAT
 
-
-        __syncwarp(mask);
-        if (lane == 0) publishPairedParticleGasHeat(s, i, dt);
-        __syncwarp(mask);
-#endif
         GpuReal gasConductanceWK = GPU_R(0.0);
         const GpuReal gasTemperatureK = clampRange
         (
@@ -106,6 +100,7 @@
 
 
 
+            if constexpr (!publish) return GpuReal(0);
             GpuReal gasOnlyMeanTemperature = GPU_R(0.0);
             const bool gasOnlyValid = advanceColdWall1DGasOnlyGroup
             (
@@ -118,9 +113,11 @@
             }
             if (lane == 0)
             {
-                s.pT[i] = gasOnlyMeanTemperature;
+                if constexpr(conservativelyAccounted)
+                    s.pT[i]=particleEffectiveTemperatureDevice(s,i);
+                else s.pT[i]=gasOnlyMeanTemperature;
             }
-            continue;
+            return GpuReal(0);
         }
         GpuReal meanTemperature = GPU_R(0.0);
         GpuReal frozenArea = GPU_R(0.0);

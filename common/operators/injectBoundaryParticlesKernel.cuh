@@ -89,7 +89,7 @@ __global__ void injectBoundaryParticlesKernel
 
     const GPU_OPERATOR_REAL injectionParcelMass = s.injectionParcelMass;
     GPU_OPERATOR_REAL available =
-        clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*dt;
+        clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*GPU_OPERATOR_REAL(dt);
     if (available < injectionParcelMass)
     {
         s.sourceResidualMass[j] = available;
@@ -160,6 +160,7 @@ __global__ void injectBoundaryParticlesKernel
 
         if(s.particleContactHeatEpoch)s.particleContactHeatEpoch[slot]=0;
 #endif
+        ugkp::resetColdWallEnthalpyDatum(s, slot);
         clearColdWallParticleState(s, slot);
         clearColdWall2DParticleState(s, slot);
 #endif
@@ -167,7 +168,8 @@ __global__ void injectBoundaryParticlesKernel
         s.pOrigId[slot] =
             (static_cast<unsigned long long>(j) << 40)
           ^ static_cast<unsigned long long>(slot);
-        consumed += injectionParcelMass;
+
+        consumed += GPU_OPERATOR_REAL(s.pm[slot]);
         ++created;
     }
 

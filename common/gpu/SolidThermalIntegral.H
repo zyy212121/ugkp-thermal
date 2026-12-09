@@ -51,3 +51,30 @@ UGKP_THERMAL_HD inline CaloricScalar thermalIntegral(const NativeCaloricTable* t
     value+=thermalSegment(tables,start,upper,CompensatedValue<Real>{upper-start,0},status);
     return reverse?-value:value;
 }
+
+template<class Table,class Real>
+UGKP_THERMAL_HD inline CompensatedValue<Real> thermalIntegralOffsetPair(
+    const Table* tables,const Real* knots,int count,CompensatedValue<Real> anchor,CompensatedValue<Real> end,
+    ThermalPropertyStatus& status){
+    using Pair=CompensatedValue<Real>;
+    if(end.high==0 && end.low==0)return {};
+    const bool cooling=end.less({});
+    Pair start=cooling?end:Pair{},upper=cooling?Pair{}:end,total;
+    auto at=anchor;at.add(start);
+    auto rho0=lookupSolidProperty(tables[0],at,0,status);
+    auto cp0=lookupSolidProperty(tables[1],at,1,status);
+    for(int k=0;k<=count;++k){
+        const auto next=k==count?upper:Pair{knots[k],0}.minus(anchor);
+        if(k<count && !(start.less(next)&&next.less(upper)))continue;
+        at=anchor;at.add(next);
+        const auto rho1=lookupSolidProperty(tables[0],at,0,status);
+        const auto cp1=lookupSolidProperty(tables[1],at,1,status);
+        // Exact integral of the product of two linear material laws on this span.
+        auto weight=rho0.times(cp0).times(Real(2));
+        weight.add(rho0.times(cp1));weight.add(rho1.times(cp0));
+        weight.add(rho1.times(cp1).times(Real(2)));
+        total.add(next.minus(start).times(weight).dividedBy({Real(6),0}));
+        start=next;rho0=rho1;cp0=cp1;
+    }
+    return cooling?Pair{}.minus(total):total;
+}

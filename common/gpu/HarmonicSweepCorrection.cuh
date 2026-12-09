@@ -119,7 +119,7 @@ struct HarmonicSweepCorrection::Implementation {
         sweep.reset(new ResidentSweepLinearization(definition.topology,points,definition.faces,planarCount));
         rows=definition.faces.size()+3*std::size_t(planarCount);
         harmonic.reset(new HarmonicPointMotion(definition.points,definition.offsets,definition.neighbours,
-            definition.fixed,definition.harmonicTolerance,definition.harmonicMaximumIterations));
+            definition.fixed,definition.harmonicTolerance,definition.harmonicMaximumIterations,definition.slide));
         qr.reset(new ResidentDenseMinimumNorm(rows,columns));
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);
         PinnedTransferQueue::Operation pending(transfer);
@@ -190,7 +190,7 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
         appendCaptured(body,{},d.stream,[&]{
             if(d.points)clearHarmonicBoundary<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,d.boundary.pointer);
             seedHarmonicBoundary<<<1,1,0,d.stream>>>(d.points,d.operation.pointer,d.state.pointer,d.boundary.pointer);
-            const auto mode=d.harmonic->solvePreparedDevice(d.old.pointer,d.boundary.pointer,nullptr,
+            const auto mode=d.harmonic->solvePreparedDevice(d.old.pointer,d.boundary.pointer,
                 &d.operation.pointer->harmonicTolerance,true,d.stream);
             acceptHarmonicMode<<<1,1,0,d.stream>>>(pass,d.operation.pointer,d.state.pointer,mode.status,d.reports.pointer,
                 d.old.pointer,mode.points,d.qr->view().delta,d.sweepInput.pointer);

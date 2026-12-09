@@ -22,6 +22,27 @@ __device__ void finalizeOneThermalizedStuckParticle
     {
         asm("trap;");
     }
+    if (s.particleWallAdhesionDetachment == 0)
+    {
+        const bool transientContact =
+            s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound
+         || s.pStuck[i] == Foam::gpuThermal::particleWallTransientDeposit;
+        if (!transientContact)
+        {
+            GPU_CONTACT_AGE(s, i) = GPU_CONTACT_TIME_ZERO;
+            s.puxOld[i] = GPU_OPERATOR_R(0.0f);
+            s.puyOld[i] = GPU_OPERATOR_R(0.0f);
+            s.puzOld[i] = GPU_OPERATOR_R(0.0f);
+        }
+#if GPU_CONTACT_SEPARATE_AGE
+        s.pTheta[i] = GPU_OPERATOR_R(0.0f);
+#endif
+        s.pux[i] = GPU_OPERATOR_R(0.0f);
+        s.puy[i] = GPU_OPERATOR_R(0.0f);
+        s.puz[i] = GPU_OPERATOR_R(0.0f);
+        s.pStatus[i] = 1;
+        return;
+    }
     const Foam::gpuThermal::CapillaryDetachmentState capillary =
         Foam::gpuThermal::evaluateCapillaryDetachmentState
         (
@@ -149,11 +170,13 @@ __device__ void finalizeOneThermalizedStuckParticle
             releaseUy -= GPU_OPERATOR_R(2.0f)*relativeNormal*outwardNy;
             releaseUz -= GPU_OPERATOR_R(2.0f)*relativeNormal*outwardNz;
         }
+        const unsigned char model = particleWallFaceInteraction(s,faceI);
+        const bool cold1D = model == Foam::gpuThermal::particleWallSolidifyingDeposition;
+        GPU_OPERATOR_REAL cancelledPoolHeat = GPU_OPERATOR_REAL(0);
         bool frozenRelease = false;
         float frozenEnergy = 0.f;
         if (s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound)
         {
-            const unsigned char model = particleWallFaceInteraction(s,faceI);
             const GPU_OPERATOR_REAL frozenArea =
                 model == Foam::gpuThermal::particleWallSolidifyingDeposition
                 ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
@@ -169,12 +192,14 @@ __device__ void finalizeOneThermalizedStuckParticle
                 const float rx = releaseUx, ry = releaseUy, rz = releaseUz;
                 const float cancelledPoolSpecificEnergy =
                     0.5f*(rx*rx + ry*ry + rz*rz);
-                frozenEnergy = frozenReleaseSpecificEnergy(s,i,
-                    model == Foam::gpuThermal::particleWallSolidifyingDeposition ? 8 : 64)
-                    + cancelledPoolSpecificEnergy;
+                cancelledPoolHeat = cancelledPoolSpecificEnergy;
+                if (!cold1D)
+                    frozenEnergy = frozenReleaseSpecificEnergy(s,i,64) + cancelledPoolHeat;
                 releaseUx = releaseUy = releaseUz = GPU_OPERATOR_R(0.0f);
             }
         }
+        if (cold1D)
+            ugkp::finishColdWallEnthalpy(s,i,frozenRelease,cancelledPoolHeat);
         s.pux[i] = releaseUx;
         s.puy[i] = releaseUy;
         s.puz[i] = releaseUz;
@@ -192,8 +217,7 @@ __device__ void finalizeOneThermalizedStuckParticle
         s.pContactPeakFraction[i] = 0.0f;
         clearColdWallParticleState(s, i);
         clearColdWall2DParticleState(s, i);
-        if (frozenRelease) publishFrozenReleaseEnergy(s,i,frozenEnergy,
-            particleWallFaceInteraction(s,faceI)==Foam::gpuThermal::particleWallSolidifyingDeposition);
+        if (frozenRelease && !cold1D) publishFrozenReleaseEnergy(s,i,frozenEnergy);
     }
     else
     {

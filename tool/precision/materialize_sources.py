@@ -161,6 +161,7 @@ def materialize(root: Path, bits: int) -> Path:
     destination = base / "source"
     destination.mkdir(parents=True, exist_ok=True)
     selected = {rel: root / rel for rel in inputs(root, source_kind)}
+    selected.pop(Path("common/PrecisionBuild.H"), None)
     overrides = []
     if bits == 32:
         overlay = root / "precision" / "fp32"
@@ -171,9 +172,10 @@ def materialize(root: Path, bits: int) -> Path:
     manifest_path = base / "source-manifest.json"
     if manifest_path.exists():
         previous = json.loads(manifest_path.read_text())
+        generated_files = set(previous.get("generatedFiles", ()))
         for name in previous["files"]:
             rel = Path(name)
-            if rel not in selected:
+            if rel not in selected and name not in generated_files:
                 stale = destination / rel
 
                 if not rel.is_absolute() and ".." not in rel.parts and (stale.is_file() or stale.is_symlink()):
@@ -185,12 +187,14 @@ def materialize(root: Path, bits: int) -> Path:
         records[str(rel)] = hashlib.sha256(content).hexdigest()
     build_header = destination / "common" / "PrecisionBuild.H"
     build_header.parent.mkdir(parents=True, exist_ok=True)
-    build_header.write_text(
+    header_text = (
         "#pragma once\nnamespace ugkp { namespace precision {\n"
         + "inline constexpr int compiledBits = " + str(bits) + ";\n"
         + 'inline constexpr const char* policy = "' + ("legacy64-v1" if bits == 64 else "fp32-v1") + '";\n'
         + "}}\n"
     )
+    if not build_header.is_file() or build_header.read_text() != header_text:
+        build_header.write_text(header_text)
     records["common/PrecisionBuild.H"] = hashlib.sha256(build_header.read_bytes()).hexdigest()
     manifest = {
         "generatedFiles": ["common/PrecisionBuild.H"],

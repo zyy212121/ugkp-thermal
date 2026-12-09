@@ -56,6 +56,7 @@ public:
 
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval=nullptr);
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin,const GpuReal* low=nullptr);
+    void bindParticleContact(ParticleSolidContactPort&,const std::vector<int>& boundaryFaces);
     void prepareTemperatureIncrement();
     GpuReal* deviceTemperatureRemainder() const;
     void enqueueTemperatureIncrementAssembly(void* stream,const double* interval,const GpuReal* anchors,

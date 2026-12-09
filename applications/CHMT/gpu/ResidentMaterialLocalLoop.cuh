@@ -43,7 +43,7 @@ struct MaterialLocalBindings {
     std::size_t externalFaces=0;
     unsigned* receivers=nullptr;
     const int *gasFaces=nullptr,*solidFaces=nullptr;
-    FilmAux *auxiliary=nullptr,*candidateAuxiliary=nullptr;
+    SurfaceFront *auxiliary=nullptr,*candidateAuxiliary=nullptr;
     Real* recessionTarget=nullptr;
     MaterialRecessionStatus* recessionStatus=nullptr;
     MaterialLocalProgress* progress=nullptr;

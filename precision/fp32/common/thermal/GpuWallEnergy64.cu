@@ -1,3 +1,4 @@
+#include "../wall/ContactLedger.cuh"
 #include "ThermalEventApi.H"
 #include "../gpu/WorkPlan.H"
 #include "GpuWallEnergy64.H"
@@ -70,6 +71,8 @@ int copyToHost(GpuWallEnergyState* s,To* destination,const From* source,size_t c
     for(size_t i=0;i<count;++i)destination[i]=static_cast<To>(converted[i]);return 0;
 }
 
+#include "ParticleWallLedgerTransfer.inc"
+
 int syncGasWallLedgerPointers(GpuWallEnergyState* s, const char* name)
 {
     const cudaError_t error = cudaMemcpy(s->deviceState, s, sizeof(*s), cudaMemcpyHostToDevice);
@@ -106,9 +109,9 @@ __global__ void gatherInterfaceExchangeKernel
     const int face=s.enabledFaceIds[slot];
     const float gas=s.gasWallEnergy[face];
     const float deposited=s.particleWallHeatTransferEnabled
-        ?s.particleWallDepositedEnergy[face]:0.0f;
+        ?ugkp::gpu::contactLedgerValue(s.particleWallDepositedEnergy,s.nFaces,face).high:0.0f;
     const float reflected=s.particleWallHeatTransferEnabled
-        ?s.particleWallReflectedEnergy[face]:0.0f;
+        ?ugkp::gpu::contactLedgerValue(s.particleWallReflectedEnergy,s.nFaces,face).high:0.0f;
 
     float combined=gas;
     if(hasRadiation)combined+=boundaryRadiation?boundaryRadiation[face-boundaryOffset]:s.interfaceRadiationEnergy[slot];
@@ -413,13 +416,13 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
     (
         s->particleWallDepositedEnergy == nullptr
      || s->particleWallReflectedEnergy == nullptr
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             particleDepositedWallEnergyJ,
             s->particleWallDepositedEnergy + firstFace,
             count,
             "cudaMemcpy compact deposited-particle wall energy peek"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             particleReflectedWallEnergyJ,
             s->particleWallReflectedEnergy + firstFace,
             count,
@@ -497,13 +500,13 @@ extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
     (
         s->particleWallDepositedEnergy == nullptr
      || s->particleWallReflectedEnergy == nullptr
-     || copyToDevice(s,
+     || uploadParticleLedger(s,
             s->particleWallDepositedEnergy + firstFace,
             particleDepositedWallEnergyJ,
             count,
             "cudaMemcpy compact deposited-particle wall energy restore"
         ) != 0
-     || copyToDevice(s,
+     || uploadParticleLedger(s,
             s->particleWallReflectedEnergy + firstFace,
             particleReflectedWallEnergyJ,
             count,
@@ -588,13 +591,13 @@ extern "C" int ugkwpGpuResidentStrictPeekParticleWallHeatLedgers
     }
     if
     (
-        copyToHost(s,
+        downloadParticleLedger(s,
             depositedWallEnergyJ,
             s->particleWallDepositedEnergy,
             static_cast<size_t>(nFaces),
             "cudaMemcpy deposited-particle wall energy peek"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             reflectedWallEnergyJ,
             s->particleWallReflectedEnergy,
             static_cast<size_t>(nFaces),
@@ -631,13 +634,13 @@ extern "C" int ugkwpGpuResidentStrictDownloadAndResetParticleWallHeatLedgers
     }
     if
     (
-        copyToHost(s,
+        downloadParticleLedger(s,
             depositedWallEnergyJ,
             s->particleWallDepositedEnergy,
             static_cast<size_t>(nFaces),
             "cudaMemcpy deposited-particle wall energy download"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             reflectedWallEnergyJ,
             s->particleWallReflectedEnergy,
             static_cast<size_t>(nFaces),
@@ -647,23 +650,13 @@ extern "C" int ugkwpGpuResidentStrictDownloadAndResetParticleWallHeatLedgers
     {
         return 1;
     }
-    cudaError_t err = cudaMemsetAsync
-    (
-        s->particleWallDepositedEnergy,
-        0,
-        static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), nullptr
-    );
+    cudaError_t err = clearParticleLedger(s->particleWallDepositedEnergy,s->nFaces,nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset deposited-particle wall energy reset", err);
         return 1;
     }
-    err = cudaMemsetAsync
-    (
-        s->particleWallReflectedEnergy,
-        0,
-        static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), nullptr
-    );
+    err = clearParticleLedger(s->particleWallReflectedEnergy,s->nFaces,nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset reflected-particle wall energy reset", err);
@@ -714,23 +707,13 @@ extern "C" int ugkwpGpuResidentStrictResetParticleWallHeatLedgers(void* handle)
         setLastErrorText(s, "invalid particle wall heat-ledger reset");
         return 1;
     }
-    cudaError_t err = cudaMemsetAsync
-    (
-        s->particleWallDepositedEnergy,
-        0,
-        static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy), nullptr
-    );
+    cudaError_t err = clearParticleLedger(s->particleWallDepositedEnergy,s->nFaces,s->nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset deposited-particle wall energy reset", err);
         return 1;
     }
-    err = cudaMemsetAsync
-    (
-        s->particleWallReflectedEnergy,
-        0,
-        static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy), nullptr
-    );
+    err = clearParticleLedger(s->particleWallReflectedEnergy,s->nFaces,s->nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset reflected-particle wall energy reset", err);
@@ -913,8 +896,8 @@ int enqueueThermalLedgerReset(void* handle,void* executionStream){
         if(!s->particleWallDepositedEnergy||!s->particleWallReflectedEnergy){
             setLastErrorText(s,"parent particle wall ledgers are unavailable");return 1;
         }
-        error=cudaMemsetAsync(s->particleWallDepositedEnergy,0,s->nFaces*sizeof(*s->particleWallDepositedEnergy),stream);
-        if(error==cudaSuccess)error=cudaMemsetAsync(s->particleWallReflectedEnergy,0,s->nFaces*sizeof(*s->particleWallReflectedEnergy),stream);
+        error=clearParticleLedger(s->particleWallDepositedEnergy,s->nFaces,s->nFaces,stream);
+        if(error==cudaSuccess)error=clearParticleLedger(s->particleWallReflectedEnergy,s->nFaces,s->nFaces,stream);
     }
     if(error!=cudaSuccess){setLastError(s,"commit parent thermal ledgers",error);return 1;}return 0;
 }

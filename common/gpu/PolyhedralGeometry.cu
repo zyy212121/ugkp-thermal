@@ -50,18 +50,22 @@ __global__ void surfaceEdgesKernel(int count,TopologyView t,const Point* old,con
 }
 template<class Input>
 __global__ void boundaryMotionKernel(int count,Input input,
-    const int* offsets,const int* incident,const int* sideOffsets,const int* sides,Point* normals,BoundaryMotionPoint* out){
+    const int* offsets,const int* incident,const int* sideOffsets,const int* sides,const int* patches,Point* normals,BoundaryMotionPoint* out){
     const int p=blockIdx.x*blockDim.x+threadIdx.x;if(p>=count)return;
     const BoundaryMotionDeviceInput operation=input;const Point* areas=operation.area;
     const BoundaryMotionFace* faces=operation.faces;const double dt=operation.interval;
     BoundaryMotionPoint r;Point support;
     for(int k=offsets[p];k<offsets[p+1];++k){const auto face=faces[incident[k]];const Point av=areas[face.face],normal=normalized(av);
         const double area=magnitude(av);const Point delta=normal*(face.offset-face.previousOffset)+face.supportVelocity*dt;
-        r.displacement+=delta*area;support+=face.supportVelocity*(dt*area);r.direction+=av;r.weight+=area;r.thickness+=face.thickness*area;
+        r.displacement+=delta*area;support+=face.supportVelocity*(dt*area);r.direction+=av;r.weight+=area;
     }
-    if(r.weight>0){r.displacement=r.displacement/r.weight;support=support/r.weight;r.thickness/=r.weight;}
+    if(r.weight>0){r.displacement=r.displacement/r.weight;support=support/r.weight;}
     int constraints=0;Point* basis=normals?normals+sideOffsets[p]:nullptr;
-    if(r.weight>0)for(int k=sideOffsets[p];k<sideOffsets[p+1];++k){Point q=normalized(areas[sides[k]]);
+    if(r.weight>0)for(int k=sideOffsets[p];k<sideOffsets[p+1];++k){
+        bool seen=false;for(int j=sideOffsets[p];j<k;++j)seen=seen||patches[j]==patches[k];
+        if(seen)continue;
+        Point q;for(int j=k;j<sideOffsets[p+1];++j)if(patches[j]==patches[k])q+=areas[sides[j]];
+        q=normalized(q);
         for(int j=0;j<constraints;++j)q=q-basis[j]*dot(q,basis[j]);
         if(magnitude(q)>1e-10)basis[constraints++]=normalized(q);
     }
@@ -190,6 +194,31 @@ __device__ void visitWallCandidates(Point centre,const WallBox* boxes,int count,
     }
 }
 
+__device__ bool wallTriangleBeyond(Point p,Point a,Point b,Point c,double best){
+    if(!(best<maximumDistance))return false;
+    constexpr double limit=1e100;
+    const auto moderate=[](Point q){return fabs(q.x)<=limit&&fabs(q.y)<=limit&&fabs(q.z)<=limit;};
+    if(!moderate(p)||!moderate(a)||!moderate(b)||!moderate(c))return false;
+    const Point ab=b-a,ac=c-a,ap=p-a;
+    const double lab=dot(ab,ab),lac=dot(ac,ac),nn=dot(cross(ab,ac),cross(ab,ac));
+    if(!(nn>1e-6*lab*lac))return false;
+    Point q;
+    const double d1=dot(ab,ap),d2=dot(ac,ap);
+    const Point bp=p-b;const double d3=dot(ab,bp),d4=dot(ac,bp);
+    const Point cp=p-c;const double d5=dot(ab,cp),d6=dot(ac,cp);
+    const double vc=d1*d4-d3*d2,vb=d5*d2-d1*d6,va=d3*d6-d5*d4;
+    if(d1<=0&&d2<=0)q=a;
+    else if(d3>=0&&d4<=d3)q=b;
+    else if(d6>=0&&d5<=d6)q=c;
+    else if(vc<=0&&d1>=0&&d3<=0)q=a+ab*(d1/(d1-d3));
+    else if(vb<=0&&d2>=0&&d6<=0)q=a+ac*(d2/(d2-d6));
+    else if(va<=0&&d4-d3>=0&&d5-d6>=0)q=b+(c-b)*((d4-d3)/((d4-d3)+(d5-d6)));
+    else{const double inverse=1/(va+vb+vc);q=a+ab*(vb*inverse)+ac*(vc*inverse);}
+    const double scale=magnitude(ap)+::sqrt(lab)+::sqrt(lac);
+    const double estimate=magnitude(p-q);
+    return std::isfinite(estimate)&&std::isfinite(scale)&&estimate-1e-7*scale>best;
+}
+
 __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,const Point* centres,
     int wallCount,const int* walls,const WallBox* boxes,WallDistanceResult* output,CoincidentWallDistance reuse={}){
     const int cell=blockIdx.x;if(cell>=count)return;
@@ -232,6 +261,7 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
         }
         const int face=walls[i],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
         for(int j=begin+1;j+1<end;++j){
+            if(wallTriangleBeyond(centre,points[t.facePoints[begin]],points[t.facePoints[j]],points[t.facePoints[j+1]],best))continue;
             const double triangle=extended::triangleDistance(centre,points[t.facePoints[begin]],
                 points[t.facePoints[j]],points[t.facePoints[j+1]]);
             if(!std::isfinite(triangle)){firstInvalid=i;return true;}
@@ -254,7 +284,7 @@ __global__ void weightsKernel(int count,Points inputPoints,const int* offsets,co
     const int p=blockIdx.x*blockDim.x+threadIdx.x;if(p>=count)return;
     total[p]=0;errors[p]=0;if(fixed[p])return;
     for(int k=offsets[p];k<offsets[p+1];++k){const double length=magnitude(points[p]-points[neighbours[k]]);
-        if(!(length>0)){errors[p]=1;return;}weights[k]=1/length;total[p]+=weights[k];}
+        if(!(length>0)){errors[p]=1;return;}weights[k]=1/(length*length);total[p]+=weights[k];}
 }
 template<class Boundary,class Tolerance>
 __global__ void initializeMotion(int count,Boundary inputBoundary,const unsigned char* fixed,Point* displacement,
@@ -266,34 +296,79 @@ __global__ void initializeMotion(int count,Boundary inputBoundary,const unsigned
 }
 
 
-template<class Penalties>
+__device__ inline double motionDot(Point a,Point b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+__device__ inline Point slideMotion(Point v,const PointSlide* slide,int p){
+    if(!slide)return v;const PointSlide s=slide[p];
+    return s.kind==1?v-s.axis*motionDot(v,s.axis):s.kind==2?s.axis*motionDot(v,s.axis):v;
+}
+__device__ void reduceMotion(double* shared,double sum,double maximum,double* partial){
+    const int n=blockDim.x,t=threadIdx.x;
+    shared[t]=sum;shared[n+t]=maximum;__syncthreads();
+    for(int active=n;active>1;active=(active+1)/2){const int half=(active+1)/2;if(t<active-half){const int o=t+half;
+        shared[t]+=shared[o];if(shared[n+t]<shared[n+o])shared[n+t]=shared[n+o];}__syncthreads();}
+    if(!t){partial[2*blockIdx.x]=shared[0];partial[2*blockIdx.x+1]=shared[n];}
+}
+__device__ void gatherMotion(const double* partial,double* shared,double& sum,double& maximum){
+    __syncthreads();
+    if(!threadIdx.x){double total=0,largest=0;
+        for(int b=0;b<gridDim.x;++b){total+=partial[2*b];if(largest<partial[2*b+1])largest=partial[2*b+1];}
+        shared[0]=total;shared[1]=largest;}
+    __syncthreads();sum=shared[0];maximum=shared[1];
+}
 __global__ void solveMotion(int count,const int* offsets,const int* neighbours,const double* weights,const double* total,
-    const unsigned char* fixed,Penalties inputPenalties,Point* displacement,Point* next,double* partial,int* errors,MotionControl* control){
-    const MotionPenalty* penalties=inputPenalties;
+    const unsigned char* fixed,const PointSlide* slide,Point* displacement,Point* residual,Point* direction,Point* product,double* partial,int* errors,MotionControl* control){
     auto grid=cooperative_groups::this_grid();const int index=blockIdx.x*blockDim.x+threadIdx.x,stride=blockDim.x*gridDim.x;
-    extern __shared__ double maxima[];
-    while(control->active){
-        double local=0;
+    extern __shared__ double shared[];
+    double* first=partial;double* second=partial+2*gridDim.x;
+    const double tolerance=control->tolerance;const int maximumIterations=control->maximumIterations;
+    double rz=0,metric=0;
+    {
+        double local=0,largest=0;
         for(int p=index;p<count;p+=stride){
-            if(fixed[p]){next[p]=displacement[p];continue;}
+            residual[p]=Point{};direction[p]=Point{};
+            if(fixed[p])continue;
             if(errors[p]){atomicMin(&control->errorPoint,p);continue;}
             Point sum;for(int k=offsets[p];k<offsets[p+1];++k)sum+=displacement[neighbours[k]]*weights[k];
-            next[p]=penalties?motionUpdate(sum,total[p],penalties[p]):sum/total[p];if(!finite(next[p])){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
-            const double residual=magnitude(next[p]-displacement[p]);if(local<residual)local=residual;
+            const Point r=slideMotion(sum-displacement[p]*total[p],slide,p),z=r/total[p];
+            residual[p]=r;direction[p]=z;local+=motionDot(r,z);
+            const double size=magnitude(z);if(largest<size)largest=size;
         }
-        maxima[threadIdx.x]=local;__syncthreads();
-        for(int active=blockDim.x;active>1;active=(active+1)/2){const int half=(active+1)/2;if(threadIdx.x<active-half&&maxima[threadIdx.x]<maxima[threadIdx.x+half])maxima[threadIdx.x]=maxima[threadIdx.x+half];__syncthreads();}
-        if(!threadIdx.x)partial[blockIdx.x]=maxima[0];grid.sync();
-        if(control->errorPoint==INT_MAX)for(int p=index;p<count;p+=stride)displacement[p]=next[p];
-        grid.sync();
-        if(!index){
-            if(control->errorPoint!=INT_MAX)control->active=0;
-            else{double residual=0;for(int i=0;i<gridDim.x;++i)if(residual<partial[i])residual=partial[i];
-                control->residual=residual;++control->iterations;
-                control->active=!(residual<=control->tolerance)&&control->iterations<control->maximumIterations;}
-        }
-        grid.sync();
+        reduceMotion(shared,local,largest,second);
     }
+    grid.sync();
+    gatherMotion(second,shared,rz,metric);
+    int iterations=0;
+    bool active=*(volatile int*)&control->errorPoint==INT_MAX&&maximumIterations>0&&!(metric<=tolerance);
+    while(active){
+        double local=0;
+        for(int p=index;p<count;p+=stride){
+            if(fixed[p])continue;
+            Point sum;for(int k=offsets[p];k<offsets[p+1];++k)sum+=direction[neighbours[k]]*weights[k];
+            const Point d=direction[p],q=d*total[p]-sum;product[p]=q;local+=motionDot(d,q);
+        }
+        reduceMotion(shared,local,0,first);grid.sync();
+        double dq=0,unused=0;gatherMotion(first,shared,dq,unused);
+        const double alpha=rz/dq;
+        double next=0,largest=0;
+        for(int p=index;p<count;p+=stride){
+            if(fixed[p])continue;
+            const Point u=displacement[p]+direction[p]*alpha,r=residual[p]-slideMotion(product[p],slide,p)*alpha,z=r/total[p];
+            displacement[p]=u;residual[p]=r;
+            if(!finite(u)||!finite(z)){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
+            next+=motionDot(r,z);const double size=magnitude(z);if(largest<size)largest=size;
+        }
+        reduceMotion(shared,next,largest,second);grid.sync();
+        double rzNext=0;gatherMotion(second,shared,rzNext,metric);
+        ++iterations;
+        active=*(volatile int*)&control->errorPoint==INT_MAX&&!(metric<=tolerance)&&iterations<maximumIterations;
+        if(active){
+            const double beta=rzNext/rz;
+            for(int p=index;p<count;p+=stride)if(!fixed[p])direction[p]=residual[p]/total[p]+direction[p]*beta;
+            grid.sync();
+        }
+        rz=rzNext;
+    }
+    if(!index){control->residual=metric;control->iterations=iterations;control->active=0;}
 }
 template<class Kernel> int cooperativeBlocks(Kernel kernel,int requested,int threads,std::size_t shared=0){
     int perSm=0,device=0,sms=0;checked(cudaGetDevice(&device));checked(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
@@ -509,7 +584,7 @@ struct PolyhedralGeometry::Implementation {
     Array<int> faceOffsets,facePoints,cellOffsets,cellFaces,cellSigns,vertexOffsets,vertices;
     Array<SurfaceEdge> edges;Array<EdgeResult> edgeResult;
     Array<BoundaryMotionFace> motionFaces;Array<BoundaryMotionPoint> motionPoints;
-    Array<int> motionOffsets,motionIncident,sideOffsets,sideIncident;Array<Point> sideNormals;
+    Array<int> motionOffsets,motionIncident,sideOffsets,sideIncident,sidePatch;Array<Point> sideNormals;
     Array<WallBox> wallBoxes;
     Array<Point> points,endpoint,area,centres;Array<int> walls;Array<WallDistanceResult> distance;Array<FaceResult> faceResult;Array<CellResult> cellResult;Array<SweepResult> sweepResult;
     Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);}
@@ -546,45 +621,26 @@ RebuildResult PolyhedralGeometry::rebuild(const Topology& t,const std::vector<Po
     d.transfer.finish();d.rememberRebuild(hash,t,points,walls,out);return out;
 }
 namespace {
-struct MotionIncidence {std::vector<int> offsets,incident,sideOffsets,sideIncident;};
+struct MotionIncidence {std::vector<int> offsets,incident,sideOffsets,sideIncident,sidePatch;};
 MotionIncidence motionIncidence(const Topology& t,int count,const std::vector<int>& faces,
-    const std::vector<unsigned char>& sideFaces){
+    const std::vector<int>& sideFaces){
     if(count<0||t.faceOffsets.size()!=sideFaces.size()+1)
         throw std::invalid_argument("boundary motion topology shape mismatch");
 
 
     std::vector<int> offsets(count+1,0),sideOffsets(count+1,0);
     for(int f:faces)for(int k=t.faceOffsets[f];k<t.faceOffsets[f+1];++k)++offsets[t.facePoints[k]+1];
-    for(std::size_t f=0;f<sideFaces.size();++f)if(sideFaces[f])for(int k=t.faceOffsets[f];k<t.faceOffsets[f+1];++k)++sideOffsets[t.facePoints[k]+1];
+    for(std::size_t f=0;f<sideFaces.size();++f)if(sideFaces[f]>=0)for(int k=t.faceOffsets[f];k<t.faceOffsets[f+1];++k)++sideOffsets[t.facePoints[k]+1];
     for(int p=1;p<=count;++p){offsets[p]+=offsets[p-1];sideOffsets[p]+=sideOffsets[p-1];}
-    std::vector<int> incident(offsets.back()),sideIncident(sideOffsets.back()),cursor=offsets,sideCursor=sideOffsets;
+    std::vector<int> incident(offsets.back()),sideIncident(sideOffsets.back()),sidePatch(sideOffsets.back()),cursor=offsets,sideCursor=sideOffsets;
     for(std::size_t i=0;i<faces.size();++i)for(int k=t.faceOffsets[faces[i]];k<t.faceOffsets[faces[i]+1];++k)incident[cursor[t.facePoints[k]]++]=i;
-    for(std::size_t f=0;f<sideFaces.size();++f)if(sideFaces[f])for(int k=t.faceOffsets[f];k<t.faceOffsets[f+1];++k)sideIncident[sideCursor[t.facePoints[k]]++]=f;
-    return {std::move(offsets),std::move(incident),std::move(sideOffsets),std::move(sideIncident)};
+    for(std::size_t f=0;f<sideFaces.size();++f)if(sideFaces[f]>=0)for(int k=t.faceOffsets[f];k<t.faceOffsets[f+1];++k){
+        const int slot=sideCursor[t.facePoints[k]]++;sideIncident[slot]=f;sidePatch[slot]=sideFaces[f];}
+    return {std::move(offsets),std::move(incident),std::move(sideOffsets),std::move(sideIncident),std::move(sidePatch)};
 }
-}
-struct ResidentBoundaryMotion::Implementation {
-    int count=0;Array<int> offsets,incident,sideOffsets,sides;
-    Array<Point> normals;Array<BoundaryMotionPoint> result;
-};
-ResidentBoundaryMotion::ResidentBoundaryMotion(const Topology& topology,int count,const std::vector<int>& faces,
-    const std::vector<unsigned char>& sideFaces):data_(new Implementation){
-    const auto rows=motionIncidence(topology,count,faces,sideFaces);auto& d=*data_;d.count=count;
-    PinnedTransferQueue transfer;PinnedTransferQueue::Operation pending(transfer);
-    d.offsets.upload(rows.offsets,transfer);d.incident.upload(rows.incident,transfer);
-    d.sideOffsets.upload(rows.sideOffsets,transfer);d.sides.upload(rows.sideIncident,transfer);
-    d.normals.reserve(rows.sideIncident.size());d.result.reserve(count);transfer.finish();
-}
-ResidentBoundaryMotion::~ResidentBoundaryMotion()=default;
-const BoundaryMotionPoint* ResidentBoundaryMotion::points()const{return data_->result.pointer;}
-void ResidentBoundaryMotion::evaluate(const BoundaryMotionDeviceInput* input,void* rawStream){
-    auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
-    if(d.count)boundaryMotionKernel<<<(d.count-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(d.count,DeviceValue<BoundaryMotionDeviceInput>{input},
-        d.offsets.pointer,d.incident.pointer,d.sideOffsets.pointer,d.sides.pointer,d.normals.pointer,d.result.pointer);
-    checked(cudaGetLastError());
 }
 std::vector<BoundaryMotionPoint> PolyhedralGeometry::boundaryMotion(const Topology& t,int count,const std::vector<Point>& areas,
-    const std::vector<BoundaryMotionFace>& faces,const std::vector<unsigned char>& sideFaces,double interval){
+    const std::vector<BoundaryMotionFace>& faces,const std::vector<int>& sideFaces,double interval){
     if(count<0||sideFaces.size()!=areas.size()||t.faceOffsets.size()!=areas.size()+1)
         throw std::invalid_argument("boundary motion topology shape mismatch");
     std::vector<int> identities;identities.reserve(faces.size());for(const auto& face:faces)identities.push_back(face.face);
@@ -592,11 +648,11 @@ std::vector<BoundaryMotionPoint> PolyhedralGeometry::boundaryMotion(const Topolo
     const auto& offsets=rows.offsets;const auto& incident=rows.incident;
     const auto& sideOffsets=rows.sideOffsets;const auto& sideIncident=rows.sideIncident;
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfer);d.area.upload(areas,d.transfer);d.motionFaces.upload(faces,d.transfer);
-    d.motionOffsets.upload(offsets,d.transfer);d.motionIncident.upload(incident,d.transfer);d.sideOffsets.upload(sideOffsets,d.transfer);d.sideIncident.upload(sideIncident,d.transfer);
+    d.motionOffsets.upload(offsets,d.transfer);d.motionIncident.upload(incident,d.transfer);d.sideOffsets.upload(sideOffsets,d.transfer);d.sideIncident.upload(sideIncident,d.transfer);d.sidePatch.upload(rows.sidePatch,d.transfer);
     d.sideNormals.reserve(sideIncident.size());d.motionPoints.reserve(count);
     if(count)boundaryMotionKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,d.stream>>>(count,
         BoundaryMotionDeviceInput{d.area.pointer,d.motionFaces.pointer,interval},d.motionOffsets.pointer,d.motionIncident.pointer,
-        d.sideOffsets.pointer,d.sideIncident.pointer,d.sideNormals.pointer,d.motionPoints.pointer);
+        d.sideOffsets.pointer,d.sideIncident.pointer,d.sidePatch.pointer,d.sideNormals.pointer,d.motionPoints.pointer);
     std::vector<BoundaryMotionPoint> out;d.motionPoints.download(out,count,d.transfer);d.transfer.finish();return out;
 }
 std::vector<FaceResult> PolyhedralGeometry::faces(const Topology& t,const std::vector<Point>& p){
@@ -633,27 +689,26 @@ std::vector<EdgeResult> PolyhedralGeometry::surfaceEdges(const Topology& t,const
     std::vector<EdgeResult> out;d.edgeResult.download(out,count,d.transfer);d.transfer.finish();return out;
 }
 struct HarmonicPointMotion::Implementation {
-    int count,blocks,selectedBlocks,maximumIterations;double tolerance;bool externalGeometryUsed=false;
+    int count,blocks,maximumIterations;double tolerance;bool externalGeometryUsed=false;
     cudaStream_t stream=nullptr;PinnedTransferQueue transfer;
-    Array<Point> points,boundary,displacement,next,result;Array<int> offsets,neighbours,preErrors,errors;Array<unsigned char> fixed;
-    Array<double> weights,total,partial;Array<MotionControl> control;Array<MotionPenalty> penalties;Array<HarmonicDeviceStatus> status;
+    Array<Point> points,boundary,displacement,residual,direction,product,result;Array<int> offsets,neighbours,preErrors,errors;Array<unsigned char> fixed;Array<PointSlide> slide;
+    Array<double> weights,total,partial;Array<MotionControl> control;Array<HarmonicDeviceStatus> status;
     Implementation(int n,double tol,int limit):count(n),
-        blocks(cooperativeBlocks(solveMotion<const MotionPenalty*>,std::max(1,(n+workPlan().reductionBlockThreads-1)/workPlan().reductionBlockThreads),workPlan().reductionBlockThreads,workPlan().reductionBlockThreads*sizeof(double))),
-        selectedBlocks(cooperativeBlocks(solveMotion<DeviceValue<const MotionPenalty*>>,std::max(1,(n+workPlan().reductionBlockThreads-1)/workPlan().reductionBlockThreads),workPlan().reductionBlockThreads,workPlan().reductionBlockThreads*sizeof(double))),
+        blocks(cooperativeBlocks(solveMotion,std::max(1,(n+workPlan().reductionBlockThreads-1)/workPlan().reductionBlockThreads),workPlan().reductionBlockThreads,2*workPlan().reductionBlockThreads*sizeof(double))),
         maximumIterations(limit),tolerance(tol){
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);}
     ~Implementation(){transfer.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
     void initialize(const std::vector<Point>& p,const std::vector<int>& row,const std::vector<int>& adjacent,const std::vector<unsigned char>& mask){
         PinnedTransferQueue::Operation operation(transfer);points.upload(p,transfer);offsets.upload(row,transfer);neighbours.upload(adjacent,transfer);fixed.upload(mask,transfer);
-        for(auto* array:{&boundary,&displacement,&next,&result})array->reserve(count);
+        for(auto* array:{&boundary,&displacement,&residual,&direction,&product,&result})array->reserve(count);
         for(auto* array:{&preErrors,&errors})array->reserve(count);
-        total.reserve(count);weights.reserve(adjacent.size());partial.reserve(std::max(blocks,selectedBlocks));control.reserve(1);status.reserve(1);
+        total.reserve(count);weights.reserve(adjacent.size());partial.reserve(4*blocks);control.reserve(1);status.reserve(1);
         if(count)weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(count,points.pointer,offsets.pointer,neighbours.pointer,fixed.pointer,weights.pointer,total.pointer,preErrors.pointer);
         transfer.finish();
 
     }
     HarmonicDeviceView enqueue(const Point* inputPoints,const Point* inputBoundary,
-        const MotionPenalty* inputPenalties,const double* inputTolerance,bool represented,
+        const double* inputTolerance,bool represented,
         cudaStream_t callerStream,bool refreshWeights){
         if(refreshWeights&&count){
             weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,callerStream>>>(count,inputPoints,offsets.pointer,
@@ -665,8 +720,8 @@ struct HarmonicPointMotion::Implementation {
             tolerance,maximumIterations,inputTolerance);
         checked(cudaGetLastError());
         void* arguments[]={&count,&offsets.pointer,&neighbours.pointer,&weights.pointer,&total.pointer,
-            &fixed.pointer,&inputPenalties,&displacement.pointer,&next.pointer,&partial.pointer,&errors.pointer,&control.pointer};
-        checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveMotion<const MotionPenalty*>),blocks,workPlan().reductionBlockThreads,arguments,workPlan().reductionBlockThreads*sizeof(double),callerStream));
+            &fixed.pointer,&slide.pointer,&displacement.pointer,&residual.pointer,&direction.pointer,&product.pointer,&partial.pointer,&errors.pointer,&control.pointer};
+        checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveMotion),blocks,workPlan().reductionBlockThreads,arguments,2*workPlan().reductionBlockThreads*sizeof(double),callerStream));
         if(count){
             publishMotion<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,callerStream>>>(count,inputPoints,displacement.pointer,
                 inputBoundary,fixed.pointer,represented,result.pointer,control.pointer);
@@ -678,18 +733,18 @@ struct HarmonicPointMotion::Implementation {
     }
 };
 HarmonicPointMotion::HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,const std::vector<int>& neighbours,
-    const std::vector<unsigned char>& fixed,double tolerance,int maximumIterations,const std::vector<MotionPenalty>& penalties):data_(new Implementation(points.size(),tolerance,maximumIterations)){
+    const std::vector<unsigned char>& fixed,double tolerance,int maximumIterations,const std::vector<PointSlide>& slide):data_(new Implementation(points.size(),tolerance,maximumIterations)){
     if(fixed.size()!=points.size()||offsets.size()!=points.size()+1||offsets.front()!=0||std::size_t(offsets.back())!=neighbours.size())
         throw std::invalid_argument("harmonic motion CSR shape mismatch");
-    if(!penalties.empty()&&penalties.size()!=points.size())throw std::invalid_argument("motion penalty shape mismatch");
+    if(!slide.empty()&&slide.size()!=points.size())throw std::invalid_argument("harmonic motion slide shape mismatch");
     data_->initialize(points,offsets,neighbours,fixed);
-    if(!penalties.empty()){PinnedTransferQueue::Operation operation(data_->transfer);data_->penalties.upload(penalties,data_->transfer);data_->transfer.finish();}
+    if(!slide.empty()){PinnedTransferQueue::Operation operation(data_->transfer);data_->slide.upload(slide,data_->transfer);data_->transfer.finish();}
 }
 HarmonicPointMotion::~HarmonicPointMotion()=default;
 HarmonicDeviceView HarmonicPointMotion::solveDevice(const Point* points,const Point* boundary,
-    const MotionPenalty* penalties,const double* tolerance,bool represented,void* stream){
+    const double* tolerance,bool represented,void* stream){
     data_->externalGeometryUsed=true;
-    return data_->enqueue(points,boundary,penalties,tolerance,represented,static_cast<cudaStream_t>(stream),true);
+    return data_->enqueue(points,boundary,tolerance,represented,static_cast<cudaStream_t>(stream),true);
 }
 void HarmonicPointMotion::prepareDeviceGeometry(const Point* points,void* rawStream){
     auto& d=*data_;d.externalGeometryUsed=true;const auto stream=static_cast<cudaStream_t>(rawStream);
@@ -698,8 +753,8 @@ void HarmonicPointMotion::prepareDeviceGeometry(const Point* points,void* rawStr
     checked(cudaGetLastError());
 }
 HarmonicDeviceView HarmonicPointMotion::solvePreparedDevice(const Point* points,const Point* boundary,
-    const MotionPenalty* penalties,const double* tolerance,bool represented,void* stream){
-    return data_->enqueue(points,boundary,penalties,tolerance,represented,static_cast<cudaStream_t>(stream),false);
+    const double* tolerance,bool represented,void* stream){
+    return data_->enqueue(points,boundary,tolerance,represented,static_cast<cudaStream_t>(stream),false);
 }
 HarmonicDeviceView HarmonicPointMotion::deviceView()const{return {data_->result.pointer,data_->status.pointer};}
 const Point* HarmonicPointMotion::initialPoints()const{return data_->points.pointer;}
@@ -707,14 +762,14 @@ const unsigned char* HarmonicPointMotion::fixedPoints()const{return data_->fixed
 HarmonicDeviceView HarmonicPointMotion::solveSelectedDevice(const HarmonicMotionDeviceInput* input,bool represented,void* rawStream){
     auto& d=*data_;d.externalGeometryUsed=true;const auto stream=static_cast<cudaStream_t>(rawStream);
     DeviceValue<const Point*> points{&input->points},boundary{&input->boundary};
-    DeviceValue<const MotionPenalty*> penalties{&input->penalties};DeviceValue<const double*> tolerance{&input->tolerance};
+    DeviceValue<const double*> tolerance{&input->tolerance};
     if(d.count)weightsKernel<<<(d.count-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(d.count,points,d.offsets.pointer,d.neighbours.pointer,
         d.fixed.pointer,d.weights.pointer,d.total.pointer,d.preErrors.pointer);
     initializeMotion<<<std::max(1,(d.count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads),workPlan().faceBlockThreads,0,stream>>>(d.count,boundary,d.fixed.pointer,
         d.displacement.pointer,d.preErrors.pointer,d.errors.pointer,d.control.pointer,d.tolerance,d.maximumIterations,tolerance);
     void* arguments[]={&d.count,&d.offsets.pointer,&d.neighbours.pointer,&d.weights.pointer,&d.total.pointer,
-        &d.fixed.pointer,&penalties,&d.displacement.pointer,&d.next.pointer,&d.partial.pointer,&d.errors.pointer,&d.control.pointer};
-    checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveMotion<DeviceValue<const MotionPenalty*>>),d.selectedBlocks,workPlan().reductionBlockThreads,arguments,workPlan().reductionBlockThreads*sizeof(double),stream));
+        &d.fixed.pointer,&d.slide.pointer,&d.displacement.pointer,&d.residual.pointer,&d.direction.pointer,&d.product.pointer,&d.partial.pointer,&d.errors.pointer,&d.control.pointer};
+    checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveMotion),d.blocks,workPlan().reductionBlockThreads,arguments,2*workPlan().reductionBlockThreads*sizeof(double),stream));
     if(d.count)publishMotion<<<(d.count-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(d.count,points,d.displacement.pointer,boundary,
         d.fixed.pointer,represented,d.result.pointer,d.control.pointer);
     publishMotionStatus<<<1,1,0,stream>>>(d.control.pointer,d.errors.pointer,d.status.pointer);checked(cudaGetLastError());return deviceView();
@@ -722,7 +777,7 @@ HarmonicDeviceView HarmonicPointMotion::solveSelectedDevice(const HarmonicMotion
 HarmonicResult HarmonicPointMotion::solve(const std::vector<Point>& boundary,bool represented){
     auto& d=*data_;if(boundary.size()!=std::size_t(d.count))throw std::invalid_argument("harmonic motion boundary shape mismatch");
     PinnedTransferQueue::Operation operation(d.transfer);d.boundary.upload(boundary,d.transfer);
-    const auto device=d.enqueue(d.points.pointer,d.boundary.pointer,d.penalties.pointer,nullptr,represented,d.stream,d.externalGeometryUsed);
+    const auto device=d.enqueue(d.points.pointer,d.boundary.pointer,nullptr,represented,d.stream,d.externalGeometryUsed);
     HarmonicDeviceStatus status;d.transfer.download(&status,device.status,sizeof(status));d.transfer.finish();
     HarmonicResult result;result.residual=status.residual;result.iterations=status.iterations;
     result.errorPoint=status.errorPoint;result.errorKind=status.errorKind;
@@ -871,36 +926,6 @@ __global__ void __maxnreg__(40) solveQr(Rows rows,Columns columns,Tolerance rank
     }
 }
 
-}
-struct DenseMinimumNorm::Implementation {
-    cudaStream_t stream=nullptr;PinnedTransferQueue transfer;
-    int blocks=1;
-    Array<double> matrix,rhs,norm,delta;Array<int> order,invalid;Array<QrControl> control;
-    Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);}
-    ~Implementation(){transfer.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
-    void prepare(int nr,int nc){
-        const int threads=workPlan().sparseBlockThreads;
-        blocks=cooperativeBlocks(solveQr<false,int,int,double>,qrParallelRows(nr,nc)?1+(nr-1)/threads:std::max(1,nr),threads);
-        matrix.reserve(std::size_t(nr)*nc);rhs.reserve(nr);norm.reserve(nr);delta.reserve(nc);
-        order.reserve(nr);invalid.reserve(nr);control.reserve(1);
-    }
-};
-DenseMinimumNorm::DenseMinimumNorm():data_(new Implementation){}
-DenseMinimumNorm::~DenseMinimumNorm()=default;
-MinimumNormResult DenseMinimumNorm::solve(int nr,int nc,const std::vector<double>& matrix,const std::vector<double>& rhs,double tolerance){
-    if(nr<0||nc<0||matrix.size()!=std::size_t(nr)*nc||rhs.size()!=std::size_t(nr))
-        throw std::invalid_argument("minimum-norm matrix shape mismatch");
-    auto& d=*data_;d.prepare(nr,nc);PinnedTransferQueue::Operation operation(d.transfer);
-    d.matrix.upload(matrix,d.transfer);d.rhs.upload(rhs,d.transfer);
-    if(nc)checked(cudaMemsetAsync(d.delta.pointer,0,std::size_t(nc)*sizeof(double),d.stream));
-    if(nr)qrNorms<false><<<(nr+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,d.stream>>>(nr,nc,d.matrix.pointer,d.norm.pointer,d.order.pointer,d.invalid.pointer);
-    qrInitialize<<<1,1,0,d.stream>>>(nr,nc,d.norm.pointer,d.invalid.pointer,d.control.pointer);
-    void* arguments[]={&nr,&nc,&tolerance,&d.matrix.pointer,&d.norm.pointer,&d.order.pointer,&d.rhs.pointer,&d.delta.pointer,&d.control.pointer};
-    checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveQr<false,int,int,double>),d.blocks,workPlan().sparseBlockThreads,arguments,0,d.stream));
-    QrControl state;d.transfer.download(&state,d.control.pointer,sizeof(state));d.transfer.finish();
-    MinimumNormResult result;result.rank=state.rank;result.initialized=state.error!=1;result.valid=state.error==0;
-    if(result.initialized){d.delta.download(result.delta,nc,d.transfer);d.rhs.download(result.rhs,nr,d.transfer);}
-    d.transfer.finish();return result;
 }
 
 namespace {
@@ -1086,7 +1111,6 @@ std::vector<Point> SweepLinearization::correction(){auto& d=*data_;PinnedTransfe
 
 #include "HarmonicSweepCorrection.cuh"
 
-#include "NormalHeightMotion.cuh"
 
 #include "SweepTrial.cuh"
 #include "SweepResidual.cuh"

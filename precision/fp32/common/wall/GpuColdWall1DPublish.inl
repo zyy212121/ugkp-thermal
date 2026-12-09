@@ -1,6 +1,6 @@
 
     ringCoolingPower = ringConductance*
-        (__shfl_sync(mask, guessedTemperature, 0, 8) - wallTemperatureK);
+        ((__shfl_sync(mask, guessedTemperature, 0, 8) - wallTemperatureK) - wallTemperatureLow);
     ColdWallThermalReal connectedFraction = coldWall1DSolidFractionFromKnownTemperature
     (
         guessedTemperature,
@@ -102,11 +102,11 @@
         groupMeanTemperature =
             coldWallCarryTemperature
             (
-                meanEnthalpy,
+                meanEnthalpy+(conservativelyAccounted?publishedRemainder:GpuReal(0)),
                 s.coldWallSolidificationParameters
             );
     }
     meanTemperatureK = __shfl_sync(mask, groupMeanTemperature, 0, 8);
     frozenFootprintAreaM2 = frozenArea;
-    wallEnergyJ = acceptedWallPower*GpuReal(deltaTSeconds);
+    if constexpr (!conservativelyAccounted) wallEnergyJ = acceptedWallPower*GpuReal(deltaTSeconds);
     return true;

@@ -87,14 +87,12 @@ CHMT_HD inline GasQ& operator+=(GasQ& a,const GasQ& b) { a=a+b;return a; }
 struct GasPrimitive { Real rho=0;Vec3 velocity{};Real temperature=0,pressure=0,soundSpeed=0;Real Y[Ns]{}; };
 struct GasGradient { Vec3 rho{},velocity[3]{},temperature{},pressure{},Y[Ns]{}; };
 struct SolidQ { Real condensed[Nc]{},progress[Nr]{},pore[Ns]{},energy=0,porosity=0; };
-struct FilmQ { Real mass=0,enthalpy=0,species[Ns]{}; };
-struct FilmAux {
-    Real pressure=0,thickness=0,temperature=0;
-    Vec3 baseVelocity{},meanVelocity{},topVelocity{},normal{};
+struct SurfaceFront {
+    Vec3 baseVelocity{},normal{};
     Real area=0,normalVelocity=0,solidNormalVelocity=0,solidFront=0,gasFront=0;
 
 };
-using ParticleQ=ugkp::thermal::ParticleState<Vec3>;
+using ParticleQ=ugkp::thermal::ParticleState<Vec3,PhysicalVec3>;
 
 struct SstQ { Real rhoK=0,rhoOmega=0; };
 struct SstPrimitive {
@@ -120,8 +118,7 @@ enum class ThermalBoundaryKind { ZeroGradient,FixedValue };
 CHMT_HD inline bool fixedTemperature(const ThermalBoundaryKind* policy,int face) {
     return policy && policy[face]==ThermalBoundaryKind::FixedValue;
 }
-enum class ExchangeKind { GasSolid,GasFilm,SolidFilm,PoreGas,ParticleGas,ParticleWall };
-enum class FilmThermalMode { ThicknessAveraged,ResolvedNormal };
+enum class ExchangeKind { GasSolid=0,PoreGas=3,ParticleGas=4,ParticleWall=5 };
 enum class ReconstructionMode { LimitedLinear,SmoothVerification };
 enum class ErrorLocation { None,Cell,Face,Reaction,Configuration,Layer,Particle };
 enum class ErrorCode { Success=0,InvalidInput=1,Composition=2,PropertyRange=3,Inventory=4,Duplicate=5,Packet=6,Unsupported=7,Nonfinite=8 };
@@ -129,24 +126,18 @@ struct DeviceStatus { int code=0,index=-1;Real value=0;ErrorLocation location=Er
 CHMT_HD inline bool failStatus(DeviceStatus* out,ErrorCode code,int index,Real value,ErrorLocation location) {
     if(out){out->code=static_cast<int>(code);out->index=index;out->value=value;out->location=location;}return false;
 }
-constexpr unsigned ConsumeGas=1u,ConsumeSolid=2u,ConsumeFilm=4u,ConsumeParticle=8u;
-constexpr int GasParticipant=0,SolidParticipant=1,FilmParticipant=2,ParticleParticipant=3,NParticipants=4;
+constexpr unsigned ConsumeGas=1u,ConsumeSolid=2u,ConsumeParticle=8u;
 struct ExchangePacket {
     std::uint64_t step=0,geometry=0,face=0;int stage=0;ExchangeKind kind=ExchangeKind::GasSolid;
-    int gasCell=-1,solidCell=-1,filmFace=-1,particleIndex=-1;
+    int gasCell=-1,solidCell=-1,particleIndex=-1;
     Real mass=0,species[Ns]{},condensed[Nc]{},pore[Ns]{},poreSweep[Ns]{};Vec3 momentum{};
-    Real energy=0,conductive=0,advective=0,pressureWork=0,viscousWork=0,radiation=0,liquidKineticAdvection=0;
+    Real energy=0,conductive=0,advective=0,pressureWork=0,viscousWork=0,radiation=0;
     unsigned consumerMask=0;
 
 
 
 
 
-
-};
-struct FilmPressureVolumeUpdate {
-    std::uint64_t step=0,geometry=0,face=0;int stage=0,filmFace=-1;
-    Real oldPV=0,newPV=0;bool consumed=false;
 
 };
 struct Tolerances {
@@ -160,9 +151,6 @@ struct Budget {
     Vec3 boundaryMomentum{};
     Vec3 supportImpulse{};
     Real supportWork=0,bodyWork=0,gclResidual=0;
-    Real exchangeMass[NParticipants]{},exchangeSpecies[NParticipants][Ns]{},exchangeEnergy[NParticipants]{};
-    Vec3 exchangeMomentum[NParticipants]{};
-    Real filmPressureVolume=0,filmKineticAdvection=0,filmKineticStorage=0,filmReducedResidual=0,filmKineticDefect=0;
     Real thinLayerGeometryDefect=0,thinLayerStressDefect=0,numericalEnergyResidual=0;
     Real turbulenceOmegaConstraint=0;
     Real turbulenceInventory=0,turbulenceProduction=0,turbulenceDissipation=0,turbulenceBoundaryFlux=0;

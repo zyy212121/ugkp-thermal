@@ -13,7 +13,7 @@ struct CoupledSurfaceRecord {
 __device__ inline void packCoupledSurfaceRecord(int slot,const CoupledSurfaceRecord* records,int count,
     const int* faces,ugkp::thermal::ParticleWallExchangeView particle,
     CoupledSurfaceDownload* output,CoupledWallDownload* wallOutput,
-    CoupledRecordFailure* failure,int solids,int films,bool captureDrive){
+    CoupledRecordFailure* failure,int solids,bool captureDrive){
     if(slot>=count)return;
     const auto& in=records[slot];auto& out=output[slot];
     if(captureDrive){
@@ -31,7 +31,7 @@ __device__ inline void packCoupledSurfaceRecord(int slot,const CoupledSurfaceRec
         if(captureDrive||in.failed==2){wall.transportCode=in.wallTransportCode;wall.status=in.wallStatus;}
     }
     if(in.failed)atomicMin(&failure->wall,slot);
-    if(coupledRecordOwnerFailure(out,solids,films))atomicMin(&failure->owner,slot);
+    if(coupledRecordOwnerFailure(out,solids))atomicMin(&failure->owner,slot);
 }
 struct CoupledSurfaceArchiveView {
     CoupledSurfaceDownload* surface;
@@ -48,7 +48,7 @@ struct CoupledSurfaceArchiveView {
 template<bool oneBlock>
 __global__ void packCoupledSurfaceKernel(const CoupledSurfaceRecord* records,int count,
     const int* faces,ugkp::thermal::ParticleWallExchangeView particle,CoupledSurfaceArchiveView storage,
-    CoupledRecordFailure* failure,int solids,int films,ugkp::diagnostics::DeviceContext* diagnostics)
+    CoupledRecordFailure* failure,int solids,ugkp::diagnostics::DeviceContext* diagnostics)
 {
     __shared__ CoupledRecordFailure local;
     if constexpr(oneBlock){
@@ -58,33 +58,33 @@ __global__ void packCoupledSurfaceKernel(const CoupledSurfaceRecord* records,int
     }
     const auto frame=storage.current(count);
     const int slot=blockIdx.x*blockDim.x+threadIdx.x;
-    packCoupledSurfaceRecord(slot,records,count,faces,particle,frame.surface,frame.wall,failure,solids,films,frame.captureDrive);
+    packCoupledSurfaceRecord(slot,records,count,faces,particle,frame.surface,frame.wall,failure,solids,frame.captureDrive);
     if constexpr(oneBlock){
         __syncthreads();
-        if(!threadIdx.x)reportCoupledRecordFailure(local,count,frame.surface,frame.wall,faces,solids,films,diagnostics);
+        if(!threadIdx.x)reportCoupledRecordFailure(local,count,frame.surface,frame.wall,faces,solids,diagnostics);
     }
 }
 __global__ void validateCoupledSurfaceKernel(const CoupledRecordFailure* failure,int count,
-    CoupledSurfaceArchiveView storage,const int* faces,int solids,int films,ugkp::diagnostics::DeviceContext* diagnostics)
+    CoupledSurfaceArchiveView storage,const int* faces,int solids,ugkp::diagnostics::DeviceContext* diagnostics)
 {
     if(!blockIdx.x&&!threadIdx.x){
         const auto frame=storage.current(count);
-        reportCoupledRecordFailure(*failure,count,frame.surface,frame.wall,faces,solids,films,diagnostics);
+        reportCoupledRecordFailure(*failure,count,frame.surface,frame.wall,faces,solids,diagnostics);
     }
 }
 inline void enqueueCoupledSurfaceArchive(const CoupledSurfaceRecord* records,int count,const int* faces,
     ugkp::thermal::ParticleWallExchangeView particle,CoupledSurfaceArchiveView storage,
-    CoupledRecordFailure* failure,int solids,int films,ugkp::diagnostics::DeviceContext* diagnostics,
+    CoupledRecordFailure* failure,int solids,ugkp::diagnostics::DeviceContext* diagnostics,
     int threads,cudaStream_t stream)
 {
     if(!count)return;
     if(count<=threads){
         packCoupledSurfaceKernel<true><<<1,threads,0,stream>>>(records,count,faces,particle,storage,
-            failure,solids,films,diagnostics);
+            failure,solids,diagnostics);
     }else{
         resetCoupledRecordFailure<<<1,1,0,stream>>>(failure,count);
         packCoupledSurfaceKernel<false><<<(count+threads-1)/threads,threads,0,stream>>>(records,count,faces,
-            particle,storage,failure,solids,films,diagnostics);
-        validateCoupledSurfaceKernel<<<1,1,0,stream>>>(failure,count,storage,faces,solids,films,diagnostics);
+            particle,storage,failure,solids,diagnostics);
+        validateCoupledSurfaceKernel<<<1,1,0,stream>>>(failure,count,storage,faces,solids,diagnostics);
     }
 }

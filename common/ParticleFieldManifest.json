@@ -7,7 +7,12 @@
       "marker": "UGKP_CHT_PARTICLES_SCHEMA11_NATIVE64_RAW_COLD_BIN",
       "field_order": "schema7 ordinals followed by pThermalEnthalpyResidual",
       "scalar_types": "host.CHT; native 8-node cold1D enthalpy double, legacy 64-node cold2D enthalpy float",
-      "bytes_per_particle": 645
+      "bytes_per_particle": 645,
+      "cold1D_extension": {
+        "marker": "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE{32,64}_COLD_PROFILE_BIN",
+        "fields": ["pColdEnthalpyDatum", "pColdProfileRemainder"],
+        "layout": "Two little-endian float64 arrays at the end of each native chunk, one value per particle per field. Schema 13 contains the datum alone. The device uses GpuReal."
+      }
     },
     "FSH": {
       "marker": "UGKP_FSH_PARTICLES_SCHEMA8_FP64_FIELDS_BIN",

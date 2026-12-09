@@ -16,36 +16,16 @@ int submitCsrSegmentedReductionTasks(DeviceState* s,const int block,
     if(err!=cudaSuccess){setLastError("materializeCsrReductionTasksKernel launch",err);return 1;}
     return 0;
 }
-int prepareCsrSegmentedReductionTasksImpl(DeviceState* s,const int block,
-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR,bool inspectionOnly)
+int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
+    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR)
 {
     s->csrTasksReady=0;
     if(s->csrHeavyReductionEnabled==0||s->particleCapacity<=0)return 0;
 #if GPU_DIRECTORY_OWNS_TILE_POLICY
     s->csrReductionDirectoryKind=static_cast<int>(GPU_DIRECTORY_SELECTOR);
 #endif
-#ifdef UGKP_RESIDENT_CSR_CHOICE
-    const int result=launchCsrConditional(s,GPU_DIRECTORY_ARGUMENT,block,GPU_DIRECTORY_ARGUMENT,0,
-        [&](cudaStream_t stream,bool heavy){
-            if(heavy)return submitCsrSegmentedReductionTasks(s,block,GPU_DIRECTORY_SELECTOR,stream);
-            auto err=cudaMemsetAsync(s->csrHeavyTaskCount,0,sizeof(int),stream);
-            if(err==cudaSuccess)err=cudaMemsetAsync(s->csrHeavyCellCount,0,sizeof(int),stream);
-            if(err!=cudaSuccess){setLastError("clear inactive automatic CSR schedule",err);return 1;}
-            return 0;
-        },inspectionOnly);
-#else
     const int result=submitCsrSegmentedReductionTasks(s,block,GPU_DIRECTORY_SELECTOR,ugkp::gpu::particleRecordingStream(s));
-#endif
     if(result)return result;
     s->csrPreparedDirectoryKind=GPU_DIRECTORY_ARGUMENT;s->csrTasksReady=1;
     return 0;
-}
-
-int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR){
-    return prepareCsrSegmentedReductionTasksImpl(s,block,GPU_DIRECTORY_SELECTOR,false);
-}
-int prepareCsrSegmentedReductionTasksOnInspection(DeviceState* s,const int block,
-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR){
-    return prepareCsrSegmentedReductionTasksImpl(s,block,GPU_DIRECTORY_SELECTOR,true);
 }

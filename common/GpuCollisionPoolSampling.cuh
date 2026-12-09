@@ -33,13 +33,11 @@ __device__ void sampleOnePoissonPoolParticle
         return;
     }
 
-    const GPU_OPERATOR_REAL invM = GPU_OPERATOR_R(1.0)/poolMass;
-    const GPU_OPERATOR_REAL targetUx = s.poissonPoolMomX[c]*invM;
-    const GPU_OPERATOR_REAL targetUy = s.poissonPoolMomY[c]*invM;
-    const GPU_OPERATOR_REAL targetUz = s.poissonPoolMomZ[c]*invM;
-    const GPU_OPERATOR_REAL targetKinetic = GPU_OPERATOR_R(0.5)*sqr3(targetUx, targetUy, targetUz);
-    const GPU_OPERATOR_REAL targetThetaRaw =
-        clampMin(s.poissonPoolEnergy[c]*invM - targetKinetic, GPU_OPERATOR_R(0.0))/GPU_OPERATOR_R(1.5);
+    const GPU_OPERATOR_REAL targetUx = s.poissonPoolMomX[c];
+    const GPU_OPERATOR_REAL targetUy = s.poissonPoolMomY[c];
+    const GPU_OPERATOR_REAL targetUz = s.poissonPoolMomZ[c];
+    const GPU_OPERATOR_REAL targetThetaRaw = collisionCentralTheta(
+        {poolMass,targetUx,targetUy,targetUz,s.poissonPoolEnergy[c]});
 
     GPU_OPERATOR_REAL targetTheta = targetThetaRaw;
 
@@ -62,6 +60,33 @@ __device__ void sampleOnePoissonPoolParticle
     normalPairDevice(rng, z0, z1);
     normalPairDevice(rng, z2, z3);
     (void) z3;
+
+    const bool singletonMobile = n == 1
+#if GPU_OPERATOR_THERMAL
+        && s.pStuck[i] == 0
+#endif
+        ;
+    if (singletonMobile)
+    {
+
+
+
+        if (applyThetaDrag)
+        {
+            const GpuReal alpha=clampRange(finiteOr(s.thetaDragAlpha[c],1.0f),0.0f,1.0f);
+            if (alpha != 1.0f) s.pTheta[i] *= alpha;
+        }
+        s.pRng[i]=rng;
+        if constexpr (!AtomicMoments)
+        {
+            const GpuReal one[5]={s.pm[i],s.pux[i],s.puy[i],s.puz[i],1.5f*s.pm[i]*s.pTheta[i]};
+
+            GpuReal state[5]={moments[0],moments[1],moments[2],moments[3],moments[4]};
+            mergeCollisionMomentGroup(state,one);
+            for(int k=0;k<5;++k)moments[k]=state[k];
+        }
+        return;
+    }
 
     const GPU_OPERATOR_REAL ux = targetUx + sigma*z0;
     const GPU_OPERATOR_REAL uy = targetUy + sigma*z1;
@@ -117,24 +142,12 @@ __device__ void sampleOnePoissonPoolParticle
 #if GPU_OPERATOR_THERMAL
     const GPU_OPERATOR_REAL sampleMass = s.pm[i];
 #endif
-    const GPU_OPERATOR_REAL sampleFluctuationX = sampledUx - targetUx;
-    const GPU_OPERATOR_REAL sampleFluctuationY = sampledUy - targetUy;
-    const GPU_OPERATOR_REAL sampleFluctuationZ = sampledUz - targetUz;
-    const GPU_OPERATOR_REAL contribution[4] = {
-        sampleMass*sampleFluctuationX, sampleMass*sampleFluctuationY,
-        sampleMass*sampleFluctuationZ,
-        sampleMass*sqr3(sampleFluctuationX,sampleFluctuationY,sampleFluctuationZ)};
-    if constexpr (AtomicMoments)
+    if constexpr (!AtomicMoments)
     {
-        atomicAdd(&s.poolThermalSumUx[c],contribution[0]);
-        atomicAdd(&s.poolThermalSumUy[c],contribution[1]);
-        atomicAdd(&s.poolThermalSumUz[c],contribution[2]);
-        atomicAdd(&s.poolThermalSumU2[c],contribution[3]);
-    }
-    else
-    {
-        #pragma unroll
-        for(int k=0;k<4;++k) moments[k]+=contribution[k];
+        const GpuReal one[5]={sampleMass,sampledUx,sampledUy,sampledUz,0.0f};
+        GpuReal state[5]={moments[0],moments[1],moments[2],moments[3],moments[4]};
+        mergeCollisionMomentGroup(state,one);
+        for(int k=0;k<5;++k)moments[k]=state[k];
     }
 #if GPU_OPERATOR_THERMAL
     appendSelectedStuckParticleIndex(s, i);

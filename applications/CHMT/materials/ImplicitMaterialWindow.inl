@@ -6,7 +6,7 @@ struct WindowRecession {
 bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWindowRemoval>& removal,
     const PhysicsConfig& p,Real dt,HostState& next,CoupledMeshSweeps& swept,CpuMaterialReport& report,
     std::string& error,WindowRecession* coupled=nullptr){
-    next.filmAux=dryGeometryAux(base);
+    next.surfaceFront=dryGeometryAux(base);
     const auto& surface=base.surface;
     const auto count=surface.solidFace.size();
     if(!hasSurfaceRecession(p.meshMotion.policy)||count==0)return true;
@@ -44,7 +44,7 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
         }
         const Real previous=remainder.empty()?0:remainder[f];
         needsMotion|=targets[f]+previous!=0;
-        next.filmAux[f]=materialRecessionFront(next.filmAux[f],targets[f],surface.area[f],dt);
+        next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],targets[f],surface.area[f],dt);
     }
     if(coupled)coupled->faceVolume.assign(count,0);
     if(!needsMotion){
@@ -53,10 +53,14 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     }
     HostState old;
     old.gasMesh=base.gasMesh;old.solidMesh=base.solidMesh;old.surface=base.surface;
-    old.filmAux=dryGeometryAux(base);old.solidSweepRemainder=std::move(remainder);
+    old.surfaceFront=dryGeometryAux(base);old.solidSweepRemainder=std::move(remainder);
     SweepConstraintReport motion;
-    if(!moveCoupledMeshesConstrained(old,next.filmAux,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
-        motion,error,materialSweepControls(p.numerics.meshMotion),p.tolerances,nullptr,&swept))return false;
+    if(!moveCoupledMeshesConstrained(old,next.surfaceFront,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
+        motion,error,materialSweepControls(p.numerics.meshMotion),p.tolerances,nullptr,&swept)){
+        if(motion.status==SweepConstraintStatus::InvalidTrajectory||motion.status==SweepConstraintStatus::Nonconverged)
+            error+="; the recession step of this coupling window cannot be resolved by the mesh, reduce thermalCoupling.solidContactCouplingInterval";
+        return false;
+    }
     if(!updateMaterialSweepRemainder(old,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,error,p.diagnostics))return false;
     ++report.geometrySolves;
     report.geometryCorrection=!identicalPoints(base.gasMesh.points,next.gasMesh.points)
@@ -68,9 +72,9 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     next.budget.gclResidual=std::max(next.budget.gclResidual,gcl);
     for(std::size_t f=0;f<count;++f){
         const auto displacement=swept.solid[surface.solidFace[f]];
-        next.filmAux[f]=materialRecessionFront(old.filmAux[f],displacement,surface.area[f],dt);
-        next.filmAux[f].area=next.surface.area[f];
-        next.filmAux[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
+        next.surfaceFront[f]=materialRecessionFront(old.surfaceFront[f],displacement,surface.area[f],dt);
+        next.surfaceFront[f].area=next.surface.area[f];
+        next.surfaceFront[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
             PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
         if(coupled)coupled->faceVolume[f]=displacement;
         report.recessionVolume+=displacement;
@@ -101,12 +105,12 @@ bool applyThermalExpansion(const HostState& base,const PhysicsConfig& p,Real dt,
     HostState recoiled;
     if(coupled){
         recoiled.gasMesh=std::move(next.gasMesh);recoiled.solidMesh=std::move(next.solidMesh);
-        recoiled.surface=std::move(next.surface);recoiled.filmAux=next.filmAux;
+        recoiled.surface=std::move(next.surface);recoiled.surfaceFront=next.surfaceFront;
         recoiled.solidSweepRemainder=carry;
     }
     const auto& geometry=coupled?recoiled:base;
-    const auto& originalFront=coupled?recoiled.filmAux:next.filmAux;
-    std::vector<FilmAux> front;
+    const auto& originalFront=coupled?recoiled.surfaceFront:next.surfaceFront;
+    std::vector<SurfaceFront> front;
     front.reserve(targets.size());
     for(std::size_t f=0;f<targets.size();++f){
         front.push_back(materialRecessionFront(originalFront[f],targets[f],geometry.surface.area[f],dt));
@@ -125,7 +129,7 @@ bool applyThermalExpansion(const HostState& base,const PhysicsConfig& p,Real dt,
         if(!makeStageGeometry(base.gasMesh,gasPoints,dt,next.gasMesh,swept.gas,error,p.tolerances)
             ||!makeStageGeometry(base.solidMesh,solidPoints,dt,next.solidMesh,swept.solid,error,p.tolerances)
             ||!rebuildTrajectorySurface(base,next.gasMesh,next.solidMesh,dt,next.surface,error,p.tolerances))return false;
-        next.filmAux=dryGeometryAux(base);
+        next.surfaceFront=dryGeometryAux(base);
     }
     auto thermalSweeps=swept.solid;
     report.netSweptVolume=0;
@@ -133,11 +137,11 @@ bool applyThermalExpansion(const HostState& base,const PhysicsConfig& p,Real dt,
         const int face=base.surface.solidFace[f];const Real actual=swept.solid[face];
         if(receded){
             thermalSweeps[face]-=recession.faceVolume[f];
-            next.surface.baseVelocity[f]=next.filmAux[f].baseVelocity;
+            next.surface.baseVelocity[f]=next.surfaceFront[f].baseVelocity;
         }
-        next.filmAux[f]=materialRecessionFront(next.filmAux[f],actual,base.surface.area[f],dt);
-        next.filmAux[f].area=next.surface.area[f];
-        next.filmAux[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
+        next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],actual,base.surface.area[f],dt);
+        next.surfaceFront[f].area=next.surface.area[f];
+        next.surfaceFront[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
             PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
         report.thermalExpansionVolume+=thermalSweeps[face];
         report.netSweptVolume+=actual;

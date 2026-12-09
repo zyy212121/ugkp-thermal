@@ -21,35 +21,12 @@ CHMT_HD inline Real darcyPressureRelaxation(Real storage,Real permeability,Real 
 
 
 
-CHMT_HD inline bool filmReceivesSurfaceRadiation(bool coupled,const ExchangePacket* primary){
-    return !coupled||(primary&&primary->kind==ExchangeKind::GasFilm);
-}
 CHMT_HD inline SolidQ assembleSolidCandidate(const SolidQ& base,const SolidQ& rhs,Real dt,
     const ExchangePacket* packets,int count,int cell) {
     SolidQ next=addSolid(base,rhs,dt);
     for(int i=0;i<count;++i)if((requiredConsumers(packets[i].kind)&ConsumeSolid)&&packets[i].solidCell==cell)
         next=addSolid(next,packetDelta(packets[i]).solid);
     return next;
-}
-CHMT_HD inline FilmQ assembleFilmCandidate(const FilmQ& base,const FilmQ& rhs,Real dt,
-    const ExchangePacket* packets,int count,int face,const FilmPressureVolumeUpdate& storage,Real radiation) {
-    FilmQ next=base;next.mass+=dt*rhs.mass;
-    next.enthalpy=(base.enthalpy-storage.oldPV)+dt*rhs.enthalpy;
-    for(int s=0;s<Ns;++s)next.species[s]+=dt*rhs.species[s];
-    for(int i=0;i<count;++i)if(packets[i].kind!=ExchangeKind::SolidFilm&&(requiredConsumers(packets[i].kind)&ConsumeFilm)&&packets[i].filmFace==face){
-        const auto d=packetDelta(packets[i]).film;next.mass+=d.mass;
-        next.enthalpy-=packets[i].energy;next.enthalpy+=packets[i].liquidKineticAdvection;
-        for(int s=0;s<Ns;++s)next.species[s]+=d.species[s];
-    }
-    next.enthalpy+=dt*radiation;
-    for(int i=0;i<count;++i)if(packets[i].kind==ExchangeKind::SolidFilm&&packets[i].filmFace==face){
-        const auto d=packetDelta(packets[i]).film;next.mass+=d.mass;
-
-
-        next.enthalpy+=packets[i].liquidKineticAdvection;next.enthalpy+=packets[i].energy;
-        for(int s=0;s<Ns;++s)next.species[s]+=d.species[s];
-    }
-    next.enthalpy+=storage.newPV;return next;
 }
 
 

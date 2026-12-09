@@ -15,6 +15,10 @@ static constexpr std::uint32_t maximumChunkParticles = 262144u;
 static constexpr const char* schema9ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA9_FLOAT_COLD_PROFILES_BIN";
 static constexpr const char* native64ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA11_NATIVE64_RAW_COLD_BIN";
 static constexpr const char* native32ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA12_NATIVE32_RAW_COLD_BIN";
+static constexpr const char* datum32ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA13_NATIVE32_COLD_DATUM_BIN";
+static constexpr const char* datum64ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA13_NATIVE64_COLD_DATUM_BIN";
+static constexpr const char* profile32ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE32_COLD_PROFILE_BIN";
+static constexpr const char* profile64ChtMarker = "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE64_COLD_PROFILE_BIN";
 static constexpr const char* currentChtMarker = ugkp::precision::compiledBits == 32 ? native32ChtMarker : native64ChtMarker;
 static constexpr const char* currentFshMarker = "UGKP_FSH_PARTICLES_SCHEMA8_FP64_FIELDS_BIN";
 template<class DiskTime> inline const char* marker();
@@ -157,8 +161,11 @@ inline void missingRestartField(std::ostream&,std::size_t) {
     throw std::runtime_error("missing restart source field");
 }
 using MissingFieldWriter = void(*)(std::ostream&,std::size_t);
-template<bool HasCarry, class View, class Missing = MissingFieldWriter>
-inline void writeCurrent(std::ostream& os,const char* name,const View& v,Missing missing = missingRestartField)
+struct NoChunkExtension {
+    void operator()(std::size_t,std::size_t) const {}
+};
+template<bool HasCarry, class View, class Missing = MissingFieldWriter, class Extension=NoChunkExtension>
+inline void writeCurrent(std::ostream& os,const char* name,const View& v,Missing missing = missingRestartField, Extension extension = {})
 {
     os << name << ' ' << v.count << ' ' << maximumChunkParticles << '\n';
     for (std::size_t begin=0;begin<v.count;)
@@ -167,12 +174,12 @@ inline void writeCurrent(std::ostream& os,const char* name,const View& v,Missing
         writeArray(os,&chunk,0,1);
         currentFields<HasCarry>(v,begin,chunk,[&](const auto* p,std::size_t b,std::size_t n)
         { if (p) writeArray(os,p,b,n); else missing(os,n*sizeof(*p)); });
-        begin+=chunk;
+        extension(begin,chunk); begin+=chunk;
     }
     if (!os.good()) throw std::runtime_error("failed writing particle restart header");
 }
-template<bool HasCarry, class Cold2DDiskReal=void, class View>
-inline void readCurrentPayload(std::istream& is,std::uint32_t bound,const View& v)
+template<bool HasCarry, class Cold2DDiskReal=void, class View, class Extension=NoChunkExtension>
+inline void readCurrentPayload(std::istream& is,std::uint32_t bound,const View& v, Extension extension = {})
 {
     (void)bound;
     char sep=0; is.get(sep); if (sep=='\r') is.get(sep);
@@ -192,14 +199,14 @@ inline void readCurrentPayload(std::istream& is,std::uint32_t bound,const View& 
             }
             readArray(is,p,b,n);
         });
-        begin+=chunk;
+        extension(begin,chunk); begin+=chunk;
     }
 }
 
 
 
-template<bool HasCarry, class View>
-inline void readFloatColdChtPayload(std::istream& is,std::uint32_t bound,const View& v)
+template<bool HasCarry, class View, class Extension=NoChunkExtension>
+inline void readFloatColdChtPayload(std::istream& is,std::uint32_t bound,const View& v, Extension extension = {})
 {
     (void)bound;
     char separator=0;is.get(separator);if(separator=='\r')is.get(separator);
@@ -215,12 +222,12 @@ inline void readFloatColdChtPayload(std::istream& is,std::uint32_t bound,const V
         if constexpr(HasCarry)readArray(is,v.pThermalEnthalpyResidual,begin,chunk);
         else if(v.pThermalEnthalpyResidual)
             std::fill(v.pThermalEnthalpyResidual+begin,v.pThermalEnthalpyResidual+begin+chunk,0.);
-        begin+=chunk;
+        extension(begin,chunk); begin+=chunk;
     }
 }
 
-template<class View>
-inline void readNative64ChtPayload(std::istream& is,std::uint32_t bound,const View& v)
+template<class View, class Extension=NoChunkExtension>
+inline void readNative64ChtPayload(std::istream& is,std::uint32_t bound,const View& v, Extension extension = {})
 {
     (void)bound;
     char sep=0;is.get(sep);if(sep=='\r')is.get(sep);
@@ -239,13 +246,14 @@ inline void readNative64ChtPayload(std::istream& is,std::uint32_t bound,const Vi
         std::vector<double> residual(chunk);readArray(is,residual.data(),0,chunk);
         if(v.pThermalEnthalpyResidual)
             for(std::size_t j=0;j<chunk;++j)v.pThermalEnthalpyResidual[begin+j]=0;
-        begin+=chunk;
+        extension(begin,chunk); begin+=chunk;
     }
 }
 
-template<class View,class Missing = MissingFieldWriter>
-inline void writeNative32Cht(std::ostream& os,const View& v,Missing missing = missingRestartField){
- os<<native32ChtMarker<<' '<<v.count<<' '<<maximumChunkParticles<<'\n';
+template<class View,class Missing = MissingFieldWriter, class Extension=NoChunkExtension>
+inline void writeNative32Cht(std::ostream& os,const View& v,Missing missing = missingRestartField,const char* marker = native32ChtMarker, Extension extension = {})
+{
+ os<<marker<<' '<<v.count<<' '<<maximumChunkParticles<<'\n';
  for(std::size_t begin=0;begin<v.count;){
   const std::uint32_t chunk=std::min<std::size_t>(maximumChunkParticles,v.count-begin);writeArray(os,&chunk,0,1);
   fields(v,begin,chunk,[&](const auto& p,std::size_t b,std::size_t n){
@@ -256,11 +264,12 @@ inline void writeNative32Cht(std::ostream& os,const View& v,Missing missing = mi
    }else if(static_cast<const void*>(p)==static_cast<const void*>(v.pColdNodeSpecificEnthalpy)){
     std::vector<float> nodes(n);for(std::size_t j=0;j<n;++j)nodes[j]=static_cast<float>(p[b+j]);writeArray(os,nodes.data(),0,n);
    }else writeArray(os,p,b,n);
-  });begin+=chunk;
+  });extension(begin,chunk); begin+=chunk;
  }
 }
-template<class View>
-inline void readNative32ChtPayload(std::istream& is,std::uint32_t bound,const View& v){
+template<class View, class Extension=NoChunkExtension>
+inline void readNative32ChtPayload(std::istream& is,std::uint32_t bound,const View& v, Extension extension = {})
+{
  (void)bound;char sep=0;is.get(sep);if(sep=='\r')is.get(sep);
  if(sep!='\n')throw std::runtime_error("invalid native32 particle header terminator");
  for(std::size_t begin=0;begin<v.count;){
@@ -272,7 +281,7 @@ inline void readNative32ChtPayload(std::istream& is,std::uint32_t bound,const Vi
    else readArray(is,p,b,n);
   });
   if(v.pThermalEnthalpyResidual)std::fill(v.pThermalEnthalpyResidual+begin,v.pThermalEnthalpyResidual+begin+chunk,0.);
-  begin+=chunk;
+  extension(begin,chunk); begin+=chunk;
  }
 }
 

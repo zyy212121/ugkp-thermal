@@ -1,12 +1,14 @@
 #pragma once
 #include "ParticleBaseSlot.H"
 #include "CsrPersistentQueue.cuh"
+#include "GpuCollisionCellCentralReduction.cuh"
 
 
 __device__ __forceinline__ void publishPoissonSampleMoments
 (DeviceState& s,int c,const GPU_OPERATOR_REAL* q) {
-    s.poolThermalSumUx[c]=q[0];s.poolThermalSumUy[c]=q[1];
-    s.poolThermalSumUz[c]=q[2];s.poolThermalSumU2[c]=q[3];
+    s.poolThermalMass[c]=q[0];
+    s.poolThermalSumUx[c]=q[1];s.poolThermalSumUy[c]=q[2];
+    s.poolThermalSumUz[c]=q[3];s.poolThermalSumU2[c]=q[4];
 }
 __device__ __forceinline__ int poissonSampleLogicalParcel
 (const DeviceState& s,int c,int pos,bool split) {
@@ -20,7 +22,7 @@ struct PoissonSampleTask {
         *current=s.csrReductionTasks[task];return true;
     }
     __device__ void execute(DeviceState& s,int task) {
-        const auto d=*current;GPU_OPERATOR_REAL q[4]={};
+        const auto d=*current;GPU_OPERATOR_REAL q[5]={};
         for(int pos=d.begin+threadIdx.x;pos<d.end;pos+=blockDim.x) {
             int i;
             if(d.source==static_cast<int>(CsrReductionTaskSource::splitLogical))
@@ -29,10 +31,10 @@ struct PoissonSampleTask {
             else i=s.sortedParticleIndex[pos];
             sampleOnePoissonPoolParticle<false>(s,i,thetaDrag!=0,q);
         }
-        blockReduceComponentSums<4>(q,scratch);
+        blockReduceCollisionMoments<5>(q,scratch,d.end-d.begin);
         if(!threadIdx.x) {
             if(s.csrCellTaskCount[d.cell]==1)publishPoissonSampleMoments(s,d.cell,q);
-            else for(int k=0;k<4;++k)s.csrHeavyPartials[8u*size_t(task)+k]=q[k];
+            else for(int k=0;k<5;++k)s.csrCollisionPartials[8u*size_t(task)+k]=q[k];
         }
     }
 };
@@ -45,11 +47,15 @@ struct PoissonSampleFinalize {
     GPU_OPERATOR_REAL* scratch;
     __device__ bool prepare(DeviceState&,int){return true;}
     __device__ void execute(DeviceState& s,int index) {
-        const int c=s.csrMultiTaskCellList[index];GPU_OPERATOR_REAL q[4]={};
+        const int c=s.csrMultiTaskCellList[index];GPU_OPERATOR_REAL q[5]={};
         const int first=s.csrCellTaskOffset[c],end=first+s.csrCellTaskCount[c];
         for(int task=first+threadIdx.x;task<end;task+=blockDim.x)
-            for(int k=0;k<4;++k)q[k]+=s.csrHeavyPartials[8u*size_t(task)+k];
-        blockReduceComponentSums<4>(q,scratch);
+        {
+            GpuReal other[5];
+            for(int k=0;k<5;++k)other[k]=s.csrCollisionPartials[8u*size_t(task)+k];
+            mergeCollisionMomentGroup(q,other);
+        }
+        blockReduceCollisionMoments<5>(q,scratch,end-first);
         if(!threadIdx.x)publishPoissonSampleMoments(s,c,q);
     }
 };
@@ -58,15 +64,28 @@ __global__ void finalizePoissonSampleMomentsKernel(DeviceState* sp) {
     PoissonSampleFinalize operation{scratch};
     runCsrPersistentQueue(*sp,*sp->csrHeavyCellCount,operation);
 }
+__global__ void samplePoissonPoolCellsCentralKernel(DeviceState* sp,int directory,int thetaDrag)
+{
+    DeviceState& s=*sp;const int c=blockIdx.x;GpuReal q[5]={};
+    const int count=collisionDirectoryCount(s,c,directory);
+    for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
+    {
+        const int i=collisionDirectoryParticle(s,c,pos,directory);
+        sampleOnePoissonPoolParticle<false>(s,i,thetaDrag!=0,q);
+    }
+    extern __shared__ GpuReal scratch[];
+    blockReduceCollisionMoments(q,scratch,count);
+    if(!threadIdx.x)publishPoissonSampleMoments(s,c,q);
+}
 #ifndef UGKP_SAMPLE_REDUCTION_DEVICE_ONLY
 int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int directory,cudaStream_t stream) {
+    const size_t sharedBytes=5u*size_t((block+31)/32)*sizeof(GpuReal);
     if(!s->csrCellLocalPathEnabled) {
-        samplePoissonPoolParticlesKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,0);
+        samplePoissonPoolCellsCentralKernel<<<s->nCells,block,sharedBytes,stream>>>(s->deviceState,0,0);
         const auto error=cudaGetLastError();
         if(error!=cudaSuccess){setLastError("sample Poisson particles",error);return 1;}
         return 0;
     }
-    const size_t sharedBytes=4u*size_t((block+31)/32)*sizeof(GPU_OPERATOR_REAL);
     return launchCsrConditional(s,8+directory,block,directory,0,[&](cudaStream_t queue,bool heavy){
         cudaError_t error=cudaSuccess;
         if(heavy) {
@@ -82,8 +101,7 @@ int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int dire
             }
         } else {
 
-
-            samplePoissonPoolParticlesKernel<<<particleGrid,s->particleBlockThreads,0,queue>>>(s->deviceState,0);
+            samplePoissonPoolCellsCentralKernel<<<s->nCells,block,sharedBytes,queue>>>(s->deviceState,directory,0);
             error=cudaGetLastError();
         }
         if(error!=cudaSuccess){setLastError("CSR Poisson sampling moments",error);return 1;}

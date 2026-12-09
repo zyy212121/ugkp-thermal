@@ -30,6 +30,7 @@ __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATO
     s.poolThermalSumUy[c] = GPU_OPERATOR_R(0.0);
     s.poolThermalSumUz[c] = GPU_OPERATOR_R(0.0);
     s.poolThermalSumU2[c] = GPU_OPERATOR_R(0.0);
+    s.poolThermalMass[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolSampleTargetCount[c] = 0;
     s.poissonPoolMass[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolMomX[c] = GPU_OPERATOR_R(0.0);

@@ -2,6 +2,7 @@
 
 #include "RadiationPrecision.H"
 #include "../GpuParticleCaloric.H"
+#include "../GpuParticleThermalCarry.H"
 #include "../wall/ParticleWallState.H"
 #include <cmath>
 
@@ -28,10 +29,34 @@ UGKP_RADIATION_PROFILE_HD inline bool radiationParticleEligible(int status, unsi
     return status == 1 && (wallState == particleWallMobile || wallState == particleWallDeposited);
 }
 
+template<class Real>
+struct RadiationPublicationBounds
+{
+    Real minimum, maximum;
+};
+
+template<class Real, class Caloric>
+UGKP_RADIATION_PROFILE_HD RadiationPublicationBounds<Real> radiationPublicationBounds
+(
+    const ugkwp::ParticleThermalCarry<Real>& state,
+    Real minimum, Real maximum, const Caloric& law
+)
+{
+    // Contact and other energy updates can leave a particle outside the
+    // nominal interval. Its incoming state is part of the radiation bracket.
+    // A publication must not inject the energy needed to reach a bound.
+    const Real entry = Real(ugkwp::effectiveParticleTemperature(state, law));
+    return {entry < minimum ? entry : minimum, entry > maximum ? entry : maximum};
+}
+
 struct ColdRadiationProfile
 {
     const void* enthalpy = nullptr;
     int nodes = 0;
+    const GpuReal* meanRemainder=nullptr;
+    UGKP_RADIATION_PROFILE_HD RadiationReal fixedOffset()const{
+        return meanRemainder?RadiationReal(*meanRemainder):RadiationReal(0);
+    }
 };
 
 struct ParticleRadiationColdProfiles
@@ -43,6 +68,7 @@ struct ParticleRadiationColdProfiles
     const GpuReal* axialEnthalpy = nullptr;
     const float* axisymmetricEnthalpy = nullptr;
     ugkwp::ParticleCaloric caloric{};
+    const GpuReal* axialMeanRemainder=nullptr;
 
     UGKP_RADIATION_PROFILE_HD ColdRadiationProfile profile(int particle, unsigned char wallState) const
     {
@@ -54,7 +80,7 @@ struct ParticleRadiationColdProfiles
         {
             const int slot = axialSlot ? axialSlot[particle] : particle;
             return {axialEnthalpy && slot >= 0 ? axialEnthalpy + slot*coldWallAxialNodeCount : nullptr,
-                coldWallAxialNodeCount};
+                coldWallAxialNodeCount,axialMeanRemainder&&slot>=0?axialMeanRemainder+slot:nullptr};
         }
         if (interaction[wallFace] == particleWallColdWall2D)
         {
@@ -96,7 +122,7 @@ UGKP_RADIATION_PROFILE_HD inline RadiationReal coldProfileSpecificCapacity
 {
     if (profile.nodes == Foam::gpuThermal::coldWallAxialNodeCount)
         return coldNodeSpecificCapacity(static_cast<const GpuReal*>(profile.enthalpy),
-            profile.nodes,carry,bound,heating);
+            profile.nodes,carry+profile.fixedOffset(),bound,heating);
     return coldNodeSpecificCapacity(static_cast<const float*>(profile.enthalpy),
         profile.nodes,carry,bound,heating);
 }
@@ -114,13 +140,14 @@ template<class Storage>
 UGKP_RADIATION_PROFILE_HD ColdRadiationSample sampleColdRadiationNodes
 (
     const Storage* enthalpy, int count, RadiationReal carry, RadiationReal bound, bool heating,
-    RadiationReal fraction, const ugkwp::ParticleCaloric& law, Storage* publish = nullptr
+    RadiationReal fraction, const ugkwp::ParticleCaloric& law, Storage* publish = nullptr,
+    RadiationReal fixedOffset=0
 )
 {
     if (!enthalpy || count <= 0 || !std::isfinite(fraction) || fraction < 0 || fraction > 1) return {};
     constexpr bool compensated = sizeof(Storage) < sizeof(RadiationReal);
     const RadiationReal heat = fraction == 0 ? RadiationReal(0)
-        : fraction*coldNodeSpecificCapacity(enthalpy,count,carry,bound,heating);
+        : fraction*coldNodeSpecificCapacity(enthalpy,count,carry+fixedOffset,bound,heating);
     RadiationReal mean = 0, change = 0, grid = 0;
     for (int node=0; node<count; ++node)
     {
@@ -138,7 +165,7 @@ UGKP_RADIATION_PROFILE_HD ColdRadiationSample sampleColdRadiationNodes
     const RadiationReal inverseCount = RadiationReal(1)/RadiationReal(count);
     const RadiationReal storageChange = change*inverseCount;
     const RadiationReal nextCarry = compensated ? (carry-storageChange)+heat : RadiationReal(0);
-    const RadiationReal effectiveEnthalpy=mean*inverseCount+nextCarry;
+    const RadiationReal effectiveEnthalpy=(mean*inverseCount+nextCarry)+fixedOffset;
     if constexpr (compensated)
         grid=std::abs(std::nextafter(effectiveEnthalpy,heating
             ? RadiationReal(INFINITY) : -RadiationReal(INFINITY))-effectiveEnthalpy);
@@ -166,7 +193,7 @@ UGKP_RADIATION_PROFILE_HD inline ColdRadiationSample sampleColdRadiationProfile
 {
     if (profile.nodes == Foam::gpuThermal::coldWallAxialNodeCount)
         return sampleColdRadiationNodes(static_cast<const GpuReal*>(profile.enthalpy),
-            profile.nodes,RadiationReal(0),bound,heating,fraction,law);
+            profile.nodes,RadiationReal(0),bound,heating,fraction,law,static_cast<GpuReal*>(nullptr),profile.fixedOffset());
     return sampleColdRadiationNodes(static_cast<const float*>(profile.enthalpy),
         profile.nodes,carry,bound,heating,fraction,law);
 }

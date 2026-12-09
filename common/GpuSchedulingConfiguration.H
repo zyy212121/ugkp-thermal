@@ -11,16 +11,21 @@ namespace Foam
 enum class GpuHeavyReductionMode : label
 {
     disabled = 0,
-    enabled = 1,
-    automatic = 2
+    enabled = 1
 };
 
 enum class GpuCsrLevel : label
 {
     L0 = 0,
     L1 = 1,
-    L2 = 2,
-    automatic = 3
+    L2 = 2
+};
+
+enum class GpuBoundaryFaceLevel : label
+{
+    B0 = 0,
+    B1 = 1,
+    B2 = 2
 };
 
 struct GpuSchedulingConfiguration
@@ -30,15 +35,15 @@ struct GpuSchedulingConfiguration
     label maxFaceWalkHops = 32;
     label courantUpdateInterval = 1000;
     scalar maxDeltaTGrowth = 1.05;
-    GpuCsrLevel csrLevel = GpuCsrLevel::L0;
-    bool csrCellLocalPath = false;
+    GpuCsrLevel csrLevel = GpuCsrLevel::L1;
+    GpuBoundaryFaceLevel boundaryFaceLevel = GpuBoundaryFaceLevel::B1;
+    bool csrCellLocalPath = true;
     GpuHeavyReductionMode heavyReductionMode =
         GpuHeavyReductionMode::disabled;
-    label heavyReductionAutoInterval = 100;
     label particleBlockThreads = 128;
     label reductionBlockThreads = 128;
-    bool warpAggregatedBinning = false;
-    bool splitPreDirectory = false;
+    bool warpAggregatedBinning = true;
+    bool splitPreDirectory = true;
 };
 
 inline bool validGpuBlockThreads(const label value)
@@ -46,33 +51,195 @@ inline bool validGpuBlockThreads(const label value)
     return value == 32 || value == 64 || value == 128 || value == 256;
 }
 
-inline GpuCsrLevel readGpuCsrLevel
+inline const char* gpuCsrLevelName(const GpuCsrLevel level)
+{
+    switch (level)
+    {
+        case GpuCsrLevel::L0: return "L0";
+        case GpuCsrLevel::L1: return "L1";
+        case GpuCsrLevel::L2: return "L2";
+    }
+    return "?";
+}
+
+inline const char* gpuBoundaryFaceLevelName(const GpuBoundaryFaceLevel level)
+{
+    switch (level)
+    {
+        case GpuBoundaryFaceLevel::B0: return "B0";
+        case GpuBoundaryFaceLevel::B1: return "B1";
+        case GpuBoundaryFaceLevel::B2: return "B2";
+    }
+    return "?";
+}
+
+inline GpuCsrLevel parseGpuCsrLevel(const word& value, const word& keyName)
+{
+    if (value == "L0") return GpuCsrLevel::L0;
+    if (value == "L1") return GpuCsrLevel::L1;
+    if (value == "L2") return GpuCsrLevel::L2;
+    if (value == "auto")
+    {
+        FatalErrorInFunction
+            << "schedulingProperties: " << keyName << " auto was retired "
+            << "(the archived implementation is in legacy/auto-csr). Use L2 "
+            << "for heavy-cell task reduction, or L1." << exit(FatalError);
+    }
+    FatalErrorInFunction
+        << "schedulingProperties: invalid " << keyName << " '" << value
+        << "'. Valid values are L0, L1, L2." << exit(FatalError);
+    return GpuCsrLevel::L0;
+}
+
+inline GpuBoundaryFaceLevel parseGpuBoundaryFaceLevel(const word& value)
+{
+    if (value == "B0") return GpuBoundaryFaceLevel::B0;
+    if (value == "B1") return GpuBoundaryFaceLevel::B1;
+    if (value == "B2") return GpuBoundaryFaceLevel::B2;
+    FatalErrorInFunction
+        << "schedulingProperties: invalid workDistribution/boundaryFace '"
+        << value << "'. Valid values are B0, B1, B2." << exit(FatalError);
+    return GpuBoundaryFaceLevel::B0;
+}
+
+inline void readGpuWorkDistribution
 (
-    const dictionary& properties
+    const dictionary& properties,
+    GpuCsrLevel& gasCell,
+    GpuBoundaryFaceLevel& boundaryFace
 )
 {
-    if (!properties.found("gpuCsrLevel"))
+    const label schemaVersion =
+        properties.lookupOrDefault<label>("schemaVersion", 1);
+    if (schemaVersion != 1 && schemaVersion != 2)
     {
-        return GpuCsrLevel::L0;
+        FatalErrorInFunction
+            << "schedulingProperties: unsupported schemaVersion "
+            << schemaVersion << ". Supported versions are 1 and 2."
+            << exit(FatalError);
     }
-    const word csrLevelValue(properties.lookup("gpuCsrLevel"));
-    if (csrLevelValue == "L0")
+
+    static const char* removedKeys[] =
     {
-        return GpuCsrLevel::L0;
-    }
-    if (csrLevelValue == "L1")
+        "gpuCsrCellLocalPath",
+        "gpuCsrHeavyReduction",
+        "gpuCsrWarpAggregatedBinning",
+        "gpuCsrSplitPreDirectory"
+    };
+    for (const char* key : removedKeys)
     {
-        return GpuCsrLevel::L1;
+        if (properties.found(key))
+        {
+            FatalErrorInFunction
+                << "schedulingProperties: '" << key << "' was removed; the "
+                << "sub-switches follow workDistribution/gasCell. Delete it "
+                << "or run tool/migrate_scheduling_properties.py."
+                << exit(FatalError);
+        }
     }
-    if (csrLevelValue == "L2")
+    if (properties.found("gpuCsrHeavyReductionAutoInterval"))
     {
-        return GpuCsrLevel::L2;
+        FatalErrorInFunction
+            << "schedulingProperties: gpuCsrHeavyReductionAutoInterval "
+            << "belonged to the retired gasCell auto level (legacy/auto-csr). "
+            << "Delete it." << exit(FatalError);
     }
-    if (csrLevelValue == "auto")
+
+    const bool hasAlias = properties.found("gpuCsrLevel");
+    const bool hasWorkDistribution = properties.isDict("workDistribution");
+    if (properties.found("workDistribution") && !hasWorkDistribution)
     {
-        return GpuCsrLevel::automatic;
+        FatalErrorInFunction
+            << "schedulingProperties: workDistribution must be a dictionary."
+            << exit(FatalError);
     }
-    return GpuCsrLevel::L0;
+    if (hasWorkDistribution && schemaVersion != 2)
+    {
+        FatalErrorInFunction
+            << "schedulingProperties: workDistribution requires "
+            << "schemaVersion 2." << exit(FatalError);
+    }
+
+    gasCell = GpuCsrLevel::L1;
+    boundaryFace = GpuBoundaryFaceLevel::B1;
+    word source = "default";
+    bool gasCellGiven = false;
+
+    if (hasWorkDistribution)
+    {
+        const dictionary& wd = properties.subDict("workDistribution");
+        forAllConstIter(dictionary, wd, iter)
+        {
+            const word& key = iter().keyword();
+            if (key != "gasCell" && key != "boundaryFace")
+            {
+                FatalErrorInFunction
+                    << "schedulingProperties: unknown entry workDistribution/"
+                    << key << ". Valid entries are gasCell and boundaryFace."
+                    << exit(FatalError);
+            }
+        }
+        if (wd.found("gasCell"))
+        {
+            gasCellGiven = true;
+            gasCell = parseGpuCsrLevel
+            (
+                wd.lookup<word>("gasCell"), "workDistribution/gasCell"
+            );
+        }
+        if (wd.found("boundaryFace"))
+        {
+            boundaryFace =
+                parseGpuBoundaryFaceLevel(wd.lookup<word>("boundaryFace"));
+        }
+        source = "schedulingProperties v2";
+    }
+
+    if (hasAlias)
+    {
+        const GpuCsrLevel aliasLevel = parseGpuCsrLevel
+        (
+            properties.lookup<word>("gpuCsrLevel"), "gpuCsrLevel"
+        );
+        if (gasCellGiven && aliasLevel != gasCell)
+        {
+            FatalErrorInFunction
+                << "schedulingProperties: gpuCsrLevel "
+                << gpuCsrLevelName(aliasLevel)
+                << " conflicts with workDistribution/gasCell "
+                << gpuCsrLevelName(gasCell)
+                << ". Remove the deprecated gpuCsrLevel." << exit(FatalError);
+        }
+        gasCell = aliasLevel;
+        WarningInFunction
+            << "schedulingProperties: gpuCsrLevel is deprecated; use "
+            << "workDistribution { gasCell " << gpuCsrLevelName(aliasLevel)
+            << "; } with schemaVersion 2." << endl;
+        if (!hasWorkDistribution)
+        {
+            source = "schedulingProperties v1 gpuCsrLevel";
+        }
+    }
+
+    if (gasCell == GpuCsrLevel::L0)
+    {
+        WarningInFunction
+            << "schedulingProperties: gasCell L0 is the reference path "
+            << "(per-particle atomic scatter). It is kept for comparison "
+            << "and for the legacy coldWall2D contact model; the default "
+            << "is L1." << endl;
+    }
+    if (boundaryFace == GpuBoundaryFaceLevel::B0)
+    {
+        WarningInFunction
+            << "schedulingProperties: boundaryFace B0 is the reference path "
+            << "(per-row linked lists walked by one thread). It is kept for "
+            << "comparison; the default is B1." << endl;
+    }
+
+    Info<< "Work distribution: gasCell=" << gpuCsrLevelName(gasCell)
+        << " boundaryFace=" << gpuBoundaryFaceLevelName(boundaryFace)
+        << " (" << source << ")" << endl;
 }
 
 inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
@@ -88,15 +255,7 @@ inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
         properties.lookupOrDefault<label>("gpuResidentParticleCapacity", 1000000);
     value.maxFaceWalkHops = trackingMaxFaceWalkHops;
 
-    value.csrLevel = readGpuCsrLevel(properties);
-    if (value.csrLevel == GpuCsrLevel::automatic)
-    {
-        value.heavyReductionAutoInterval = properties.lookupOrDefault<label>
-        (
-            "gpuCsrHeavyReductionAutoInterval", 100
-        );
-        value.heavyReductionMode = GpuHeavyReductionMode::automatic;
-    }
+    readGpuWorkDistribution(properties, value.csrLevel, value.boundaryFaceLevel);
     value.csrCellLocalPath = value.csrLevel != GpuCsrLevel::L0;
     value.warpAggregatedBinning = value.csrLevel != GpuCsrLevel::L0;
     value.splitPreDirectory = value.csrLevel != GpuCsrLevel::L0;
@@ -113,6 +272,20 @@ inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
     plan.thermalBlockThreads=properties.lookupOrDefault<label>("gpuThermalBlockThreads",128);
     plan.materialBlockThreads=properties.lookupOrDefault<label>("gpuMaterialBlockThreads",128);
     plan.coldWallBlockThreads=properties.lookupOrDefault<label>("gpuColdWallBlockThreads",128);
+    plan.contactBlockThreads=properties.lookupOrDefault<label>("gpuContactBlockThreads",512);
+    if
+    (
+        plan.contactBlockThreads != 64 && plan.contactBlockThreads != 128
+     && plan.contactBlockThreads != 256 && plan.contactBlockThreads != 512
+    )
+    {
+        FatalErrorInFunction
+            << "schedulingProperties: gpuContactBlockThreads "
+            << plan.contactBlockThreads << " is not supported. Valid values "
+            << "are 64, 128, 256 and 512 (the contact kernel is built for at "
+            << "most 512 threads in groups of eight)." << exit(FatalError);
+    }
+    plan.boundaryFaceLevel=static_cast<int>(value.boundaryFaceLevel);
     value.particleBlockThreads =
         properties.lookupOrDefault<label>("gpuParticleBlockThreads", 128);
     value.reductionBlockThreads =
@@ -120,18 +293,6 @@ inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
 
     plan.particleBlockThreads=value.particleBlockThreads;
     plan.reductionBlockThreads=value.reductionBlockThreads;
-
-    if
-    (
-        value.heavyReductionMode == GpuHeavyReductionMode::automatic
-     && value.heavyReductionAutoInterval == 0
-    )
-    {
-        FatalErrorInFunction
-            << "gpuCsrHeavyReductionAutoInterval is a zero modulo divisor in auto mode. "
-            << "Current value = " << value.heavyReductionAutoInterval
-            << exit(FatalError);
-    }
     return value;
 }
 

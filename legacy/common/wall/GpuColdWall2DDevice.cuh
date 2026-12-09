@@ -5,15 +5,6 @@
 #ifndef GPU_THERMAL_GPU_COLD_WALL_2D_DEVICE_CUH
 #define GPU_THERMAL_GPU_COLD_WALL_2D_DEVICE_CUH
 
-
-__device__ inline float legacyColdWall2DStoredEnthalpyFloor(double target) {
-    if(target>double(FLT_MAX))return FLT_MAX;
-    if(target<-double(FLT_MAX))return -FLT_MAX;
-    float stored=static_cast<float>(target);
-    if(double(stored)>target)stored=::nextafterf(stored,-INFINITY);
-    return stored;
-}
-
 template<class Scalar>
 __device__ inline Scalar coldWall2DGroupSum
 (
@@ -58,7 +49,7 @@ __device__ void clearColdWall2DParticleState
         particleI*Foam::gpuThermal::coldWall2DRadialNodeCount;
     for (int node = 0; node < Foam::gpuThermal::coldWall2DNodeCount; ++node)
     {
-        s.pCold2DNodeSpecificEnthalpy[nodeBase + node] = 0.0;
+        s.pCold2DNodeSpecificEnthalpy[nodeBase + node] = 0.0f;
     }
     for
     (
@@ -67,9 +58,9 @@ __device__ void clearColdWall2DParticleState
         ++ring
     )
     {
-        s.pCold2DRingContactAge[ringBase + ring] = 0.0;
+        s.pCold2DRingContactAge[ringBase + ring] = 0.0f;
     }
-    s.pCold2DFrozenArea[particleI] = 0.0;
+    s.pCold2DFrozenArea[particleI] = 0.0f;
 }
 
 __device__ void initialiseColdWall2DParticleState
@@ -110,15 +101,10 @@ __device__ void initialiseColdWall2DParticleState
         ++ring
     )
     {
-        s.pCold2DRingContactAge[ringBase + ring] = 0.0;
+        s.pCold2DRingContactAge[ringBase + ring] = 0.0f;
     }
-#ifdef GPU_PAIRED_PARTICLE_HEAT
 
-
-    s.pThermalEnthalpyResidual[particleI] += double(initialEnthalpy)
-      - double(s.pCold2DNodeSpecificEnthalpy[nodeBase]);
-#endif
-    s.pCold2DFrozenArea[particleI] = 0.0;
+    s.pCold2DFrozenArea[particleI] = 0.0f;
 }
 
 __device__ bool advanceColdWall2DThermalGroup
@@ -154,9 +140,6 @@ __device__ bool advanceColdWall2DThermalGroup
     const bool backingValid = s.pCold2DNodeSpecificEnthalpy != nullptr
      && s.pCold2DRingContactAge != nullptr
      && s.pCold2DFrozenArea != nullptr
-#ifdef GPU_PAIRED_PARTICLE_HEAT
-     && s.pThermalEnthalpyResidual != nullptr
-#endif
      ;
     if (!__all_sync(groupMask, backingValid)) return false;
 
@@ -166,8 +149,7 @@ __device__ bool advanceColdWall2DThermalGroup
     const int ringBase =
         particleI*Foam::gpuThermal::coldWall2DRadialNodeCount;
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-    const double oldCarry=s.pThermalEnthalpyResidual[particleI];
-    double localOldMean=0.0;
+    float localOldMean=0.0f;
 #endif
     ColdWallThermalReal enthalpy[Foam::gpuThermal::coldWall2DAxialNodeCount];
     for
@@ -182,18 +164,17 @@ __device__ bool advanceColdWall2DThermalGroup
             s.pCold2DNodeSpecificEnthalpy[nodeBase + axialNode]
         );
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-        localOldMean += enthalpy[axialNode]/64.0;
-        enthalpy[axialNode] += oldCarry;
+        localOldMean += enthalpy[axialNode]/64.0f;
 #endif
     }
 
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-    const double oldMean=coldWall2DGroupSum(localOldMean,groupMask)+oldCarry;
-    if(deltaTSeconds==0.0) {
+    const float oldMean=coldWall2DGroupSum(localOldMean,groupMask);
+    if(deltaTSeconds==0.0f) {
         meanTemperatureK=static_cast<GpuReal>(coldWallCarryTemperature(oldMean,s.coldWallSolidificationParameters));
-        const double top=coldWall2DGroupSum(enthalpy[7]/8.0,groupMask);
+        const float top=coldWall2DGroupSum(enthalpy[7]/8.0f,groupMask);
         surfaceTemperatureK=static_cast<GpuReal>(coldWallCarryTemperature(top,s.coldWallSolidificationParameters));
-        frozenFootprintAreaM2=s.pCold2DFrozenArea[particleI];wallEnergyJ=GPU_R(0.0);return true;
+        frozenFootprintAreaM2=s.pCold2DFrozenArea[particleI];wallEnergyJ=GPU_R(0.0f);return true;
     }
 #endif
     GpuTime ringContactAgeS = static_cast<GpuTime>
@@ -207,20 +188,20 @@ __device__ bool advanceColdWall2DThermalGroup
         intrinsicContactAreaM2,
         radialNode
     );
-    const GpuTime timeDirection = deltaTSeconds < 0.0 ? -1.0 : 1.0;
-    GpuTime remainingTime = ::fabs(deltaTSeconds);
-    GpuTime elapsedTime = GPU_R(0.0);
-    ColdWallThermalReal localWallEnergyJ = GPU_R(0.0);
+    const GpuTime timeDirection = deltaTSeconds < 0.0f ? -1.0f : 1.0f;
+    GpuTime remainingTime = std::fabs(deltaTSeconds);
+    GpuTime elapsedTime = GPU_R(0.0f);
+    ColdWallThermalReal localWallEnergyJ = GPU_R(0.0f);
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-    double localGasEnergyJ=0.0;
+    float localGasEnergyJ=0.0f;
 #endif
 
 
-    int substep = deltaTSeconds < 0.0 ? 256 : 0;
-    GpuTime remainingCorrection = 0.0;
+    int substep = deltaTSeconds < 0.0f ? 256 : 0;
+    GpuTime remainingCorrection = 0.0f;
 
     const bool nonfiniteInterval = !Foam::gpuThermal::finiteColdWallValue(deltaTSeconds);
-    while (remainingTime > GPU_R(0.0) || remainingCorrection < 0.0 || nonfiniteInterval)
+    while (remainingTime > GPU_R(0.0f) || remainingCorrection < 0.0f || nonfiniteInterval)
     {
         ColdWallThermalReal temperature[Foam::gpuThermal::coldWall2DAxialNodeCount];
         ColdWallThermalReal conductivity[Foam::gpuThermal::coldWall2DAxialNodeCount];
@@ -239,9 +220,9 @@ __device__ bool advanceColdWall2DThermalGroup
                     s.coldWallSolidificationParameters
                 );
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-            const double fraction=coldWallCarryFraction(temperature[axialNode],s.coldWallSolidificationParameters);
+            const float fraction=coldWallCarryFraction(temperature[axialNode],s.coldWallSolidificationParameters);
             conductivity[axialNode]=fraction*s.coldWallSolidificationParameters.solidThermalConductivityWmK
-              +(1.0-fraction)*Foam::gpuThermal::aluminaThermalConductivityWmK;
+              +(1.0f-fraction)*Foam::gpuThermal::aluminaThermalConductivityWmK;
 #else
             conductivity[axialNode] =
                 Foam::gpuThermal::coldWallThermalConductivity
@@ -260,12 +241,12 @@ __device__ bool advanceColdWall2DThermalGroup
 
         const GpuTime localAge = ringContactAgeS + elapsedTime;
         const ColdWallThermalReal particleWallResistance =
-            GPU_R(0.5)*geometry.axialNodeThicknessM/conductivity[0];
+            GPU_R(0.5f)*geometry.axialNodeThicknessM/conductivity[0];
         const ColdWallThermalReal transientWallResistance =
             s.coldWallSolidificationParameters.wallTransientResistance != 0
-          ? ::sqrt(Foam::gpuThermal::coldWallPi*localAge)/wallEffusivity
-          : GPU_R(0.0);
-        const ColdWallThermalReal wallConductanceWK = wetAreaM2 > GPU_R(0.0)
+          ? std::sqrt(Foam::gpuThermal::coldWallPi)*GpuReal(std::sqrt(localAge))/wallEffusivity
+          : GPU_R(0.0f);
+        const ColdWallThermalReal wallConductanceWK = wetAreaM2 > GPU_R(0.0f)
           ? thermalAreaFactor*wetAreaM2
            /(
                 particleWallResistance
@@ -273,7 +254,7 @@ __device__ bool advanceColdWall2DThermalGroup
               + transientWallResistance
               + GPU_REAL_MIN
             )
-          : GPU_R(0.0);
+          : GPU_R(0.0f);
         const ColdWallThermalReal localGasConductanceWK =
             gasConductanceWK
            /static_cast<ColdWallThermalReal>(Foam::gpuThermal::coldWall2DRadialNodeCount);
@@ -286,11 +267,11 @@ __device__ bool advanceColdWall2DThermalGroup
             ++axialNode
         )
         {
-            ColdWallThermalReal conductanceSum = GPU_R(0.0);
+            ColdWallThermalReal conductanceSum = GPU_R(0.0f);
             if (axialNode > 0)
             {
                 const ColdWallThermalReal harmonic =
-                    GPU_R(2.0)*conductivity[axialNode]*conductivity[axialNode - 1]
+                    GPU_R(2.0f)*conductivity[axialNode]*conductivity[axialNode - 1]
                    /(
                         conductivity[axialNode]
                       + conductivity[axialNode - 1]
@@ -303,7 +284,7 @@ __device__ bool advanceColdWall2DThermalGroup
             if (axialNode + 1 < Foam::gpuThermal::coldWall2DAxialNodeCount)
             {
                 const ColdWallThermalReal harmonic =
-                    GPU_R(2.0)*conductivity[axialNode]*conductivity[axialNode + 1]
+                    GPU_R(2.0f)*conductivity[axialNode]*conductivity[axialNode + 1]
                    /(
                         conductivity[axialNode]
                       + conductivity[axialNode + 1]
@@ -365,12 +346,12 @@ __device__ bool advanceColdWall2DThermalGroup
             {
                 conductanceSum += localGasConductanceWK;
             }
-            if (conductanceSum > GPU_R(0.0))
+            if (conductanceSum > GPU_R(0.0f))
             {
                 const GpuTime stableTime =
-                    GPU_R(0.45)*geometry.nodeMassKg*apparentCp[axialNode]
+                    GPU_R(0.45f)*geometry.nodeMassKg*apparentCp[axialNode]
                    /conductanceSum;
-                const GpuTime stableMagnitude = ::fabs(stableTime);
+                const GpuTime stableMagnitude = std::fabs(stableTime);
                 minimumStableTime = stableMagnitude < minimumStableTime
                   ? stableMagnitude : minimumStableTime;
             }
@@ -387,7 +368,7 @@ __device__ bool advanceColdWall2DThermalGroup
 
 
         const GpuTime stepMagnitude = !nonfiniteInterval
-          && stableMagnitude > GPU_R(0.0)
+          && stableMagnitude > GPU_R(0.0f)
           && Foam::gpuThermal::finiteColdWallValue(stableMagnitude)
           ? stableMagnitude : availableTime;
         const GpuTime stepTime = timeDirection*stepMagnitude;
@@ -400,11 +381,11 @@ __device__ bool advanceColdWall2DThermalGroup
             ++axialNode
         )
         {
-            ColdWallThermalReal nodePower = GPU_R(0.0);
+            ColdWallThermalReal nodePower = GPU_R(0.0f);
             if (axialNode > 0)
             {
                 const ColdWallThermalReal harmonic =
-                    GPU_R(2.0)*conductivity[axialNode]*conductivity[axialNode - 1]
+                    GPU_R(2.0f)*conductivity[axialNode]*conductivity[axialNode - 1]
                    /(
                         conductivity[axialNode]
                       + conductivity[axialNode - 1]
@@ -419,7 +400,7 @@ __device__ bool advanceColdWall2DThermalGroup
             if (axialNode + 1 < Foam::gpuThermal::coldWall2DAxialNodeCount)
             {
                 const ColdWallThermalReal harmonic =
-                    GPU_R(2.0)*conductivity[axialNode]*conductivity[axialNode + 1]
+                    GPU_R(2.0f)*conductivity[axialNode]*conductivity[axialNode + 1]
                    /(
                         conductivity[axialNode]
                       + conductivity[axialNode + 1]
@@ -494,7 +475,7 @@ __device__ bool advanceColdWall2DThermalGroup
                 const ColdWallThermalReal wallPower = wallConductanceWK
                    *(temperature[0] - wallTemperatureK);
                 nodePower -= wallPower;
-                localWallEnergyJ += wallPower*stepTime;
+                localWallEnergyJ += wallPower*GpuReal(stepTime);
             }
             if
             (
@@ -506,7 +487,7 @@ __device__ bool advanceColdWall2DThermalGroup
                    *(gasTemperatureK - temperature[axialNode]);
                 nodePower += gasPower;
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-                localGasEnergyJ += gasPower*stepTime;
+                localGasEnergyJ += gasPower*GpuReal(stepTime);
 #endif
             }
             power[axialNode] = nodePower;
@@ -519,7 +500,7 @@ __device__ bool advanceColdWall2DThermalGroup
         )
         {
             enthalpy[axialNode] +=
-                stepTime*power[axialNode]/geometry.nodeMassKg;
+                GpuReal(stepTime)*power[axialNode]/geometry.nodeMassKg;
         }
 
         if (nonfiniteInterval)
@@ -531,9 +512,9 @@ __device__ bool advanceColdWall2DThermalGroup
         {
             elapsedTime += stepTime;
             remainingTime -= stepTime;
-            if (remainingTime < GPU_R(1.0e-12)*deltaTSeconds)
+            if (remainingTime < GPU_R(1.0e-12f)*deltaTSeconds)
             {
-                remainingTime = GPU_R(0.0);
+                remainingTime = GPU_R(0.0f);
             }
             ++substep;
         }
@@ -543,37 +524,11 @@ __device__ bool advanceColdWall2DThermalGroup
             const GpuTime nextRemaining = remainingTime + correctedStep;
             remainingCorrection = (nextRemaining - remainingTime) - correctedStep;
             remainingTime = nextRemaining;
-            elapsedTime = timeDirection*((::fabs(deltaTSeconds)-remainingTime)+remainingCorrection);
+            elapsedTime = timeDirection*((std::fabs(deltaTSeconds)-remainingTime)+remainingCorrection);
         }
     }
 
-#ifdef GPU_PAIRED_PARTICLE_HEAT
-    wallEnergyJ=static_cast<GpuReal>(coldWall2DGroupSum(localWallEnergyJ,groupMask));
-    const GpuReal multiplicity=s.pm[particleI]/physicalMassKg;
-    const GpuReal representedWallEnergy=multiplicity*wallEnergyJ;
-    const double gasSpecificIncrement=coldWall2DGroupSum(localGasEnergyJ,groupMask)/double(physicalMassKg);
-    const double meanIncrement=gasSpecificIncrement-double(representedWallEnergy)/double(s.pm[particleI]);
-    double localCandidateMean=0.0;
-    for(int node=0;node<8;++node)localCandidateMean+=enthalpy[node]/64.0;
-    const double correction=(oldMean-coldWall2DGroupSum(localCandidateMean,groupMask))+meanIncrement;
-    double localStorageChange=0.0;
-    for(int node=0;node<8;++node) {
-        enthalpy[node]+=correction;
-        const float stored=legacyColdWall2DStoredEnthalpyFloor(enthalpy[node]);
-        localStorageChange+=(double(stored)-double(s.pCold2DNodeSpecificEnthalpy[nodeBase+node]))/64.0;
-    }
-    const double storageChange=coldWall2DGroupSum(localStorageChange,groupMask);
-    const double nextCarry=(oldCarry-storageChange)+meanIncrement;
-    const double actualSpecificChange=storageChange+(nextCarry-oldCarry);
-    if(radialNode==0)s.pThermalEnthalpyResidual[particleI]=nextCarry;
-
-    for(int node=0;node<8;++node) {
-        const float stored=legacyColdWall2DStoredEnthalpyFloor(enthalpy[node]);
-        s.pCold2DNodeSpecificEnthalpy[nodeBase+node]=stored;
-        enthalpy[node]=double(stored)+nextCarry;
-    }
-#endif
-    ColdWallThermalReal localEnthalpySum = GPU_R(0.0);
+    ColdWallThermalReal localEnthalpySum = GPU_R(0.0f);
     for
     (
         int axialNode = 0;
@@ -581,13 +536,10 @@ __device__ bool advanceColdWall2DThermalGroup
         ++axialNode
     )
     {
-#ifndef GPU_PAIRED_PARTICLE_HEAT
-        s.pCold2DNodeSpecificEnthalpy[nodeBase + axialNode] =
-            enthalpy[axialNode];
-#endif
+        s.pCold2DNodeSpecificEnthalpy[nodeBase + axialNode] = enthalpy[axialNode];
         localEnthalpySum += enthalpy[axialNode];
     }
-    if (wetAreaM2 > GPU_R(0.0))
+    if (wetAreaM2 > GPU_R(0.0f))
     {
         ringContactAgeS += deltaTSeconds;
     }
@@ -595,11 +547,11 @@ __device__ bool advanceColdWall2DThermalGroup
         static_cast<GpuTime>(ringContactAgeS);
 
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-    double connectedFraction=1.0,connectedThickness=0.0;
+    float connectedFraction=1.0f,connectedThickness=0.0f;
     for(int node=0;node<8;++node) {
-        const double f=coldWallCarryFraction(coldWallCarryTemperature(enthalpy[node],s.coldWallSolidificationParameters),s.coldWallSolidificationParameters);
+        const float f=coldWallCarryFraction(coldWallCarryTemperature(enthalpy[node],s.coldWallSolidificationParameters),s.coldWallSolidificationParameters);
         connectedFraction=f<connectedFraction?f:connectedFraction;
-        connectedThickness+=connectedFraction/8.0;
+        connectedThickness+=connectedFraction/8.0f;
     }
 #else
     const ColdWallThermalReal connectedThickness =
@@ -610,10 +562,10 @@ __device__ bool advanceColdWall2DThermalGroup
         );
 #endif
     const int pinned =
-        wetAreaM2 > GPU_R(0.0)
+        wetAreaM2 > GPU_R(0.0f)
      && connectedThickness
       >= s.coldWallSolidificationParameters.pinningThicknessFraction;
-    ColdWallThermalReal candidateFrozenArea = GPU_R(0.0);
+    ColdWallThermalReal candidateFrozenArea = GPU_R(0.0f);
     int contiguousPinned = 1;
     for
     (
@@ -632,7 +584,7 @@ __device__ bool advanceColdWall2DThermalGroup
         );
         if (radialNode == 0 && contiguousPinned != 0)
         {
-            if (ringPinned == 0 || !(ringWetArea > GPU_R(0.0)))
+            if (ringPinned == 0 || !(ringWetArea > GPU_R(0.0f)))
             {
                 contiguousPinned = 0;
             }
@@ -685,12 +637,12 @@ __device__ bool advanceColdWall2DThermalGroup
         );
     wallEnergyJ = coldWall2DGroupSum(localWallEnergyJ, groupMask);
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-    if(radialNode==0 && gasConductanceWK!=GPU_R(0.0)) {
+    const GpuReal gasEnergyJ = coldWall2DGroupSum(localGasEnergyJ, groupMask);
+    if(radialNode==0 && gasConductanceWK!=GPU_R(0.0f)) {
         const int cell=s.pCellId[particleI];
 
 
-        atomicAdd(&s.particleHeatBudget[cell],double(s.pm[particleI])*actualSpecificChange
-          +double(representedWallEnergy));
+        atomicAdd(&s.particleHeatBudget[cell],(s.pm[particleI]/physicalMassKg)*gasEnergyJ);
     }
 #endif
     return true;
@@ -756,23 +708,23 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
         }
 
         int cellI = 0;
-        GpuReal particleDiameterM = GPU_R(0.0);
-        GpuReal particleTemperatureK = GPU_R(0.0);
-        GpuReal gasTemperatureK = GPU_R(0.0);
-        GpuReal gasConductanceWK = GPU_R(0.0);
-        GpuReal physicalVolumeM3 = GPU_R(0.0);
-        GpuReal physicalMassKg = GPU_R(0.0);
-        GpuReal parcelMultiplicity = GPU_R(0.0);
-        GpuReal wallEffusivity = GPU_R(0.0);
-        GpuReal maximumAreaM2 = GPU_R(0.0);
-        GpuTime durationS = GPU_R(0.0);
-        GpuReal peakTimeFraction = GPU_R(0.0);
-        GpuReal damageAreaM2 = GPU_R(0.0);
-        GpuTime age0S = GPU_R(0.0);
-        GpuTime age1S = GPU_R(0.0);
-        GpuTime thermalDeltaTS = GPU_R(0.0);
-        GpuReal intrinsicAreaM2 = GPU_R(0.0);
-        GpuReal thermalAreaFactor = GPU_R(0.0);
+        GpuReal particleDiameterM = GPU_R(0.0f);
+        GpuReal particleTemperatureK = GPU_R(0.0f);
+        GpuReal gasTemperatureK = GPU_R(0.0f);
+        GpuReal gasConductanceWK = GPU_R(0.0f);
+        GpuReal physicalVolumeM3 = GPU_R(0.0f);
+        GpuReal physicalMassKg = GPU_R(0.0f);
+        GpuReal parcelMultiplicity = GPU_R(0.0f);
+        GpuReal wallEffusivity = GPU_R(0.0f);
+        GpuReal maximumAreaM2 = GPU_R(0.0f);
+        GpuTime durationS = GPU_R(0.0f);
+        GpuReal peakTimeFraction = GPU_R(0.0f);
+        GpuReal damageAreaM2 = GPU_R(0.0f);
+        GpuTime age0S = GPU_R(0.0f);
+        GpuTime age1S = GPU_R(0.0f);
+        GpuTime thermalDeltaTS = GPU_R(0.0f);
+        GpuReal intrinsicAreaM2 = GPU_R(0.0f);
+        GpuReal thermalAreaFactor = GPU_R(0.0f);
         int finiteContact = 0;
         if (radialNode == 0)
         {
@@ -784,28 +736,28 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
             finiteContact =
                 wallState == Foam::gpuThermal::particleWallTransientRebound
              || wallState == Foam::gpuThermal::particleWallTransientDeposit;
-            s.pux[particleI] = GPU_R(0.0);
-            s.puy[particleI] = GPU_R(0.0);
-            s.puz[particleI] = GPU_R(0.0);
+            s.pux[particleI] = GPU_R(0.0f);
+            s.puy[particleI] = GPU_R(0.0f);
+            s.puz[particleI] = GPU_R(0.0f);
             if (!finiteContact)
             {
-                s.puxOld[particleI] = GPU_R(0.0);
-                s.puyOld[particleI] = GPU_R(0.0);
-                s.puzOld[particleI] = GPU_R(0.0);
+                s.puxOld[particleI] = GPU_R(0.0f);
+                s.puyOld[particleI] = GPU_R(0.0f);
+                s.puzOld[particleI] = GPU_R(0.0f);
                 const GpuReal alphaTheta = clampRange
                 (
-                    finiteOr(s.thetaDragAlpha[cellI], GPU_R(1.0)),
-                    GPU_R(0.0),
-                    GPU_R(1.0)
+                    finiteOr(s.thetaDragAlpha[cellI], GPU_R(1.0f)),
+                    GPU_R(0.0f),
+                    GPU_R(1.0f)
                 );
                 s.pContactAge[particleI] =
-                    clampMin(finiteOr(s.pContactAge[particleI], GPU_R(0.0)), GPU_R(0.0))
+                    clampMin(finiteOr(s.pContactAge[particleI], GPU_R(0.0f)), GPU_R(0.0f))
                    *alphaTheta;
             }
             particleDiameterM = clampMin
             (
                 finiteOr(s.pd[particleI], s.particleDiameterFallback),
-                GPU_R(1.0e-12)
+                GPU_R(1.0e-12f)
             );
             particleTemperatureK = clampRange
             (
@@ -817,10 +769,10 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
             (
                 finiteOr(s.couplingTgasOld[cellI], s.TgasMin),
                 s.TgasMin,
-                GPU_R(1.0e30)
+                GPU_R(1.0e30f)
             );
             physicalVolumeM3 =
-                (Foam::gpuThermal::finiteContactPi/GPU_R(6.0))
+                (Foam::gpuThermal::finiteContactPi/GPU_R(6.0f))
                *particleDiameterM*particleDiameterM*particleDiameterM;
             const Foam::gpuThermal::AluminaLiquidProperties material =
                 Foam::gpuThermal::liquidAluminaProperties
@@ -840,26 +792,26 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
                     finiteOr(s.couplingRhoOld[cellI], s.rhoMin),
                     s.rhoMin
                 );
-                const GpuReal ugx = finiteOr(s.couplingUxOld[cellI], GPU_R(0.0));
-                const GpuReal ugy = finiteOr(s.couplingUyOld[cellI], GPU_R(0.0));
-                const GpuReal ugz = finiteOr(s.couplingUzOld[cellI], GPU_R(0.0));
+                const GpuReal ugx = finiteOr(s.couplingUxOld[cellI], GPU_R(0.0f));
+                const GpuReal ugy = finiteOr(s.couplingUyOld[cellI], GPU_R(0.0f));
+                const GpuReal ugz = finiteOr(s.couplingUzOld[cellI], GPU_R(0.0f));
                 const GpuReal re =
                     rhoG*particleDiameterM*sqrt(sqr3(ugx, ugy, ugz))
-                   /clampMin(ugkwp::gasCellMolecularViscosityAt(s,cellI,gasTemperatureK), GPU_R(1.0e-30));
+                   /clampMin(ugkwp::gasCellMolecularViscosityAt(s,cellI,gasTemperatureK), GPU_R(1.0e-30f));
                 const GpuReal nusselt =
-                    GPU_R(2.0) + GPU_R(0.6)*sqrt(clampMin(re, GPU_R(0.0)))*ugkwp::gasCellPrandtlOneThird(s,cellI);
+                    GPU_R(2.0f) + GPU_R(0.6f)*sqrt(clampMin(re, GPU_R(0.0f)))*ugkwp::gasCellPrandtlOneThird(s,cellI);
                 const GpuReal particleCp =
                     particleSpecificHeatDevice(particleTemperatureK);
                 const GpuReal rate =
-                    GPU_R(6.0)*nusselt*molecularGasConductivity(s,cellI,gasTemperatureK)
+                    GPU_R(6.0f)*nusselt*molecularGasConductivity(s,cellI,gasTemperatureK)
                    /(
                         s.rhoSolid*particleCp
                        *particleDiameterM*particleDiameterM
-                      + GPU_TINY(1.0e-300)
+                      + GPU_TINY(1.1754943508222875e-38f)
                     );
                 gasConductanceWK = rate*physicalMassKg*particleCp;
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-                const double scaledConductance=double(gasConductanceWK)*s.particleHeatCoefficient[cellI];
+                const float scaledConductance=float(gasConductanceWK)*s.particleHeatCoefficient[cellI];
                 gasConductanceWK=static_cast<GpuReal>(scaledConductance);
 #endif
             }
@@ -888,13 +840,13 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
             {
                 age0S = clampRange
                 (
-                    finiteOr(s.pContactAge[particleI], GPU_R(0.0)),
-                    GPU_R(0.0),
+                    finiteOr(s.pContactAge[particleI], GPU_R(0.0f)),
+                    GPU_R(0.0f),
                     durationS
                 );
-                thermalDeltaTS = clampRange(dt, GPU_R(0.0), durationS - age0S);
+                thermalDeltaTS = clampRange(dt, GPU_R(0.0f), durationS - age0S);
                 age1S = age0S + thermalDeltaTS;
-                const GpuTime ageMidS = age0S + GPU_R(0.5)*thermalDeltaTS;
+                const GpuTime ageMidS = age0S + GPU_R(0.5f)*thermalDeltaTS;
                 const GpuReal kinematicAreaMidM2 = maximumAreaM2
                    *Foam::gpuThermal::normalizedKinematicArea
                     (
@@ -908,7 +860,7 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
                         kinematicAreaMidM2,
                         static_cast<GpuReal>(s.pCold2DFrozenArea[particleI])
                     ) - damageAreaM2,
-                    GPU_R(0.0)
+                    GPU_R(0.0f)
                 );
                 thermalAreaFactor =
                     s.particleWallReflectionHeatTransferEfficiency
@@ -953,8 +905,8 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
         (
             s.pCold2DFrozenArea[particleI]
         );
-        GpuReal wallEnergyJ = GPU_R(0.0);
-        if (thermalDeltaTS > GPU_R(0.0) && intrinsicAreaM2 > GPU_R(0.0))
+        GpuReal wallEnergyJ = GPU_R(0.0f);
+        if (thermalDeltaTS > GPU_R(0.0f) && intrinsicAreaM2 > GPU_R(0.0f))
         {
             const bool thermalValid = advanceColdWall2DThermalGroup
             (
@@ -999,7 +951,7 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
 
         __syncwarp(groupMask);
         int transition = 0;
-        GpuReal longDepositAreaM2 = GPU_R(0.0);
+        GpuReal longDepositAreaM2 = GPU_R(0.0f);
         if (radialNode == 0 && finiteContact)
         {
             s.pContactAge[particleI] = age1S;
@@ -1045,47 +997,47 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
                 longDepositAreaM2 =
                     fmax(targetContactAreaM2, frozenFootprintAreaM2)
                    -damageAreaM2;
-                detach = !(effectiveContactAreaM2 > GPU_R(0.0));
+                detach = !(effectiveContactAreaM2 > GPU_R(0.0f));
                 enterLongDeposit =
                     !detach
                  && theta1 >= peakTimeFraction
                  &&
                     (
                         kinematicAreaM2 <= targetContactAreaM2
-                     || !(kinematicAreaM2 > GPU_R(0.0))
+                     || !(kinematicAreaM2 > GPU_R(0.0f))
                     );
             }
             transition = detach ? 1 : (enterLongDeposit ? 2 : 0);
             if (transition == 1)
             {
-                const double releaseEnergy = releaseAtRest
-                    ? frozenReleaseSpecificEnergy(s,particleI,64) : 0.;
+                const float releaseEnergy = releaseAtRest
+                    ? frozenReleaseSpecificEnergy(s,particleI,64) : 0.f;
                 if (releaseAtRest) {
-                    s.puxOld[particleI] = GPU_R(0.0);
-                    s.puyOld[particleI] = GPU_R(0.0);
-                    s.puzOld[particleI] = GPU_R(0.0);
+                    s.puxOld[particleI] = GPU_R(0.0f);
+                    s.puyOld[particleI] = GPU_R(0.0f);
+                    s.puzOld[particleI] = GPU_R(0.0f);
                 }
                 s.pux[particleI] = s.puxOld[particleI];
                 s.puy[particleI] = s.puyOld[particleI];
                 s.puz[particleI] = s.puzOld[particleI];
                 s.pStuck[particleI] = Foam::gpuThermal::particleWallMobile;
                 s.pStuckFaceId[particleI] = -1;
-                s.pContactAge[particleI] = GPU_R(0.0);
-                s.pDepositionArea[particleI] = 0.0;
-                s.pContactDuration[particleI] = 0.0;
-                s.pContactMaximumArea[particleI] = 0.0;
-                s.pContactPeakFraction[particleI] = 0.0;
+                s.pContactAge[particleI] = GPU_R(0.0f);
+                s.pDepositionArea[particleI] = 0.0f;
+                s.pContactDuration[particleI] = 0.0f;
+                s.pContactMaximumArea[particleI] = 0.0f;
+                s.pContactPeakFraction[particleI] = 0.0f;
                 if (releaseAtRest) publishFrozenReleaseEnergy(s,particleI,releaseEnergy);
             }
             else if (transition == 2)
             {
                 s.pStuck[particleI] = Foam::gpuThermal::particleWallDeposited;
-                s.pContactAge[particleI] = GPU_R(0.0);
+                s.pContactAge[particleI] = GPU_R(0.0f);
                 s.pDepositionArea[particleI] =
                     longDepositAreaM2;
-                s.puxOld[particleI] = GPU_R(0.0);
-                s.puyOld[particleI] = GPU_R(0.0);
-                s.puzOld[particleI] = GPU_R(0.0);
+                s.puxOld[particleI] = GPU_R(0.0f);
+                s.puyOld[particleI] = GPU_R(0.0f);
+                s.puzOld[particleI] = GPU_R(0.0f);
             }
         }
         transition = __shfl_sync(groupMask, transition, 0, 8);
@@ -1101,16 +1053,16 @@ __global__ void relaxColdWall2DParticlesToResidentGasKernel
                 ++axialNode
             )
             {
-                s.pCold2DNodeSpecificEnthalpy[nodeBase + axialNode] = 0.0;
+                s.pCold2DNodeSpecificEnthalpy[nodeBase + axialNode] = 0.0f;
             }
             s.pCold2DRingContactAge
             [
                 particleI*Foam::gpuThermal::coldWall2DRadialNodeCount
               + radialNode
-            ] = 0.0;
+            ] = 0.0f;
             if (radialNode == 0)
             {
-                s.pCold2DFrozenArea[particleI] = 0.0;
+                s.pCold2DFrozenArea[particleI] = 0.0f;
             }
         }
     }

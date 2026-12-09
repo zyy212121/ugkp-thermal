@@ -13,12 +13,6 @@ inline int publishDevelopmentProbeScheduling(const State* state, Sample& sample)
         sample.lightBlocksPerSm = state->lightBlocksPerSm;
         sample.heavyBlocksPerSm = state->heavyBlocksPerSm;
         sample.heavyReductionEnabled = state->csrHeavyReductionEnabled;
-#ifdef UGKP_RESIDENT_CSR_CHOICE
-        if(state->csrHeavyReductionMode==2&&state->csrAutomaticRuntime){
-            const auto error=cudaMemcpy(&sample.heavyReductionEnabled,&state->csrAutomaticRuntime->active,sizeof(int),cudaMemcpyDeviceToHost);
-            if(error!=cudaSuccess){setLastError("read automatic CSR decision for requested development probe",error);return 1;}
-        }
-#endif
     }
     return 0;
 }

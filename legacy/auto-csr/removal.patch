@@ -1,0 +1,1548 @@
+diff -ruN a/applications/CHMT/configuration/CouplingInput.H b/applications/CHMT/configuration/CouplingInput.H
+--- a/applications/CHMT/configuration/CouplingInput.H	2026-12-07 23:39:47.450181408 +0800
++++ b/applications/CHMT/configuration/CouplingInput.H	2026-12-08 01:52:03.937439910 +0800
+@@ -104,7 +104,6 @@
+     particlePlan.maxFaceWalkHops=plan.maxFaceWalkHops;
+     particlePlan.csrCellLocalPath=plan.csrCellLocalPath;
+     particlePlan.heavyReductionMode=int(plan.heavyReductionMode);
+-    particlePlan.heavyAutoInterval=plan.heavyReductionAutoInterval;
+     particlePlan.particleBlockThreads=plan.particleBlockThreads;
+     particlePlan.reductionBlockThreads=plan.reductionBlockThreads;
+     particlePlan.warpAggregatedBinning=plan.warpAggregatedBinning;
+diff -ruN a/applications/CHT/gpu/GpuResidentStrict.H b/applications/CHT/gpu/GpuResidentStrict.H
+--- a/applications/CHT/gpu/GpuResidentStrict.H	2026-12-08 01:11:44.171202400 +0800
++++ b/applications/CHT/gpu/GpuResidentStrict.H	2026-12-08 01:52:03.935057784 +0800
+@@ -102,7 +102,6 @@
+     double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -1481,8 +1480,6 @@
+                 << " warpAggregatedBinning=" << csrWarpAggregatedBinning
+                 << " B2=" << scheduling.particleBlockThreads
+                 << " B3=" << scheduling.reductionBlockThreads
+-                << " heavyAutoInterval="
+-                << scheduling.heavyReductionAutoInterval
+                 << endl;
+         }
+ 
+@@ -1536,7 +1533,6 @@
+             smagorinskyCs,
+             csrCellLocalPathEnabled ? 1 : 0,
+             csrHeavyReductionMode,
+-            int(scheduling.heavyReductionAutoInterval),
+             int(scheduling.particleBlockThreads),
+             int(scheduling.reductionBlockThreads),
+             csrWarpAggregatedBinning ? 1 : 0,
+@@ -1751,7 +1747,6 @@
+             smagorinskyCs,
+             scheduling.csrCellLocalPath ? 1 : 0,
+             int(scheduling.heavyReductionMode),
+-            int(scheduling.heavyReductionAutoInterval),
+             int(scheduling.particleBlockThreads),
+             int(scheduling.reductionBlockThreads),
+             scheduling.warpAggregatedBinning ? 1 : 0,
+diff -ruN a/applications/gasShared/private_backend/GasResidentCore.cuh b/applications/gasShared/private_backend/GasResidentCore.cuh
+--- a/applications/gasShared/private_backend/GasResidentCore.cuh	2026-12-07 23:39:47.885882644 +0800
++++ b/applications/gasShared/private_backend/GasResidentCore.cuh	2026-12-08 01:52:42.328390123 +0800
+@@ -9,7 +9,6 @@
+ #include "gpu/AdvanceState.cuh"
+ #include "GpuParticleExecutionContext.H"
+ #include "GpuParticleDirectoryGraph.H"
+-#include "GpuCsrConditionalGraph.H"
+ #include "gasTransport/GasResidentInterval.H"
+ #include "gasBoundary/Resident.cuh"
+ #include "gasBoundary/Evaluate.H"
+@@ -154,7 +153,7 @@
+     ugkwp::MolecularTransportDevice* gasTransportOwner=nullptr;
+     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
+     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
+-#include "GpuAutomaticCsrScheduleFields.inl"
++#include "GpuCsrScheduleFields.inl"
+     DeviceState* deviceState = nullptr;
+     ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies> gasSpecies;
+     ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies> gasRejectedView;
+@@ -268,8 +267,6 @@
+     cudaGraph_t gasGraph = nullptr;
+     cudaGraphExec_t gasGraphExec = nullptr;
+     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+-    ugkp::gpu::CsrChoiceGraphs csrChoiceGraphs;
+-    ugkp::gpu::CsrAutomaticRuntime* csrAutomaticRuntime=nullptr;
+     ugkwp::GasResidentInterval gasResidentInterval;
+     cudaGraphNode_t gasGraphIntervalNode=nullptr;
+     cudaKernelNodeParams gasGraphIntervalParams{};
+@@ -846,7 +843,7 @@
+     std::snprintf(lastError, sizeof(lastError), "%s", text);
+ }
+ 
+-#include "GpuCsrConditionalGraph.cuh"
++#include "GpuCsrSubmit.cuh"
+ 
+ #include "gpu/ResidentStorage.cuh"
+ #include "GpuParticleInteriorBounds.cuh"
+@@ -995,8 +992,6 @@
+     releaseSharedGasSpecies(s->gasSpecies);
+     releaseSharedGasSpecies(s->gasRejectedView);
+     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
+-    ugkp::gpu::releaseCsrChoiceGraphs(s->csrChoiceGraphs);
+-    release(s->csrAutomaticRuntime);
+     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
+     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
+@@ -1259,7 +1254,6 @@
+     release(s->csrHeavyTaskCount);
+     release(s->csrHeavyTaskCursor);
+     release(s->csrHeavyCellCount);
+-    release(s->csrMaximumOccupancy);
+     release(s->csrHeavyCellList);
+     release(s->csrHeavyTaskCell);
+     release(s->csrHeavyTaskBegin);
+@@ -1596,7 +1590,6 @@
+         rc |= allocate(s->csrHeavyTaskCount, 1, "cudaMalloc CSR heavy task count");
+         rc |= allocate(s->csrHeavyTaskCursor, 1, "cudaMalloc CSR heavy task cursor");
+         rc |= allocate(s->csrHeavyCellCount, 1, "cudaMalloc CSR heavy cell count");
+-        rc |= allocate(s->csrMaximumOccupancy, 1, "cudaMalloc CSR maximum occupancy");
+         rc |= allocate(s->csrHeavyPartials, 8u*segmentedTaskCapacity, "cudaMalloc CSR heavy partials");
+     }
+     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
+@@ -2492,8 +2485,7 @@
+ __global__ void configureDynamicCsrHeavyPolicyKernel
+ (
+     DeviceState* sp,
+-    const int directoryKind,
+-    const bool scheduledInspection=false
++    const int directoryKind
+ )
+ {
+     if (blockIdx.x != 0 || threadIdx.x != 0)
+@@ -2502,7 +2494,6 @@
+     }
+ 
+     DeviceState& s = *sp;
+-    if(scheduledInspection&&!s.csrAutomaticRuntime->inspect)return;
+     const int threshold = csrReductionTileParticles(s, directoryKind);
+     s.csrHeavyCellThreshold = static_cast<int>(threshold);
+     s.csrHeavyTileParticles = static_cast<int>(threshold);
+@@ -2511,8 +2502,7 @@
+ int configureDynamicCsrHeavyPolicy
+ (
+     DeviceState* s,
+-    const HeavyDirectoryKind directoryKind,
+-    const bool scheduledInspection=false
++    const HeavyDirectoryKind directoryKind
+ )
+ {
+     if (s->csrHeavyReductionMode == 0 || s->particleCapacity <= 0)
+@@ -2522,7 +2512,7 @@
+     configureDynamicCsrHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
+     (
+         s->deviceState,
+-        static_cast<int>(directoryKind),scheduledInspection
++        static_cast<int>(directoryKind)
+     );
+     const cudaError_t err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -2535,22 +2525,6 @@
+ 
+ 
+ 
+-#include "operators/publishHeavyReductionDecisionKernel.cuh"
+-
+-
+-
+-#define GPU_AUTO_THRESHOLD_FIELD csrHeavyCellThreshold
+-#define GPU_AUTO_UPDATE_POLICY(s, kind) configureDynamicCsrHeavyPolicy(s, kind)
+-#define GPU_AUTO_INSPECTION_UPDATE_POLICY(s, kind) configureDynamicCsrHeavyPolicy(s, kind, true)
+-#include "GpuAutomaticCsrSchedule.cuh"
+-#undef GPU_AUTO_INSPECTION_UPDATE_POLICY
+-#undef GPU_AUTO_UPDATE_POLICY
+-#undef GPU_AUTO_THRESHOLD_FIELD
+-
+-int runToolB3(DeviceState* s, const int block, const HeavyDirectoryKind directoryKind)
+-{
+-    return runAutomaticCsrSchedule(s, block, directoryKind);
+-}
+ 
+ 
+ #include "GpuReductionTaskCount.cuh"
+@@ -3725,7 +3699,6 @@
+     double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -3858,16 +3831,12 @@
+     s->waleCw = waleCw;
+     s->smagorinskyCs = smagorinskyCs;
+     s->csrCellLocalPathEnabled = csrCellLocalPathEnabled;
++    if(csrHeavyReductionMode!=0&&csrHeavyReductionMode!=1){
++        setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
++        releaseState(s);return 1;
++    }
+     s->csrHeavyReductionMode = csrHeavyReductionMode;
+-    s->csrHeavyAutoInterval = csrHeavyAutoInterval;
+     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
+-    if(csrHeavyReductionMode==2){
+-        const auto allocation=cudaMalloc(reinterpret_cast<void**>(&s->csrAutomaticRuntime),sizeof(ugkp::gpu::CsrAutomaticRuntime));
+-        if(allocation!=cudaSuccess){setLastError("allocate automatic CSR resident decision",allocation);releaseState(s);return 1;}
+-        const ugkp::gpu::CsrAutomaticRuntime initial{};
+-        const auto copy=cudaMemcpy(s->csrAutomaticRuntime,&initial,sizeof(initial),cudaMemcpyHostToDevice);
+-        if(copy!=cudaSuccess){setLastError("initialize automatic CSR resident decision",copy);releaseState(s);return 1;}
+-    }
+     s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
+     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
+     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
+@@ -4828,10 +4797,6 @@
+         return 1;
+     }
+ 
+-    if(s->csrHeavyReductionMode==2){
+-        setCsrAutomaticTimeStep<<<1,1,0,stream>>>(s->deviceState,dt);
+-        err=cudaGetLastError();if(err!=cudaSuccess){setLastError("publish CSR collision interval",err);return 1;}
+-    }
+     clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
+     err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -4846,7 +4811,7 @@
+     {
+         if(s->csrCellLocalPathEnabled!=0) {
+             const int directory=static_cast<int>(currentPreTransportDirectoryKind(s));
+-            const double poolInterval=s->csrHeavyReductionMode==2?0.0:dt;
++            const double poolInterval=dt;
+             if(launchCsrConditional(s,5+directory,block,directory,0,[&](cudaStream_t stream,bool heavy){
+                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,s->useSplitPreDirectory,stream);
+                 if(s->useSplitPreDirectory) {
+diff -ruN a/applications/gasUGKP/gpu/GpuBackendApi.H b/applications/gasUGKP/gpu/GpuBackendApi.H
+--- a/applications/gasUGKP/gpu/GpuBackendApi.H	2026-12-07 23:39:47.990169636 +0800
++++ b/applications/gasUGKP/gpu/GpuBackendApi.H	2026-12-08 01:52:03.936265019 +0800
+@@ -31,7 +31,7 @@
+     double lesDeltaCoeff,
+     double turbulentPrandtl, double waleCw, double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+-    int csrHeavyReductionMode, int csrHeavyAutoInterval,
++    int csrHeavyReductionMode,
+     int particleBlockThreads, int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+     int csrSplitPreDirectoryEnabled, int dragModel,
+diff -ruN a/applications/gasUGKP/gpu/GpuResidentStrict.H b/applications/gasUGKP/gpu/GpuResidentStrict.H
+--- a/applications/gasUGKP/gpu/GpuResidentStrict.H	2026-12-07 23:39:48.028311825 +0800
++++ b/applications/gasUGKP/gpu/GpuResidentStrict.H	2026-12-08 01:52:03.935921897 +0800
+@@ -96,7 +96,6 @@
+     double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -599,8 +598,6 @@
+                 << " heavyReductionMode=" << csrHeavyReductionMode
+                 << " B2=" << scheduling.particleBlockThreads
+                 << " B3=" << scheduling.reductionBlockThreads
+-                << " heavyAutoInterval="
+-                << scheduling.heavyReductionAutoInterval
+                 << " warpAggregatedBinning=" << csrWarpAggregatedBinning
+                 << " splitPreDirectory=" << csrSplitPreDirectoryEnabled
+                 << endl;
+@@ -653,7 +650,6 @@
+             smagorinskyCs,
+             csrCellLocalPathEnabled ? 1 : 0,
+             csrHeavyReductionMode,
+-            gpuHostValue<int>(scheduling.heavyReductionAutoInterval),
+             gpuHostValue<int>(scheduling.particleBlockThreads),
+             gpuHostValue<int>(scheduling.reductionBlockThreads),
+             csrWarpAggregatedBinning ? 1 : 0,
+@@ -818,7 +814,6 @@
+             smagorinskyCs,
+             scheduling.csrCellLocalPath ? 1 : 0,
+             gpuHostValue<int>(scheduling.heavyReductionMode),
+-            gpuHostValue<int>(scheduling.heavyReductionAutoInterval),
+             gpuHostValue<int>(scheduling.particleBlockThreads),
+             gpuHostValue<int>(scheduling.reductionBlockThreads),
+             scheduling.warpAggregatedBinning ? 1 : 0,
+diff -ruN a/common/GpuAutomaticCsrSchedule.cuh b/common/GpuAutomaticCsrSchedule.cuh
+--- a/common/GpuAutomaticCsrSchedule.cuh	2026-12-07 23:39:48.227876358 +0800
++++ b/common/GpuAutomaticCsrSchedule.cuh	1970-01-01 08:00:00.000000000 +0800
+@@ -1,124 +0,0 @@
+-#pragma once
+-#include "GpuParticleExecutionContext.H"
+-#include "operators/maximumDirectoryOccupancyKernel.cuh"
+-#include "operators/publishHeavyReductionDecisionKernel.cuh"
+-
+-int prepareCsrSegmentedReductionTasks
+-(DeviceState* s, const int block,
+- const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR);
+-int prepareCsrSegmentedReductionTasksOnInspection
+-(DeviceState* s,const int block,const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR);
+-
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-
+-__global__ void beginAutomaticCsrInspectionKernel(DeviceState* s) {
+-    if(threadIdx.x||blockIdx.x)return;
+-    auto& runtime=*s->csrAutomaticRuntime;
+-    ++runtime.advanceCount;
+-    runtime.inspect=runtime.advanceCount==1u
+-        ||runtime.advanceCount%static_cast<unsigned long long>(s->csrHeavyAutoInterval)==0u;
+-    if(runtime.inspect)*s->csrMaximumOccupancy=0;
+-}
+-__global__ void decideAutomaticCsrScheduleKernel(DeviceState* s) {
+-    if(threadIdx.x||blockIdx.x)return;
+-    if(!s->csrAutomaticRuntime->inspect)return;
+-    const int active=*s->csrMaximumOccupancy>s->GPU_AUTO_THRESHOLD_FIELD?1:0;
+-    s->csrAutomaticRuntime->active=active;
+-    s->csrHeavyReductionActive=active;s->csrHeavyReductionEnabled=active;
+-}
+-#endif
+-
+-
+-
+-
+-int runAutomaticCsrSchedule
+-(DeviceState* s, const int block,
+- const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR)
+-{
+-    if (s->csrHeavyReductionMode != 2 || s->particleCapacity <= 0) return 0;
+-    if (s->csrHeavyAutoInterval == 0 || block < 1)
+-    {
+-        setLastError("automatic CSR schedule invalid parameters", cudaErrorInvalidValue);
+-        return 1;
+-    }
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    const auto stream=ugkp::gpu::particleRecordingStream(s);
+-    beginAutomaticCsrInspectionKernel<<<1,1,0,stream>>>(s->deviceState);
+-    auto err=cudaGetLastError();
+-    if(err!=cudaSuccess){setLastError("begin automatic CSR inspection",err);return 1;}
+-    if(GPU_AUTO_INSPECTION_UPDATE_POLICY(s,GPU_DIRECTORY_SELECTOR)!=0)return 1;
+-    const int grid=(s->nCells+block-1)/block;
+-    maximumDirectoryOccupancyKernel<<<grid,block,0,stream>>>
+-        (s->deviceState,GPU_DIRECTORY_ARGUMENT,s->csrMaximumOccupancy,true);
+-    err=cudaGetLastError();
+-    if(err==cudaSuccess){decideAutomaticCsrScheduleKernel<<<1,1,0,stream>>>(s->deviceState);err=cudaGetLastError();}
+-    if(err!=cudaSuccess){setLastError("automatic CSR resident decision",err);return 1;}
+-
+-
+-    if(s->csrTasksReady&&s->csrPreparedDirectoryKind==GPU_DIRECTORY_ARGUMENT)
+-        return prepareCsrSegmentedReductionTasksOnInspection(s,block,GPU_DIRECTORY_SELECTOR);
+-    s->csrTasksReady=0;
+-#else
+-    ++s->schedulingAdvanceCount;
+-    const bool inspect = s->schedulingAdvanceCount == 1u
+-        || s->schedulingAdvanceCount
+-          % static_cast<unsigned long long>(s->csrHeavyAutoInterval) == 0u;
+-    if (inspect)
+-    {
+-        if (GPU_AUTO_UPDATE_POLICY(s, GPU_DIRECTORY_SELECTOR) != 0) return 1;
+-        cudaError_t err = cudaMemsetAsync(s->csrMaximumOccupancy, 0, sizeof(int));
+-        if (err == cudaSuccess)
+-        {
+-            const int grid = (s->nCells + block - 1)/block;
+-            maximumDirectoryOccupancyKernel<<<grid, block>>>
+-            (s->deviceState, GPU_DIRECTORY_ARGUMENT, s->csrMaximumOccupancy);
+-            err = cudaGetLastError();
+-        }
+-        int maximumOccupancy = 0;
+-        int threshold = 0;
+-        if (err == cudaSuccess)
+-            err = cudaMemcpy(&maximumOccupancy, s->csrMaximumOccupancy,
+-                sizeof(int), cudaMemcpyDeviceToHost);
+-        if (err == cudaSuccess)
+-            err = cudaMemcpy(&threshold,
+-                reinterpret_cast<const unsigned char*>(s->deviceState)
+-                  + offsetof(DeviceState, GPU_AUTO_THRESHOLD_FIELD),
+-                sizeof(int), cudaMemcpyDeviceToHost);
+-        if (err != cudaSuccess)
+-        {
+-            setLastError("automatic CSR occupancy decision", err);
+-            return 1;
+-        }
+-        const int active = maximumOccupancy > threshold ? 1 : 0;
+-        s->GPU_AUTO_THRESHOLD_FIELD = threshold;
+-        s->csrHeavyTileParticles = threshold;
+-        s->csrHeavyReductionActive = active;
+-        s->csrHeavyReductionEnabled = active;
+-
+-        s->csrTasksReady = 0;
+-        publishHeavyReductionDecisionKernel<<<1, 1>>>(s->deviceState, active);
+-        err = cudaGetLastError();
+-        if (err != cudaSuccess)
+-        {
+-            setLastError("automatic CSR decision publication", err);
+-            return 1;
+-        }
+-        if (active == 0)
+-        {
+-            err = cudaMemsetAsync(s->csrHeavyTaskCount, 0, sizeof(int));
+-            if (err == cudaSuccess)
+-                err = cudaMemsetAsync(s->csrHeavyCellCount, 0, sizeof(int));
+-            if (err != cudaSuccess)
+-            {
+-                setLastError("clear inactive automatic CSR schedule", err);
+-                return 1;
+-            }
+-        }
+-    }
+-#endif
+-    if (s->csrHeavyReductionEnabled != 0
+-        && (s->csrTasksReady == 0
+-            || s->csrPreparedDirectoryKind != GPU_DIRECTORY_ARGUMENT))
+-        return prepareCsrSegmentedReductionTasks(s, block, GPU_DIRECTORY_SELECTOR);
+-    return 0;
+-}
+diff -ruN a/common/GpuAutomaticCsrScheduleFields.inl b/common/GpuAutomaticCsrScheduleFields.inl
+--- a/common/GpuAutomaticCsrScheduleFields.inl	2026-12-07 23:39:48.228691452 +0800
++++ b/common/GpuAutomaticCsrScheduleFields.inl	1970-01-01 08:00:00.000000000 +0800
+@@ -1,17 +0,0 @@
+-
+-
+-int csrHeavyReductionMode = 0;
+-
+-
+-int csrHeavyReductionEnabled = 0;
+-int csrHeavyReductionActive = 0;
+-int csrHeavyAutoInterval = 100;
+-unsigned long long schedulingAdvanceCount = 0;
+-int* csrMaximumOccupancy = nullptr;
+-int* csrHeavyTaskCount = nullptr;
+-int* csrHeavyCellCount = nullptr;
+-int* csrHeavyTaskCursor = nullptr;
+-
+-
+-int csrTasksReady = 0;
+-int csrPreparedDirectoryKind = -1;
+diff -ruN a/common/GpuCollisionProbability.cuh b/common/GpuCollisionProbability.cuh
+--- a/common/GpuCollisionProbability.cuh	2026-12-07 23:39:48.295301040 +0800
++++ b/common/GpuCollisionProbability.cuh	2026-12-08 01:50:25.145530500 +0800
+@@ -3,12 +3,7 @@
+ __device__ __forceinline__ GPU_OPERATOR_REAL poissonCollisionProbabilityForCell
+ (DeviceState& s, const int c, const GPU_OPERATOR_TIME dt)
+ {
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    const GPU_OPERATOR_TIME interval=s.csrHeavyReductionMode==2&&s.csrAutomaticRuntime
+-        ?s.csrAutomaticRuntime->timeStep:ugkwp::particleResidentStepDt(s,dt);
+-#else
+     const GPU_OPERATOR_TIME interval=ugkwp::particleResidentStepDt(s,dt);
+-#endif
+     const GPU_OPERATOR_REAL tauColl = granularCollisionTauFromCellDevice(s, c);
+     return (!(tauColl < GPU_OPERATOR_R(0.5)*OfGreat) || tauColl <= OfSmall)
+       ? GPU_OPERATOR_R(0.0) : clampRange(GPU_OPERATOR_R(1.0) - exp(-interval/tauColl), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
+diff -ruN a/common/GpuCsrConditionalGraph.H b/common/GpuCsrConditionalGraph.H
+--- a/common/GpuCsrConditionalGraph.H	2026-12-07 23:39:48.297323277 +0800
++++ b/common/GpuCsrConditionalGraph.H	1970-01-01 08:00:00.000000000 +0800
+@@ -1,28 +0,0 @@
+-#pragma once
+-#include <cuda_runtime.h>
+-#include <cstddef>
+-namespace ugkp { namespace gpu {
+-struct CsrAutomaticRuntime {
+-    int active=1;double timeStep=0;
+-    unsigned long long advanceCount=0;int inspect=0;
+-};
+-struct CsrChoiceKey {
+-    const void *state=nullptr,*temporary=nullptr,*counts=nullptr,*offsets=nullptr,*queue=nullptr,*runtime=nullptr,*heavyTasks=nullptr,*heavyCells=nullptr;
+-    std::size_t temporaryBytes=0;
+-    int cells=0,block=0,workers=0,multiprocessors=0,directory=0,variant=0;bool inspectionOnly=false;
+-    bool operator==(const CsrChoiceKey& b)const {
+-        return state==b.state&&temporary==b.temporary&&counts==b.counts&&offsets==b.offsets&&queue==b.queue&&runtime==b.runtime&&heavyTasks==b.heavyTasks&&heavyCells==b.heavyCells
+-            &&temporaryBytes==b.temporaryBytes&&cells==b.cells&&block==b.block&&workers==b.workers
+-            &&multiprocessors==b.multiprocessors&&directory==b.directory&&variant==b.variant&&inspectionOnly==b.inspectionOnly;
+-    }
+-};
+-struct CsrChoiceGraph {CsrChoiceKey key{};cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;};
+-struct CsrChoiceGraphs {CsrChoiceGraph entry[11]{};};
+-inline cudaError_t releaseCsrChoiceGraph(CsrChoiceGraph& graph) {
+-    cudaError_t error=cudaSuccess;
+-    if(graph.executable)error=cudaGraphExecDestroy(graph.executable);
+-    if(graph.graph){const auto next=cudaGraphDestroy(graph.graph);if(error==cudaSuccess)error=next;}
+-    graph={};return error;
+-}
+-inline void releaseCsrChoiceGraphs(CsrChoiceGraphs& graphs){for(auto& graph:graphs.entry)releaseCsrChoiceGraph(graph);}
+-}}
+diff -ruN a/common/GpuCsrConditionalGraph.cuh b/common/GpuCsrConditionalGraph.cuh
+--- a/common/GpuCsrConditionalGraph.cuh	2026-12-07 23:39:48.299458687 +0800
++++ b/common/GpuCsrConditionalGraph.cuh	1970-01-01 08:00:00.000000000 +0800
+@@ -1,103 +0,0 @@
+-#pragma once
+-#define UGKP_RESIDENT_CSR_CHOICE 1
+-#include "GpuCsrConditionalGraph.H"
+-#include "GpuParticleExecutionContext.H"
+-#include "ParticleResidentInterval.H"
+-
+-
+-template<class State>
+-__global__ void publishCsrGraphChoice(State* s,cudaGraphConditionalHandle heavy,cudaGraphConditionalHandle light,bool inspectionOnly) {
+-    if(threadIdx.x||blockIdx.x)return;
+-    const int active=s->csrAutomaticRuntime->active;
+-    s->csrHeavyReductionActive=active;s->csrHeavyReductionEnabled=active;
+-    const bool run=!inspectionOnly||s->csrAutomaticRuntime->inspect;
+-    cudaGraphSetConditional(heavy,run&&active!=0);cudaGraphSetConditional(light,run&&active==0);
+-}
+-template<class State>
+-__global__ void setCsrAutomaticTimeStep(State* s,double dt) {
+-    if(!threadIdx.x&&!blockIdx.x)s->csrAutomaticRuntime->timeStep=ugkwp::particleResidentStepDt(*s,dt);
+-}
+-
+-
+-template<class State,class Submit>
+-cudaError_t appendCsrChoiceNodes(State* s,cudaGraph_t root,cudaGraph_t graph,
+-    const cudaGraphNode_t* dependencies,std::size_t dependencyCount,
+-    cudaGraphNode_t (&joined)[2],Submit&& submit,bool inspectionOnly){
+-    cudaGraphConditionalHandle handles[2];
+-    for(auto& handle:handles){
+-        const auto error=cudaGraphConditionalHandleCreate(&handle,root,0,cudaGraphCondAssignDefault);
+-        if(error!=cudaSuccess)return error;
+-    }
+-    cudaKernelNodeParams publication{};publication.func=reinterpret_cast<void*>(publishCsrGraphChoice<State>);
+-    publication.gridDim=dim3(1);publication.blockDim=dim3(1);
+-    void* arguments[]={&s->deviceState,&handles[0],&handles[1],&inspectionOnly};publication.kernelParams=arguments;
+-    cudaGraphNode_t decision;
+-    auto error=cudaGraphAddKernelNode(&decision,graph,dependencies,dependencyCount,&publication);
+-    if(error!=cudaSuccess)return error;
+-    cudaStream_t stream=nullptr;error=cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking);
+-    if(error!=cudaSuccess)return error;
+-    for(int branch=0;branch<2;++branch){
+-        cudaGraphNodeParams parameters{};parameters.type=cudaGraphNodeTypeConditional;
+-        parameters.conditional.handle=handles[branch];parameters.conditional.type=cudaGraphCondTypeIf;parameters.conditional.size=1;
+-#if CUDART_VERSION >= 13000
+-        error=cudaGraphAddNode(&joined[branch],graph,&decision,nullptr,1,&parameters);
+-#else
+-        error=cudaGraphAddNode(&joined[branch],graph,&decision,1,&parameters);
+-#endif
+-        if(error!=cudaSuccess)break;
+-        auto body=parameters.conditional.phGraph_out[0];
+-        error=cudaStreamBeginCaptureToGraph(stream,body,nullptr,nullptr,0,cudaStreamCaptureModeThreadLocal);
+-        if(error!=cudaSuccess)break;
+-        const int status=submit(stream,branch==0);
+-        error=cudaStreamEndCapture(stream,&body);
+-        if(status||error!=cudaSuccess){if(error==cudaSuccess)error=cudaErrorUnknown;break;}
+-    }
+-    const auto destroyed=cudaStreamDestroy(stream);
+-    return error==cudaSuccess?destroyed:error;
+-}
+-template<class State,class Submit>
+-int launchCsrConditional(State* s,int kind,int block,int directory,int variant,Submit&& submit,bool inspectionOnly=false) {
+-    const auto recording=ugkp::gpu::particleRecordingStream(s);
+-    if(s->csrHeavyReductionMode!=2)return submit(recording,s->csrHeavyReductionEnabled!=0);
+-    if(recording){
+-        cudaStreamCaptureStatus status;cudaGraph_t graph=nullptr;unsigned long long id=0;
+-        const cudaGraphNode_t* dependencies=nullptr;std::size_t count=0;
+-#if CUDART_VERSION >= 13000
+-        auto error=cudaStreamGetCaptureInfo(recording,&status,&id,&graph,&dependencies,nullptr,&count);
+-#else
+-        auto error=cudaStreamGetCaptureInfo_v2(recording,&status,&id,&graph,&dependencies,&count);
+-#endif
+-        if(error==cudaSuccess&&status!=cudaStreamCaptureStatusActive)error=cudaErrorStreamCaptureInvalidated;
+-        cudaGraphNode_t joined[2];
+-        if(error==cudaSuccess)error=appendCsrChoiceNodes(s,ugkp::gpu::particleRecordingRoot(s),graph,
+-            dependencies,count,joined,submit,inspectionOnly);
+-#if CUDART_VERSION >= 13000
+-        if(error==cudaSuccess)error=cudaStreamUpdateCaptureDependencies(recording,joined,nullptr,2,cudaStreamSetCaptureDependencies);
+-#else
+-        if(error==cudaSuccess)error=cudaStreamUpdateCaptureDependencies(recording,joined,2,cudaStreamSetCaptureDependencies);
+-#endif
+-        if(error!=cudaSuccess){setLastError("append resident CSR choice",error);return 1;}
+-        return 0;
+-    }
+-    ugkp::gpu::CsrChoiceKey key;
+-    key.state=s->deviceState;key.temporary=s->cellScanTempStorage;key.temporaryBytes=s->cellScanTempBytes;
+-    key.counts=s->csrCellTaskCount;key.offsets=s->csrCellTaskOffset;key.queue=s->csrHeavyTaskCursor;key.runtime=s->csrAutomaticRuntime;
+-    key.heavyTasks=s->csrHeavyTaskCount;key.heavyCells=s->csrHeavyCellCount;
+-    key.cells=s->nCells;key.block=block;key.workers=s->csrHeavyWorkerGrid;key.multiprocessors=s->multiprocessorCount;
+-    key.directory=directory;key.variant=variant;key.inspectionOnly=inspectionOnly;
+-    auto& entry=s->csrChoiceGraphs.entry[kind];
+-    auto failed=[&](const char* where,cudaError_t error){setLastError(where,error);ugkp::gpu::releaseCsrChoiceGraph(entry);return 1;};
+-    if(!entry.executable||!(entry.key==key)) {
+-        auto error=ugkp::gpu::releaseCsrChoiceGraph(entry);if(error!=cudaSuccess)return failed("release CSR choice graph",error);
+-        error=cudaGraphCreate(&entry.graph,0);if(error!=cudaSuccess)return failed("create CSR choice graph",error);
+-        cudaGraphNode_t joined[2];
+-        error=appendCsrChoiceNodes(s,entry.graph,entry.graph,nullptr,0,joined,submit,inspectionOnly);
+-        if(error!=cudaSuccess)return failed("construct CSR conditional bodies",error);
+-        error=cudaGraphInstantiateWithFlags(&entry.executable,entry.graph,0);
+-        if(error!=cudaSuccess)return failed("instantiate CSR choice graph",error);
+-        entry.key=key;
+-    }
+-    const auto error=cudaGraphLaunch(entry.executable,nullptr);
+-    if(error!=cudaSuccess)return failed("launch CSR choice graph",error);
+-    return 0;
+-}
+diff -ruN a/common/GpuCsrScheduleFields.inl b/common/GpuCsrScheduleFields.inl
+--- a/common/GpuCsrScheduleFields.inl	1970-01-01 08:00:00.000000000 +0800
++++ b/common/GpuCsrScheduleFields.inl	2026-12-08 01:50:26.198440700 +0800
+@@ -0,0 +1,14 @@
++
++
++int csrHeavyReductionMode = 0;
++
++
++int csrHeavyReductionEnabled = 0;
++int csrHeavyReductionActive = 0;
++int* csrHeavyTaskCount = nullptr;
++int* csrHeavyCellCount = nullptr;
++int* csrHeavyTaskCursor = nullptr;
++
++
++int csrTasksReady = 0;
++int csrPreparedDirectoryKind = -1;
+diff -ruN a/common/GpuCsrSubmit.cuh b/common/GpuCsrSubmit.cuh
+--- a/common/GpuCsrSubmit.cuh	1970-01-01 08:00:00.000000000 +0800
++++ b/common/GpuCsrSubmit.cuh	2026-12-08 01:49:26.905605899 +0800
+@@ -0,0 +1,11 @@
++#pragma once
++#include "GpuParticleExecutionContext.H"
++
++// Submits one CSR reduction stage on the particle recording stream. The heavy
++// flag selects the L2 task path (csrHeavyReductionEnabled). The automatic
++// heavy/light switch that used CUDA conditional graphs lives in
++// legacy/auto-csr and is no longer part of the solver.
++template<class State,class Submit>
++int launchCsrConditional(State* s,int,int,int,int,Submit&& submit) {
++    return submit(ugkp::gpu::particleRecordingStream(s),s->csrHeavyReductionEnabled!=0);
++}
+diff -ruN a/common/GpuDevelopmentAdvanceProbe.cuh b/common/GpuDevelopmentAdvanceProbe.cuh
+--- a/common/GpuDevelopmentAdvanceProbe.cuh	2026-12-07 23:39:48.302677814 +0800
++++ b/common/GpuDevelopmentAdvanceProbe.cuh	2026-12-08 01:50:25.308226100 +0800
+@@ -13,12 +13,6 @@
+         sample.lightBlocksPerSm = state->lightBlocksPerSm;
+         sample.heavyBlocksPerSm = state->heavyBlocksPerSm;
+         sample.heavyReductionEnabled = state->csrHeavyReductionEnabled;
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-        if(state->csrHeavyReductionMode==2&&state->csrAutomaticRuntime){
+-            const auto error=cudaMemcpy(&sample.heavyReductionEnabled,&state->csrAutomaticRuntime->active,sizeof(int),cudaMemcpyDeviceToHost);
+-            if(error!=cudaSuccess){setLastError("read automatic CSR decision for requested development probe",error);return 1;}
+-        }
+-#endif
+     }
+     return 0;
+ }
+diff -ruN a/common/GpuMomentPipeline.cuh b/common/GpuMomentPipeline.cuh
+--- a/common/GpuMomentPipeline.cuh	2026-12-07 23:39:48.331170200 +0800
++++ b/common/GpuMomentPipeline.cuh	2026-12-08 01:50:25.488350200 +0800
+@@ -110,11 +110,6 @@
+ }
+ int launchPostTransportMomentPipeline(DeviceState* s,const int particleGrid,const int block)
+ {
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    if(s->csrHeavyReductionMode==2&&particleGrid>0&&s->csrCellLocalPathEnabled)
+-        return launchCsrConditional(s,4,block,0,postTransportFusePayload?1:0,
+-            [&](cudaStream_t stream,bool heavy){return submitPostTransportMomentPipeline(s,particleGrid,block,stream,heavy);});
+-#endif
+     return submitPostTransportMomentPipeline(s,particleGrid,block,ugkp::gpu::particleRecordingStream(s),s->csrHeavyReductionEnabled!=0);
+ }
+ #undef GPU_PIPELINE_REAL
+diff -ruN a/common/GpuParticleDirectoryHost.cuh b/common/GpuParticleDirectoryHost.cuh
+--- a/common/GpuParticleDirectoryHost.cuh	2026-12-07 23:39:48.336841157 +0800
++++ b/common/GpuParticleDirectoryHost.cuh	2026-12-08 01:50:24.950299200 +0800
+@@ -185,8 +185,7 @@
+ int prepareParticleDirectoryAndSchedule(DeviceState* s, const int block)
+ {
+     if (s->csrCellLocalPathEnabled == 0) return 0;
+-    if (preparePreTransportParticleDirectory(s, block) != 0) return 1;
+-    return runAutomaticCsrSchedule(s, block, currentPreTransportDirectoryKind(s));
++    return preparePreTransportParticleDirectory(s, block);
+ }
+ 
+ int buildSplitPreDirectory(DeviceState* s, const int block)
+diff -ruN a/common/GpuReductionTaskPipeline.cuh b/common/GpuReductionTaskPipeline.cuh
+--- a/common/GpuReductionTaskPipeline.cuh	2026-12-07 23:39:48.353790262 +0800
++++ b/common/GpuReductionTaskPipeline.cuh	2026-12-08 01:50:39.136198400 +0800
+@@ -16,36 +16,16 @@
+     if(err!=cudaSuccess){setLastError("materializeCsrReductionTasksKernel launch",err);return 1;}
+     return 0;
+ }
+-int prepareCsrSegmentedReductionTasksImpl(DeviceState* s,const int block,
+-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR,bool inspectionOnly)
++int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
++    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR)
+ {
+     s->csrTasksReady=0;
+     if(s->csrHeavyReductionEnabled==0||s->particleCapacity<=0)return 0;
+ #if GPU_DIRECTORY_OWNS_TILE_POLICY
+     s->csrReductionDirectoryKind=static_cast<int>(GPU_DIRECTORY_SELECTOR);
+ #endif
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    const int result=launchCsrConditional(s,GPU_DIRECTORY_ARGUMENT,block,GPU_DIRECTORY_ARGUMENT,0,
+-        [&](cudaStream_t stream,bool heavy){
+-            if(heavy)return submitCsrSegmentedReductionTasks(s,block,GPU_DIRECTORY_SELECTOR,stream);
+-            auto err=cudaMemsetAsync(s->csrHeavyTaskCount,0,sizeof(int),stream);
+-            if(err==cudaSuccess)err=cudaMemsetAsync(s->csrHeavyCellCount,0,sizeof(int),stream);
+-            if(err!=cudaSuccess){setLastError("clear inactive automatic CSR schedule",err);return 1;}
+-            return 0;
+-        },inspectionOnly);
+-#else
+     const int result=submitCsrSegmentedReductionTasks(s,block,GPU_DIRECTORY_SELECTOR,ugkp::gpu::particleRecordingStream(s));
+-#endif
+     if(result)return result;
+     s->csrPreparedDirectoryKind=GPU_DIRECTORY_ARGUMENT;s->csrTasksReady=1;
+     return 0;
+ }
+-
+-int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
+-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR){
+-    return prepareCsrSegmentedReductionTasksImpl(s,block,GPU_DIRECTORY_SELECTOR,false);
+-}
+-int prepareCsrSegmentedReductionTasksOnInspection(DeviceState* s,const int block,
+-    const GPU_DIRECTORY_PARAMETER_TYPE GPU_DIRECTORY_SELECTOR){
+-    return prepareCsrSegmentedReductionTasksImpl(s,block,GPU_DIRECTORY_SELECTOR,true);
+-}
+diff -ruN a/common/GpuSchedulingConfiguration.H b/common/GpuSchedulingConfiguration.H
+--- a/common/GpuSchedulingConfiguration.H	2026-12-08 01:11:34.335576900 +0800
++++ b/common/GpuSchedulingConfiguration.H	2026-12-08 01:52:29.657514100 +0800
+@@ -11,16 +11,14 @@
+ enum class GpuHeavyReductionMode : label
+ {
+     disabled = 0,
+-    enabled = 1,
+-    automatic = 2
++    enabled = 1
+ };
+ 
+ enum class GpuCsrLevel : label
+ {
+     L0 = 0,
+     L1 = 1,
+-    L2 = 2,
+-    automatic = 3
++    L2 = 2
+ };
+ 
+ enum class GpuBoundaryFaceLevel : label
+@@ -42,7 +40,6 @@
+     bool csrCellLocalPath = false;
+     GpuHeavyReductionMode heavyReductionMode =
+         GpuHeavyReductionMode::disabled;
+-    label heavyReductionAutoInterval = 100;
+     label particleBlockThreads = 128;
+     label reductionBlockThreads = 128;
+     bool warpAggregatedBinning = false;
+@@ -61,7 +58,6 @@
+         case GpuCsrLevel::L0: return "L0";
+         case GpuCsrLevel::L1: return "L1";
+         case GpuCsrLevel::L2: return "L2";
+-        case GpuCsrLevel::automatic: return "auto";
+     }
+     return "?";
+ }
+@@ -82,7 +78,13 @@
+     if (value == "L0") return GpuCsrLevel::L0;
+     if (value == "L1") return GpuCsrLevel::L1;
+     if (value == "L2") return GpuCsrLevel::L2;
+-    if (value == "auto") return GpuCsrLevel::automatic;
++    if (value == "auto")
++    {
++        FatalErrorInFunction
++            << "schedulingProperties: " << keyName << " auto was retired "
++            << "(the archived implementation is in legacy/auto-csr). Use L2 "
++            << "for heavy-cell task reduction, or L1." << exit(FatalError);
++    }
+     FatalErrorInFunction
+         << "schedulingProperties: invalid " << keyName << " '" << value
+         << "'. Valid values are L0, L1, L2." << exit(FatalError);
+@@ -144,6 +146,13 @@
+                 << exit(FatalError);
+         }
+     }
++    if (properties.found("gpuCsrHeavyReductionAutoInterval"))
++    {
++        FatalErrorInFunction
++            << "schedulingProperties: gpuCsrHeavyReductionAutoInterval "
++            << "belonged to the retired gasCell auto level (legacy/auto-csr). "
++            << "Delete it." << exit(FatalError);
++    }
+ 
+     const bool hasAlias = properties.found("gpuCsrLevel");
+     const bool hasWorkDistribution = properties.isDict("workDistribution");
+@@ -240,14 +249,6 @@
+     value.maxFaceWalkHops = trackingMaxFaceWalkHops;
+ 
+     readGpuWorkDistribution(properties, value.csrLevel, value.boundaryFaceLevel);
+-    if (value.csrLevel == GpuCsrLevel::automatic)
+-    {
+-        value.heavyReductionAutoInterval = properties.lookupOrDefault<label>
+-        (
+-            "gpuCsrHeavyReductionAutoInterval", 100
+-        );
+-        value.heavyReductionMode = GpuHeavyReductionMode::automatic;
+-    }
+     value.csrCellLocalPath = value.csrLevel != GpuCsrLevel::L0;
+     value.warpAggregatedBinning = value.csrLevel != GpuCsrLevel::L0;
+     value.splitPreDirectory = value.csrLevel != GpuCsrLevel::L0;
+@@ -272,18 +273,6 @@
+ 
+     plan.particleBlockThreads=value.particleBlockThreads;
+     plan.reductionBlockThreads=value.reductionBlockThreads;
+-
+-    if
+-    (
+-        value.heavyReductionMode == GpuHeavyReductionMode::automatic
+-     && value.heavyReductionAutoInterval == 0
+-    )
+-    {
+-        FatalErrorInFunction
+-            << "gpuCsrHeavyReductionAutoInterval is a zero modulo divisor in auto mode. "
+-            << "Current value = " << value.heavyReductionAutoInterval
+-            << exit(FatalError);
+-    }
+     return value;
+ }
+ 
+diff -ruN a/common/GpuSegmentedMomentWorkers.cuh b/common/GpuSegmentedMomentWorkers.cuh
+--- a/common/GpuSegmentedMomentWorkers.cuh	2026-12-07 23:39:48.354771389 +0800
++++ b/common/GpuSegmentedMomentWorkers.cuh	2026-12-08 01:50:48.836222700 +0800
+@@ -107,18 +107,6 @@
+ {
+     const bool gatherSurvivors = options.payload == MomentPayload::gatherSurvivors;
+     const bool deferRecovery = options.recovery == MomentRecovery::deferToAdvance;
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    if(s->csrHeavyReductionMode==2&&!stream&&s->particleCapacity>0) {
+-        const int variant=(gatherSurvivors?1:0)+(deferRecovery?2:0);
+-        return launchCsrConditional(s,3,block,0,variant,[&](cudaStream_t branchStream,bool heavy){
+-            if(heavy)return launchCommonSegmentedMomentReduction(s,block,options,branchStream);
+-            const size_t sharedBytes=8u*static_cast<size_t>((block+31)/32)*sizeof(GPU_PIPELINE_REAL);
+-            if(gatherSurvivors)accumulateParticleMomentsSegmentedKernel<false,true><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
+-            else accumulateParticleMomentsSegmentedKernel<false,false><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
+-            const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("automatic CSR light moments",error);return 1;}return 0;
+-        });
+-    }
+-#endif
+     if (s->csrHeavyReductionEnabled == 0 || s->particleCapacity <= 0)
+     {
+         return 0;
+diff -ruN a/common/operators/maximumDirectoryOccupancyKernel.cuh b/common/operators/maximumDirectoryOccupancyKernel.cuh
+--- a/common/operators/maximumDirectoryOccupancyKernel.cuh	2026-12-07 23:39:48.527012972 +0800
++++ b/common/operators/maximumDirectoryOccupancyKernel.cuh	1970-01-01 08:00:00.000000000 +0800
+@@ -1,28 +0,0 @@
+-#pragma once
+-
+-__global__ void maximumDirectoryOccupancyKernel
+-(
+-    DeviceState* sp,
+-    const int GPU_DIRECTORY_SELECTOR,
+-    int* maximumOccupancy,
+-    const bool scheduledInspection=false
+-)
+-{
+-    DeviceState& s = *sp;
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    if(scheduledInspection&&!s.csrAutomaticRuntime->inspect)return;
+-#endif
+-    const int stride = blockDim.x*gridDim.x;
+-    for (int c = blockIdx.x*blockDim.x + threadIdx.x; c < s.nCells; c += stride)
+-    {
+-        int count = s.cellParticleOffset[c + 1] - s.cellParticleOffset[c];
+-#if GPU_DIRECTORY_HAS_BASE_ONLY
+-        if (GPU_DIRECTORY_SELECTOR == static_cast<int>(HeavyDirectoryKind::baseOnly))
+-            count = s.preBaseCellOffset[c + 1] - s.preBaseCellOffset[c];
+-        else
+-#endif
+-        if (GPU_DIRECTORY_SELECTOR != GPU_DIRECTORY_FULL)
+-            count += s.preBaseCellOffset[c + 1] - s.preBaseCellOffset[c];
+-        atomicMax(maximumOccupancy, count);
+-    }
+-}
+diff -ruN a/common/operators/publishHeavyReductionDecisionKernel.cuh b/common/operators/publishHeavyReductionDecisionKernel.cuh
+--- a/common/operators/publishHeavyReductionDecisionKernel.cuh	2026-12-07 23:39:48.529858133 +0800
++++ b/common/operators/publishHeavyReductionDecisionKernel.cuh	1970-01-01 08:00:00.000000000 +0800
+@@ -1,14 +0,0 @@
+-#pragma once
+-
+-__global__ void publishHeavyReductionDecisionKernel
+-(
+-    DeviceState* sp,
+-    const int active
+-)
+-{
+-    if (blockIdx.x == 0 && threadIdx.x == 0)
+-    {
+-        sp->csrHeavyReductionActive = active;
+-        sp->csrHeavyReductionEnabled = active;
+-    }
+-}
+diff -ruN a/common/operators/updateDynamicHeavyPolicyKernel.cuh b/common/operators/updateDynamicHeavyPolicyKernel.cuh
+--- a/common/operators/updateDynamicHeavyPolicyKernel.cuh	2026-12-07 23:39:48.538655957 +0800
++++ b/common/operators/updateDynamicHeavyPolicyKernel.cuh	2026-12-08 01:50:26.025835700 +0800
+@@ -4,8 +4,7 @@
+ __global__ void updateDynamicHeavyPolicyKernel
+ (
+     DeviceState* sp,
+-    const int splitPreDirectoryActive,
+-    const bool scheduledInspection=false
++    const int splitPreDirectoryActive
+ )
+ {
+     if (blockIdx.x != 0 || threadIdx.x != 0)
+@@ -14,9 +13,6 @@
+     }
+ 
+     DeviceState& s = *sp;
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    if(scheduledInspection&&!s.csrAutomaticRuntime->inspect)return;
+-#endif
+     long long population = s.cellParticleOffset[s.nCells];
+     if (splitPreDirectoryActive != 0)
+     {
+@@ -25,6 +21,5 @@
+     const int threshold = hardwareReductionTile(population, s.reductionBlockThreads,
+         s.multiprocessorCount, s.lightResidentBlocksPerSm);
+     if (threshold == 0) asm("trap;");
+-    s.dynamicHeavyThreshold = static_cast<int>(threshold);
+     s.csrHeavyTileParticles = static_cast<int>(threshold);
+ }
+diff -ruN a/common/thermal/GpuBackendApi.H b/common/thermal/GpuBackendApi.H
+--- a/common/thermal/GpuBackendApi.H	2026-12-07 23:39:51.113803697 +0800
++++ b/common/thermal/GpuBackendApi.H	2026-12-08 01:52:03.936346288 +0800
+@@ -30,7 +30,7 @@
+     double lesDeltaCoeff,
+     double turbulentPrandtl, double waleCw, double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+-    int csrHeavyReductionMode, int csrHeavyAutoInterval,
++    int csrHeavyReductionMode,
+     int particleBlockThreads, int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+     void** handle
+diff -ruN a/common/thermal/GpuResidentStrict.cu b/common/thermal/GpuResidentStrict.cu
+--- a/common/thermal/GpuResidentStrict.cu	2026-12-07 23:39:51.113871100 +0800
++++ b/common/thermal/GpuResidentStrict.cu	2026-12-08 01:52:42.327461139 +0800
+@@ -17,7 +17,6 @@
+ #include "ParticleResidentInterval.H"
+ #include "GpuParticleDirectoryGraph.H"
+ #include "GpuParticleExecutionContext.H"
+-#include "GpuCsrConditionalGraph.H"
+ #include "gasTransport/GasResidentInterval.H"
+ #include "ParticleRadiationApi.H"
+ #include "wall/GpuColdWall1DHandles.cuh"
+@@ -204,7 +203,7 @@
+     ugkwp::MolecularTransportDevice* gasTransportOwner=nullptr;
+     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
+     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
+-#include "GpuAutomaticCsrScheduleFields.inl"
++#include "GpuCsrScheduleFields.inl"
+     DeviceState* deviceState = nullptr;
+     std::uint64_t borrowedGasFields=0;
+     bool particleGeometryDirty=false;
+@@ -303,8 +302,6 @@
+     cudaGraph_t gasGraph = nullptr;
+     cudaGraphExec_t gasGraphExec = nullptr;
+     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+-    ugkp::gpu::CsrChoiceGraphs csrChoiceGraphs;
+-    ugkp::gpu::CsrAutomaticRuntime* csrAutomaticRuntime=nullptr;
+     ugkwp::GasResidentInterval gasResidentInterval;
+     cudaGraphNode_t gasGraphIntervalNode=nullptr;
+     cudaKernelNodeParams gasGraphIntervalParams{};
+@@ -319,7 +316,6 @@
+     int multiprocessorCount = 1;
+     int lightResidentBlocksPerSm = 1;
+     int heavyResidentBlocksPerSm = 1;
+-    int dynamicHeavyThreshold = 256;
+     int csrHeavyTileParticles = 256;
+     int csrHeavyTaskCapacity = 0;
+     int csrHeavyWorkerGrid = 0;
+@@ -909,7 +905,7 @@
+     std::snprintf(lastError, sizeof(lastError), "%s", text);
+ }
+ 
+-#include "GpuCsrConditionalGraph.cuh"
++#include "GpuCsrSubmit.cuh"
+ 
+ #include "gpu/ResidentStorage.cuh"
+ #include "GpuParticleInteriorBounds.cuh"
+@@ -1076,8 +1072,6 @@
+     if(s->particleGasReady)cudaEventDestroy(s->particleGasReady);
+     if(s->particleGasDone)cudaEventDestroy(s->particleGasDone);
+     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
+-    ugkp::gpu::releaseCsrChoiceGraphs(s->csrChoiceGraphs);
+-    release(s->csrAutomaticRuntime);
+     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
+     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
+@@ -1374,7 +1368,6 @@
+     release(s->csrHeavyTaskCount);
+     release(s->csrHeavyTaskCursor);
+     release(s->csrHeavyCellCount);
+-    release(s->csrMaximumOccupancy);
+     release(s->csrHeavyCellList);
+     release(s->csrHeavyTaskCell);
+     release(s->csrHeavyTaskBegin);
+@@ -1744,7 +1737,6 @@
+         rc |= allocate(s->csrHeavyTaskCount, 1, "cudaMalloc CSR heavy task count");
+         rc |= allocate(s->csrHeavyTaskCursor, 1, "cudaMalloc CSR heavy task cursor");
+         rc |= allocate(s->csrHeavyCellCount, 1, "cudaMalloc CSR heavy cell count");
+-        rc |= allocate(s->csrMaximumOccupancy, 1, "cudaMalloc CSR maximum occupancy");
+         rc |= allocate(s->csrHeavyPartials, 8u*segmentedTaskCapacity, "cudaMalloc CSR heavy partials");
+     }
+     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
+@@ -2556,7 +2548,7 @@
+ 
+     return launchCommonSegmentedMomentReduction(s,block,
+         {gatherSurvivors?MomentPayload::gatherSurvivors:MomentPayload::momentsOnly,MomentRecovery::completeHere},
+-        s->csrHeavyReductionMode==2?nullptr:ugkp::gpu::particleRecordingStream(s));
++        ugkp::gpu::particleRecordingStream(s));
+ }
+ 
+ __global__ void solidRecoveryFromParticleMomentsKernel(DeviceState* sp);
+@@ -2615,7 +2607,7 @@
+ 
+ #include "operators/updateDynamicHeavyPolicyKernel.cuh"
+ 
+-int updateDynamicHeavyPolicy(DeviceState* s,bool scheduledInspection=false)
++int updateDynamicHeavyPolicy(DeviceState* s)
+ {
+     if (s->csrHeavyReductionMode == 0)
+     {
+@@ -2624,7 +2616,7 @@
+     updateDynamicHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
+     (
+         s->deviceState,
+-        s->splitPreDirectoryActive,scheduledInspection
++        s->splitPreDirectoryActive
+     );
+     const cudaError_t err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -2635,22 +2627,6 @@
+     return 0;
+ }
+ 
+-#include "operators/maximumDirectoryOccupancyKernel.cuh"
+-
+-#include "operators/publishHeavyReductionDecisionKernel.cuh"
+-
+-#define GPU_AUTO_THRESHOLD_FIELD dynamicHeavyThreshold
+-#define GPU_AUTO_UPDATE_POLICY(s, kind) updateDynamicHeavyPolicy(s)
+-#define GPU_AUTO_INSPECTION_UPDATE_POLICY(s, kind) updateDynamicHeavyPolicy(s, true)
+-#include "GpuAutomaticCsrSchedule.cuh"
+-#undef GPU_AUTO_INSPECTION_UPDATE_POLICY
+-#undef GPU_AUTO_UPDATE_POLICY
+-#undef GPU_AUTO_THRESHOLD_FIELD
+-
+-int runToolB3(DeviceState* s, const int block)
+-{
+-    return runAutomaticCsrSchedule(s, block, s->splitPreDirectoryActive != 0);
+-}
+ 
+ #include "../GpuParticleDirectoryHost.cuh"
+ 
+@@ -3200,7 +3176,6 @@
+     double smagorinskyCsWire,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -3338,23 +3313,18 @@
+     s->waleCw = waleCw;
+     s->smagorinskyCs = smagorinskyCs;
+     s->csrCellLocalPathEnabled = csrCellLocalPathEnabled;
++    if(csrHeavyReductionMode!=0&&csrHeavyReductionMode!=1){
++        setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
++        releaseState(s);return 1;
++    }
+     s->csrHeavyReductionMode = csrHeavyReductionMode;
+-    s->csrHeavyAutoInterval = csrHeavyAutoInterval;
+     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
+-    if(csrHeavyReductionMode==2){
+-        const auto allocation=cudaMalloc(reinterpret_cast<void**>(&s->csrAutomaticRuntime),sizeof(ugkp::gpu::CsrAutomaticRuntime));
+-        if(allocation!=cudaSuccess){setLastError("allocate automatic CSR resident decision",allocation);releaseState(s);return 1;}
+-        const ugkp::gpu::CsrAutomaticRuntime initial{};
+-        const auto copy=cudaMemcpy(s->csrAutomaticRuntime,&initial,sizeof(initial),cudaMemcpyHostToDevice);
+-        if(copy!=cudaSuccess){setLastError("initialize automatic CSR resident decision",copy);releaseState(s);return 1;}
+-    }
+     s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
+     s->csrWarpAggregatedBinning = csrWarpAggregatedBinning;
+     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
+     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
+     s->particleBlockThreads = particleBlockThreads;
+     s->reductionBlockThreads = reductionBlockThreads;
+-    s->dynamicHeavyThreshold = s->reductionBlockThreads;
+     s->csrHeavyTileParticles = s->reductionBlockThreads;
+     s->particleDiameterFallback = particleDiameterFallback;
+     s->particleDiameterMin = particleDiameterMin;
+@@ -4390,10 +4360,6 @@
+         return 1;
+     }
+ 
+-    if(s->csrHeavyReductionMode==2){
+-        setCsrAutomaticTimeStep<<<1,1,0,stream>>>(s->deviceState,dt);
+-        err=cudaGetLastError();if(err!=cudaSuccess){setLastError("publish CSR collision interval",err);return 1;}
+-    }
+     clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
+     err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -4408,7 +4374,7 @@
+     {
+         if(s->csrCellLocalPathEnabled!=0) {
+             const int directory=s->splitPreDirectoryActive?1:0;
+-            const GpuTime poolInterval=s->csrHeavyReductionMode==2?GpuTime(0):dt;
++            const GpuTime poolInterval=dt;
+             if(launchCsrConditional(s,5+directory,block,directory,s->nBoundarySources>0,[&](cudaStream_t stream,bool heavy){
+                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
+                 if(s->splitPreDirectoryActive) {
+@@ -4864,7 +4830,7 @@
+         gas.rhoMin,gas.TgasMin,p.minimumSolidFraction,p.minimumTheta,p.minimumTemperature,p.maximumTemperature,
+         p.collisionalPressure,p.collisionalRestitution,p.pressureKickFraction,p.packingPressure,
+         p.packingFraction,p.packingIterations,1,0,0,1,gas.sstConfigured?3:0,1.,.9,.325,.17,
+-        p.csrCellLocalPath,p.heavyReductionMode,p.heavyAutoInterval,
++        p.csrCellLocalPath,p.heavyReductionMode,
+         p.particleBlockThreads,p.reductionBlockThreads,p.warpAggregatedBinning,&handle);
+     if(code)return code;
+     std::vector<unsigned char> contactModels;
+diff -ruN a/common/thermal/ParticlePhaseConfiguration.H b/common/thermal/ParticlePhaseConfiguration.H
+--- a/common/thermal/ParticlePhaseConfiguration.H	2026-12-07 23:39:48.548093822 +0800
++++ b/common/thermal/ParticlePhaseConfiguration.H	2026-12-08 01:52:03.937340982 +0800
+@@ -16,6 +16,9 @@
+     double dragResidualRe=1e-3,minimumSolidFraction=1e-12,minimumTheta=1e-12;
+     int collisionalPressure=0,packingPressure=0,packingIterations=20;
+     double collisionalRestitution=.9,pressureKickFraction=.25,packingFraction=.63;
++    // heavyAutoInterval belonged to the retired automatic CSR schedule
++    // (legacy/auto-csr). It is not used; it stays only so the CHMT
++    // checkpoint layout is unchanged.
+     int csrCellLocalPath=1,heavyReductionMode=0,heavyAutoInterval=100;
+     int particleBlockThreads=128,reductionBlockThreads=128,warpAggregatedBinning=0;
+ };
+diff -ruN a/precision/fp32/applications/gasShared/private_backend/GasResidentCore.cuh b/precision/fp32/applications/gasShared/private_backend/GasResidentCore.cuh
+--- a/precision/fp32/applications/gasShared/private_backend/GasResidentCore.cuh	2026-12-07 23:39:48.650459120 +0800
++++ b/precision/fp32/applications/gasShared/private_backend/GasResidentCore.cuh	2026-12-08 01:52:42.328618318 +0800
+@@ -11,7 +11,6 @@
+ #include "gpu/AdvanceState.cuh"
+ #include "GpuParticleExecutionContext.H"
+ #include "GpuParticleDirectoryGraph.H"
+-#include "GpuCsrConditionalGraph.H"
+ #include "gasTransport/GasResidentInterval.H"
+ #include "gasBoundary/Resident.cuh"
+ #include "gasBoundary/Evaluate.H"
+@@ -157,7 +156,7 @@
+     ugkwp::MolecularTransportDevice* gasTransportOwner=nullptr;
+     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
+     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
+-#include "GpuAutomaticCsrScheduleFields.inl"
++#include "GpuCsrScheduleFields.inl"
+     DeviceState* deviceState = nullptr;
+     ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> gasSpecies;
+     ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> gasRejectedView;
+@@ -271,8 +270,6 @@
+     cudaGraph_t gasGraph = nullptr;
+     cudaGraphExec_t gasGraphExec = nullptr;
+     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+-    ugkp::gpu::CsrChoiceGraphs csrChoiceGraphs;
+-    ugkp::gpu::CsrAutomaticRuntime* csrAutomaticRuntime=nullptr;
+     ugkwp::GasResidentInterval gasResidentInterval;
+     cudaGraphNode_t gasGraphIntervalNode=nullptr;
+     cudaKernelNodeParams gasGraphIntervalParams{};
+@@ -854,7 +851,7 @@
+     std::snprintf(lastError, sizeof(lastError), "%s", text);
+ }
+ 
+-#include "GpuCsrConditionalGraph.cuh"
++#include "GpuCsrSubmit.cuh"
+ 
+ #include "gpu/ResidentStorage.cuh"
+ #include "GpuParticleInteriorBounds.cuh"
+@@ -1003,8 +1000,6 @@
+     releaseSharedGasSpecies(s->gasSpecies);
+     releaseSharedGasSpecies(s->gasRejectedView);
+     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
+-    ugkp::gpu::releaseCsrChoiceGraphs(s->csrChoiceGraphs);
+-    release(s->csrAutomaticRuntime);
+     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
+     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
+@@ -1270,7 +1265,6 @@
+     release(s->csrHeavyTaskCount);
+     release(s->csrHeavyTaskCursor);
+     release(s->csrHeavyCellCount);
+-    release(s->csrMaximumOccupancy);
+     release(s->csrHeavyCellList);
+     release(s->csrHeavyTaskCell);
+     release(s->csrHeavyTaskBegin);
+@@ -1609,7 +1603,6 @@
+         rc |= allocate(s->csrHeavyTaskCount, 1, "cudaMalloc CSR heavy task count");
+         rc |= allocate(s->csrHeavyTaskCursor, 1, "cudaMalloc CSR heavy task cursor");
+         rc |= allocate(s->csrHeavyCellCount, 1, "cudaMalloc CSR heavy cell count");
+-        rc |= allocate(s->csrMaximumOccupancy, 1, "cudaMalloc CSR maximum occupancy");
+         rc |= allocate(s->csrHeavyPartials, 8u*segmentedTaskCapacity, "cudaMalloc CSR heavy partials");
+         rc |= allocate(s->csrCollisionPartials, 8u*segmentedTaskCapacity, "cudaMalloc FP32 collision partials");
+     }
+@@ -2506,8 +2499,7 @@
+ __global__ void configureDynamicCsrHeavyPolicyKernel
+ (
+     DeviceState* sp,
+-    const int directoryKind,
+-    const bool scheduledInspection=false
++    const int directoryKind
+ )
+ {
+     if (blockIdx.x != 0 || threadIdx.x != 0)
+@@ -2516,7 +2508,6 @@
+     }
+ 
+     DeviceState& s = *sp;
+-    if(scheduledInspection&&!s.csrAutomaticRuntime->inspect)return;
+     const int threshold = csrReductionTileParticles(s, directoryKind);
+     s.csrHeavyCellThreshold = static_cast<int>(threshold);
+     s.csrHeavyTileParticles = static_cast<int>(threshold);
+@@ -2525,8 +2516,7 @@
+ int configureDynamicCsrHeavyPolicy
+ (
+     DeviceState* s,
+-    const HeavyDirectoryKind directoryKind,
+-    const bool scheduledInspection=false
++    const HeavyDirectoryKind directoryKind
+ )
+ {
+     if (s->csrHeavyReductionMode == 0 || s->particleCapacity <= 0)
+@@ -2536,7 +2526,7 @@
+     configureDynamicCsrHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
+     (
+         s->deviceState,
+-        static_cast<int>(directoryKind),scheduledInspection
++        static_cast<int>(directoryKind)
+     );
+     const cudaError_t err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -2549,22 +2539,6 @@
+ 
+ 
+ 
+-#include "operators/publishHeavyReductionDecisionKernel.cuh"
+-
+-
+-
+-#define GPU_AUTO_THRESHOLD_FIELD csrHeavyCellThreshold
+-#define GPU_AUTO_UPDATE_POLICY(s, kind) configureDynamicCsrHeavyPolicy(s, kind)
+-#define GPU_AUTO_INSPECTION_UPDATE_POLICY(s, kind) configureDynamicCsrHeavyPolicy(s, kind, true)
+-#include "GpuAutomaticCsrSchedule.cuh"
+-#undef GPU_AUTO_INSPECTION_UPDATE_POLICY
+-#undef GPU_AUTO_UPDATE_POLICY
+-#undef GPU_AUTO_THRESHOLD_FIELD
+-
+-int runToolB3(DeviceState* s, const int block, const HeavyDirectoryKind directoryKind)
+-{
+-    return runAutomaticCsrSchedule(s, block, directoryKind);
+-}
+ 
+ 
+ #include "GpuReductionTaskCount.cuh"
+@@ -3739,7 +3713,6 @@
+     double smagorinskyCs,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -3872,16 +3845,12 @@
+     s->waleCw = waleCw;
+     s->smagorinskyCs = smagorinskyCs;
+     s->csrCellLocalPathEnabled = csrCellLocalPathEnabled;
++    if(csrHeavyReductionMode!=0&&csrHeavyReductionMode!=1){
++        setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
++        releaseState(s);return 1;
++    }
+     s->csrHeavyReductionMode = csrHeavyReductionMode;
+-    s->csrHeavyAutoInterval = csrHeavyAutoInterval;
+     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
+-    if(csrHeavyReductionMode==2){
+-        const auto allocation=cudaMalloc(reinterpret_cast<void**>(&s->csrAutomaticRuntime),sizeof(ugkp::gpu::CsrAutomaticRuntime));
+-        if(allocation!=cudaSuccess){setLastError("allocate automatic CSR resident decision",allocation);releaseState(s);return 1;}
+-        const ugkp::gpu::CsrAutomaticRuntime initial{};
+-        const auto copy=cudaMemcpy(s->csrAutomaticRuntime,&initial,sizeof(initial),cudaMemcpyHostToDevice);
+-        if(copy!=cudaSuccess){setLastError("initialize automatic CSR resident decision",copy);releaseState(s);return 1;}
+-    }
+     s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
+     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
+     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
+@@ -4842,10 +4811,6 @@
+         return 1;
+     }
+ 
+-    if(s->csrHeavyReductionMode==2){
+-        setCsrAutomaticTimeStep<<<1,1,0,stream>>>(s->deviceState,dt);
+-        err=cudaGetLastError();if(err!=cudaSuccess){setLastError("publish CSR collision interval",err);return 1;}
+-    }
+ 
+ 
+     if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
+@@ -4869,7 +4834,7 @@
+     {
+         if(s->csrCellLocalPathEnabled!=0) {
+             const int directory=static_cast<int>(currentPreTransportDirectoryKind(s));
+-            const double poolInterval=s->csrHeavyReductionMode==2?0.0:dt;
++            const double poolInterval=dt;
+             if(launchCsrConditional(s,5+directory,block,directory,0,[&](cudaStream_t stream,bool heavy){
+                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,s->useSplitPreDirectory,stream);
+                 if(s->useSplitPreDirectory) {
+diff -ruN a/precision/fp32/common/GpuSegmentedMomentWorkers.cuh b/precision/fp32/common/GpuSegmentedMomentWorkers.cuh
+--- a/precision/fp32/common/GpuSegmentedMomentWorkers.cuh	2026-12-07 23:39:48.673790258 +0800
++++ b/precision/fp32/common/GpuSegmentedMomentWorkers.cuh	2026-12-08 01:50:48.561539200 +0800
+@@ -107,18 +107,6 @@
+ {
+     const bool gatherSurvivors = options.payload == MomentPayload::gatherSurvivors;
+     const bool deferRecovery = options.recovery == MomentRecovery::deferToAdvance;
+-#ifdef UGKP_RESIDENT_CSR_CHOICE
+-    if(s->csrHeavyReductionMode==2&&!stream&&s->particleCapacity>0) {
+-        const int variant=(gatherSurvivors?1:0)+(deferRecovery?2:0);
+-        return launchCsrConditional(s,3,block,0,variant,[&](cudaStream_t branchStream,bool heavy){
+-            if(heavy)return launchCommonSegmentedMomentReduction(s,block,options,branchStream);
+-            const size_t sharedBytes=8u*static_cast<size_t>((block+31)/32)*sizeof(GPU_PIPELINE_REAL);
+-            if(gatherSurvivors)accumulateParticleMomentsSegmentedKernel<false,true><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
+-            else accumulateParticleMomentsSegmentedKernel<false,false><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
+-            const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("automatic CSR light moments",error);return 1;}return 0;
+-        });
+-    }
+-#endif
+     if (s->csrHeavyReductionEnabled == 0 || s->particleCapacity <= 0)
+     {
+         return 0;
+diff -ruN a/precision/fp32/common/thermal/GpuResidentStrict.cu b/precision/fp32/common/thermal/GpuResidentStrict.cu
+--- a/precision/fp32/common/thermal/GpuResidentStrict.cu	2026-12-07 23:39:51.156753246 +0800
++++ b/precision/fp32/common/thermal/GpuResidentStrict.cu	2026-12-08 01:52:42.328072286 +0800
+@@ -17,7 +17,6 @@
+ #include "ParticleResidentInterval.H"
+ #include "GpuParticleDirectoryGraph.H"
+ #include "GpuParticleExecutionContext.H"
+-#include "GpuCsrConditionalGraph.H"
+ #include "gasTransport/GasResidentInterval.H"
+ #include "ParticleRadiationApi.H"
+ #include "wall/GpuColdWall1DHandles.cuh"
+@@ -205,7 +204,7 @@
+     ugkwp::MolecularTransportDevice* gasTransportOwner=nullptr;
+     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
+     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
+-#include "GpuAutomaticCsrScheduleFields.inl"
++#include "GpuCsrScheduleFields.inl"
+     DeviceState* deviceState = nullptr;
+     std::uint64_t borrowedGasFields=0;
+     bool particleGeometryDirty=false;
+@@ -304,8 +303,6 @@
+     cudaGraph_t gasGraph = nullptr;
+     cudaGraphExec_t gasGraphExec = nullptr;
+     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+-    ugkp::gpu::CsrChoiceGraphs csrChoiceGraphs;
+-    ugkp::gpu::CsrAutomaticRuntime* csrAutomaticRuntime=nullptr;
+     ugkwp::GasResidentInterval gasResidentInterval;
+     cudaGraphNode_t gasGraphIntervalNode=nullptr;
+     cudaKernelNodeParams gasGraphIntervalParams{};
+@@ -320,7 +317,6 @@
+     int multiprocessorCount = 1;
+     int lightResidentBlocksPerSm = 1;
+     int heavyResidentBlocksPerSm = 1;
+-    int dynamicHeavyThreshold = 256;
+     int csrHeavyTileParticles = 256;
+     int csrHeavyTaskCapacity = 0;
+     int csrHeavyWorkerGrid = 0;
+@@ -917,7 +913,7 @@
+     std::snprintf(lastError, sizeof(lastError), "%s", text);
+ }
+ 
+-#include "GpuCsrConditionalGraph.cuh"
++#include "GpuCsrSubmit.cuh"
+ 
+ #include "gpu/ResidentStorage.cuh"
+ #include "GpuParticleInteriorBounds.cuh"
+@@ -1084,8 +1080,6 @@
+     if(s->particleGasReady)cudaEventDestroy(s->particleGasReady);
+     if(s->particleGasDone)cudaEventDestroy(s->particleGasDone);
+     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
+-    ugkp::gpu::releaseCsrChoiceGraphs(s->csrChoiceGraphs);
+-    release(s->csrAutomaticRuntime);
+     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
+     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
+@@ -1388,7 +1382,6 @@
+     release(s->csrHeavyTaskCount);
+     release(s->csrHeavyTaskCursor);
+     release(s->csrHeavyCellCount);
+-    release(s->csrMaximumOccupancy);
+     release(s->csrHeavyCellList);
+     release(s->csrHeavyTaskCell);
+     release(s->csrHeavyTaskBegin);
+@@ -1762,7 +1755,6 @@
+         rc |= allocate(s->csrHeavyTaskCount, 1, "cudaMalloc CSR heavy task count");
+         rc |= allocate(s->csrHeavyTaskCursor, 1, "cudaMalloc CSR heavy task cursor");
+         rc |= allocate(s->csrHeavyCellCount, 1, "cudaMalloc CSR heavy cell count");
+-        rc |= allocate(s->csrMaximumOccupancy, 1, "cudaMalloc CSR maximum occupancy");
+         rc |= allocate(s->csrHeavyPartials, 8u*segmentedTaskCapacity, "cudaMalloc CSR heavy partials");
+         rc |= allocate(s->csrCollisionPartials, 8u*segmentedTaskCapacity, "cudaMalloc FP32 collision partials");
+     }
+@@ -2573,7 +2565,7 @@
+ 
+     return launchCommonSegmentedMomentReduction(s,block,
+         {gatherSurvivors?MomentPayload::gatherSurvivors:MomentPayload::momentsOnly,MomentRecovery::completeHere},
+-        s->csrHeavyReductionMode==2?nullptr:ugkp::gpu::particleRecordingStream(s));
++        ugkp::gpu::particleRecordingStream(s));
+ }
+ 
+ __global__ void solidRecoveryFromParticleMomentsKernel(DeviceState* sp);
+@@ -2632,7 +2624,7 @@
+ 
+ #include "operators/updateDynamicHeavyPolicyKernel.cuh"
+ 
+-int updateDynamicHeavyPolicy(DeviceState* s,bool scheduledInspection=false)
++int updateDynamicHeavyPolicy(DeviceState* s)
+ {
+     if (s->csrHeavyReductionMode == 0)
+     {
+@@ -2641,7 +2633,7 @@
+     updateDynamicHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
+     (
+         s->deviceState,
+-        s->splitPreDirectoryActive,scheduledInspection
++        s->splitPreDirectoryActive
+     );
+     const cudaError_t err = cudaGetLastError();
+     if (err != cudaSuccess)
+@@ -2652,22 +2644,6 @@
+     return 0;
+ }
+ 
+-#include "operators/maximumDirectoryOccupancyKernel.cuh"
+-
+-#include "operators/publishHeavyReductionDecisionKernel.cuh"
+-
+-#define GPU_AUTO_THRESHOLD_FIELD dynamicHeavyThreshold
+-#define GPU_AUTO_UPDATE_POLICY(s, kind) updateDynamicHeavyPolicy(s)
+-#define GPU_AUTO_INSPECTION_UPDATE_POLICY(s, kind) updateDynamicHeavyPolicy(s, true)
+-#include "GpuAutomaticCsrSchedule.cuh"
+-#undef GPU_AUTO_INSPECTION_UPDATE_POLICY
+-#undef GPU_AUTO_UPDATE_POLICY
+-#undef GPU_AUTO_THRESHOLD_FIELD
+-
+-int runToolB3(DeviceState* s, const int block)
+-{
+-    return runAutomaticCsrSchedule(s, block, s->splitPreDirectoryActive != 0);
+-}
+ 
+ #include "../GpuParticleDirectoryHost.cuh"
+ 
+@@ -3217,7 +3193,6 @@
+     double smagorinskyCsWire,
+     int csrCellLocalPathEnabled,
+     int csrHeavyReductionMode,
+-    int csrHeavyAutoInterval,
+     int particleBlockThreads,
+     int reductionBlockThreads,
+     int csrWarpAggregatedBinning,
+@@ -3355,23 +3330,18 @@
+     s->waleCw = waleCw;
+     s->smagorinskyCs = smagorinskyCs;
+     s->csrCellLocalPathEnabled = csrCellLocalPathEnabled;
++    if(csrHeavyReductionMode!=0&&csrHeavyReductionMode!=1){
++        setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
++        releaseState(s);return 1;
++    }
+     s->csrHeavyReductionMode = csrHeavyReductionMode;
+-    s->csrHeavyAutoInterval = csrHeavyAutoInterval;
+     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
+-    if(csrHeavyReductionMode==2){
+-        const auto allocation=cudaMalloc(reinterpret_cast<void**>(&s->csrAutomaticRuntime),sizeof(ugkp::gpu::CsrAutomaticRuntime));
+-        if(allocation!=cudaSuccess){setLastError("allocate automatic CSR resident decision",allocation);releaseState(s);return 1;}
+-        const ugkp::gpu::CsrAutomaticRuntime initial{};
+-        const auto copy=cudaMemcpy(s->csrAutomaticRuntime,&initial,sizeof(initial),cudaMemcpyHostToDevice);
+-        if(copy!=cudaSuccess){setLastError("initialize automatic CSR resident decision",copy);releaseState(s);return 1;}
+-    }
+     s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
+     s->csrWarpAggregatedBinning = csrWarpAggregatedBinning;
+     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
+     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
+     s->particleBlockThreads = particleBlockThreads;
+     s->reductionBlockThreads = reductionBlockThreads;
+-    s->dynamicHeavyThreshold = s->reductionBlockThreads;
+     s->csrHeavyTileParticles = s->reductionBlockThreads;
+     s->particleDiameterFallback = particleDiameterFallback;
+     s->particleDiameterMin = particleDiameterMin;
+@@ -4411,10 +4381,6 @@
+         return 1;
+     }
+ 
+-    if(s->csrHeavyReductionMode==2){
+-        setCsrAutomaticTimeStep<<<1,1,0,stream>>>(s->deviceState,dt);
+-        err=cudaGetLastError();if(err!=cudaSuccess){setLastError("publish CSR collision interval",err);return 1;}
+-    }
+ 
+ 
+     if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
+@@ -4438,7 +4404,7 @@
+     {
+         if(s->csrCellLocalPathEnabled!=0) {
+             const int directory=s->splitPreDirectoryActive?1:0;
+-            const GpuTime poolInterval=s->csrHeavyReductionMode==2?GpuTime(0):dt;
++            const GpuTime poolInterval=dt;
+             if(launchCsrConditional(s,5+directory,block,directory,s->nBoundarySources>0,[&](cudaStream_t stream,bool heavy){
+                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
+                 if(s->splitPreDirectoryActive) {
+@@ -4898,7 +4864,7 @@
+         gas.rhoMin,gas.TgasMin,p.minimumSolidFraction,p.minimumTheta,p.minimumTemperature,p.maximumTemperature,
+         p.collisionalPressure,p.collisionalRestitution,p.pressureKickFraction,p.packingPressure,
+         p.packingFraction,p.packingIterations,1,0,0,1,gas.sstConfigured?3:0,1.,.9,.325,.17,
+-        p.csrCellLocalPath,p.heavyReductionMode,p.heavyAutoInterval,
++        p.csrCellLocalPath,p.heavyReductionMode,
+         p.particleBlockThreads,p.reductionBlockThreads,p.warpAggregatedBinning,&handle);
+     if(code)return code;
+     std::vector<unsigned char> contactModels;
+diff -ruN a/precision/fp32/common/thermal/ParticlePhaseConfiguration.H b/precision/fp32/common/thermal/ParticlePhaseConfiguration.H
+--- a/precision/fp32/common/thermal/ParticlePhaseConfiguration.H	2026-12-07 23:39:48.720794451 +0800
++++ b/precision/fp32/common/thermal/ParticlePhaseConfiguration.H	2026-12-08 01:52:03.937395198 +0800
+@@ -17,6 +17,9 @@
+     GpuReal dragResidualRe=1e-3,minimumSolidFraction=1e-12,minimumTheta=1e-12;
+     int collisionalPressure=0,packingPressure=0,packingIterations=20;
+     GpuReal collisionalRestitution=.9,pressureKickFraction=.25,packingFraction=.63;
++    // heavyAutoInterval belonged to the retired automatic CSR schedule
++    // (legacy/auto-csr). It is not used; it stays only so the CHMT
++    // checkpoint layout is unchanged.
+     int csrCellLocalPath=1,heavyReductionMode=0,heavyAutoInterval=100;
+     int particleBlockThreads=128,reductionBlockThreads=128,warpAggregatedBinning=0;
+ };
+diff -ruN a/tool/migrate_scheduling_properties.py b/tool/migrate_scheduling_properties.py
+--- a/tool/migrate_scheduling_properties.py	2026-12-08 01:16:21.275048600 +0800
++++ b/tool/migrate_scheduling_properties.py	2026-12-08 01:52:57.576688100 +0800
+@@ -78,24 +78,20 @@
+                 raise ValueError(f"{schedule}: gpuCsrLevel {csr_level} conflicts with workDistribution/gasCell {gas_cell}")
+             csr_level = gas_cell
+         boundary_face = scalar_value(body, "boundaryFace") or "B0"
+-    if csr_level is not None and csr_level not in ("L0", "L1", "L2", "auto"):
++    if csr_level == "auto" or values["gpuCsrHeavyReduction"] == "auto":
++        raise ValueError(f"{schedule}: gasCell auto was retired (legacy/auto-csr); set L2 or L1 by hand")
++    if csr_level is not None and csr_level not in ("L0", "L1", "L2"):
+         raise ValueError(f"{path}: invalid gasCell level {csr_level!r}; valid values are L0, L1, L2")
+     if boundary_face not in ("B0", "B1", "B2"):
+         raise ValueError(f"{schedule}: invalid boundaryFace level {boundary_face!r}; valid values are B0, B1, B2")
+     if csr_level is None:
+-        heavy_mode = values["gpuCsrHeavyReduction"]
+-        if heavy_mode == "auto":
+-            csr_level = "auto"
+-        elif heavy_mode == "true":
++        if values["gpuCsrHeavyReduction"] == "true":
+             csr_level = "L2"
+         elif values["gpuCsrCellLocalPath"] == "true":
+             csr_level = "L1"
+         else:
+             csr_level = "L0"
+ 
+-    if csr_level == "auto" and int(values["gpuCsrHeavyReductionAutoInterval"]) == 0:
+-        raise ValueError("gpuCsrHeavyReductionAutoInterval is a zero modulo divisor in auto mode")
+-
+     bn = scalar_value(original, "bn")
+     if bn is not None:
+         old_threads = str(1 << int(bn))
+@@ -127,10 +123,6 @@
+     if extra_lines:
+         extra_lines = "\n" + extra_lines
+ 
+-    automatic_interval_line = (
+-        f"gpuCsrHeavyReductionAutoInterval {values['gpuCsrHeavyReductionAutoInterval']};\n"
+-        if csr_level == "auto" else ""
+-    )
+     schedule.write_text(
+         "FoamFile\n"
+         "{\n"
+@@ -152,7 +144,6 @@
+         f"    gasCell      {csr_level};\n"
+         f"    boundaryFace {boundary_face};\n"
+         "}\n"
+-        f"{automatic_interval_line}"
+         "\n"
+         f"gpuParticleBlockThreads         {values['gpuParticleBlockThreads']};\n"
+         f"gpuReductionBlockThreads        {values['gpuReductionBlockThreads']};\n"

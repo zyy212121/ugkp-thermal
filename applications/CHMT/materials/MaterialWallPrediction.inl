@@ -52,7 +52,7 @@ bool CpuMaterialDriver::predictWallImpl(const HostState& base,const CouplingInte
         for(std::size_t i=0;i<last.gasPoints.size();++i){const Vec3 X=base.gasMesh.referencePoints[i];last.gasPoints[i]={X.x+motion.amplitude.x*::sin(motion.spatialWaveNumber.x*(X.x-motion.spatialOrigin.x))*temporal,
             X.y+motion.amplitude.y*::sin(motion.spatialWaveNumber.y*(X.y-motion.spatialOrigin.y))*temporal,X.z+motion.amplitude.z*::sin(motion.spatialWaveNumber.z*(X.z-motion.spatialOrigin.z))*temporal};}
     }
-    if(!holdRecession&&hasSurfaceRecession(p.meshMotion.policy)&&!base.surface.area.empty()){HostState geometryBase=base;geometryBase.filmAux=dryGeometryAux(base);auto aux=geometryBase.filmAux;std::vector<Real> targets(aux.size());const Real dt=interval.end-interval.begin;
+    if(!holdRecession&&hasSurfaceRecession(p.meshMotion.policy)&&!base.surface.area.empty()){HostState geometryBase=base;geometryBase.surfaceFront=dryGeometryAux(base);auto aux=geometryBase.surfaceFront;std::vector<Real> targets(aux.size());const Real dt=interval.end-interval.begin;
         for(std::size_t f=0;f<aux.size();++f){aux[f].solidNormalVelocity=surface.physics[f].solidSpeed;aux[f].normalVelocity=surface.physics[f].topSpeed;aux[f].solidFront+=dt*Real(aux[f].solidNormalVelocity);aux[f].gasFront+=dt*Real(aux[f].normalVelocity);
             const int sf=base.surface.solidFace[f];targets[f]=sf>=0?dt*Real(aux[f].solidNormalVelocity)*mag(base.solidMesh.areaVectors[sf]):0;}
         HostMesh gas,solid;SurfaceMesh moved;SweepConstraintReport report;

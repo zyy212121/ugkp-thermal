@@ -44,7 +44,7 @@
     const GPU_OPERATOR_REAL momSX = finiteOr(s.momRhoUPx[c], GPU_OPERATOR_R(0.0));
     const GPU_OPERATOR_REAL momSY = finiteOr(s.momRhoUPy[c], GPU_OPERATOR_R(0.0));
     const GPU_OPERATOR_REAL momSZ = finiteOr(s.momRhoUPz[c], GPU_OPERATOR_R(0.0));
-    const GPU_OPERATOR_REAL enerS0 = clampMin(finiteOr(s.momRhoEP[c], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0));
+    const Energy enerS0 = clampMin(finiteOr(Energy(s.momRhoEP[c]), Energy(0)), Energy(0));
 
     const GPU_OPERATOR_REAL ms = rhoP;
     if (!finiteDevice(ms) || ms < s.rhoMin)
@@ -94,12 +94,12 @@
     GPU_OPERATOR_REAL momGY = momGY0;
     GPU_OPERATOR_REAL momGZ = momGZ0;
 
-                                                                              
-                                                                                
-                                                                              
-                                                                            
+
+
+
+
     Energy enerG = enerG0;
-    GPU_OPERATOR_REAL enerS = enerS0;
+    Energy enerS = enerS0;
 
     if (!finiteDevice(mg) || mg < s.rhoMin)
     {
@@ -122,14 +122,19 @@
     const Energy kgOld = std::is_same<Energy,double>::value
         ? Energy(epsG)*trueGasKineticDensity
         : Energy(0.5)*Energy(mg)*(Energy(ugx)*Energy(ugx)+Energy(ugy)*Energy(ugy)+Energy(ugz)*Energy(ugz));
-    const GPU_OPERATOR_REAL ksOld = GPU_OPERATOR_R(0.5)*ms*sqr3(usx, usy, usz);
+
+
+    const Energy ksOld = Energy(0.5)
+        *(Energy(momSX)*Energy(momSX)+Energy(momSY)*Energy(momSY)+Energy(momSZ)*Energy(momSZ))/Energy(ms);
 
     Energy igOld = std::is_same<Energy,double>::value
         ? Energy(epsG)*(s.rhoE[c]-trueGasKineticDensity) : enerG-kgOld;
-    GPU_OPERATOR_REAL isOld = enerS - ksOld;
+    Energy isOld = enerS - ksOld;
 
-    const GPU_OPERATOR_REAL igMin = ugkwp::mixtureGasActive(s) ? epsG*ugkwp::particleGasMinimumInternalEnergy(s,c,rhoG*eMinGas) : mg*eMinGas;
-    const GPU_OPERATOR_REAL isMin = GPU_OPERATOR_R(0.0);
+    const Energy igMin = ugkwp::mixtureGasActive(s)
+        ? Energy(epsG)*ugkwp::particleGasMinimumInternalEnergy(s,c,Energy(rhoG)*Energy(eMinGas))
+        : Energy(mg)*Energy(eMinGas);
+    const Energy isMin = Energy(0);
 
     const bool repairGasInternal=!ugkwp::gasEnergyFallbackFinite(igOld) || igOld<igMin;
     if (repairGasInternal)
@@ -147,23 +152,23 @@
     const GPU_OPERATOR_REAL alphaI =
         clampRange
         (
-            finiteOr(exp(-GPU_OPERATOR_R(2.0)*dt*invTauDragCell), GPU_OPERATOR_R(1.0)),
+            finiteOr(exp(-GPU_OPERATOR_R(2.0)*GPU_OPERATOR_REAL(dt)*invTauDragCell), GPU_OPERATOR_R(1.0)),
             GPU_OPERATOR_R(0.0),
             GPU_OPERATOR_R(1.0)
         );
 
-                                                                   
-                                                                    
-                                                      
+
+
+
     s.thetaDragAlpha[c] = alphaI;
 
-    GPU_OPERATOR_REAL isAfter = isOld*alphaI;
+    Energy isAfter = isOld*Energy(alphaI);
     if (isAfter < isMin)
     {
         isAfter = isMin;
     }
 
-    const GPU_OPERATOR_REAL dI = isOld - isAfter;
+    const Energy dI = isOld - isAfter;
     const Energy igAfter = igOld + dI;
 
     const GPU_OPERATOR_REAL wx = ugx - usx;
@@ -175,7 +180,7 @@
     if (!repairGasInternal && wx==GPU_OPERATOR_R(0) && wy==GPU_OPERATOR_R(0)
         && wz==GPU_OPERATOR_R(0) && dI==GPU_OPERATOR_R(0)) return;
 
-    const GPU_OPERATOR_REAL kW = dt*invTauDragCell*(GPU_OPERATOR_R(1.0) + ms/(mg + OfSmall));
+    const GPU_OPERATOR_REAL kW = GPU_OPERATOR_REAL(dt)*invTauDragCell*(GPU_OPERATOR_R(1.0) + ms/(mg + OfSmall));
     const GPU_OPERATOR_REAL alphaW = exp(-kW);
 
     const GPU_OPERATOR_REAL wxNew = wx*alphaW;
@@ -197,7 +202,8 @@
     const GPU_OPERATOR_REAL ugNewZ = usNewZ + wzNew;
 
     const Energy kgNew = Energy(0.5)*Energy(mg)*(Energy(ugNewX)*Energy(ugNewX)+Energy(ugNewY)*Energy(ugNewY)+Energy(ugNewZ)*Energy(ugNewZ));
-    const GPU_OPERATOR_REAL ksNew = GPU_OPERATOR_R(0.5)*ms*sqr3(usNewX, usNewY, usNewZ);
+    const Energy ksNew = Energy(0.5)*Energy(ms)
+        *(Energy(usNewX)*Energy(usNewX)+Energy(usNewY)*Energy(usNewY)+Energy(usNewZ)*Energy(usNewZ));
 
     Energy diss = (kgOld + ksOld) - (kgNew + ksNew);
     if (!ugkwp::gasEnergyFallbackFinite(diss) || diss < GPU_OPERATOR_R(0.0))

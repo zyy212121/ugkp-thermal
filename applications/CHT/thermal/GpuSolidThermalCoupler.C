@@ -351,6 +351,10 @@ GpuSolidThermalCandidateSolver::GpuSolidThermalCandidateSolver
     scheme.read("solid.nonlinear","nonlinearInitialRelaxation",controls_.nonlinearInitialRelaxation,"effectiveDefault",mesh_.name());
     scheme.read("solid.nonlinear","nonlinearMinimumRelaxation",controls_.nonlinearMinimumRelaxation,"effectiveDefault",mesh_.name());
     scheme.read("solid.nonlinear","nonlinearMaximumRelaxation",controls_.nonlinearMaximumRelaxation,"effectiveDefault",mesh_.name());
+    scheme.read("thermalCoupling","particleContactPicard",controls_.particleContactPicard,"effectiveDefault",mesh_.name());
+    Info<< "PARTICLE_CONTACT_STRATEGY region=" << mesh_.name()
+        << " picard=" << (controls_.particleContactPicard ? "implicit" : "explicit")
+        << " maxIterations=" << controls_.nonlinearMaxIterations << nl;
     (void)ugkp::solverControls::thermalDiscretization(mesh_);
     normalLinearControls_=startupSolidLinearControls(mesh_,"solid.linear.normal");
     finalLinearControls_=startupSolidLinearControls(mesh_,"solid.linear.final");
@@ -390,6 +394,16 @@ ugkp::gpu::SolidThermalIterationGraph& GpuSolidThermalCandidateSolver::prepareRe
     const auto& cells=mesh_.boundary()[patch].faceCells();
     residentGraph_->prepareContactWindow(std::vector<int>(cells.begin(),cells.end()));return *residentGraph_;
 }
+void GpuSolidThermalCandidateSolver::bindParticleContact
+(ugkp::gpu::ThermalInterfaceStateDeviceView& view,const std::vector<int>& faces)const{
+    auto& port=view.particleContact;
+    residentDiffusion_->bindParticleContact(port,faces);
+    port.maximumIterations=controls_.nonlinearMaxIterations;
+    port.temperatureTolerance=controls_.nonlinearRelativeTolerance;
+    port.absoluteEnergyTolerance=controls_.energyAbsoluteTolerance;
+    port.relativeEnergyTolerance=controls_.energyRelativeTolerance;
+    port.contactPicard=controls_.particleContactPicard;
+}
 ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepareParentInterface
 (const labelList& contactPairIds,label pairs,bool includeEmissivity)const{
     if(!residentGraph_||!residentDiffusion_||!deviceProperties_||!residentDiffusion_->deviceBoundaryTemperature())
@@ -400,7 +414,9 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepa
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
         faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);
     }
-    return deviceProperties_->prepareResidentInterface(faces,contact,includeEmissivity);
+    auto view=deviceProperties_->prepareResidentInterface(faces,contact,includeEmissivity);
+    if(!contactPairIds.empty())bindParticleContact(view,faces);
+    return view;
 }
 void GpuSolidThermalCandidateSolver::enqueueParentInterface(void* stream,ugkp::diagnostics::DeviceContext* diagnostics)const{
     if(!residentDiffusion_||!deviceProperties_)solidFailure("parent solid interface owner is not prepared");
@@ -942,8 +958,9 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::inter
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
         faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);}
     std::vector<ugkp::gpu::ThermalPropertyResult> status;
-    const auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
+    auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
         residentDiffusion_->deviceValues().readyStream,status,includeEmissivity,context,nullptr,residentDiffusion_->fixedGradientBoundary());
+    if(!contactPairIds.empty())bindParticleContact(view,faces);
     for(std::size_t i=0;i<status.size();++i){const auto& value=status[i].status;
         if(value.error!=ugkp::gpu::ThermalPropertyError::None)FatalErrorInFunction
             << "invalid consumed contact-wall property; region=" << mesh_.name() << "; face=" << i
@@ -1785,14 +1802,14 @@ public:
            << "nMeshFaces " << pending.nMeshFaces << ";\n"
            << "nEntries " << pending.faceIds.size() << ";\n\n"
            << "entries\n(\n";
-        GpuReal gasTotal = scalar(0);
-        GpuReal depositedTotal = scalar(0);
-        GpuReal reflectedTotal = scalar(0);
+        double gasTotal = scalar(0);
+        double depositedTotal = scalar(0);
+        double reflectedTotal = scalar(0);
         forAll(pending.faceIds, entryI)
         {
-            const GpuReal gas = pending.gasConvectiveEnergyJ[entryI];
-            const GpuReal deposited = pending.particleDepositedEnergyJ[entryI];
-            const GpuReal reflected = pending.particleReflectedEnergyJ[entryI];
+            const double gas = pending.gasConvectiveEnergyJ[entryI];
+            const double deposited = pending.particleDepositedEnergyJ[entryI];
+            const double reflected = pending.particleReflectedEnergyJ[entryI];
 
             gasTotal += gas;
             depositedTotal += deposited;

@@ -107,18 +107,6 @@ int launchCommonSegmentedMomentReduction
 {
     const bool gatherSurvivors = options.payload == MomentPayload::gatherSurvivors;
     const bool deferRecovery = options.recovery == MomentRecovery::deferToAdvance;
-#ifdef UGKP_RESIDENT_CSR_CHOICE
-    if(s->csrHeavyReductionMode==2&&!stream&&s->particleCapacity>0) {
-        const int variant=(gatherSurvivors?1:0)+(deferRecovery?2:0);
-        return launchCsrConditional(s,3,block,0,variant,[&](cudaStream_t branchStream,bool heavy){
-            if(heavy)return launchCommonSegmentedMomentReduction(s,block,options,branchStream);
-            const size_t sharedBytes=8u*static_cast<size_t>((block+31)/32)*sizeof(GPU_PIPELINE_REAL);
-            if(gatherSurvivors)accumulateParticleMomentsSegmentedKernel<false,true><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
-            else accumulateParticleMomentsSegmentedKernel<false,false><<<s->nCells,block,sharedBytes,branchStream>>>(s->deviceState);
-            const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("automatic CSR light moments",error);return 1;}return 0;
-        });
-    }
-#endif
     if (s->csrHeavyReductionEnabled == 0 || s->particleCapacity <= 0)
     {
         return 0;

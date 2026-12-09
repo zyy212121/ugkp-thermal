@@ -29,8 +29,8 @@ struct GasWallResult { ExchangePacket primary{},pore{}; GasPrimitive trace{}; Ve
 CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketIdentity& identity,
     const PhysicsConfig& p,GasWallResult& output) {
     const Real ratio=in.area/in.gasArea;
-    Real species[Ns]{},primaryJ=0;
-    for(int s=0;s<Ns;++s){species[s]=(in.speciesRate[s]+in.poreRate[s])*ratio;primaryJ+=in.speciesRate[s];}
+    Real species[Ns]{};
+    for(int s=0;s<Ns;++s)species[s]=(in.speciesRate[s]+in.poreRate[s])*ratio;
     if(p.wallModel.family==ugkwp::gaswall::WallFamily::WallFunction){
         for(int s=0;s<Ns;++s)if(in.speciesRate[s]!=0||in.poreRate[s]!=0||in.poreSweepRate[s]!=0)return false;
     }
@@ -107,11 +107,6 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
     result.primary.energy=result.primary.advective+result.primary.conductive+result.primary.pressureWork+result.primary.viscousWork;
     result.primary.momentum=result.trace.velocity*result.primary.mass+(in.normal*mechanicalPressure-result.traction)*gasScale;
     result.pore.energy=result.pore.advective;result.pore.momentum=result.trace.velocity*result.pore.mass;
-    if(in.primaryKind==ExchangeKind::GasFilm){
-        Vec3 liquid=in.velocity-in.normal*dot(in.velocity,in.normal);
-        liquid+=in.normal*(in.normalSpeed+primaryJ*ratio/p.liquid.rho);
-        result.primary.liquidKineticAdvection=.5*result.primary.mass*dot(liquid,liquid);
-    }
     output=result;return true;
 }
 }

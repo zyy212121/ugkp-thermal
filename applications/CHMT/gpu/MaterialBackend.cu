@@ -270,7 +270,7 @@ struct MaterialBackend {
     Buffer<ugkp::CompensatedTime> localTotal;Buffer<ResidentWallKnotTime> localKnots;
     Buffer<ugkwp::GasDriveControls> localDriveControls;Buffer<ugkwp::GasDriveSelection> localDrive;
     Buffer<int> localDriveCandidates,localGasFaces,localSolidFaces;
-    Buffer<FilmAux> localAuxiliary,localCandidateAuxiliary;Buffer<Real> localRecession;
+    Buffer<SurfaceFront> localAuxiliary,localCandidateAuxiliary;Buffer<Real> localRecession;
     Buffer<MaterialRecessionStatus> localRecessionStatus;
     Buffer<MaterialLocalAudit> localAudit;Buffer<SolidQ> localAuditState,localAuditRates;
     struct StreamedChunkStorage {
@@ -766,7 +766,7 @@ static bool prepareMaterialLocalWindow(MaterialBackend& b,const HostState& state
         error="material local window needs its complete resident driving history";return false;
     }
     if(state.surface.gasFace.size()!=nf||state.surface.solidFace.size()!=nf
-        ||state.surface.solidCell.size()!=nf||state.filmAux.size()!=nf){
+        ||state.surface.solidCell.size()!=nf||state.surfaceFront.size()!=nf){
         error="material local window face or auxiliary data missing";return false;
     }
     if(nf&&(streamed?CoupledHistoryArchive::slabFrames:resident.frames)>std::size_t(INT_MAX)/nf/3){error="material local window packet storage is not addressable";return false;}
@@ -809,7 +809,7 @@ static bool prepareMaterialLocalWindow(MaterialBackend& b,const HostState& state
         ||!b.uploadRaw(b.localTotal,&total,1)||!b.uploadRaw(b.localClock,&clock,1)
         ||!b.uploadRaw(b.localCommit,&commit,1)||!b.uploadRaw(b.localProgress,&progress,1)||!b.upload(b.localKnots,knots)
         ||!b.allocate(b.localDriveControls,1)||!b.allocate(b.localDrive,1)||!b.allocate(b.localDriveCandidates,resident.frames)
-        ||!b.upload(b.localAuxiliary,state.filmAux)||!b.allocate(b.localCandidateAuxiliary,nf)
+        ||!b.upload(b.localAuxiliary,state.surfaceFront)||!b.allocate(b.localCandidateAuxiliary,nf)
         ||!b.allocate(b.localRecession,nf)||!b.allocate(b.localRecessionStatus,nf)
         ||!b.upload(b.localGasFaces,state.surface.gasFace)||!b.upload(b.localSolidFaces,state.surface.solidFace)
         ||!b.upload(b.radiationCells,state.surface.solidCell)||!b.allocate(b.radiation,nf)
@@ -1282,7 +1282,7 @@ bool completePendingMaterialHistory(MaterialBackend& b,const IntervalHistory& hi
     if(b.localEndpoint)b.endpointBindings.gasFraction=fraction;
     b.pendingPreparation.reset();error.clear();return true;
 }
-bool collectResidentMaterialLocalWindow(MaterialBackend& b,MaterialLocalReport& report,std::vector<FilmAux>& auxiliary,std::string& error){
+bool collectResidentMaterialLocalWindow(MaterialBackend& b,MaterialLocalReport& report,std::vector<SurfaceFront>& auxiliary,std::string& error){
     if(!b.localPending){error="no material local window has been submitted";return false;}
     if(b.localCompletion.valid())b.localCompletion.get();
     if(b.localStreamed||b.localConduction)for(;;){

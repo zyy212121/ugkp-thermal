@@ -9,44 +9,39 @@
 #define UGKWP_COLD_CARRY_HD
 #endif
 namespace ugkwp {
-struct ColdWallHeatPublication { bool valid; double acceptedSpecificHeat; };
-
-UGKWP_COLD_CARRY_HD inline double coldWallUniformCoolingBound(const double* nodes,int count) {
- double minimum=double(nodes[0]);
- for(int j=1;j<count;++j)if(double(nodes[j])<minimum)minimum=double(nodes[j]);
- return minimum>0.?-minimum:0.;
+struct ColdWallHeatPublication { bool valid; GpuReal acceptedSpecificHeat; };
+template<class Node>
+UGKWP_COLD_CARRY_HD inline GpuReal coldWallUniformCoolingBound(const Node* nodes,int count,GpuReal fixedOffset=0) {
+ GpuReal minimum=nodes[0];
+ for(int j=1;j<count;++j)if(nodes[j]<minimum)minimum=nodes[j];
+ minimum+=fixedOffset;
+ return minimum>0.0f?-minimum:0.0f;
 }
+template<class Node>
 UGKWP_COLD_CARRY_HD inline ColdWallHeatPublication publishColdWallUniformSpecificHeat
-(double* nodes,int count,double specificHeat) {
- if(!nodes||count<=0||!(::fabs(specificHeat)<=DBL_MAX))return {false,0.};
- double accepted=0.;
+(Node* nodes,int count,GpuReal specificHeat) {
+ if(!nodes||count<=0||!(std::fabs(specificHeat)<=GPU_REAL_MAX))return {false,0.0f};
+ GpuReal accepted=0.0f;
  for(int j=0;j<count;++j){
-  const double target=double(nodes[j])+specificHeat;
-  const double stored=target;
-  if(!(::fabs(double(nodes[j]))<=DBL_MAX)||!(::fabs(target)<=DBL_MAX)||!(::fabs(double(stored))<=DBL_MAX))return {false,0.};
-  accepted+=(double(stored)-double(nodes[j]))/double(count);
+  const GpuReal target=nodes[j]+specificHeat;
+  if(!(std::fabs(GpuReal(nodes[j]))<=GPU_REAL_MAX)||!(std::fabs(target)<=GPU_REAL_MAX))return {false,0.0f};
+  accepted+=(target-nodes[j])/GpuReal(count);
  }
- for(int j=0;j<count;++j)nodes[j]=double(nodes[j])+specificHeat;
+ for(int j=0;j<count;++j)nodes[j]+=specificHeat;
  return {true,accepted};
 }
 template<class Parameters>
 UGKWP_COLD_CARRY_HD inline ParticleCaloric coldWallCarryCaloric(const Parameters& p) {
  ParticleCaloric c;c.phaseChange=true;c.meltingTemperature=p.meltingTemperatureK;
- c.mushyRange=p.mushyRangeK;c.latentHeat=p.latentHeatJkg;c.solidCp=p.solidSpecificHeatJkgK;
- return c;
+ c.mushyRange=p.mushyRangeK;c.latentHeat=p.latentHeatJkg;c.solidCp=p.solidSpecificHeatJkgK;return c;
 }
 template<class Parameters>
-UGKWP_COLD_CARRY_HD inline double coldWallCarrySolidFraction(double temperature,const Parameters& p) {
- const double tl=double(p.meltingTemperatureK)+.5*double(p.mushyRangeK);
- const double f=(tl-temperature)/double(p.mushyRangeK);
- return f<0.0?0.0:(f>1.0?1.0:f);
+UGKWP_COLD_CARRY_HD inline GpuReal coldWallCarrySolidFraction(GpuReal temperature,const Parameters& p) {
+ const GpuReal tl=GpuReal(p.meltingTemperatureK)+0.5f*GpuReal(p.mushyRangeK);
+ const GpuReal f=(tl-temperature)/GpuReal(p.mushyRangeK);return f<0.0f?0.0f:(f>1.0f?1.0f:f);
 }
 }
-#ifdef GPU_PAIRED_PARTICLE_HEAT
-using ColdWallThermalReal=double;
-#else
 using ColdWallThermalReal=GpuReal;
-#endif
 UGKWP_COLD_CARRY_HD inline ColdWallThermalReal coldWallCarryTemperature
 (ColdWallThermalReal h,const Foam::gpuThermal::ColdWallSolidificationParameters& p) {
 #ifdef GPU_PAIRED_PARTICLE_HEAT
@@ -65,12 +60,6 @@ UGKWP_COLD_CARRY_HD inline ColdWallThermalReal coldWallCarrySpecificHeat
 }
 UGKWP_COLD_CARRY_HD inline ColdWallThermalReal coldWallCarryFraction
 (ColdWallThermalReal t,const Foam::gpuThermal::ColdWallSolidificationParameters& p) {
-#ifdef GPU_PAIRED_PARTICLE_HEAT
  return ugkwp::coldWallCarrySolidFraction(t,p);
-#else
- const GpuReal ts=Foam::gpuThermal::coldWallSolidusTemperature(p);
- const GpuReal tl=Foam::gpuThermal::coldWallLiquidusTemperature(p);
- return t<=ts?GPU_R(1.0):(t>=tl?GPU_R(0.0):(tl-t)/p.mushyRangeK);
-#endif
 }
 #undef UGKWP_COLD_CARRY_HD

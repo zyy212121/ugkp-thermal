@@ -65,6 +65,8 @@ struct ConstView
     const double* puyOld;
     const double* puzOld;
     const double* pThermalEnthalpyResidual = nullptr;
+    const double* pColdEnthalpyDatum = nullptr;
+    const double* pColdProfileRemainder = nullptr;
 };
 
 struct MutableView
@@ -101,6 +103,8 @@ struct MutableView
     double* puyOld;
     double* puzOld;
     double* pThermalEnthalpyResidual = nullptr;
+    double* pColdEnthalpyDatum = nullptr;
+    double* pColdProfileRemainder = nullptr;
 };
 
 static constexpr std::size_t coldWallAxialNodeCount = 8u;
@@ -713,7 +717,7 @@ static constexpr bool native32=ugkp::precision::compiledBits==32;
 static const char* const currentFormatName=gpuThermalRestart::currentChtMarker;
 
 enum class Encoding { text, text2, text3, fsh1, fsh2, fsh3, fsh4, fsh5, fsh6,
-    thermal32, thermal64, carry, floatCold, single, raw64, fp64Fields, unknown };
+    thermal32, thermal64, carry, floatCold, single, raw64, fp64Fields, datum32, datum64, profile32, profile64, unknown };
 
 inline std::string_view layoutSuffix(std::string_view tag)
 {
@@ -728,6 +732,10 @@ inline std::string_view layoutSuffix(std::string_view tag)
 inline Encoding particleEncoding(const std::string& tag)
 {
     const auto layout=layoutSuffix(tag);
+    if(layout=="_NATIVE32_COLD_PROFILE_BIN")return Encoding::profile32;
+    if(layout=="_NATIVE64_COLD_PROFILE_BIN")return Encoding::profile64;
+    if(layout=="_NATIVE32_COLD_DATUM_BIN")return Encoding::datum32;
+    if(layout=="_NATIVE64_COLD_DATUM_BIN")return Encoding::datum64;
     if(layout=="_NATIVE64_RAW_COLD_BIN")return Encoding::raw64;
     if(layout=="_NATIVE32_RAW_COLD_BIN"||layout=="_FP32_SINGLE_STATE_BIN")return Encoding::single;
     if(layout=="_FLOAT_COLD_PROFILES_BIN")return Encoding::floatCold;
@@ -770,10 +778,33 @@ template<class Label> ParticleHeader<Label> readHeader(std::istream& input)
 inline bool currentPayloadLayout(const std::string& tag)
 {
     const auto layout=particleEncoding(tag);
-    return layout==Encoding::raw64||layout==Encoding::floatCold||layout==Encoding::single;
+    return layout==Encoding::profile32||layout==Encoding::profile64||layout==Encoding::datum32||layout==Encoding::datum64||layout==Encoding::raw64||layout==Encoding::floatCold||layout==Encoding::single;
 }
 inline void readBinaryPayload(std::istream& is,std::uint32_t bound,const MutableView& v,Encoding layout)
 {
+    const bool withProfile=layout==Encoding::profile32 || layout==Encoding::profile64;
+    if(!withProfile && v.pColdProfileRemainder)std::fill_n(v.pColdProfileRemainder,v.count,0.);
+    const auto datum=[&](std::size_t begin,std::size_t count) {
+        if(!v.pColdEnthalpyDatum || (withProfile&&!v.pColdProfileRemainder))
+            throw std::runtime_error("missing storage for restart cold wall enthalpy history");
+        gpuThermalRestart::readArray(is,v.pColdEnthalpyDatum,begin,count);
+        if(withProfile)gpuThermalRestart::readArray(is,v.pColdProfileRemainder,begin,count);
+        for (std::size_t i=begin; i<begin+count; ++i) {
+            const double carry=withProfile?v.pColdProfileRemainder[i]:0.;
+            if (!std::isfinite(carry) || (native32 && std::fabs(carry)>std::numeric_limits<float>::max()))
+                throw std::runtime_error("cold-profile mean remainder is outside the compiled precision");
+            const double value=v.pColdEnthalpyDatum[i];
+            if (!std::isfinite(value) || (native32 && std::fabs(value)>std::numeric_limits<float>::max()))
+                throw std::runtime_error("particle caloric datum is outside the compiled precision");
+        }
+    };
+    if (layout==Encoding::profile32 || layout==Encoding::datum32)
+        return gpuThermalRestart::readFloatColdChtPayload<false>(is,bound,v,datum);
+    if (layout==Encoding::profile64 || layout==Encoding::datum64) {
+        if(native32)return gpuThermalRestart::readNative64ChtPayload(is,bound,v,datum);
+        return gpuThermalRestart::readCurrentPayload<true>(is,bound,v,datum);
+    }
+    if(v.pColdEnthalpyDatum)std::fill_n(v.pColdEnthalpyDatum,v.count,0.);
     switch(layout){
     case Encoding::raw64:
         if(native32)gpuThermalRestart::readNative64ChtPayload(is,bound,v);
@@ -809,8 +840,19 @@ inline void readSingleStatePayload(std::istream& is,std::uint32_t bound,const Mu
 template<class Missing = gpuThermalRestart::MissingFieldWriter>
 inline void writeCurrent(std::ostream& os,const ConstView& v,Missing missing = gpuThermalRestart::missingRestartField)
 {
-    if(native32)gpuThermalRestart::writeNative32Cht(os,v,missing);
-    else gpuThermalRestart::writeCurrent<true>(os,currentFormatName,v,missing);
+    if(v.pColdProfileRemainder && !v.pColdEnthalpyDatum)
+        throw std::runtime_error("cold profile restart requires its energy datum");
+    const char* tag = v.pColdProfileRemainder
+        ? (native32 ? gpuThermalRestart::profile32ChtMarker : gpuThermalRestart::profile64ChtMarker)
+        : v.pColdEnthalpyDatum
+        ? (native32 ? gpuThermalRestart::datum32ChtMarker : gpuThermalRestart::datum64ChtMarker)
+        : currentFormatName;
+    const auto datum=[&](std::size_t begin,std::size_t count) {
+        if(v.pColdEnthalpyDatum)gpuThermalRestart::writeArray(os,v.pColdEnthalpyDatum,begin,count);
+        if(v.pColdProfileRemainder)gpuThermalRestart::writeArray(os,v.pColdProfileRemainder,begin,count);
+    };
+    if(native32)gpuThermalRestart::writeNative32Cht(os,v,missing,tag,datum);
+    else gpuThermalRestart::writeCurrent<true>(os,tag,v,missing,datum);
 }
 inline void readCurrentPayload(std::istream& is,std::uint32_t bound,const MutableView& v)
 { if(native32)gpuThermalRestart::readNative32ChtPayload(is,bound,v); else gpuThermalRestart::readCurrentPayload<true>(is,bound,v); }

@@ -245,13 +245,11 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
 }
 
 
-std::vector<FilmAux> dryGeometryAux(const HostState& state){
-    auto aux=state.filmAux;const auto oldSize=aux.size();aux.resize(state.surface.area.size());
+std::vector<SurfaceFront> dryGeometryAux(const HostState& state){
+    auto aux=state.surfaceFront;aux.resize(state.surface.area.size());
     for(std::size_t f=0;f<aux.size();++f){
         aux[f].area=state.surface.area[f];aux[f].normal=state.surface.normal[f];
         aux[f].baseVelocity=state.surface.baseVelocity.empty()?Vec3{}:state.surface.baseVelocity[f];
-        aux[f].thickness=0;
-        if(f>=oldSize){aux[f].meanVelocity=aux[f].baseVelocity;aux[f].topVelocity=aux[f].baseVelocity;}
     }
     return aux;
 }
@@ -336,7 +334,7 @@ bool CpuMaterialDriver::prepareParentWindow(const HostState& base,const WallProg
         error="material parent controls or native mesh missing";return false;
     }
     if(!data_->begin(base,physics,error))return false;
-    HostState prepared=base;prepared.filmAux=dryGeometryAux(base);
+    HostState prepared=base;prepared.surfaceFront=dryGeometryAux(base);
     if(!preparePendingResidentMaterialLocalWindow(*data_->gpu,prepared,physics,history,radiation,program,controls,error))return false;
     data_->parentConduction=false;
     if(!prepared.solidMesh.volumes.empty()){
@@ -417,7 +415,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         const bool localDeviceWindow=p.meshMotion.policy==MeshMotionPolicy::Static&&!controls.retainDonorHistory
             &&executedProgram&&(completeResident||historyArchive)&&!base.surface.area.empty();
         MaterialGeometryInventory geometryInventory(base,history,!localDeviceWindow);
-        HostState state=base;state.filmAux=dryGeometryAux(base);state.filmStorage.clear();
+        HostState state=base;state.surfaceFront=dryGeometryAux(base);
 
 
 
@@ -433,7 +431,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         CpuMaterialReport accumulated;accumulated.donorPlan.interval=window;
         if(controls.retainDonorHistory){
             MaterialReserveKnot initial;initial.time=base.time;
-            initial.cumulativeSolid.resize(base.solid.size());initial.cumulativeFilm.resize(base.film.size());
+            initial.cumulativeSolid.resize(base.solid.size());
             accumulated.donorPlan.knots.push_back(std::move(initial));
         }
         std::vector<IntervalDonorSum> physicalSweepSum(base.surface.area.size()),actualSweepSum(base.surface.area.size());
@@ -448,7 +446,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
 
         bool conductionInParent=false,endpointInParent=false;CpuSurfaceResult deviceEndpoint;
         if(localDeviceWindow){
-            HostState prepared=base;prepared.filmAux=state.filmAux;
+            HostState prepared=base;prepared.surfaceFront=state.surfaceFront;
             MaterialLocalReport local;
             if(parentComputed){conductionInParent=data_->parentConduction;}
             else{
@@ -468,7 +466,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                 report=accumulated;report.failureOrigin=MaterialFailureOrigin::LocalSourceNumerical;return false;
             }
             }
-            if(!collectResidentMaterialLocalWindow(*data_->gpu,local,state.filmAux,error)){
+            if(!collectResidentMaterialLocalWindow(*data_->gpu,local,state.surfaceFront,error)){
                 report=accumulated;report.failureOrigin=MaterialFailureOrigin::LocalSourceNumerical;return false;
             }
             data_->parentPrepared=false;
@@ -582,7 +580,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
 
 
                 const HostState& evaluation=state;
-                std::vector<FilmAux> aux;std::vector<Real> target;
+                std::vector<SurfaceFront> aux;std::vector<Real> target;
                 sideVolume.assign(state.surface.area.size(),0);
                 if(!reuse.takeSurface(elapsed,dt,sideVolume,surface)
                     &&!data_->evaluate(evaluation,p,bulk,driveRecord->gasGradient,true,false,dt,window.identity.sequence,surface,error,&sideVolume,&driveRecord->gasWallMatching,&driveRecord->gasAcceptedWall.values())){lastFailure=data_->surfaceNumericalFailure?MaterialFailureOrigin::SurfaceNumerical:MaterialFailureOrigin::None;if(data_->terminalWallFailure){report.recoverable=false;return false;}break;}
@@ -600,9 +598,9 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                     }
                 }
                 if(!error.empty())break;
-                aux=evaluation.filmAux;
+                aux=evaluation.surfaceFront;
                 for(std::size_t f=0;f<aux.size();++f)if(state.surface.gasFace[f]>=0){const int sf=state.surface.solidFace[f];const Real as=sf>=0?mag(state.solidMesh.areaVectors[sf]):0;
-                    aux[f]=materialRecessionFront(state.filmAux[f],target[f],as,dt);}
+                    aux[f]=materialRecessionFront(state.surfaceFront[f],target[f],as,dt);}
                 if(!error.empty())break;
 
 
@@ -684,7 +682,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                     lastFailure=sourceNumerical?MaterialFailureOrigin::ReactionNumerical:MaterialFailureOrigin::None;
                     break;
                 }
-                trial.filmAux=aux;
+                trial.surfaceFront=aux;
                 if(p.meshMotion.policy==MeshMotionPolicy::CoupledRecession&&!(updateMaterialSweepRemainder(state,target,solidSweep,trial.solidMesh,trial.solidSweepRemainder,error,p.diagnostics))){lastFailure=MaterialFailureOrigin::GeometryNumerical;break;}
                 for(std::size_t f=0;f<target.size();++f){
                     physicalSweepSum[f].add(target[f]);
@@ -711,7 +709,7 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                 }
                 if(controls.retainDonorHistory){
                 MaterialReserveKnot knot;knot.time=trial.time;knot.localTime=trialElapsed;
-                knot.cumulativeSolid=std::move(cumulativeDonor);knot.cumulativeFilm.resize(trial.film.size());
+                knot.cumulativeSolid=std::move(cumulativeDonor);
                 accumulated.donorPlan.knots.push_back(std::move(knot));
                 }
                 accumulated.materialSteps++;

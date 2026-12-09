@@ -104,7 +104,6 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     particlePlan.maxFaceWalkHops=plan.maxFaceWalkHops;
     particlePlan.csrCellLocalPath=plan.csrCellLocalPath;
     particlePlan.heavyReductionMode=int(plan.heavyReductionMode);
-    particlePlan.heavyAutoInterval=plan.heavyReductionAutoInterval;
     particlePlan.particleBlockThreads=plan.particleBlockThreads;
     particlePlan.reductionBlockThreads=plan.reductionBlockThreads;
     particlePlan.warpAggregatedBinning=plan.warpAggregatedBinning;

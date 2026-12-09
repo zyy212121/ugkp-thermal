@@ -218,7 +218,7 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     for(int c=0;c<Nc;++c)record.acceptedWall.condensedRate[c]*=scale;
     const auto& in=supplied[slot];const auto wall=sampleResidentGasWallFace(wallProgram,count,position,slot);
     record.radiationEnergy+=ledgerDt*wall.radiationFlux*in.area;
-    record.radiationReceiver=wall.primaryKind==ExchangeKind::GasFilm?ConsumeFilm:ConsumeSolid;
+    record.radiationReceiver=ConsumeSolid;
 }
 }
 #endif

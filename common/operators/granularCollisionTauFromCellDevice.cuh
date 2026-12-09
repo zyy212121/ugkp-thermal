@@ -16,15 +16,7 @@ __device__ GPU_OPERATOR_REAL granularCollisionTauFromCellDevice(const DeviceStat
     const GPU_OPERATOR_REAL eps =
         clampRange(rhoP/clampMin(s.rhoSolid, GPU_OPERATOR_TINY(1.0e-300)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
 
-    const GPU_OPERATOR_REAL usx = finiteOr(s.momRhoUPx[c], GPU_OPERATOR_R(0.0))/rhoP;
-    const GPU_OPERATOR_REAL usy = finiteOr(s.momRhoUPy[c], GPU_OPERATOR_R(0.0))/rhoP;
-    const GPU_OPERATOR_REAL usz = finiteOr(s.momRhoUPz[c], GPU_OPERATOR_R(0.0))/rhoP;
-
-    const GPU_OPERATOR_REAL e =
-        clampMin(finiteOr(s.momRhoEP[c], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0))/rhoP;
-
-    const GPU_OPERATOR_REAL theta =
-        clampMin((e - GPU_OPERATOR_R(0.5)*sqr3(usx, usy, usz))/GPU_OPERATOR_R(1.5), GPU_OPERATOR_R(0.0));
+    const GPU_OPERATOR_REAL theta = collisionCentralTheta(s.collisionCellMoments[c]);
 
     const GPU_OPERATOR_REAL dPart =
         clampMin

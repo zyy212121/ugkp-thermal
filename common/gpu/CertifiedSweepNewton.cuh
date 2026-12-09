@@ -57,7 +57,7 @@ __global__ void allowGasCertificate(LocalFrameStageView solid,cudaGraphCondition
     cudaGraphSetConditional(allowed,solid.geometry.status->failure==StageGeometryFailure::None&&!solid.diagnostics->fatalClaim);
 }
 __global__ void certifyNewtonTrial(NewtonControl* state,const SweepLineSearchStatus* search,
-    LocalFrameStageView solid,InterfaceGasStageView gas,const int* invalidWet) {
+    LocalFrameStageView solid,InterfaceGasStageView gas) {
     auto& r=state->result;
     if(fatalSweepTrial(solid.diagnostics)){r.fatal=solid.diagnostics->firstFatal;return;}
     if(solid.geometry.status->failure!=StageGeometryFailure::None||solid.diagnostics->fatalClaim)return;
@@ -65,7 +65,6 @@ __global__ void certifyNewtonTrial(NewtonControl* state,const SweepLineSearchSta
         if(fatalSweepTrial(gas.diagnostics)){r.fatal=gas.diagnostics->firstFatal;return;}
         if(gas.motion.status->failure!=InterfaceGasMotionFailure::None||
             gas.geometry.status->failure!=StageGeometryFailure::None||gas.diagnostics->fatalClaim)return;
-        if(invalidWet&&*invalidWet!=INT_MAX){r.wetFace=*invalidWet;return;}
     }
     state->accepted=1;state->retained=search->trial.residual;
     ++r.iterations;r.certificateCurrent=true;
@@ -75,7 +74,7 @@ __global__ void saveCertifiedPoints(const NewtonControl* state,int points,const 
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<points;i+=blockDim.x*gridDim.x)retained[i]=trial[i];
 }
 __global__ void continueNewtonTrial(const NewtonControl* state,const SweepLineSearchStatus* search,cudaGraphConditionalHandle trial){
-    cudaGraphSetConditional(trial,!state->accepted&&!state->result.fatal.sourceSiteId&&state->result.wetFace<0
+    cudaGraphSetConditional(trial,!state->accepted&&!state->result.fatal.sourceSiteId
         &&search->candidate&&!search->exhausted);
 }
 __global__ void continueSweepNewton(NewtonControl* state,int maximum,cudaGraphConditionalHandle outer){
@@ -118,16 +117,16 @@ SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmo
     auto examined=appendCaptured(trials,{scan},d.stream,[&]{inspectNewtonTrial<<<1,1,0,d.stream>>>(state,d.search->view().status,certify);});
     auto validated=addIf(trials,certify,{examined},certificate);
     auto cert=solid.appendBorrowed(certificate,nullptr,d.search->view().points,controls);
-    InterfaceGasStageView gasView{};const int* invalidWet=nullptr;
+    InterfaceGasStageView gasView{};
     if(gas){
-        gasView=gas->view();invalidWet=gas->invalidWetOffset();
+        gasView=gas->view();
         const auto allowed=condition(certificate);
         const auto ready=appendCaptured(certificate,{cert},d.stream,[&]{allowGasCertificate<<<1,1,0,d.stream>>>(solid.view(),allowed);});
         cudaGraph_t gasBody=nullptr;cert=addIf(certificate,allowed,{ready},gasBody);
         gas->appendBorrowed(gasBody,nullptr,solid.view(),controls);
     }
     appendCaptured(certificate,{cert},d.stream,[&]{
-        certifyNewtonTrial<<<1,1,0,d.stream>>>(state,d.search->view().status,solid.view(),gasView,invalidWet);
+        certifyNewtonTrial<<<1,1,0,d.stream>>>(state,d.search->view().status,solid.view(),gasView);
         if(d.points)saveCertifiedPoints<<<(d.points+127)/128,128,0,d.stream>>>(state,d.points,d.search->view().points,d.endpoint.pointer);
     });
     appendCaptured(trials,{validated},d.stream,[&]{continueNewtonTrial<<<1,1,0,d.stream>>>(state,d.search->view().status,trial);});

@@ -1,6 +1,7 @@
 #ifndef UGKP_GPU_THERMAL_INTERFACE_DEVICE_VIEW_H
 #define UGKP_GPU_THERMAL_INTERFACE_DEVICE_VIEW_H
 #include "../GpuPrecisionTypes.H"
+#include "ParticleSolidContact.H"
 namespace ugkp { namespace gpu {
 
 
@@ -20,6 +21,7 @@ struct ThermalInterfaceStateDeviceView {
     const int* contactEnabled=nullptr;
     void* producerStream=nullptr;
     const GpuReal* emissivity=nullptr;
+    ParticleSolidContactPort particleContact;
 };
 struct ThermalSolidContactDeviceView {
     int faces=0;

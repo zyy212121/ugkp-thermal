@@ -59,14 +59,15 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 auto& w=m.particleContact;
                 const auto contactProperties=a.subOrEmptyDict("gpuResidentStuckModel");
                 const auto contact=text(contactProperties,"wallInteractionModel","coldWall1D");
-                require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D"||contact=="coldWall2D","unsupported shared particle contactModel");
-                w.model=contact=="reboundContact"?1:contact=="coldWall2D"?4:3;
+                require(contact!="coldWall2D","wallInteractionModel coldWall2D is a legacy, unmaintained contact model and is not supported by CHMT; use coldWall1D");
+                require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D","unsupported shared particle contactModel");
+                w.model=contact=="reboundContact"?1:3;
                 {
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
                     w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
-                    CHMT_CONTACT_NUMBER(adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
+                    w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
                     CHMT_CONTACT_NUMBER(meltingTemperature);CHMT_CONTACT_NUMBER(mushyRange);CHMT_CONTACT_NUMBER(latentHeat);
                     CHMT_CONTACT_NUMBER(solidDensity);CHMT_CONTACT_NUMBER(solidSpecificHeat);CHMT_CONTACT_NUMBER(solidThermalConductivity);
                     CHMT_CONTACT_NUMBER(pinningThicknessFraction);w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);

@@ -10,16 +10,16 @@ __device__ void accumulateCsrHeavyPoolTask
     const int end,
     const bool directParticleIndex,
     const GPU_OPERATOR_REAL collisionProbability,
-    GPU_OPERATOR_REAL (&sums)[6],
-    GPU_OPERATOR_REAL* warpPartials
+    GpuReal (&sums)[6],
+    GpuReal* warpPartials
 )
 {
-    GPU_OPERATOR_REAL mass = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momX = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momY = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momZ = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL energy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL count = GPU_OPERATOR_R(0.0);
+    GpuReal mass = GPU_OPERATOR_R(0.0);
+    GpuReal momX = GPU_OPERATOR_R(0.0);
+    GpuReal momY = GPU_OPERATOR_R(0.0);
+    GpuReal momZ = GPU_OPERATOR_R(0.0);
+    GpuReal energy = GPU_OPERATOR_R(0.0);
+    GpuReal count = GPU_OPERATOR_R(0.0);
 
     if (!PoissonMode || collisionProbability > GPU_OPERATOR_R(0.0))
     {
@@ -44,5 +44,5 @@ __device__ void accumulateCsrHeavyPoolTask
     sums[3] = momZ;
     sums[4] = energy;
     sums[5] = count;
-    blockReduceComponentSums<6>(sums, warpPartials);
+    blockReduceCollisionMoments<6,true>(sums, warpPartials,end-begin);
 }

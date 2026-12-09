@@ -71,7 +71,9 @@ __global__ void materializePhysicalDiffusion(int n,SparsePhysicalDiffusionValues
 }
 struct ImplicitDiffusion::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;int cells=-1,internal=-1;
-    std::vector<int> owner,neighbour;
+    std::vector<int> owner,neighbour,contactBoundaries;
+    Array<int> contactGroupOffsets,contactGroupRows;
+    int contactGroups=0;
     std::vector<double> cachedVolume,cachedArea,cachedDelta,cachedWeights,cachedRhs,hostSolution,hostAnchor;bool hostSolutionCurrent=false;
     void geometry(Array<GpuReal>& target,std::vector<double>& cache,const std::vector<double>& values){
         if(cache!=values){target.upload(values,transfers);cache=values;}
@@ -221,7 +223,7 @@ void ImplicitDiffusion::assembleResident(const DiffusionInput& input,const Diffu
         for(const auto& row:rows){for(auto entry:row){faces.push_back(entry.first);signs.push_back(entry.second);}offsets.push_back(faces.size());}
         d.offsets.upload(offsets,d.transfers);d.faces.upload(faces,d.transfers);d.signs.upload(signs,d.transfers);
         d.deviceOwner.upload(input.owner,d.transfers);d.deviceNeighbour.upload(input.neighbour,d.transfers);
-        d.transfers.finish();d.cells=n;d.internal=ni;d.owner=input.owner;d.neighbour=input.neighbour;d.assemblyTopologyReady=true;
+        d.transfers.finish();d.contactBoundaries.clear();d.cells=n;d.internal=ni;d.owner=input.owner;d.neighbour=input.neighbour;d.assemblyTopologyReady=true;
     }
     d.geometry(d.volume,d.cachedVolume,input.volume);d.geometry(d.area,d.cachedArea,input.area);d.geometry(d.delta,d.cachedDelta,input.delta);
     if(input.deviceConductivity){
@@ -291,6 +293,34 @@ SparseDeviceLduValues ImplicitDiffusion::deviceValues()const{
     const auto& d=*data_;return {d.prepared.valid?nullptr:d.diagonal.ptr,d.prepared.valid?nullptr:d.upper.ptr,
         d.prepared.valid?nullptr:(d.asymmetric?d.lower.ptr:d.upper.ptr),d.source.ptr,d.boundaryDiagonal.ptr,d.boundarySource.ptr,
         d.stream,d.residentBoundary?d.jump.ptr:nullptr,d.physicalValues()};
+}
+void ImplicitDiffusion::bindParticleContact(ParticleSolidContactPort& port,const std::vector<int>& boundaryFaces){
+    auto& d=*data_;
+    if(!d.assemblyTopologyReady || boundaryFaces.empty())return;
+    if(d.contactBoundaries!=boundaryFaces){
+        std::vector<std::vector<int>> rows(d.cells);
+        for(std::size_t i=0;i<boundaryFaces.size();++i)
+            rows.at(d.owner.at(d.internal+boundaryFaces[i])).push_back(static_cast<int>(i));
+        std::vector<int> offsets{0},order;
+        for(const auto& row:rows)if(!row.empty()){
+            order.insert(order.end(),row.begin(),row.end());
+            offsets.push_back(static_cast<int>(order.size()));
+        }
+        d.contactGroupOffsets.upload(offsets,d.transfers);
+        d.contactGroupRows.upload(order,d.transfers);
+        d.transfers.finish();
+        d.contactBoundaries=boundaryFaces;
+        d.contactGroups=static_cast<int>(offsets.size())-1;
+    }
+    port.groups=d.contactGroups;
+    port.groupOffsets=d.contactGroupOffsets.ptr;
+    port.groupRows=d.contactGroupRows.ptr;
+    port.owners=d.deviceOwner.ptr+d.internal;
+    port.cellTemperature=d.solution.ptr;
+    port.cellRemainder=d.temperatureRemainder.ptr;
+    port.volume=d.volume.ptr;
+    port.area=d.area.ptr+d.internal;
+    port.delta=d.boundaryValueDelta.ptr;
 }
 GpuReal* ImplicitDiffusion::deviceSolution(){data_->hostSolutionCurrent=false;return data_->solution.ptr;}
 const GpuReal* ImplicitDiffusion::deviceTemperature()const{return data_->solution.ptr;}

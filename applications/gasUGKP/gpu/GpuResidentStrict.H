@@ -96,7 +96,6 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double smagorinskyCs,
     int csrCellLocalPathEnabled,
     int csrHeavyReductionMode,
-    int csrHeavyAutoInterval,
     int particleBlockThreads,
     int reductionBlockThreads,
     int csrWarpAggregatedBinning,
@@ -599,8 +598,6 @@ protected:
                 << " heavyReductionMode=" << csrHeavyReductionMode
                 << " B2=" << scheduling.particleBlockThreads
                 << " B3=" << scheduling.reductionBlockThreads
-                << " heavyAutoInterval="
-                << scheduling.heavyReductionAutoInterval
                 << " warpAggregatedBinning=" << csrWarpAggregatedBinning
                 << " splitPreDirectory=" << csrSplitPreDirectoryEnabled
                 << endl;
@@ -653,7 +650,6 @@ protected:
             smagorinskyCs,
             csrCellLocalPathEnabled ? 1 : 0,
             csrHeavyReductionMode,
-            gpuHostValue<int>(scheduling.heavyReductionAutoInterval),
             gpuHostValue<int>(scheduling.particleBlockThreads),
             gpuHostValue<int>(scheduling.reductionBlockThreads),
             csrWarpAggregatedBinning ? 1 : 0,
@@ -818,7 +814,6 @@ protected:
             smagorinskyCs,
             scheduling.csrCellLocalPath ? 1 : 0,
             gpuHostValue<int>(scheduling.heavyReductionMode),
-            gpuHostValue<int>(scheduling.heavyReductionAutoInterval),
             gpuHostValue<int>(scheduling.particleBlockThreads),
             gpuHostValue<int>(scheduling.reductionBlockThreads),
             scheduling.warpAggregatedBinning ? 1 : 0,
