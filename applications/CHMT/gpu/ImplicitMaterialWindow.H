@@ -42,7 +42,7 @@ void enqueueImplicitMaterialFrame(MaterialBackend&,const CoupledSurfaceDownload*
 bool collectImplicitWindowRemoval(MaterialBackend&,std::vector<ImplicitWindowRemoval>&,std::string&);
 bool implicitWindowMeshConfigured(const MaterialBackend&,const HostMesh&,const std::vector<Real>&);
 bool configureImplicitWindowMesh(MaterialBackend&,const HostMesh&,const std::vector<Real>&,
-    const std::vector<Real>& nativeVolumes,std::string&);
+    const std::vector<Real>& nativeVolumes,const std::vector<int>& conductionFaces,std::string&);
 ImplicitWindowThermalFields implicitWindowThermalFields(MaterialBackend&);
 bool configureImplicitWindowConduction(MaterialBackend&,ugkp::gpu::ImplicitDiffusion&,
     ugkp::gpu::SparseConjugateGradient&,std::string&);

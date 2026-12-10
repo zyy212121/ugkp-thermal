@@ -20,18 +20,12 @@ struct SstConfig {
     Real turbulentPrandtl=0.9,turbulentSchmidt=0.7,productionLimit=10.0;
     Real minimumK=0,minimumOmega=0;
 };
-enum class EvaporationLaw { Disabled, HertzKnudsen };
 struct MaterialPolicyConfig {
     Real minimumPorosity=0,maximumPorosity=1;
-    int phaseCondensed=-1;
-    bool enableMelting=false,enableSurfaceReactions=false,enablePoreOutflow=false;
-    Real phaseFilmY[Ns]{};
+    bool enableSurfaceReactions=false,enablePoreOutflow=false;
     int nSurfaceReactions=0;
     Reaction surfaceReactions[Nr]{};
     Real surfaceGasOrder[Nr][Ns]{};
-    EvaporationLaw evaporation=EvaporationLaw::Disabled;
-    Real evaporationAccommodation[Ns]{};
-    Real saturationPressureScale[Ns]{},saturationTemperature[Ns]{};
     Real gasContactResistance=0,solidContactResistance=0;
 };
 enum class ParticleContactMode { ElasticRebound, Deposit };
@@ -67,15 +61,12 @@ struct PhysicsConfig {
     ParticlePolicyConfig particle{};
     MaterialPolicyConfig material{};
     SpeciesThermo species[Ns]{};CondensedThermo condensed[Nc]{};Reaction reactions[Nr]{};int nReactions=0,nElements=0;
-    CondensedThermo liquid{};
-    Real liquidViscosity=0,liquidReferencePressure=0,meltTemperature=0;
     Real permeability=0,poreViscosity=0,gasViscosity=0,gasConductivity=0,gasDiffusivity[Ns]{};
 
 
     Real poreEffectiveDiffusivity[Ns]{};
     Real emissivity=0,ambientTemperature=0;Vec3 gravity{};
-    bool enableFilm=false,enableReactions=false,enableParticles=false,enableSst=false,enableRadiation=false;
-    FilmThermalMode filmThermalMode=FilmThermalMode::ThicknessAveraged;
+    bool enableReactions=false,enableParticles=false,enableSst=false,enableRadiation=false;
     ReconstructionMode reconstruction=ReconstructionMode::LimitedLinear;
     SstConfig sst{};Tolerances tolerances{};
     NumericalControls<Real> numerics{};

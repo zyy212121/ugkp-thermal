@@ -158,9 +158,9 @@ template<class Real> __global__ void importParticleState(int cells,RadiationPart
         if(diameter[cell]>table.diameter[table.diameters-1])diameter[cell]=table.diameter[table.diameters-1];
     }
 }
-template<class Real> __global__ void importBoundaryState(int faces,RadiationParticleDeviceView input,
+template<class Real> __global__ void importBoundaryState(int faces,RadiationParticleDeviceView input,const int* meshBoundaryFace,
     const unsigned char* useTemperature,const unsigned char* contact,const RadiationReal* area,RadiationReal* temperature,RadiationReal* emissivity){
-    const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=faces)return;const int full=input.boundaryOffset+face;
+    const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=faces)return;const int full=input.boundaryOffset+meshBoundaryFace[face];
     if(useTemperature[face]&&input.boundaryTemperature)temperature[face]=static_cast<const Real*>(input.boundaryTemperature)[full];
     if(contact[face]&&input.boundaryEmissivity)emissivity[face]=input.boundaryEmissivity[full];
     if(contact[face]&&input.contactArea&&input.contactScale){
@@ -429,6 +429,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     bool forceColdStart=false;
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;
     Array<int> owner,neighbour,boundaryOwner,boundaryPatch,boundaryFace,reflected,boundaryOffsets,boundaryCells;
+    Array<int> boundarySlot,meshBoundaryFace;
     Array<RadiationBoundary> boundaryType;
     Array<RadiationReal> volume,weights,internalFlux,transportDiagonal,boundaryFlux,cosines,area,denominator,fixed,directionCosines;
     Array<RadiationReal> epsilon,mass,temperature,diameter,wallTemperature,emissivity;
@@ -532,6 +533,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         const int cells=geometry.cells,angles=geometry.directions,boundary=geometry.boundaryOwner.size();const std::size_t angular=std::size_t(cells)*angles;
         owner.upload(geometry.owner,transfers);neighbour.upload(geometry.neighbour,transfers);
         boundaryOwner.upload(geometry.boundaryOwner,transfers);boundaryPatch.upload(geometry.boundaryPatch,transfers);boundaryFace.upload(geometry.boundaryFace,transfers);
+        boundarySlot.upload(geometry.boundarySlot,transfers);meshBoundaryFace.upload(geometry.meshBoundaryFace,transfers);
         reflected.upload(geometry.reflectedDirection,transfers);boundaryType.upload(geometry.boundaryType,transfers);
         volume.upload(geometry.volume,transfers);weights.upload(geometry.weights,transfers);internalFlux.upload(geometry.internalFlux,transfers);
         transportDiagonal.upload(geometry.transportDiagonal,transfers);boundaryFlux.upload(geometry.boundaryFlux,transfers);cosines.upload(geometry.boundaryCosine,transfers);
@@ -686,7 +688,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     d.diagnostics=snapshot.resident.enabled?snapshot.resident.diagnostics:nullptr;
     if(snapshot.resident.enabled){
         const auto& input=snapshot.resident;
-        if(input.cells!=g.cells||input.boundaryFaces!=g.boundary||(g.cells&&(!input.mass||!input.temperatureMass||!input.diameterMass))
+        if(input.cells!=g.cells||input.boundaryFaces!=int(d.geometry.boundarySlot.size())||(g.cells&&(!input.mass||!input.temperatureMass||!input.diameterMass))
             ||snapshot.residentWallTemperature.size()!=std::size_t(g.boundary)||snapshot.contactEmissivity.size()!=std::size_t(g.boundary))
             throw std::invalid_argument("resident radiation snapshot shape mismatch");
         d.configure(d.residentWallTemperature,d.hostResidentWallTemperature,snapshot.residentWallTemperature);
@@ -707,7 +709,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     }
         if(d.preparedResident.enabled){const auto input=d.preparedResident;
         importParticleState<RadiationReal><<<blocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.cells,input,g.volume,d.controls.activeEpsilonMinimum,f.table,d.epsilon.ptr,d.mass.ptr,d.temperature.ptr,d.diameter.ptr);
-        importBoundaryState<RadiationReal><<<boundaryBlocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.boundary,input,d.residentWallTemperature.ptr,d.contactEmissivity.ptr,g.area,d.wallTemperature.ptr,d.emissivity.ptr);
+        importBoundaryState<RadiationReal><<<boundaryBlocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.boundary,input,d.meshBoundaryFace.ptr,d.residentWallTemperature.ptr,d.contactEmissivity.ptr,g.area,d.wallTemperature.ptr,d.emissivity.ptr);
             if(!parent){
         checked(cudaEventRecord(d.inputReady,d.stream));
         checked(cudaStreamWaitEvent(static_cast<cudaStream_t>(input.producerStream),d.inputReady,0));
@@ -1085,8 +1087,8 @@ RadiationResult DiscreteOrdinateRadiation::collect(bool exportFields){
     result.sourceIterations=report.iterations;result.maximumRelativeChange=report.maximumRelativeChange;result.materialRelativeResidual=report.materialRelativeResidual;result.transportRelativeResidual=report.transportRelativeResidual;result.materialResidualTarget=report.materialResidualTarget;result.transportResidualTarget=report.transportResidualTarget;d.resultReady=true;return result;
 }
 RadiationDeviceView DiscreteOrdinateRadiation::deviceView()const noexcept{
-    const auto& d=*data_;return {d.resultReady,d.g.cells,d.g.boundary,d.epsilon.ptr,d.residentMass?d.mass.ptr:nullptr,d.hostThermalCoupling.trialMeanTemperature?d.hostThermalCoupling.trialMeanTemperature:d.temperature.ptr,d.diameter.ptr,
-        d.incidentRadiation.ptr,d.power.ptr,d.volume.ptr,d.area.ptr,d.wallFlux.ptr,d.stream,d.diagnostics};
+    const auto& d=*data_;return {d.resultReady,d.g.cells,int(d.geometry.boundarySlot.size()),d.epsilon.ptr,d.residentMass?d.mass.ptr:nullptr,d.hostThermalCoupling.trialMeanTemperature?d.hostThermalCoupling.trialMeanTemperature:d.temperature.ptr,d.diameter.ptr,
+        d.incidentRadiation.ptr,d.power.ptr,d.volume.ptr,d.area.ptr,d.wallFlux.ptr,d.stream,d.diagnostics,d.boundarySlot.ptr};
 }
 void DiscreteOrdinateRadiation::setThermalIterationHook(RadiationThermalIterationHook hook,unsigned long long owner,unsigned long long revision){
     awaitCompletion();auto& d=*data_;

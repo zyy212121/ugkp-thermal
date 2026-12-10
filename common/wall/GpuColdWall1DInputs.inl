@@ -9,20 +9,11 @@
             finiteOr(s.pd[i], s.particleDiameterFallback),
             GPU_R(1.0e-12)
         );
-        const GpuReal tpOld = clampRange(s.pT[i], s.TpMin, s.TpMax);
-        const Foam::gpuThermal::AluminaLiquidProperties material =
-            Foam::gpuThermal::liquidAluminaProperties(tpOld);
-        const GpuReal physicalVolume =
-            (Foam::gpuThermal::finiteContactPi/GPU_R(6.0))*dPart*dPart*dPart;
-        const GpuReal physicalMass = material.densityKgM3*physicalVolume;
+        const ugkwp::ParticleMaterial particle{s.rhoSolid};
+        const GpuReal physicalMass = particle.sphereMass(dPart);
+        const GpuReal physicalVolume = physicalMass/particle.density;
         const GpuReal parcelMultiplicity = s.pm[i]/physicalMass;
-#ifdef GPU_PAIRED_PARTICLE_HEAT
 
-
-        __syncwarp(mask);
-        if (lane == 0) publishPairedParticleGasHeat(s, i, dt);
-        __syncwarp(mask);
-#endif
         GpuReal gasConductanceWK = GPU_R(0.0);
         const GpuReal gasTemperatureK = clampRange
         (
@@ -30,14 +21,12 @@
             s.TgasMin,
             GPU_R(1.0e30)
         );
+#ifndef GPU_PAIRED_PARTICLE_HEAT
         if
         (
             lane == 0
          && s.solveParticleTemperature != 0
          && s.particleGasHeatTransferModelId != 0
-#ifdef GPU_PAIRED_PARTICLE_HEAT
-         && false
-#endif
         )
         {
             const GpuReal rhoG = clampMin
@@ -52,12 +41,11 @@
             const GpuReal re = rhoG*dPart*relMag/clampMin(ugkwp::gasCellMolecularViscosityAt(s,c,gasTemperatureK), GPU_R(1.0e-30));
             const GpuReal nu = GPU_R(2.0)
               + GPU_R(0.6)*sqrt(clampMin(re, GPU_R(0.0)))*ugkwp::gasCellPrandtlOneThird(s,c);
-            const GpuReal particleCp = particleSpecificHeatDevice(tpOld);
-            const GpuReal rate = GPU_R(6.0)*nu*molecularGasConductivity(s,c,gasTemperatureK)
-              /(s.rhoSolid*particleCp*dPart*dPart + GPU_TINY(1.0e-300));
-            gasConductanceWK = rate*physicalMass*particleCp;
+            gasConductanceWK = Foam::gpuThermal::finiteContactPi*dPart*nu
+                *molecularGasConductivity(s,c,gasTemperatureK);
         }
         gasConductanceWK = __shfl_sync(mask, gasConductanceWK, 0, 8);
+#endif
         const unsigned char wallState = s.pStuck[i];
         const bool finiteContact =
             wallState == Foam::gpuThermal::particleWallTransientRebound
@@ -118,9 +106,11 @@
             }
             if (lane == 0)
             {
-                s.pT[i] = gasOnlyMeanTemperature;
+                if constexpr(conservativelyAccounted)
+                    s.pT[i]=particleEffectiveTemperatureDevice(s,i);
+                else s.pT[i]=gasOnlyMeanTemperature;
             }
-            continue;
+            return GpuReal(0);
         }
         GpuReal meanTemperature = GPU_R(0.0);
         GpuReal frozenArea = GPU_R(0.0);

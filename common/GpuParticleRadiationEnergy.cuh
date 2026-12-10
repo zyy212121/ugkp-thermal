@@ -8,7 +8,7 @@ __device__ ugkp::gpu::ParticleRadiationColdProfiles residentRadiationColdProfile
 {
     return {state.nFaces,state.pStuckFaceId,state.particleStuckCandidateMask,state.pColdHandle,
         state.pColdNodeSpecificEnthalpy,state.pCold2DNodeSpecificEnthalpy,
-        ugkwp::coldWallCarryCaloric(state.coldWallSolidificationParameters)};
+        ugkwp::coldWallCarryCaloric(state.coldWallSolidificationParameters),Foam::gpuWall::coldProfileRemainders(state)};
 }
 
 template<class State>
@@ -76,7 +76,7 @@ __device__ ugkp::gpu::ColdRadiationSample publishColdRadiationHeat
     if (profile.nodes==Foam::gpuThermal::coldWallAxialNodeCount)
     {
         auto* nodes=const_cast<GpuReal*>(static_cast<const GpuReal*>(profile.enthalpy));
-        sample=sampleColdRadiationNodes(nodes,profile.nodes,GpuReal(0),bound,heating,fraction,law,nodes);
+        sample=sampleColdRadiationNodes(nodes,profile.nodes,GpuReal(0),bound,heating,fraction,law,nodes,profile.fixedOffset());
     }
     else
     {
@@ -186,7 +186,8 @@ __global__ void radiationEnthalpyApplyKernel
             setRadiationCarry(candidate,carry,0);
             const GpuReal delta=coldProfileCapacityToBound(liquid.enthalpy(candidate.temperature),
                 liquid.enthalpy(heating?state.TpMax:state.TpMin),heating,carry);
-            const auto result=ugkwp::publishParticleThermalHeat(candidate,fraction*delta,state.TpMin,state.TpMax,liquid);
+            const auto bounds=radiationPublicationBounds(candidate,state.TpMin,state.TpMax,liquid);
+            const auto result=ugkwp::publishParticleThermalHeat(candidate,fraction*delta,bounds.minimum,bounds.maximum,liquid);
             if (!result.valid)
             {
                 invalidRadiationProfile(state,i,heat);
@@ -196,6 +197,36 @@ __global__ void radiationEnthalpyApplyKernel
             writeResidentRadiationCarry(state,i,getRadiationCarry(candidate,0),0);
             accepted=result.acceptedSpecificHeat;
         }
-        atomicAdd(state.radiationMobileTemperatureMass+cell,state.pm[i]*accepted);
+        // Compensate the product and the rounding of the actual, serialized
+        // atomic addition. Particle temperatures and node enthalpies stay native.
+        const GpuReal mass=state.pm[i];
+        const GpuReal product=mass*accepted;
+        const GpuReal previous=atomicAdd(state.radiationMobileTemperatureMass+cell,product);
+        const GpuReal sum=previous+product;
+        const GpuReal roundoff=std::abs(previous)>=std::abs(product)
+            ? (previous-sum)+product : (product-sum)+previous;
+        const GpuReal low=std::fma(mass,accepted,-product)+roundoff;
+        if (low!=GpuReal(0))
+            atomicAdd(state.radiationMobileTemperatureMass+state.nCells+cell,low);
     }
+}
+
+__global__ void finishRadiationPublishedHeat(int cells,GpuReal* energy)
+{
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if (cell<cells) energy[cell]+=energy[cells+cell];
+}
+
+// The second half of the cell field holds only the published-energy roundoff.
+// A separate kernel orders all particle additions before publishing their sum.
+static void publishResidentRadiationEnthalpy
+(
+    DeviceState* state,const GpuReal* publicationFraction,cudaStream_t stream
+)
+{
+    const int width=state->reductionBlockThreads;
+    radiationEnthalpyApplyKernel<<<state->particleWorkGrid,state->particleBlockThreads,0,stream>>>
+        (state->deviceState,state->particleRadiationAffineUpdate,publicationFraction);
+    finishRadiationPublishedHeat<<<(state->nCells+width-1)/width,width,0,stream>>>
+        (state->nCells,state->radiationMobileTemperatureMass);
 }

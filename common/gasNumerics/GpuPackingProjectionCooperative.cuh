@@ -5,6 +5,7 @@
 #include <cooperative_groups.h>
 #include "../gasTransport/MixtureParticleDirectory.cuh"
 #include "../GpuPackingMassGrid.cuh"
+#include "../GpuHardwareReductionTile.cuh"
 
 namespace packingCg = cooperative_groups;
 
@@ -388,17 +389,109 @@ __device__ bool independentPackingSweeps
 
 enum class PackingKickDirectory { scan, full, split };
 
-__device__ __forceinline__ void collectPackingKick
+__device__ __forceinline__ bool packingKick
 (
-    DeviceState& s, const int i, const int c, const GpuTime dt
+    DeviceState& s, const int i, const int c, const GpuTime dt, PackingParcelKick<GpuReal>& kick
 )
 {
-    if (!mobilePackingParticleEligible(s, i)) return;
-    PackingParcelKick<GpuReal> kick{i};
+    if (!mobilePackingParticleEligible(s, i)) return false;
+    kick.particle = i;
     mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
-    if (!packingMayChangeCrossing(s, kick, c, dt)) return;
-    const int slot = s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1);
-    s.packingParcelKicks[slot] = kick;
+    return packingMayChangeCrossing(s, kick, c, dt);
+}
+
+__device__ __forceinline__ int packingKickRange
+(
+    const DeviceState& s, const int c, const PackingKickDirectory directory
+)
+{
+    return directory == PackingKickDirectory::scan ? s.packingCellCount[c]
+        : mixtureParticles::count(s, c, true, directory == PackingKickDirectory::split);
+}
+
+__device__ __forceinline__ int packingSideRange
+(
+    const DeviceState& s, const int face, const int side, const PackingKickDirectory directory
+)
+{
+    const int c = side == 0 ? s.faceOwner[face] : s.faceNeighbour[face];
+    return packingCellPlane(s, c, face) >= 0 && s.mobilePackingCorrectionCellMask[c]
+        && s.packingCellCount[c] > 0 ? packingKickRange(s, c, directory) : 0;
+}
+
+__device__ __forceinline__ int packingTileCount(const int count, const int tile)
+{
+    return count > 0 ? 1 + (count - 1)/tile : 0;
+}
+
+__device__ __forceinline__ int reservePackingTasks(DeviceState& s, int* cursor, const int tasks)
+{
+    const int first = atomicAdd(cursor, tasks);
+    if (first < 0 || tasks > s.packingTaskCapacity - first) asm("trap;");
+    return first;
+}
+
+__device__ __forceinline__ void writePackingTiles
+(
+    DeviceState& s, const int first, const int owner, const int source,
+    const int begin, const int count, const int tile
+)
+{
+    for (int k = 0; k < packingTileCount(count, tile); ++k)
+    {
+        const int b = begin + k*tile;
+        s.packingTasks[first + k] = {owner, b, min(b + tile, begin + count), source};
+    }
+}
+
+__device__ __forceinline__ int packingGridTile(const int population)
+{
+    if (population < 0) asm("trap;");
+    return hardwareReductionTile(population, blockDim.x, gridDim.x, 1);
+}
+
+__device__ __forceinline__ void appendPackingCellTiles
+(
+    DeviceState& s, const int correctionCount, const PackingKickDirectory directory,
+    const int globalThread, const int globalStride
+)
+{
+    const int tile = packingGridTile(s.packingWorkCounts[3]);
+    for (int a = globalThread; a < correctionCount; a += globalStride)
+    {
+        const int c = s.mobilePackingCorrectionCellList[a];
+        const int count = packingKickRange(s, c, directory);
+        const int tasks = packingTileCount(count, tile);
+        if (tasks == 0) continue;
+        writePackingTiles(s, reservePackingTasks(s, s.packingWorkCounts, tasks),
+            c, 0, s.packingCellBegin[c], count, tile);
+    }
+}
+
+__device__ __forceinline__ GpuReal* packingSectionSlot(const DeviceState& s, const int task, const int cellTaskEnd)
+{
+    return s.packingSectionMass + static_cast<size_t>(task - cellTaskEnd)*packingSectionNodes;
+}
+
+template<int Nodes>
+__device__ __forceinline__ void packingFoldSections
+(
+    const DeviceState& s, const PackingFaceWork<GpuReal>& w, const int cellTaskEnd,
+    GpuReal* partials, GpuReal (&mass)[Nodes], bool& weighted
+)
+{
+    #pragma unroll
+    for (int j = 0; j < Nodes; ++j) mass[j] = GPU_R(0.0);
+    bool light = false;
+    for (int t = w.taskBegin + threadIdx.x; t < w.taskBegin + w.taskCount; t += blockDim.x)
+    {
+        const GpuReal* slot = packingSectionSlot(s, t, cellTaskEnd);
+        #pragma unroll
+        for (int j = 0; j < Nodes; ++j) mass[j] += slot[j];
+        light = light || (s.packingTaskFlag[t] & 1);
+    }
+    blockReduceComponentSums<Nodes>(mass, partials);
+    weighted = __syncthreads_or(light);
 }
 
 __global__ void completeMobilePackingProjectionCooperativeKernel
@@ -524,6 +617,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             s.mobilePackingCorrectionCellList
         );
     }
+    if (globalThread < 8) s.packingWorkCounts[globalThread] = 0;
     grid.sync();
 
     const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
@@ -537,68 +631,202 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         if (directory == PackingKickDirectory::scan)
             s.packingCellBegin[c] = atomicAdd(s.packingDirectorySize, s.packingCellCount[c]);
         else
+        {
             s.packingCellBegin[c] = s.cellParticleOffset[c]
                 + (directory == PackingKickDirectory::split ? s.preBaseCellOffset[c] : 0);
+            atomicAdd(s.packingWorkCounts + 3, packingKickRange(s, c, directory));
+        }
         s.packingCellCount[c] = 0;
     }
     grid.sync();
 
-    // Spread the blocks over the cell lists and divide each cell's faces
-    // and particles among its blocks. A face without a candidate on either
-    // side retains the unit gain written during flux reconstruction.
-    const int blocks = static_cast<int>(gridDim.x);
-    const int groups = min(correctionCount, blocks);
-    const int group = blockIdx.x % groups;
-    const int rank = blockIdx.x / groups;
-    const int groupSize = 1 + (blocks - 1 - group)/groups;
+    __shared__ GpuReal partials[packingSectionNodes*32];
     if (directory == PackingKickDirectory::scan)
     {
         for (int i = globalThread; i < nParticles; i += globalStride)
         {
             const int c = s.pCellId[i];
-            if (c >= 0 && c < s.nCells && s.mobilePackingCorrectionCellMask[c])
-                collectPackingKick(s, i, c, dt);
+            PackingParcelKick<GpuReal> kick{};
+            if (c >= 0 && c < s.nCells && s.mobilePackingCorrectionCellMask[c]
+                && packingKick(s, i, c, dt, kick))
+                s.packingParcelKicks[s.packingCellBegin[c] + atomicAdd(&s.packingCellCount[c], 1)] = kick;
         }
+        grid.sync();
+        for (int a = globalThread; a < correctionCount; a += globalStride)
+            atomicAdd(s.packingWorkCounts + 3, s.packingCellCount[s.mobilePackingCorrectionCellList[a]]);
+        grid.sync();
+        appendPackingCellTiles(s, correctionCount, directory, globalThread, globalStride);
     }
     else
     {
         const bool split = directory == PackingKickDirectory::split;
-        for (int a = group; a < correctionCount; a += groups)
+        appendPackingCellTiles(s, correctionCount, directory, globalThread, globalStride);
+        grid.sync();
+        for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
         {
-            const int c = s.mobilePackingCorrectionCellList[a];
-            const int count = mixtureParticles::count(s, c, true, split);
-            for (int k = rank*blockDim.x + threadIdx.x; k < count; k += groupSize*blockDim.x)
+            const CsrReductionTask task = s.packingTasks[t];
+            const int c = task.cell, begin = s.packingCellBegin[c];
+            for (int base = task.begin; base < task.end; base += blockDim.x)
             {
-                const int i = mixtureParticles::parcel(s, c, k, true, split);
-                if (i >= 0 && i < nParticles && s.pCellId[i] == c)
-                    collectPackingKick(s, i, c, dt);
+                const int k = base + threadIdx.x;
+                bool kept = false;
+                if (k < task.end)
+                {
+                    PackingParcelKick<GpuReal> kick{-1};
+                    const int i = mixtureParticles::parcel(s, c, k - begin, true, split);
+                    kept = i >= 0 && i < nParticles && s.pCellId[i] == c && packingKick(s, i, c, dt, kick);
+                    if (!kept) kick.particle = -1;
+                    s.packingParcelKicks[k] = kick;
+                }
+                const int kicks = __syncthreads_count(kept);
+                if (threadIdx.x == 0 && kicks > 0) atomicAdd(&s.packingCellCount[c], kicks);
             }
         }
     }
     grid.sync();
-    for (int a = group; a < correctionCount; a += groups)
+
+    if (globalThread == 0) s.packingWorkCounts[2] = s.packingWorkCounts[0];
+    for (int a = globalThread; a < correctionCount; a += globalStride)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
         if (s.packingCellCount[c] == 0) continue;
         const int begin = s.cellPlaneStart[c];
-        for (int j = rank; j < s.cellPlaneCount[c]; j += groupSize)
+        for (int j = 0; j < s.cellPlaneCount[c]; ++j)
         {
             const int face = s.cellFaceId[begin + j];
-            if (s.solidPressurePhiMomX[face] == 0) continue;
+            const GpuReal flux = s.solidPressurePhiMomX[face];
+            if (flux == 0) continue;
             const int owner = s.faceOwner[face];
             if (owner != c && s.mobilePackingCorrectionCellMask[owner]
                 && s.packingCellCount[owner] > 0) continue;
-            const GpuReal gain = packingFaceGain(s, face, dt);
-            if (threadIdx.x == 0) s.packingFaceResponse[face] = gain;
+            const int slot = atomicAdd(s.packingWorkCounts + 1, 1);
+            if (slot >= s.nFaces) asm("trap;");
+            atomicAdd(s.packingWorkCounts + 4,
+                packingSideRange(s, face, 0, directory) + packingSideRange(s, face, 1, directory));
+            s.packingFaceWork[slot] = {face, 0, 0, 0,
+                static_cast<GpuReal>(fabs(flux)*dt*s.rhoSolid), GPU_R(0.0), GPU_R(1.0)};
         }
     }
     grid.sync();
-    for (int a = group; a < correctionCount; a += groups)
+
+    const int faceCount = s.packingWorkCounts[1];
     {
-        const int c = s.mobilePackingCorrectionCellList[a];
-        const int begin = s.packingCellBegin[c], count = s.packingCellCount[c];
-        for (int k = rank*blockDim.x + threadIdx.x; k < count; k += groupSize*blockDim.x)
-            applyMobilePackingCorrectionToParticleDevice(s, s.packingParcelKicks[begin + k], dt);
+        const int tile = packingGridTile(s.packingWorkCounts[4]);
+        for (int q = globalThread; q < faceCount; q += globalStride)
+        {
+            PackingFaceWork<GpuReal>& w = s.packingFaceWork[q];
+            const int count0 = packingSideRange(s, w.face, 0, directory);
+            const int count1 = packingSideRange(s, w.face, 1, directory);
+            const int tiles0 = packingTileCount(count0, tile);
+            w.taskCount = tiles0 + packingTileCount(count1, tile);
+            w.taskBegin = reservePackingTasks(s, s.packingWorkCounts + 2, w.taskCount);
+            if (w.taskCount > s.packingSectionCapacity - (w.taskBegin - s.packingWorkCounts[0])) asm("trap;");
+            if (count0 > 0)
+                writePackingTiles(s, w.taskBegin, q, 0,
+                    s.packingCellBegin[s.faceOwner[w.face]], count0, tile);
+            if (count1 > 0)
+                writePackingTiles(s, w.taskBegin + tiles0, q, 1,
+                    s.packingCellBegin[s.faceNeighbour[w.face]], count1, tile);
+        }
+    }
+    grid.sync();
+
+    const int cellTaskEnd = s.packingWorkCounts[0];
+    const int faceTaskEnd = s.packingWorkCounts[2];
+    for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
+    {
+        const CsrReductionTask task = s.packingTasks[t];
+        const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.cell];
+        bool weighted;
+        const GpuReal mass = packingTileUnitMass(s, task, w.face, dt, w.budget, partials, weighted);
+        if (threadIdx.x == 0)
+        {
+            packingSectionSlot(s, t, cellTaskEnd)[0] = mass;
+            s.packingTaskFlag[t] = weighted ? 1 : 0;
+        }
+    }
+    grid.sync();
+    for (int q = blockIdx.x; q < faceCount; q += gridDim.x)
+    {
+        const PackingFaceWork<GpuReal> w = s.packingFaceWork[q];
+        GpuReal mass[1];
+        bool weighted;
+        packingFoldSections(s, w, cellTaskEnd, partials, mass, weighted);
+        if (threadIdx.x == 0)
+        {
+            PackingFaceWork<GpuReal>& out = s.packingFaceWork[q];
+            out.flags = weighted ? 1 : 0;
+            if (mass[0] <= w.budget) out.lower = out.upper = GPU_R(1.0);
+            else atomicAdd(s.packingWorkCounts + 6, 1);
+        }
+    }
+    grid.sync();
+
+    constexpr int digits = sizeof(GpuReal)==sizeof(float) ? FLT_MANT_DIG : DBL_MANT_DIG;
+    for (int round = 0, first = 1; first <= digits; ++round, first += packingSectionBits)
+    {
+        int* const active = s.packingWorkCounts + 5 + ((round + 1) & 1);
+        int* const next = s.packingWorkCounts + 5 + (round & 1);
+        if (*active == 0) break;
+        if (globalThread == 0) *next = 0;
+        for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
+        {
+            if (s.packingTaskFlag[t] & 2) continue;
+            const CsrReductionTask task = s.packingTasks[t];
+            const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.cell];
+            const GpuReal trial = w.lower + GPU_R(0.5)*(w.upper - w.lower);
+            if (!(trial > w.lower && trial < w.upper)) continue;
+            GpuReal mass[packingSectionNodes];
+            bool constant;
+            packingTileSectionMass(s, task, w.face, dt, w.lower, w.upper, partials, mass, constant);
+            if (threadIdx.x == 0)
+            {
+                GpuReal* slot = packingSectionSlot(s, t, cellTaskEnd);
+                #pragma unroll
+                for (int j = 0; j < packingSectionNodes; ++j) slot[j] = mass[j];
+                if (constant) s.packingTaskFlag[t] |= 2;
+            }
+        }
+        grid.sync();
+        for (int q = blockIdx.x; q < faceCount; q += gridDim.x)
+        {
+            const PackingFaceWork<GpuReal> w = s.packingFaceWork[q];
+            const GpuReal trial = w.lower + GPU_R(0.5)*(w.upper - w.lower);
+            if (!(trial > w.lower && trial < w.upper)) continue;
+            GpuReal mass[packingSectionNodes];
+            bool weighted;
+            packingFoldSections(s, w, cellTaskEnd, partials, mass, weighted);
+            if (threadIdx.x == 0)
+            {
+                PackingFaceWork<GpuReal>& out = s.packingFaceWork[q];
+                int low = 0, high = packingSectionNodes + 1;
+                bool open = true;
+                for (int iteration = first; open && iteration < first + packingSectionBits; ++iteration)
+                {
+                    const GpuReal step = out.lower + GPU_R(0.5)*(out.upper - out.lower);
+                    const int node = (low + high)/2;
+                    if (packingTrialOver(mass[node - 1], w.budget, w.flags & 1)) { out.upper = step; high = node; }
+                    else { out.lower = step; low = node; }
+                    const GpuReal following = out.lower + GPU_R(0.5)*(out.upper - out.lower);
+                    open = iteration < digits && following > out.lower && following < out.upper;
+                }
+                if (open) atomicAdd(next, 1);
+            }
+        }
+        grid.sync();
+    }
+    for (int q = globalThread; q < faceCount; q += globalStride)
+        s.packingFaceResponse[s.packingFaceWork[q].face] = s.packingFaceWork[q].lower;
+    grid.sync();
+
+    for (int t = blockIdx.x; t < cellTaskEnd; t += gridDim.x)
+    {
+        const CsrReductionTask task = s.packingTasks[t];
+        for (int k = task.begin + threadIdx.x; k < task.end; k += blockDim.x)
+        {
+            const auto kick = s.packingParcelKicks[k];
+            if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt);
+        }
     }
 }
 

@@ -36,6 +36,7 @@ struct RadiationDeviceView {
     const RadiationReal *incident=nullptr,*power=nullptr,*volume=nullptr,*boundaryArea=nullptr,*boundaryFlux=nullptr;
     void* producerStream=nullptr;
     diagnostics::DeviceContext* diagnostics=nullptr;
+    const int* boundarySlot=nullptr;
 };
 
 

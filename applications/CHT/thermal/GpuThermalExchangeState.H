@@ -73,6 +73,8 @@ struct PendingWallEnergyLedgerSnapshot
     scalarField gasConvectiveEnergyJ;
     scalarField particleDepositedEnergyJ;
     scalarField particleReflectedEnergyJ;
+    scalarField reboundOutputJ;
+    scalarField lensOutputJ;
 };
 
 class ThermalExchangeWriteEventStateMachine

@@ -146,7 +146,7 @@ ExecutionGraphNode SolidThermalIterationGraph::appendTo(ExecutionGraph graph,Exe
         beginThermalIteration<<<1,1,0,d.stream>>>(d.report);
         properties.enqueueResidentEvaluation(problem.coefficientPlan,diffusion.deviceTemperature(),nullptr,diffusion.deviceBoundaryTemperature(),d.stream,d.report,d.offsets,initialOffsets,nullptr,storage,offsetField.low,nullptr,wall,remainder);
         properties.enqueueResidentDiagnostic(d.diagnostics,d.stream);
-        diffusion.enqueueTemperatureIncrementAssembly(d.stream,&d.report->interval,anchors,offsetField,storage,correctionField,rhs);
+        diffusion.enqueueTemperatureIncrementAssembly(d.stream,&d.report->interval,anchors,offsetField,storage,correctionField,rhs,&d.report->iteration,d.diagnostics);
         thermalStageSet<<<1,1,0,d.stream>>>(d.stage,2);
       });
     });

@@ -8,9 +8,6 @@
     GPU_MOMENT_REAL heat = GPU_MOMENT_R(0.0);
     GPU_MOMENT_COUNT_TYPE GPU_MOMENT_COUNT = GPU_MOMENT_R(0.0);
 
-    #if !GPU_MOMENT_THERMAL
-    const GPU_MOMENT_REAL heatFactor = particleHeatFactorDevice(s);
-#endif
     for (unsigned int cursor = static_cast<unsigned int>(GPU_MOMENT_BEGIN) + threadIdx.x;
          cursor < static_cast<unsigned int>(end); cursor += blockDim.x)
     {
@@ -34,11 +31,7 @@
         momZ += m*uz;
         energy += particleEnergy;
         diameter += m*d;
-#if GPU_MOMENT_THERMAL
         heat += particleHeat;
-#else
-        if (heatFactor > GPU_MOMENT_R(0.0)) heat += particleHeat;
-#endif
         #if GPU_MOMENT_GATHER
         if constexpr (GatherSurvivors) copyCellLocalParticle(s, i, c, pos);
 #endif

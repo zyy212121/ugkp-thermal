@@ -14,7 +14,7 @@ struct MaterialRecessionStatus {
 __global__ void prepareResidentMaterialRecession(ResidentMaterialSlice slice,
     const ResidentMaterialState* state,const ResidentMaterialStep* step,
     const PhysicsConfig* physics,const int* gasFaces,const int* solidFaces,
-    const FilmAux* previous,Real* targets,FilmAux* candidate,MaterialRecessionStatus* status){
+    const SurfaceFront* previous,Real* targets,SurfaceFront* candidate,MaterialRecessionStatus* status){
     if(slice.plan->error!=ugkp::IntervalSliceError::None)return;
     const auto material=*state;
     for(std::size_t f=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;f<slice.history.faces;f+=std::size_t(blockDim.x)*gridDim.x){

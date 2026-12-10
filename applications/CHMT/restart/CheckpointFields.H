@@ -32,11 +32,9 @@ inline void mapInventories(const ModelConfig& saved,const ModelConfig& current,H
     for(auto& q:state.gas)reorder(q.species,species);
     for(auto& q:state.gasChemistryAudit)reorder(q.speciesMassChange,species);
     for(auto& q:state.solid){reorder(q.condensed,condensed);reorder(q.pore,species);}
-    for(auto& q:state.film)reorder(q.species,species);
     for(auto* mesh:{&state.gasMesh,&state.solidMesh})
         for(auto& q:mesh->boundaryPrimitive)reorder(q.Y,species);
     reorder(state.budget.boundarySpecies,species);reorder(state.budget.boundaryElements,elements);
-    for(auto& q:state.budget.exchangeSpecies)reorder(q,species);
 }
 inline void requireParticleHistory(const HostState& state,const ModelConfig& config) {
     for(const auto& p:state.particles)if(p.state) {
@@ -48,9 +46,6 @@ inline void requireParticleHistory(const HostState& state,const ModelConfig& con
         if(config.particleContact.model==3) {
             for(auto v:h.coldNodeSpecificEnthalpy)
                 if(!std::isfinite(v)||!(ugkwp::ParticleCaloric{}.temperature(v)>0))missing("cold1D node enthalpy with positive temperature");
-        } else if(config.particleContact.model==4) {
-            for(auto v:h.cold2DNodeSpecificEnthalpy)
-                if(!std::isfinite(v)||!(ugkwp::ParticleCaloric{}.temperature(v)>0))missing("cold2D node enthalpy with positive temperature");
         }
     }
 }

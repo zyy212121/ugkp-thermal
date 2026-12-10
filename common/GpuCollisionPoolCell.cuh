@@ -41,12 +41,12 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
         return;
     }
 
-    GPU_OPERATOR_REAL mass = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momX = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momY = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL momZ = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL energy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL count = GPU_OPERATOR_R(0.0);
+    GpuReal mass = GPU_OPERATOR_R(0.0);
+    GpuReal momX = GPU_OPERATOR_R(0.0);
+    GpuReal momY = GPU_OPERATOR_R(0.0);
+    GpuReal momZ = GPU_OPERATOR_R(0.0);
+    GpuReal energy = GPU_OPERATOR_R(0.0);
+    GpuReal count = GPU_OPERATOR_R(0.0);
 
     for (unsigned int cursor = static_cast<unsigned int>(start) + threadIdx.x;
          cursor < static_cast<unsigned int>(end); cursor += blockDim.x)
@@ -59,9 +59,9 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
 
     }
 
-    GPU_OPERATOR_REAL sums[6] = {mass, momX, momY, momZ, energy, count};
+    GpuReal sums[6] = {mass, momX, momY, momZ, energy, count};
 
-    extern __shared__ GPU_OPERATOR_REAL scratch[];
-    reducePoolMoments<PoolReductionTopology::sharedTree>(sums, scratch);
+    extern __shared__ GpuReal energyScratch[];
+    reducePoolMoments<PoolReductionTopology::sharedTree>(sums, energyScratch,end-start);
     if (threadIdx.x == 0) publishPoolCell<false>(s, c, sums);
 }

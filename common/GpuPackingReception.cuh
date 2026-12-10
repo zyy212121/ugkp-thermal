@@ -50,9 +50,9 @@ __global__ void clearPackingReception(DeviceState* sp)
     {
         if (!Project || !s.reception.exactFlightMassReady) s.reception.mass[c]=0;
         s.reception.queue[1+s.nCells+c]=0;
+        s.reception.arrivals[c]=0;
         if constexpr (!Project)
         {
-            s.reception.head[c]=0;
             if (!c)
             {
                 s.reception.freeFlightsReady=false;
@@ -61,8 +61,13 @@ __global__ void clearPackingReception(DeviceState* sp)
         }
         if constexpr (Project)
         {
-            s.reception.head[c]=-1;
-            if (c==0) s.reception.queue[0]=0;
+            s.reception.credit[c]=0;
+            if (c==0)
+            {
+                s.reception.queue[0]=0;
+                s.reception.crossings[0]=0;
+                s.reception.bucket[0]=0;
+            }
         }
     }
     if constexpr (Project)
@@ -82,7 +87,7 @@ __global__ void markPackingInlets(DeviceState* sp)
     if (j<s.nBoundarySources)
     {
         const int c=s.sourceCell[j];
-        if (c>=0 && c<s.nCells) atomicExch(s.reception.head+c,1);
+        if (c>=0 && c<s.nCells) atomicExch(s.reception.arrivals+c,1);
     }
 }
 
@@ -106,6 +111,19 @@ __device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact
     if (__dadd_ru(old,m)!=__dadd_rn(old,m)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
 }
 
+__device__ inline void admitPackingCrossing(ugkp::PackingReception& r,int i,int destination)
+{
+    r.next[i]=destination;
+    const unsigned active=__activemask();
+    const unsigned peers=__match_any_sync(active,destination);
+    const int lane=threadIdx.x%warpSize, leader=__ffs(active)-1;
+    if (lane==__ffs(peers)-1) atomicAdd(r.arrivals+destination,__popc(peers));
+    int base=0;
+    if (lane==leader) base=atomicAdd(r.crossings,__popc(active));
+    base=__shfl_sync(active,base,leader);
+    r.crossings[1+base+__popc(active&((1u<<lane)-1u))]=i;
+}
+
 template<bool Project>
 __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME requestedDt)
 {
@@ -119,7 +137,7 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
         const int c=s.pCellId[i];
         if (c<0 || c>=s.nCells) continue;
         if constexpr (!Project)
-            if (!s.reception.head[c]) continue;
+            if (!s.reception.arrivals[c]) continue;
         int destination=c;
         bool alreadyCounted=false;
         if constexpr (Project)
@@ -133,10 +151,31 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
             destination=inside ? c : flight;
             s.reception.next[i]=inside ? ugkp::PackingReception::insideDonor : -1;
             if (destination<0) continue;
-            if (destination!=c) s.reception.next[i]=atomicExch(s.reception.head+destination,i);
+            if (destination!=c) admitPackingCrossing(s.reception,i,destination);
         }
         addPackingInventory(s,i,destination,exact,alreadyCounted);
     }
+}
+
+__device__ inline void reservePackingArrivals(DeviceState& s,int c)
+{
+    auto& r=s.reception;
+    const int lane=threadIdx.x%warpSize;
+    const int valid=min(warpSize,s.nCells-(c-lane));
+    const unsigned mask=0xffffffffu>>(warpSize-valid);
+    const int count=r.arrivals[c];
+    int sum=count;
+    for (int step=1;step<warpSize;step*=2)
+    {
+        const int other=__shfl_up_sync(mask,sum,step);
+        if (lane>=step) sum+=other;
+    }
+    int base=0;
+    if (lane==valid-1 && sum) base=atomicAdd(r.bucket,sum);
+    base=__shfl_sync(mask,base,valid-1);
+    const int end=count ? 1+base+sum : 0;
+    r.arrivals[c]=end;
+    r.bucketEnd[c]=end;
 }
 
 template<bool Project>
@@ -146,7 +185,10 @@ __global__ void sealPackingInventory(DeviceState* sp)
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c>=s.nCells) return;
     if constexpr (Project)
+    {
+        reservePackingArrivals(s,c);
         if (!c) { s.reception.massGridLow=2048; s.reception.massGridHigh=-2048; }
+    }
     int& flag=s.reception.queue[1+s.nCells+c];
     const double sum=s.reception.mass[c];
     if (!isfinite(sum))
@@ -162,7 +204,7 @@ __global__ void sealPackingInventory(DeviceState* sp)
     }
     flag=0;
     if constexpr (!Project) return;
-    if (s.reception.head[c]<0 || s.reception.mass[c]<=packingMassLimit(s,c)) return;
+    if (!s.reception.bucketEnd[c] || s.reception.mass[c]<=packingMassLimit(s,c)) return;
     s.reception.queue[1+s.nCells+c]=1;
     s.reception.queue[1+atomicAdd(s.reception.queue,1)]=c;
 }
@@ -171,7 +213,84 @@ __global__ void sealPackingInventory(DeviceState* sp)
 // between full cells. A veto returns the whole parcel to its original cell,
 // which can in turn require another veto. Only queued receivers are visited;
 // each flight can be revoked once, providing a finite bound without a cutoff.
-__global__ void resolvePackingReceivers(DeviceState* sp)
+constexpr int packingResolveThreads=1024;
+constexpr int packingSelectBits=8;
+constexpr int packingSelectBins=1<<packingSelectBits;
+
+__global__ void bucketPackingArrivals(DeviceState* sp)
+{
+    auto& r=sp->reception;
+    if (!r.queue[0]) return;
+    const int count=r.crossings[0];
+    for (int k=blockIdx.x*blockDim.x+threadIdx.x;k<count;k+=blockDim.x*gridDim.x)
+    {
+        const int i=r.crossings[1+k];
+        const int destination=r.next[i];
+        const unsigned peers=__match_any_sync(__activemask(),destination);
+        const int lane=threadIdx.x%warpSize, leader=__ffs(peers)-1;
+        int top=0;
+        if (lane==leader) top=atomicSub(r.arrivals+destination,__popc(peers));
+        top=__shfl_sync(peers,top,leader);
+        r.bucket[top-1-__popc(peers&((1u<<lane)-1u))]=i;
+    }
+}
+
+template<bool Up=false,class Real>
+__device__ inline unsigned long long packingMassUnits(Real mass,int scale)
+{
+    unsigned long long significand;
+    int unit;
+    if constexpr (sizeof(Real)==sizeof(float))
+    {
+        const unsigned bits=__float_as_uint(mass);
+        const int e=int(bits>>23);
+        significand=(bits&0x7fffffu)|(e ? 0x800000u : 0u);
+        unit=e ? e-150 : -149;
+    }
+    else
+    {
+        const auto bits=static_cast<unsigned long long>(__double_as_longlong(mass));
+        const int e=int(bits>>52);
+        significand=(bits&0xfffffffffffffULL)|(e ? 0x10000000000000ULL : 0ULL);
+        unit=e ? e-1075 : -1074;
+    }
+    const int shift=unit-scale;
+    if (shift>=0) return significand<<shift;
+    const unsigned long long units=shift>-64 ? significand>>-shift : 0ULL;
+    if constexpr (Up)
+        return units+((shift>-64 ? significand&((1ULL<<-shift)-1ULL) : significand)!=0ULL);
+    return units;
+}
+
+__device__ inline bool packingReceiverFits(double mass,unsigned long long units,double unit,double limit)
+{
+    return __dsub_ru(mass,__dmul_rd(__ull2double_rd(units),unit))<=limit;
+}
+
+__device__ inline void addPackingSelectBin(unsigned long long* bins,int bin,unsigned long long units)
+{
+    const unsigned peers=__match_any_sync(__activemask(),bin);
+    const unsigned low=__reduce_add_sync(peers,unsigned(units&0x1fffffu));
+    const unsigned middle=__reduce_add_sync(peers,unsigned((units>>21)&0x1fffffu));
+    const unsigned high=__reduce_add_sync(peers,unsigned(units>>42));
+    if (int(threadIdx.x%warpSize)==__ffs(peers)-1)
+        atomicAdd(bins+bin,(static_cast<unsigned long long>(high)<<42)
+            +(static_cast<unsigned long long>(middle)<<21)+low);
+}
+
+__device__ inline void creditPackingDonor(DeviceState& s,int donor,double credit,int* pending,int* onQueue,int& count)
+{
+    double received;
+    if (modifyPackingMass(s.reception.mass+donor,credit,std::numeric_limits<double>::infinity(),&received)
+        && received>packingMassLimit(s,donor) && !atomicExch(onQueue+donor,1))
+        pending[atomicAdd(&count,1)]=donor;
+}
+
+// All unconstrained flights are initially admitted, including counterflow
+// between full cells. A veto returns the whole parcel to its original cell,
+// which can in turn require another veto. Only queued receivers are visited;
+// each flight can be revoked once, providing a finite bound without a cutoff.
+__global__ void __launch_bounds__(packingResolveThreads) resolvePackingReceivers(DeviceState* sp)
 {
     auto& s=*sp;
     auto& r=s.reception;
@@ -180,66 +299,108 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
         r.freeFlightsReady=false;
         r.exactFlightMassReady=false;
     }
-    const int initial=r.queue[0];
-    if (!initial) return;
+    if (!r.queue[0]) return;
 
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
-    __shared__ int count, batchEnd;
-    if (threadIdx.x==0) count=initial;
+    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    const int top=((n>1 ? 31-__clz(unsigned(n-1)) : 0)/packingSelectBits)*packingSelectBits;
+    const int lane=threadIdx.x%warpSize;
+    __shared__ unsigned long long bins[packingSelectBins], warpSums[packingSelectBins/32], above, chosen;
+    __shared__ int count, receiver, threshold;
+    __shared__ double held;
+    if (threadIdx.x==0) count=r.queue[0];
     for (;;)
     {
         if (threadIdx.x==0)
         {
-            batchEnd=count;
-            count=max(0,count-int(blockDim.x));
-        }
-        __syncthreads();
-        if (!batchEnd) return;
-
-        const int slot=batchEnd-1-int(threadIdx.x);
-        const int c=slot>=0 ? pending[slot] : -1;
-        if (c>=0) onQueue[c]=0;
-        __syncthreads();
-
-        if (c>=0)
-        {
-            // A worker owns this receiver's list. Its mass may also be
-            // refunded by a different worker at any point in the batch.
-            int i=r.head[c];
-            const double limit=packingMassLimit(s,c);
-            double mass=__longlong_as_double(
-                atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+c),0ULL,0ULL));
-            while (i>=0 && mass>limit)
+            receiver=count ? pending[--count] : -1;
+            if (receiver>=0)
             {
-                const int donor=s.pCellId[i];
-                // Both sums enclose the exact mass of this linked prefix.
-                // One atomic transaction per ledger covers the whole run.
-                double credit=0, debit=0;
-                do
-                {
-                    const double parcel=s.pm[i];
-                    mass=__dsub_ru(mass,parcel);
-                    debit=__dadd_rd(debit,parcel);
-                    credit=__dadd_ru(credit,parcel);
-                    const int next=r.next[i];
-                    r.next[i]=ugkp::PackingReception::denied;
-                    i=next;
-                }
-                while (i>=0 && mass>limit && s.pCellId[i]==donor);
-                double received;
-                modifyPackingMass(r.mass+c,-debit,
-                    std::numeric_limits<double>::infinity(),&mass);
-                // Even a receiver being drained must be eligible again: it
-                // may already have inspected its bound before this refund.
-                if (modifyPackingMass(r.mass+donor,credit,
-                        std::numeric_limits<double>::infinity(),&received)
-                    && received>packingMassLimit(s,donor)
-                    && !atomicExch(onQueue+donor,1))
-                    pending[atomicAdd(&count,1)]=donor;
+                onQueue[receiver]=0;
+                held=__longlong_as_double(
+                    atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+receiver),0ULL,0ULL));
             }
-            r.head[c]=i;
+            above=0;
+            threshold=0;
         }
+        __syncthreads();
+        const int c=receiver;
+        if (c<0) return;
+        const int begin=r.arrivals[c], end=r.bucketEnd[c];
+        const double mass=held, limit=packingMassLimit(s,c);
+        if (!(mass>limit) || begin==end)
+        {
+            __syncthreads();
+            continue;
+        }
+        const int scale=ilogb(mass)-61;
+        const double unit=ldexp(1.0,scale);
+        for (int shift=top;;shift-=packingSelectBits)
+        {
+            for (int b=threadIdx.x;b<packingSelectBins;b+=blockDim.x) bins[b]=0;
+            __syncthreads();
+            const unsigned long long range=static_cast<unsigned long long>(threshold)>>(shift+packingSelectBits);
+            for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+            {
+                const int i=r.bucket[k];
+                if (r.next[i]==ugkp::PackingReception::denied
+                    || static_cast<unsigned long long>(i)>>(shift+packingSelectBits)!=range) continue;
+                addPackingSelectBin(bins,(i>>shift)&(packingSelectBins-1),packingMassUnits(s.pm[i],scale));
+            }
+            __syncthreads();
+            unsigned long long suffix=0;
+            if (threadIdx.x<packingSelectBins)
+            {
+                suffix=bins[threadIdx.x];
+                for (int step=1;step<warpSize;step*=2)
+                {
+                    const unsigned long long other=__shfl_down_sync(0xffffffffu,suffix,step);
+                    if (lane+step<warpSize) suffix+=other;
+                }
+                if (!lane) warpSums[threadIdx.x/warpSize]=suffix;
+            }
+            __syncthreads();
+            bool fits=false;
+            if (threadIdx.x<packingSelectBins)
+            {
+                for (int w=threadIdx.x/warpSize+1;w<packingSelectBins/warpSize;++w) suffix+=warpSums[w];
+                fits=packingReceiverFits(mass,above+suffix,unit,limit);
+            }
+            const int accepted=__syncthreads_count(fits);
+            if (threadIdx.x==max(accepted,1)-1)
+            {
+                chosen=above+suffix;
+                if (accepted)
+                {
+                    threshold|=(accepted-1)<<shift;
+                    above+=suffix-bins[threadIdx.x];
+                }
+            }
+            __syncthreads();
+            if (!accepted || !shift) break;
+        }
+        const int cut=threshold;
+        for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+        {
+            const int i=r.bucket[k];
+            if (i<cut || r.next[i]==ugkp::PackingReception::denied) continue;
+            r.next[i]=ugkp::PackingReception::denied;
+            atomicAdd(r.credit+s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
+        }
+        __syncthreads();
+        for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+        {
+            const int i=r.bucket[k];
+            if (i<cut) continue;
+            const int donor=s.pCellId[i];
+            const unsigned long long units=atomicExch(r.credit+donor,0ULL);
+            if (units)
+                creditPackingDonor(s,donor,__dmul_ru(__ull2double_ru(units),unit),pending,onQueue,count);
+        }
+        if (threadIdx.x==0)
+            modifyPackingMass(r.mass+c,-__dmul_rd(__ull2double_rd(chosen),unit),
+                std::numeric_limits<double>::infinity());
         __syncthreads();
     }
 }
@@ -269,7 +430,10 @@ inline cudaError_t preparePackingReception(DeviceState* s,GPU_OPERATOR_TIME dt,c
     if constexpr (Project)
     {
         if (e!=cudaSuccess) return e;
-        resolvePackingReceivers<<<1,block,0,stream>>>(s->deviceState);
+        bucketPackingArrivals<<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
+        e=cudaGetLastError();
+        if (e!=cudaSuccess) return e;
+        resolvePackingReceivers<<<1,packingResolveThreads,0,stream>>>(s->deviceState);
         e=cudaGetLastError();
     }
     return e;

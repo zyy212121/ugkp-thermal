@@ -1,15 +1,10 @@
 #ifndef CHMT_MESH_GEOMETRY_DIAGNOSTICS_H
 #define CHMT_MESH_GEOMETRY_DIAGNOSTICS_H
 #include "Diagnostics.H"
-#include "../../../common/gpu/SweepResidualMath.H"
 #include <limits>
 #include <cmath>
 namespace chmt {
 
-
-inline double geometryResidualRatio(double residual,double tolerance) {
-    return ugkp::gpu::geometry::sweepResidualRatio(residual,tolerance);
-}
 
 inline void geometryWarning(ugkp::diagnostics::DeviceContext* context,double observed,
     double reference,int entity,bool conservation=true,

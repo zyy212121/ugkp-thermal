@@ -45,9 +45,9 @@ UGKP_ENERGY_HD inline void addOutwardFlux(Amount& inwardHeat, Scalar interval, S
 
 // A face power is outward for its owner. Boundary laws can supply a face's
 // integrated heat directly or account separately for external heat.
-template<class Real, class Sign, class FaceHeat>
+template<class Real, class Sign, class Powers, class FaceHeat>
 UGKP_ENERGY_HD inline Real cellInwardHeat(int first, int last, const int* faces,
-    const Sign* signs, const Real* powers, Real interval, FaceHeat faceHeat)
+    const Sign* signs, const Powers& powers, Real interval, FaceHeat faceHeat)
 {
     Real heat=0;
     for(int i=first;i<last;++i){

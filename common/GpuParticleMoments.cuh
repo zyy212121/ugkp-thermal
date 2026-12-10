@@ -61,8 +61,8 @@ __global__ void accumulateParticleMomentsSegmentedKernel(DeviceState* sp)
         rho, momX, momY, momZ, energy, diameter, heat,
         static_cast<GPU_MOMENT_REAL>(survivorCount)
     };
-    extern __shared__ GPU_MOMENT_REAL warpPartials[];
-    blockReduceComponentSums<8>(sums, warpPartials);
+    extern __shared__ GPU_MOMENT_REAL energyWarpPartials[];
+    blockReduceComponentSums<8>(sums, energyWarpPartials);
     if (threadIdx.x == 0)
     {
         publishParticleMomentsCell(s, c, sums);
@@ -73,7 +73,7 @@ template<bool GatherSurvivors = false>
 __device__ void accumulateCsrHeavyMomentTask
 (
     DeviceState& s, const int c, const int begin, const int end,
-    GPU_MOMENT_REAL (&sums)[8], GPU_MOMENT_REAL* warpPartials
+    GPU_MOMENT_REAL (&sums)[8], GPU_MOMENT_REAL* energyWarpPartials
 )
 {
 #define GPU_MOMENT_BEGIN begin
@@ -95,7 +95,7 @@ __device__ void accumulateCsrHeavyMomentTask
     sums[5] = diameter;
     sums[6] = heat;
     sums[7] = static_cast<GPU_MOMENT_REAL>(count);
-    blockReduceComponentSums<8>(sums, warpPartials);
+    blockReduceComponentSums<8>(sums, energyWarpPartials);
 }
 #undef GPU_MOMENT_REAL
 #undef GPU_MOMENT_R

@@ -24,8 +24,6 @@
 #include "gpu/GasWindowGraphStorage.H"
 #include "gpu/CoupledSurfacePipeline.cuh"
 #include "gpu/ResidentCoupledGeometry.cuh"
-#include "gpu/SingleGasContract.H"
-#include "configuration/CouplingEntry.H"
 #include "coupling/IntervalAudit.H"
 #include "mesh/TrajectorySurface.H"
 #include "../../../common/GpuGasOperatorDependencies.cuh"
@@ -308,7 +306,7 @@ bool archiveCoupledRecord(Backend& b){
     const auto frame=b.historyArchive->next(b.gasCaptureStream);auto* records=frame.surface;auto* walls=frame.wall;
     archiveMaterialDriveInterval<<<1,1,0,b.gasCaptureStream>>>(b.coupledInterval.data(),frame.interval);
     enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
-        {records,walls,nullptr},b.interfaceFailure.data(),int(b.host.accepted.solid.size()),int(b.host.accepted.film.size()),
+        {records,walls,nullptr},b.interfaceFailure.data(),int(b.host.accepted.solid.size()),
         b.diagnostics.device(),b.fixedFaceBlockThreads,b.gasCaptureStream);
     if(b.windowImplicit)enqueueImplicitMaterialFrame(*b.windowImplicit,records,count,b.historyFrameCount+1,
         b.particles.active(),b.gasCaptureStream);
@@ -351,7 +349,7 @@ int prepareCoupledGeometry(Backend* b){
                 const PhysicalVec3 support=surface.baseVelocity.empty()?PhysicalVec3{}:surface.baseVelocity[i];
                 const PhysicalVec3 motion{};in.particleMaterialVelocity=support+in.normal*dot(motion-support,in.normal);
                 in.identity.face=surface.persistentId[i];in.identity.stage=1;in.identity.gasCell=base.gasMesh.owner[f];
-                in.identity.solidCell=surface.solidCell[i];in.identity.filmFace=int(i);
+                in.identity.solidCell=surface.solidCell[i];
             }
             if(!b->storage.write(b->interfaceInputs.data(),inputs)){b->error=b->storage.error();return 1;}
             b->interfaceGeometryReady=true;

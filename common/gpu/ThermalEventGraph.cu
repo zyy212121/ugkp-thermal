@@ -52,7 +52,7 @@ __global__ void selectThermalAdvance(ThermalEventState* event,AdvanceState* adva
             const bool output=advance->steps+1==request->thermalOutputStep ||
                 reachedEventTime(event->time,request->thermalOutputTime,advance->clockDt) ||
                 advance->submissionThermalEvents+1==request->thermalOutputEvent;
-            event->radiationDue=outputRelativeRadiationDue(event->clock,request->scheduleOrigin,
+            event->radiationDue=event->seedRadiation||outputRelativeRadiationDue(event->clock,request->scheduleOrigin,
                 event->completedRadiationTime,event->time,output);
             event->stage=0;event->committed=false;event->particlePublished=!event->radiationDue;
             advance->stage=AdvanceStage::thermal;
@@ -66,7 +66,7 @@ __global__ void acceptThermalAdvance(ThermalEventState* event,AdvanceState* adva
     if(diagnostics::hasFatal(diagnostics)){advance->stop=AdvanceStop::fatal;return;}
     if(!event->committed){advance->stop=AdvanceStop::capacity;return;}
     event->previousTime=event->completedTime;event->completedTime=event->time;event->completedStep=advance->steps+1;
-    if(event->radiationDue){event->completedRadiationTime=event->time;event->lastRadiationInterval=event->radiationInterval;++advance->submissionRadiationEvents;}
+    if(event->radiationDue){event->seedRadiation=false;event->completedRadiationTime=event->time;event->lastRadiationInterval=event->radiationInterval;++advance->submissionRadiationEvents;}
     advance->thermalSequence=event->sequence;++advance->submissionThermalEvents;
     advance->nextHeat=fmin(request->thermalOutputTime,
         nextFullOrContactEvent(event->clock,request->scheduleOrigin,event->completedTime));

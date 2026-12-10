@@ -1,4 +1,6 @@
 #pragma once
+#include "GpuPrecisionTypes.H"
+#include "../gpu/CompensatedArithmetic.H"
 #if defined(__CUDACC__)
 #define UGKP_SURFACE_HD __host__ __device__
 #else
@@ -9,19 +11,26 @@ namespace ugkp { namespace thermal {
 
 
 struct ParticleSurfaceState {
-    const double* temperature=nullptr;
-    const double* velocityX=nullptr;
-    const double* velocityY=nullptr;
-    const double* velocityZ=nullptr;
-    const double* effusivity=nullptr;
+    const GpuReal* temperature=nullptr;
+    const GpuReal* velocityX=nullptr;
+    const GpuReal* velocityY=nullptr;
+    const GpuReal* velocityZ=nullptr;
+    const GpuReal* effusivity=nullptr;
 };
 
 
 struct ParticleWallExchangeView {
-    const double* depositedEnergy=nullptr;
-    const double* reflectedEnergy=nullptr;
-    const double* representedContactArea=nullptr;
-    const double* contactAreaScale=nullptr;
+    const GpuReal* depositedEnergy=nullptr;
+    const GpuReal* reflectedEnergy=nullptr;
+    const GpuReal* representedContactArea=nullptr;
+    const GpuReal* contactAreaScale=nullptr;
+    int ledgerStride=0;
+    UGKP_SURFACE_HD ugkp::gpu::CompensatedValue<GpuReal> contactHeat(int face)const{
+        if(!depositedEnergy)return {};
+        ugkp::gpu::CompensatedValue<GpuReal> value{depositedEnergy[face],depositedEnergy[ledgerStride+face]};
+        value.add({reflectedEnergy[face],reflectedEnergy[ledgerStride+face]});
+        return value;
+    }
 };
 ParticleWallExchangeView particleWallExchange(void* owner);
 int bindParticleSurface(void* owner,int nFaces,const ParticleSurfaceState& surface);

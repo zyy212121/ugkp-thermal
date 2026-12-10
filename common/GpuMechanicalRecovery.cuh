@@ -38,11 +38,10 @@ __device__ GPU_RECOVERY_INLINE void solidRecoveryFromParticleMomentsCell(DeviceS
     s.dMeanCell[c] =
         clampMin(finiteOr(totalDiameter/rhoP, s.particleDiameterFallback), GPU_OPERATOR_R(1.0e-12));
 
-#if GPU_OPERATOR_THERMAL
     if (s.solveParticleTemperature != 0)
     {
         const GPU_OPERATOR_REAL specificEnthalpy =
-            finiteOr(totalHeat/(rhoP + OfSmall), -GPU_OPERATOR_R(1.0));
+            finiteOr(totalHeat/(GPU_OPERATOR_REAL(rhoP) + GPU_OPERATOR_REAL(OfSmall)), -GPU_OPERATOR_R(1.0));
         s.Tp[c] = clampRange
         (
             finiteOr
@@ -62,22 +61,4 @@ __device__ GPU_RECOVERY_INLINE void solidRecoveryFromParticleMomentsCell(DeviceS
         s.Tp[c] = s.TpMin;
         s.rhoHp[c] = GPU_OPERATOR_R(0.0);
     }
-#else
-    const GPU_OPERATOR_REAL heatFactor = particleHeatFactorDevice(s);
-    if (heatFactor > 0.0)
-    {
-        s.Tp[c] =
-            clampRange
-            (
-                finiteOr(totalHeat/(rhoP*heatFactor), s.TpMin),
-                s.TpMin,
-                s.TpMax
-            );
-    }
-    else
-    {
-        s.Tp[c] = s.TpMin;
-        s.rhoHp[c] = 0.0;
-    }
-#endif
 }

@@ -51,7 +51,7 @@ GPU_COLD_WALL_2D_HD inline ColdWall2DGeometry coldWall2DGeometry
 ) noexcept
 {
     const GpuReal filmThickness = particleVolumeM3/maximumAreaM2;
-    const GpuReal maximumRadius = ::sqrt(maximumAreaM2/coldWallPi);
+    const GpuReal maximumRadius = std::sqrt(maximumAreaM2/coldWallPi);
     const GpuReal axialNodeThickness =
         filmThickness/static_cast<GpuReal>(coldWall2DAxialNodeCount);
     const GpuReal ringArea =
@@ -76,7 +76,7 @@ GPU_COLD_WALL_2D_HD inline GpuReal coldWall2DRingBoundaryRadiusM
 ) noexcept
 {
     return geometry.maximumRadiusM
-       *::sqrt
+       *std::sqrt
         (
             coldWallClamp
             (

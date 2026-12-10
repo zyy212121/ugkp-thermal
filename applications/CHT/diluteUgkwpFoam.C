@@ -1,3 +1,4 @@
+#include "FoamParticleMaterial.H"
 #include "../../common/FoamPhysicalAdvanceTime.H"
 #include "FoamGasNumericsControls.H"
 #include "FoamSolverScheme.H"
@@ -433,11 +434,6 @@ int main(int argc, char *argv[])
             );
             dictionary resolvedParticleContract;
             resolvedParticleContract.add("rhoSolid", rhoS.value());
-            resolvedParticleContract.add
-            (
-                "particleHeatFactorJkgK",
-                particleThermalRho.value()*particleCp.value()/rhoS.value()
-            );
             resolvedParticleContract.add("TpMin", TpMinStrict);
             resolvedParticleContract.add("TpMax", TpMaxStrict);
             resolvedParticleContract.add
@@ -489,8 +485,6 @@ int main(int argc, char *argv[])
             rhoS.value(),
             solveParticleTemperature,
             particleGasHeatTransferModelId,
-            particleThermalRho.value(),
-            particleCp.value(),
             muG.value(),
             PrG.value(),
             gasFluxScheme,
@@ -515,7 +509,7 @@ int main(int argc, char *argv[])
             TpMinStrict,
             TpMaxStrict,
             gpuDragModel->modelId(),
-            gpuDragModel->parameters(),
+            gpuDragModel->residualRe(),
             g.value(),
             gpuScheduling,
             ugkwpProps
@@ -553,6 +547,7 @@ int main(int argc, char *argv[])
         scalar lastMeasuredCo = scalar(0);
         resident.configureMolecularTransport(molecularTransport.config());
         resident.configureBoundaryLayer(boundaryLayerInput,runTime,mesh,Tgas);
+        resident.configureParticleNearWallGas(ugkwpProps);
 
         const label maxThermalEvents=runTime.controlDict().lookupOrDefault<label>("maxThermalCouplingEvents",0);
         if(maxThermalEvents<0||(maxThermalEvents>0&&!solidThermalCoupler.valid()))

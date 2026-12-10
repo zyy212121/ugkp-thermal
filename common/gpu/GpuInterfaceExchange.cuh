@@ -5,14 +5,19 @@ namespace ugkp { namespace interfaceExchange {
 
 template<class Real>
 __global__ void sumMappedFaceValues(int rows,const int* offsets,
-    const int* sourceIndices,const Real* source,Real* destination)
+    const int* sourceIndices,const Real* source,Real* destination,int count)
 {
     const int row=blockIdx.x*blockDim.x+threadIdx.x;
     if(row>=rows)return;
-    Real value=0;
+    Real value=0,gradient=0;
     for(int entry=offsets[row];entry<offsets[row+1];++entry)
-        value+=source[sourceIndices[entry]];
+    {
+        const int slot=sourceIndices[entry];
+        value+=source[slot];
+        gradient+=source[size_t(count)+slot];
+    }
     destination[row]=value;
+    destination[size_t(rows)+row]=gradient;
 }
 }}
 #endif

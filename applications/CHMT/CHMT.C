@@ -7,10 +7,8 @@
 #include "PrecisionBuild.H"
 #include "io/CoupledOutput.H"
 #include "io/MultirateEvolution.H"
-#ifndef CHMT_FRONTEND_COMPILE_ONLY
 #include "io/CoupledRadiation.H"
 #include "io/AcceptedOutputWriter.H"
-#endif
 #include "gpu/Backend.H"
 #include "restart/Checkpoint.H"
 #include <fstream>
@@ -42,9 +40,6 @@ int main(int argc,char** argv) {
         if(args.optionFound("check-input")) {
             std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
         }
-#ifdef CHMT_FRONTEND_COMPILE_ONLY
-        std::cerr<<"CHMT input-only build has no CUDA backend; use the native build to evolve.\n";return 2;
-#else
         std::string error;
         Foam::fileName restart;
         if(time.controlDict().found("restartDirectory")){
@@ -176,7 +171,6 @@ int main(int argc,char** argv) {
         }
         output.finish();
         return 0;
-#endif
     } catch(const Foam::error& error) {
         Foam::SeriousError<<"CHMT OpenFOAM input failure: "<<error<<Foam::endl;return 2;
     } catch(const std::exception& error) {

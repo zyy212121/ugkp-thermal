@@ -15,6 +15,7 @@ struct RadiationGeometry {
     int cells=0,directions=0;
     std::vector<int> owner,neighbour,cellOffsets,cellFaces,boundaryOwner;
     std::vector<int> boundaryPatch,boundaryFace,reflectedDirection;
+    std::vector<int> boundarySlot,meshBoundaryFace;
     std::vector<int> reflectionOffsets,reflectionDonors;
     std::vector<double> reflectionWeights;
     std::vector<RadiationBoundary> boundaryType;

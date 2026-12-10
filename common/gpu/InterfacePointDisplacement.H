@@ -5,10 +5,8 @@
 namespace ugkp { namespace gpu { namespace geometry {
 
 
-struct InterfaceThicknessField {const double* first=nullptr;std::size_t stride=sizeof(double);};
 struct InterfacePointDisplacementInput {
-    const Point *oldSolid=nullptr,*solidEndpoint=nullptr,*solidArea=nullptr,*oldGas=nullptr;
-    InterfaceThicknessField pointThickness,previousFilmThickness,filmThickness;
+    const Point *oldSolid=nullptr,*solidEndpoint=nullptr,*oldGas=nullptr;
 };
 struct InterfacePointDisplacementView {
     const Point* displacement=nullptr;

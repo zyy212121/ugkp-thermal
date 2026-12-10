@@ -494,6 +494,18 @@ PendingWallEnergyLedgerSnapshot readPendingWallEnergyLedgersImpl
         result.particleDepositedEnergyJ[entryI] = value.depositedEnergyJ;
         result.particleReflectedEnergyJ[entryI] = value.reflectedEnergyJ;
     }
+    const bool split=dict.found("particleLensEnergyByFaceJ");
+    if(split!=dict.found("particleReboundEnergyByFaceJ"))
+        stateError("incomplete split contact outputs in "+pathText(path));
+    if(split){
+        result.reboundOutputJ=Foam::scalarField(dict.lookup("particleReboundEnergyByFaceJ"));
+        result.lensOutputJ=Foam::scalarField(dict.lookup("particleLensEnergyByFaceJ"));
+        if(result.reboundOutputJ.size()!=nEntries||result.lensOutputJ.size()!=nEntries)
+            stateError("invalid split contact output size in "+pathText(path));
+    }else{
+        result.reboundOutputJ=result.particleReflectedEnergyJ;
+        result.lensOutputJ.setSize(nEntries,scalar(0));
+    }
     return result;
 }
 

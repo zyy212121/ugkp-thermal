@@ -170,7 +170,7 @@ public:
         auto endpoint=old;endpoint.points=nextPoints_.data();
         return result(ugkp::thermal::mapAttachedParticles(owner_,old,endpoint,nullptr,stream),error);
     }
-    static ParticleQ adaptSnapshot(const ugkp::thermal::ParticleState<>& p) { return ugkp::thermal::adaptParticleState<Vec3>(p); }
+    static ParticleQ adaptSnapshot(const ugkp::thermal::ParticleState<>& p) { return ugkp::thermal::adaptParticleState<Vec3,PhysicalVec3>(p); }
     bool download(HostState& state,std::string& error){
         if(!owner_)return true;
         std::vector<ugkp::thermal::ParticleState<>> particles;

@@ -240,13 +240,14 @@ GPU_CONTACT_IMPACT_HD inline GpuTime nonOscillatingRecoilDuration
 
 GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactImpact
 (
+    const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK, const GpuReal diameterM,
     const GpuReal normalSpeedMps, const GpuReal contactAngleCosine,
     const bool coldWall1D = false,
     const ColdWallContactCooling<GpuReal>& cooling = {}
 ) noexcept
 {
-    const AluminaLiquidProperties material = liquidAluminaProperties(particleTemperatureK);
+    const AluminaLiquidProperties material = liquidAluminaProperties(particle,particleTemperatureK);
     const GpuReal weber = material.densityKgM3*normalSpeedMps*normalSpeedMps*diameterM
         /material.surfaceTensionNM;
     const GpuReal ohnesorge = material.viscosityPaS
@@ -265,7 +266,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     {
         maximumArea = evaluateCapillaryDetachmentState
         (
-            particleTemperatureK, diameterM, GPU_R(1), contactAngleCosine
+            particle, particleTemperatureK, diameterM, GPU_R(1), contactAngleCosine
         ).equilibriumContactAreaM2;
         if (matchSubcritical)
         {
@@ -322,8 +323,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     }
     const GpuTime duration = spreadingDuration + recoilDuration;
     const GpuReal peakTimeFraction = static_cast<GpuReal>(spreadingDuration/duration);
-    const GpuReal physicalMass = (finiteContactPi/GPU_R(6))*material.densityKgM3
-        *diameterM*diameterM*diameterM;
+    const GpuReal physicalMass = particle.sphereMass(diameterM);
     const bool valid = finiteContactValue(beta) && finiteContactValue(spreadingDuration)
         && finiteContactValue(recoilDuration) && finiteContactValue(duration)
         && finiteContactValue(physicalMass) && finiteContactValue(peakTimeFraction)

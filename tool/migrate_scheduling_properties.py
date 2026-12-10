@@ -68,23 +68,29 @@ def migrate(path: Path) -> None:
             values[key] = value
 
     csr_level = values.get("gpuCsrLevel")
-    if csr_level is not None and csr_level not in ("L0", "L1", "L2", "auto"):
-
-
-        csr_level = "L0"
+    work_distribution = re.search(r"workDistribution\s*\{([^}]*)\}", existing_schedule)
+    boundary_face = "B1"
+    if work_distribution:
+        body = work_distribution.group(1)
+        gas_cell = scalar_value(body, "gasCell")
+        if gas_cell is not None:
+            if csr_level is not None and csr_level != gas_cell:
+                raise ValueError(f"{schedule}: gpuCsrLevel {csr_level} conflicts with workDistribution/gasCell {gas_cell}")
+            csr_level = gas_cell
+        boundary_face = scalar_value(body, "boundaryFace") or "B1"
+    if csr_level == "auto" or values["gpuCsrHeavyReduction"] == "auto":
+        raise ValueError(f"{schedule}: gasCell auto was retired (legacy/auto-csr); set L2 or L1 by hand")
+    if csr_level is not None and csr_level not in ("L0", "L1", "L2"):
+        raise ValueError(f"{path}: invalid gasCell level {csr_level!r}; valid values are L0, L1, L2")
+    if boundary_face not in ("B0", "B1", "B2"):
+        raise ValueError(f"{schedule}: invalid boundaryFace level {boundary_face!r}; valid values are B0, B1, B2")
     if csr_level is None:
-        heavy_mode = values["gpuCsrHeavyReduction"]
-        if heavy_mode == "auto":
-            csr_level = "auto"
-        elif heavy_mode == "true":
+        if values["gpuCsrHeavyReduction"] == "true":
             csr_level = "L2"
         elif values["gpuCsrCellLocalPath"] == "true":
             csr_level = "L1"
         else:
             csr_level = "L0"
-
-    if csr_level == "auto" and int(values["gpuCsrHeavyReductionAutoInterval"]) == 0:
-        raise ValueError("gpuCsrHeavyReductionAutoInterval is a zero modulo divisor in auto mode")
 
     bn = scalar_value(original, "bn")
     if bn is not None:
@@ -106,10 +112,17 @@ def migrate(path: Path) -> None:
         cleaned += "\n"
     path.write_text(cleaned)
 
-    automatic_interval_line = (
-        f"gpuCsrHeavyReductionAutoInterval {values['gpuCsrHeavyReductionAutoInterval']};\n"
-        if csr_level == "auto" else ""
+    emitted = set(KEYS) | {"schemaVersion"}
+    body = re.sub(r"(?s)FoamFile\s*\{.*?\}", "", existing_schedule)
+    body = re.sub(r"(?s)workDistribution\s*\{.*?\}", "", body)
+    extra_lines = "".join(
+        f"{key:<31} {value};\n"
+        for key, value in re.findall(r"(?m)^\s*(\w+)\s+([^;\n{}]+?)\s*;\s*$", body)
+        if key not in emitted
     )
+    if extra_lines:
+        extra_lines = "\n" + extra_lines
+
     schedule.write_text(
         "FoamFile\n"
         "{\n"
@@ -119,18 +132,22 @@ def migrate(path: Path) -> None:
         "    location    \"constant\";\n"
         "    object      schedulingProperties;\n"
         "}\n\n"
-        "schemaVersion 1;\n\n"
+        "schemaVersion 2;\n\n"
         f"gpuResidentPureGasOnly          {values['gpuResidentPureGasOnly']};\n"
         f"gpuResidentDynamicInlet         {values['gpuResidentDynamicInlet']};\n"
         f"gpuResidentParticleCapacity     {values['gpuResidentParticleCapacity']};\n"
         f"gpuResidentMaxFaceWalkHops      {values['gpuResidentMaxFaceWalkHops']};\n"
         f"gpuResidentCourantUpdateInterval {values['gpuResidentCourantUpdateInterval']};\n"
         f"gpuResidentMaxDeltaTGrowth      {values['gpuResidentMaxDeltaTGrowth']};\n\n"
-        f"gpuCsrLevel                     {csr_level};\n"
-        f"{automatic_interval_line}"
+        "workDistribution\n"
+        "{\n"
+        f"    gasCell      {csr_level};\n"
+        f"    boundaryFace {boundary_face};\n"
+        "}\n"
         "\n"
         f"gpuParticleBlockThreads         {values['gpuParticleBlockThreads']};\n"
         f"gpuReductionBlockThreads        {values['gpuReductionBlockThreads']};\n"
+        f"{extra_lines}"
     )
 
 

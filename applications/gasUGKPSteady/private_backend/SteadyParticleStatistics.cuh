@@ -15,7 +15,7 @@ struct SteadyParcelInventory {
         const GpuReal m=s.pm[i],ux=s.pux[i],uy=s.puy[i],uz=s.puz[i];
         q[0]+=m;q[1]+=m*ux;q[2]+=m*uy;q[3]+=m*uz;
         q[4]+=m*(GpuReal(0.5)*(ux*ux+uy*uy+uz*uz)+GpuReal(1.5)*s.pTheta[i]);
-        q[5]+=m*particleHeatFactorDevice(s)*s.pT[i];
+        if (s.solveParticleTemperature) q[5]+=materialEnthalpyMoment(m,s.pT[i]);
     }
 };
 struct SteadyParcelCountBeforeInjection : SteadyParcelInventory {

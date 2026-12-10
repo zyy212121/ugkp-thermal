@@ -23,12 +23,6 @@ CHMT_HD inline Real physicalFraction(const PhysicsConfig& p,Real value,int compo
     return value;
 }
 CHMT_HD inline Real condensedE(const CondensedThermo& s,Real T) { return s.e0+s.cp0*T+0.5*s.cp1*T*T; }
-CHMT_HD inline Real liquidH(const PhysicsConfig& p,Real T,Real pressure) {
-    return condensedE(p.liquid,T)+(pressure-p.liquidReferencePressure)/p.liquid.rho;
-}
-CHMT_HD inline Real filmInternalEnergy(const FilmQ& q,Real pressure,const PhysicsConfig& p) {
-    return q.enthalpy-pressure*q.mass/p.liquid.rho;
-}
 CHMT_HD inline bool validSpecies(const SpeciesThermo& s) {
     const GasThermoAdapter<1> thermo(&s);
     return ugkwp::validateSpeciesThermoView(thermo.view())==ugkwp::ThermoStatus::Success;
@@ -186,33 +180,6 @@ CHMT_HD inline GasQ conservativeGas(const GasPrimitive& w,Real volume,const Phys
 
 
 #include "materials/RecoverSolidTemperature.inc"
-template<bool Terminal=false>
-CHMT_HD inline bool recoverFilm(const FilmQ& q,Real area,Real pressure,const PhysicsConfig& p,FilmAux& out,DeviceStatus* status,int index) {
-    if((!finite(q.mass)||q.mass<0||!finite(q.enthalpy)||!finite(area)||area<=0||!finite(pressure)||!validCondensed(p.liquid)||!finite(p.liquidReferencePressure)))
-        return failStatus(status,ErrorCode::InvalidInput,index,q.mass,ErrorLocation::Face);
-    Real sum=0;for(int s=0;s<Ns;++s){
-        if(!finite(q.species[s]))return failStatus(status,ErrorCode::Nonfinite,index,q.species[s],ErrorLocation::Face);
-        if(q.mass>0){Real fraction=q.species[s]/q.mass;
-            if(!clipPhysicsMassFraction(p,fraction,3816,s))return failStatus(status,ErrorCode::Nonfinite,index,fraction,ErrorLocation::Face);
-            sum=auditAdd(sum,q.mass*fraction);
-        }else sum=auditAdd(sum,q.species[s]);
-    }
-    if(!closeEnough(sum,q.mass,p.tolerances.absoluteMass,p.tolerances.relativeMass))
-        reportPhysicsWarning(p,ugkp::diagnostics::Code::ConservationResidual,3812,auditDifference(sum,q.mass),0);
-    FilmAux candidate=out;candidate.area=area;candidate.pressure=pressure;
-    if(q.mass==0){
-        if((q.enthalpy!=0||sum!=0))return failStatus(status,ErrorCode::Inventory,index,q.enthalpy,ErrorLocation::Face);
-        candidate.thickness=0;candidate.temperature=undefinedValue();
-        candidate.meanVelocity=candidate.baseVelocity;candidate.topVelocity=candidate.baseVelocity;out=candidate;return true;
-    }
-    const Real target=q.enthalpy-q.mass*(pressure-p.liquidReferencePressure)/p.liquid.rho;
-    Real T=0;if(!invertCaloric<Terminal>(q.mass*p.liquid.e0,q.mass*p.liquid.cp0,q.mass*p.liquid.cp1,target,p.liquid.Tmin,p.liquid.Tmax,p.tolerances,T))
-        return failStatus(status,ErrorCode::PropertyRange,index,target,ErrorLocation::Face);
-    candidate.thickness=q.mass/(p.liquid.rho*area);candidate.temperature=T;
-    if((!finite(candidate.thickness)))return failStatus(status,ErrorCode::Nonfinite,index,candidate.thickness,ErrorLocation::Face);
-    out=candidate;return true;
-}
-CHMT_HD inline bool recoverFilm(const FilmQ& q,Real area,Real pressure,const PhysicsConfig& p,FilmAux& out) { return recoverFilm(q,area,pressure,p,out,nullptr,-1); }
 
 template<bool Terminal=false>
 CHMT_HD inline Real reactionRate(const Reaction& r,const Real* condensedMass,Real volume,Real T) {
@@ -233,50 +200,6 @@ CHMT_HD inline Real reactionFormationEnergy(const Reaction& r,const PhysicsConfi
         value+=r.gasNu[s]*p.species[s].e0;
     }
     return value;
-}
-inline bool validateReaction(const Reaction& r,const PhysicsConfig& p,int index,std::string& error) {
-    const std::string prefix="reaction "+std::to_string(index)+": ";
-    if(!finite(r.A)||r.A<=0||!finite(r.temperaturePower)||!finite(r.activationEnergy)||r.activationEnergy<0){error=prefix+"invalid/missing Arrhenius parameters";return false;}
-    if(p.nElements<=0||p.nElements>Ne){error=prefix+"missing/invalid active element count";return false;}
-    if(!finite(p.tolerances.relativeMass)||p.tolerances.relativeMass<0){error=prefix+"invalid mass-balance tolerance";return false;}
-    Real sum=0,scale=0,element[Ne]{},elementScale[Ne]{};bool consumes=false,produces=false;
-    const auto addCoefficient=[&](Real nu,const Real* composition)->bool {
-        if(!finite(nu))return false;
-        sum+=nu;scale+=absValue(nu);
-        if(!finite(sum)||!finite(scale))return false;
-        consumes=consumes||nu<0;produces=produces||nu>0;
-        Real defined=0;
-        for(int e=0;e<Ne;++e){
-            const Real n=composition[e];if(!finite(n)||n<0)return false;
-            if(e<p.nElements){defined+=n;if(!finite(defined))return false;}
-            const Real product=nu*n;if(!finite(product))return false;
-            element[e]+=product;elementScale[e]+=absValue(product);
-            if(!finite(element[e])||!finite(elementScale[e]))return false;
-        }
-        return nu==0||defined>0;
-    };
-    for(int c=0;c<Nc;++c){
-        if(!finite(r.order[c])||r.order[c]<0||(r.order[c]>0&&r.condensedNu[c]>=0)){
-            error=prefix+"invalid condensed reaction order";return false;
-        }
-        if(!addCoefficient(r.condensedNu[c],p.condensed[c].element)){
-            error=prefix+"missing/invalid/nonfinite condensed mass or element arithmetic";return false;
-        }
-    }
-    for(int s=0;s<Ns;++s)if(!addCoefficient(r.gasNu[s],p.species[s].element)){
-        error=prefix+"missing/invalid/nonfinite gas mass or element arithmetic";return false;
-    }
-    const Real massTolerance=64*std::numeric_limits<Real>::epsilon()+p.tolerances.relativeMass;
-    if(!finite(massTolerance)||!consumes||!produces||scale==0){error=prefix+"missing or invalid stoichiometric operator";return false;}
-    if(absValue(sum)/scale>massTolerance)reportPhysicsWarning(p,ugkp::diagnostics::Code::ConservationResidual,3834,sum/scale,massTolerance,0,index);
-
-
-    for(int e=0;e<Ne;++e){
-        const Real threshold=64*std::numeric_limits<Real>::epsilon()*maxValue(1,elementScale[e]);
-        if(!finite(threshold)){error=prefix+"nonfinite element threshold "+std::to_string(e);return false;}
-        if(absValue(element[e])>threshold)reportPhysicsWarning(p,ugkp::diagnostics::Code::ConservationResidual,3835,element[e],threshold,0,e);
-    }
-    error.clear();return true;
 }
 
 
@@ -306,56 +229,6 @@ CHMT_HD inline bool applyReactionExtent(const Reaction& r,int reactionIndex,Real
     candidate.progress[reactionIndex]+=extent;
     if(!finite(candidate.progress[reactionIndex])||candidate.progress[reactionIndex]<0)return failStatus(status,ErrorCode::Inventory,index,candidate.progress[reactionIndex],ErrorLocation::Cell);
     q=candidate;return true;
-}
-struct ValidationContext {
-    bool gasThermo=true;
-    unsigned condensedMask=(1u<<Nc)-1;
-    bool liquid=true;
-};
-inline bool validatePhysicsConfig(const PhysicsConfig& p,const ValidationContext& context,std::string& error) {
-    for(int s=0;s<Ns;++s)if(context.gasThermo&&!validSpecies(p.species[s])){error="configuration gas species "+std::to_string(s)+": missing/invalid thermo table";return false;}
-    for(int c=0;c<Nc;++c)if((context.condensedMask&(1u<<c))&&(!validCondensed(p.condensed[c])||!finite(p.condensed[c].conductivity)||p.condensed[c].conductivity<0)){error="configuration condensed constituent "+std::to_string(c)+": missing/invalid property table";return false;}
-    if(p.nReactions<0||p.nReactions>Nr||p.nElements<0||p.nElements>Ne){error="configuration reaction/element count exceeds compiled first-model limits";return false;}
-    if(p.enableReactions&&p.nReactions==0){error="configuration reactions enabled without any mechanism";return false;}
-    for(int r=0;r<p.nReactions;++r)if(!validateReaction(p.reactions[r],p,r,error))return false;
-    if(context.liquid&&p.enableFilm&&(!validCondensed(p.liquid)||!finite(p.liquid.conductivity)||p.liquid.conductivity<0
-        ||!finite(p.liquidViscosity)||p.liquidViscosity<=0||!finite(p.liquidReferencePressure)
-        ||((p.material.enableMelting||p.filmThermalMode==FilmThermalMode::ResolvedNormal)
-            &&(!finite(p.meltTemperature)||p.meltTemperature<=0)))){
-        error="configuration film: missing/invalid liquid thermo, viscosity, reference pressure or melt temperature";return false;
-    }
-    if(!finite(p.permeability)||p.permeability<0||!finite(p.poreViscosity)||p.poreViscosity<0||(p.permeability>0&&p.poreViscosity<=0)
-        ||!finite(p.gasViscosity)||p.gasViscosity<0||!finite(p.gasConductivity)||p.gasConductivity<0||!finite(p.gravity)){
-        error="configuration transport/gravity: invalid coefficient";return false;
-    }
-    for(int s=0;s<Ns;++s)if(!finite(p.gasDiffusivity[s])||p.gasDiffusivity[s]<0){error="configuration diffusivity species "+std::to_string(s)+": invalid coefficient";return false;}
-
-    const Real absolute[]={p.tolerances.absoluteMass,p.tolerances.absoluteEnergy,p.tolerances.absoluteTemperature,p.tolerances.absoluteGeometry};
-    const Real relative[]={p.tolerances.relativeMass,p.tolerances.relativeEnergy,p.tolerances.relativeTemperature,p.tolerances.relativeGeometry};
-    for(int i=0;i<4;++i)if(!finite(absolute[i])||absolute[i]<0||!finite(relative[i])||relative[i]<0||absolute[i]+relative[i]==0){error="configuration tolerance "+std::to_string(i)+": must be finite, nonnegative and nonzero";return false;}
-    if(!finite(p.minDt)||p.minDt<=0||!finite(p.maxDt)||p.maxDt<p.minDt||!finite(p.cfl)||p.cfl<=0
-        ||(p.spatialOrder!=1&&p.spatialOrder!=2)){error="configuration timestep/order: required explicit positive minDt, maxDt, CFL and supported order";return false;}
-    if(p.enableSst){
-        const auto& s=p.sst;
-        const Real values[]={s.a1,s.betaStar,s.beta1,s.beta2,s.gamma1,s.gamma2,s.sigmaK1,s.sigmaK2,s.sigmaOmega1,s.sigmaOmega2,s.turbulentPrandtl,s.turbulentSchmidt,s.productionLimit};
-        for(Real value:values)if(!finite(value)||value<=0){error="configuration SST: invalid model constant";return false;}
-        if(!finite(s.minimumK)||s.minimumK<0||!finite(s.minimumOmega)||s.minimumOmega<0){error="configuration SST: invalid admissibility threshold";return false;}
-    }
-    if(p.reconstruction!=ReconstructionMode::LimitedLinear&&p.reconstruction!=ReconstructionMode::SmoothVerification){error="configuration reconstruction: unsupported policy";return false;}
-    if(p.filmThermalMode!=FilmThermalMode::ThicknessAveraged&&p.filmThermalMode!=FilmThermalMode::ResolvedNormal){error="configuration film: unsupported thermal mode";return false;}
-    if(p.meshMotion.policy!=MeshMotionPolicy::Static&&p.meshMotion.policy!=MeshMotionPolicy::CoupledRecession&&p.meshMotion.policy!=MeshMotionPolicy::PrescribedSinusoidal&&!hasThermalExpansion(p.meshMotion.policy)){error="configuration mesh motion: unsupported policy";return false;}
-    if(hasThermalExpansion(p.meshMotion.policy)){
-        if(!finite(p.meshMotion.volumetricExpansionCoefficient)||!finite(p.meshMotion.referenceTemperature)
-            ||p.meshMotion.referenceTemperature<=0){error="invalid volumetric thermal expansion coefficient or reference temperature";return false;}
-        if(p.meshMotion.policy==MeshMotionPolicy::ThermalExpansion && (p.enableReactions||p.material.enableSurfaceReactions||p.material.enableMelting||p.material.enablePoreOutflow||p.enableFilm)){
-            error="thermal expansion assumes a fixed nonreacting condensed inventory";return false;}
-    }
-    if(!finite(p.meshMotion.amplitude)||!finite(p.meshMotion.spatialWaveNumber)||!finite(p.meshMotion.spatialOrigin)||!finite(p.meshMotion.angularFrequency)||!finite(p.meshMotion.timeOrigin)){error="configuration mesh motion: nonfinite input";return false;}
-    if(!p.enableGas&&(p.enableSst||p.enableParticles)){error="SST/particles require external gas enabled";return false;}
-    error.clear();return true;
-}
-inline bool validatePhysicsConfig(const PhysicsConfig& p,std::string& error) {
-    return validatePhysicsConfig(p,ValidationContext{},error);
 }
 }
 #endif

@@ -23,21 +23,6 @@ template<class T> struct MaterialArray {
         transfer.upload(ptr,converted.data(),converted.size()*sizeof(T));
     }
 };
-struct MaterialBalance {
-    MieOpticalTableView table;RadiationReal diameter,incident;
-    __host__ __device__ RadiationReal operator()(RadiationReal temperature)const{return incident-radiationFourPi<RadiationReal>*bandBlackIntensity(temperature,mieBand(table,temperature));}
-};
-struct MaterialPower {
-    MaterialBalance balance;RadiationReal epsilon,volume;
-
-    __host__ __device__ RadiationReal operator()(RadiationReal temperature)const{
-        const auto d=mieLogBracket(balance.table.diameter,balance.table.diameters,balance.diameter);
-        const auto t=mieLinearBracket(balance.table.temperature,balance.table.temperatures,temperature);
-        const RadiationReal absorption=3*epsilon*mieBilinear(balance.table.absorption,balance.table.temperatures,d,t)/(2*balance.diameter);
-
-        return volume*(absorption==0?0:absorption*balance(temperature));
-    }
-};
 __global__ void countResponseParticles(ParticleRadiationResponseView view,int cells,int* counts,diagnostics::DeviceContext* context){
     if(diagnostics::hasFatal(context))return;
     view=resolveParticleRadiationResponse(view);
@@ -63,39 +48,21 @@ __global__ void selectResponseIndex(const ParticleRadiationResponseView* respons
     if(!blockIdx.x&&!threadIdx.x)cudaGraphSetConditional(condition,
         !diagnostics::hasFatal(context)&&response->enabled&&!response->cellOffsets);
 }
-__global__ void materialRoots(int count,MieOpticalTableView table,const RadiationReal* epsilon,const RadiationReal* mass,const RadiationReal* temperature,
-    const RadiationReal* diameter,const RadiationReal* incident,const RadiationReal* volume,RadiationReal heatFactor,RadiationReal elapsed,RadiationReal minimum,RadiationReal maximum,RadiationReal cutoff,
-    ParticleRadiationSolveControls controls,ParticleRadiationResponseView response,const int* offsets,const int* indices,RadiationReal* next,RadiationReal* energy,diagnostics::DeviceContext* context){
-    const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=count)return;
-    response=resolveParticleRadiationResponse(response);
-    if(response.cellOffsets)offsets=response.cellOffsets;
-    const RadiationReal old=temperature[cell];next[cell]=old;energy[cell]=0;
-    if(diagnostics::hasFatal(context)||!(epsilon[cell]>cutoff))return;
-    const RadiationReal capacity=mass[cell]*heatFactor;
-    const MaterialBalance balance{table,diameter[cell],incident[cell]};const MaterialPower power{balance,epsilon[cell],volume[cell]};
-    if(response.enabled){
-        const IndexedParticleRadiationResponse caloric{response,indices,offsets[cell],offsets[cell+1]};
-        const auto root=solveCaloricParticleRadiation(caloric,power,elapsed,controls.caloricMaximumIterations,controls.caloricEnergyRelativeTolerance);
-        next[cell]=root.temperature;energy[cell]=root.energy;return;
-    }
-    const auto root=radiationMath::solveBoundedImplicitMaterialTemperature(old,minimum,maximum,capacity,elapsed,controls.boundedMaximumIterations,controls.boundedTemperatureRelativeTolerance,controls.boundedEnergyRelativeTolerance,balance,power);
-    next[cell]=root.temperatureK;energy[cell]=capacity*(root.temperatureK-old);
-}
-
 __global__ void publishMaterialBoundary(int count,RadiationReal elapsed,const RadiationReal* area,
-    const RadiationReal* flux,const unsigned char* coupled,RadiationReal* energy,
+    const RadiationReal* flux,const int* slot,const unsigned char* coupled,RadiationReal* energy,
     const diagnostics::DeviceContext* context,const double* deviceElapsed){
     const int face=blockIdx.x*blockDim.x+threadIdx.x;
     if(face>=count)return;
     if(deviceElapsed)elapsed=RadiationReal(*deviceElapsed);
-    energy[face]=coupled[face]&&!diagnostics::hasFatal(context)?elapsed*area[face]*flux[face]:0;
+    const int s=slot[face];
+    energy[face]=s>=0&&coupled[face]&&!diagnostics::hasFatal(context)?elapsed*area[s]*flux[s]:0;
 }
 __global__ void sumEscapedBoundaryEnergy(int count,RadiationReal elapsed,const RadiationReal* area,
-    const RadiationReal* flux,const unsigned char* coupled,RadiationReal* escaped,
+    const RadiationReal* flux,const int* slot,const unsigned char* coupled,RadiationReal* escaped,
     const diagnostics::DeviceContext* context){
     RadiationReal other=0;
     if(!diagnostics::hasFatal(context))
-        for(int face=0;face<count;++face)if(!coupled[face])other+=elapsed*area[face]*flux[face];
+        for(int face=0;face<count;++face){const int s=slot[face];if(s>=0&&!coupled[face])other+=elapsed*area[s]*flux[s];}
     *escaped=other;
 }
 
@@ -109,20 +76,21 @@ struct ParticleRadiationMaterial::Implementation {
     const double* deviceElapsed=nullptr;
     std::size_t responseScanBytes=0;
     MieOpticalProperties optical;cudaStream_t stream=nullptr;cudaEvent_t inputReady=nullptr;PinnedTransferQueue transfer;
-    MaterialArray<RadiationReal> epsilon,mass,temperature,diameter,incident,volume,area,flux,next,energy,boundary,escaped;
+    MaterialArray<RadiationReal> epsilon,mass,temperature,diameter,volume,next,energy,boundary,escaped;
     bool escapedReady=false;
     MaterialArray<unsigned char> coupled,scanScratch;
     std::vector<unsigned char> coupledHost;
-    void enqueueBoundaryEnergy(int count,RadiationReal elapsed,const RadiationReal* areaValues,
-        const RadiationReal* fluxValues,bool exportFields,const double* elapsedDevice=nullptr){
+    void enqueueBoundaryEnergy(const RadiationDeviceView& transport,RadiationReal elapsed,bool exportFields,const double* elapsedDevice=nullptr){
+        if(transport.boundaryFaces!=faces||(faces&&!transport.boundarySlot))
+            throw std::invalid_argument("radiation transport boundary numbering does not match the material boundary");
         const int width=workPlan().radiationBlockThreads;
-        if(count)publishMaterialBoundary<<<(count+width-1)/width,width,0,stream>>>(
-            count,elapsed,areaValues,fluxValues,coupled.ptr,boundary.ptr,diagnostics,elapsedDevice);
+        if(faces)publishMaterialBoundary<<<(faces+width-1)/width,width,0,stream>>>(
+            faces,elapsed,transport.boundaryArea,transport.boundaryFlux,transport.boundarySlot,coupled.ptr,boundary.ptr,diagnostics,elapsedDevice);
         escapedReady=exportFields;
         if(exportFields){
             escaped.reserve(1);
             sumEscapedBoundaryEnergy<<<1,1,0,stream>>>(
-                count,elapsed,areaValues,fluxValues,coupled.ptr,escaped.ptr,diagnostics);
+                faces,elapsed,transport.boundaryArea,transport.boundaryFlux,transport.boundarySlot,coupled.ptr,escaped.ptr,diagnostics);
         }
         checkedMaterial(cudaGetLastError());
     }
@@ -206,7 +174,7 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
  PinnedTransferQueue::Operation operation(d.transfer);
  d.preparedResponse=input.response;d.preparedParticles=input.particleResident;
  const int n=input.particleResident.enabled?input.particleResident.cells:(input.resident.enabled?input.resident.cells:int(input.temperature.size()));
- const int faces=input.particleResident.enabled?input.particleResident.boundaryFaces:(input.resident.enabled?input.resident.boundaryFaces:int(input.boundaryArea.size()));
+ const int faces=input.particleResident.enabled?input.particleResident.boundaryFaces:(input.resident.enabled?input.resident.boundaryFaces:int(input.coupledBoundary.size()));
  auto v=input.resident;
  if(input.particleResident.enabled){const auto& r=input.particleResident;checkedMaterial(cudaEventRecord(d.inputReady,static_cast<cudaStream_t>(r.producerStream)));checkedMaterial(cudaStreamWaitEvent(d.stream,d.inputReady,0));
   d.volume.upload(input.volume,d.transfer);d.mass.reserve(n);d.temperature.reserve(n);d.diameter.reserve(n);d.epsilon.reserve(n);
@@ -216,6 +184,7 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
   if(!v.mass){d.mass.upload(input.mass,d.transfer);v.mass=d.mass.ptr;}
  }else{d.epsilon.upload(input.epsilon,d.transfer);d.mass.upload(input.mass,d.transfer);d.temperature.upload(input.temperature,d.transfer);d.diameter.upload(input.diameter,d.transfer);d.volume.upload(input.volume,d.transfer);
   v.enabled=true;v.cells=n;v.boundaryFaces=faces;v.epsilon=d.epsilon.ptr;v.mass=d.mass.ptr;v.temperature=d.temperature.ptr;v.diameter=d.diameter.ptr;v.volume=d.volume.ptr;v.producerStream=d.stream;}
+ if(input.coupledBoundary.size()!=std::size_t(faces))throw std::invalid_argument("radiation material coupled boundary does not cover the mesh boundary");
  d.diagnostics=v.diagnostics;d.coupled.upload(input.coupledBoundary,d.transfer);d.coupledHost=input.coupledBoundary;
  d.next.reserve(n);d.energy.reserve(n);d.actualEnergy.reserve(n);d.entryB.reserve(n);d.slope.reserve(n);d.plusSlope.reserve(n);d.minusSlope.reserve(n);d.linearizedEmission.reserve(n);d.thermalFeedback.reserve(n);d.materialResidual.reserve(n);d.materialRelativeResidual.reserve(n);d.finalFraction.reserve(n);d.materialValid.reserve(n);d.trialInDomain.reserve(n);d.maximumMaterialResidual.reserve(1);d.temperatureGridAllowance.reserve(n);d.materialEffectiveRelative.reserve(n);d.materialAllowedResidual.reserve(n);d.usedTemperatureGrid.reserve(n);
  d.boundary.reserve(faces);d.anchorOffsets.reserve(n+1);d.anchorDomains.reserve(n);
@@ -280,7 +249,7 @@ ExecutionGraphNode ParticleRadiationMaterial::appendWindowFinishTo(ExecutionGrap
  auto& d=*data_;
  if(!d.faces)return dependency;
  return executionGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
-  d.enqueueBoundaryEnergy(d.faces,d.anchorDt,transport.boundaryArea,transport.boundaryFlux,false,d.deviceElapsed);
+  d.enqueueBoundaryEnergy(transport,d.anchorDt,false,d.deviceElapsed);
  });
 }
 RadiationMaterialDeviceView ParticleRadiationMaterial::deviceView()const noexcept{
@@ -303,45 +272,9 @@ ExecutionGraphNode ParticleRadiationMaterial::appendAnchoredIteration(ExecutionG
 }
 ParticleRadiationMaterialResult ParticleRadiationMaterial::finishAnchoredWindow(const RadiationDeviceView& transport,bool exportFields){
  auto& d=*data_;checkedMaterial(cudaEventRecord(d.inputReady,static_cast<cudaStream_t>(transport.producerStream)));checkedMaterial(cudaStreamWaitEvent(d.stream,d.inputReady,0));
- d.enqueueBoundaryEnergy(d.faces,d.anchorDt,transport.boundaryArea,transport.boundaryFlux,exportFields);
+ d.enqueueBoundaryEnergy(transport,d.anchorDt,exportFields);
  d.resultReady=true;
  if(exportFields)return collect();ParticleRadiationMaterialResult out;out.resident={true,d.cells,d.faces,d.next.ptr,d.energy.ptr,d.boundary.ptr,d.stream,d.diagnostics};out.resident.publicationFraction=d.finalFraction.ptr;return out;
-}
-ParticleRadiationMaterialResult ParticleRadiationMaterial::solve(const ParticleRadiationMaterialInput& input,bool exportFields){
-    awaitCompletion();auto& d=*data_;d.externalCompletion={};d.parentPrepared=false;d.anchorActive=false;PinnedTransferQueue::Operation operation(d.transfer);
-    const int cells=input.resident.enabled?input.resident.cells:input.temperature.size();
-    const int faces=input.resident.enabled?input.resident.boundaryFaces:input.boundaryArea.size();
-    auto state=input.resident;d.diagnostics=state.enabled?state.diagnostics:nullptr;
-    if(state.enabled){
-        if(input.coupledBoundary.size()!=std::size_t(faces))throw std::invalid_argument("resident radiation material boundary shape mismatch");
-        checkedMaterial(cudaEventRecord(d.inputReady,static_cast<cudaStream_t>(state.producerStream)));checkedMaterial(cudaStreamWaitEvent(d.stream,d.inputReady,0));
-        if(!state.mass){d.mass.upload(input.mass,d.transfer);state.mass=d.mass.ptr;}
-    }else{
-        d.epsilon.upload(input.epsilon,d.transfer);d.mass.upload(input.mass,d.transfer);d.temperature.upload(input.temperature,d.transfer);
-        d.diameter.upload(input.diameter,d.transfer);d.incident.upload(input.incident,d.transfer);d.volume.upload(input.volume,d.transfer);
-        d.area.upload(input.boundaryArea,d.transfer);d.flux.upload(input.boundaryFlux,d.transfer);
-        state={true,cells,faces,d.epsilon.ptr,d.mass.ptr,d.temperature.ptr,d.diameter.ptr,d.incident.ptr,nullptr,d.volume.ptr,d.area.ptr,d.flux.ptr,d.stream};
-    }
-    if(d.coupledHost!=input.coupledBoundary){d.coupled.upload(input.coupledBoundary,d.transfer);d.coupledHost=input.coupledBoundary;}
-    d.next.reserve(cells);d.energy.reserve(cells);d.boundary.reserve(faces);
-    const int* offsets=input.response.cellOffsets;const int* indices=nullptr;
-    if(input.response.enabled&&(!offsets||input.response.deviceView)){
-
-
-
-        d.buildResponseIndex(input.response,cells);
-        offsets=d.responseOffsets.ptr;indices=d.responseIndices.ptr;
-    }
-    if(cells)materialRoots<<<(cells+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(cells,d.optical.deviceTable(),state.epsilon,state.mass,state.temperature,state.diameter,
-        state.incident,state.volume,input.heatFactor,input.elapsed,input.minimumTemperature,input.maximumTemperature,input.activeEpsilonMinimum,d.controls,input.response,offsets,indices,d.next.ptr,d.energy.ptr,d.diagnostics);
-    d.enqueueBoundaryEnergy(faces,input.elapsed,state.boundaryArea,state.boundaryFlux,exportFields);
-    if(input.resident.enabled){
-        checkedMaterial(cudaEventRecord(d.inputReady,d.stream));
-        checkedMaterial(cudaStreamWaitEvent(static_cast<cudaStream_t>(input.resident.producerStream),d.inputReady,0));
-    }
-    d.cells=cells;d.faces=faces;d.resultReady=true;
-    if(exportFields)return collect();
-    ParticleRadiationMaterialResult result;result.resident={true,cells,faces,d.next.ptr,d.energy.ptr,d.boundary.ptr,d.stream,d.diagnostics};if(d.anchorActive)result.resident.publicationFraction=d.finalFraction.ptr;return result;
 }
 ParticleRadiationMaterialResult ParticleRadiationMaterial::collect(){
     awaitCompletion();auto& d=*data_;if(!d.resultReady)throw std::logic_error("radiation material output requested before solve");

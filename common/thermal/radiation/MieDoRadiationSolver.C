@@ -5,6 +5,7 @@
 
 #include "MieDoRadiationMath.H"
 #include "gpu/DiscreteOrdinateRadiation.H"
+#include "gpu/FoamBoundaryNumbering.H"
 #include "ThermalHostDiagnostics.H"
 #include "Pstream.H"
 #include "OStringStream.H"
@@ -595,6 +596,7 @@ ugkp::gpu::RadiationGeometry radiationGeometry(const MieDoRadiationSolverData& d
             result.diffuseDenominator.push_back(data.diffuseDenominator[patchI][faceI]);result.fixedIntensity.push_back(data.patchControls[patchI].fixedIntensity);
         }
     }
+    {const auto numbering=ugkp::gpu::foamBoundaryNumbering(mesh);result.boundarySlot=numbering.slot;result.meshBoundaryFace=numbering.mesh;}
     std::vector<std::array<double,3>> angularDirections;
     for(const vector& v:data.directions)angularDirections.push_back({v.x(),v.y(),v.z()});
     std::vector<std::vector<std::vector<ugkp::gpu::ReflectionEntry>>> reflection;

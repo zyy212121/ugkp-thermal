@@ -13,7 +13,7 @@ inline int sign(double value){
 inline bool sameTopology(const RadiationGeometry& a,const RadiationGeometry& b){
     return a.cells==b.cells&&a.directions==b.directions&&a.owner==b.owner
         &&a.neighbour==b.neighbour&&a.cellOffsets==b.cellOffsets&&a.cellFaces==b.cellFaces
-        &&a.boundaryOwner==b.boundaryOwner;
+        &&a.boundaryOwner==b.boundaryOwner&&a.boundarySlot==b.boundarySlot&&a.meshBoundaryFace==b.meshBoundaryFace;
 }
 inline void validate(const RadiationGeometry& g){
     const auto fail=[](const char* field){throw std::invalid_argument(std::string("unusable radiation geometry field: ")+field);};
@@ -38,6 +38,13 @@ inline void validate(const RadiationGeometry& g){
     for(auto present:incidence)if(present!=3)fail("missing cell face incidence");
     extent(g.boundaryPatch.size(),boundary,"boundaryPatch");extent(g.boundaryFace.size(),boundary,"boundaryFace");
     extent(g.boundaryType.size(),boundary,"boundaryType");
+    extent(g.meshBoundaryFace.size(),boundary,"meshBoundaryFace");
+    if(g.boundarySlot.size()<boundary||g.boundarySlot.size()>INT_MAX)fail("boundarySlot");
+    for(std::size_t f=0;f<boundary;++f){const int mesh=g.meshBoundaryFace[f];
+        if(mesh<0||std::size_t(mesh)>=g.boundarySlot.size()||g.boundarySlot[mesh]!=int(f))fail("meshBoundaryFace");}
+    std::size_t mapped=0;
+    for(int slot:g.boundarySlot){if(slot<-1||slot>=int(boundary))fail("boundarySlot");mapped+=slot>=0;}
+    if(mapped!=boundary)fail("boundarySlot");
     for(std::size_t f=0;f<boundary;++f){
         if(g.boundaryOwner[f]<0||g.boundaryOwner[f]>=g.cells||g.boundaryPatch[f]<0||g.boundaryFace[f]<0)fail("boundary address");
         if(int(g.boundaryType[f])<int(RadiationBoundary::Diffuse)||int(g.boundaryType[f])>int(RadiationBoundary::Specular))fail("boundary type");

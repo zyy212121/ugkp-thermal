@@ -26,14 +26,13 @@ def main():
     parser.add_argument('--arch')
     parser.add_argument('--nvcc', default='nvcc')
     parser.add_argument('--cxx', default=os.environ.get('CXX', 'g++'))
-    parser.add_argument('--compile-only', action='store_true', help='Record frontend-only compilation without CUDA')
     args = parser.parse_args()
     host = command_version([args.cxx, '--version'])
-    cuda = 'COMPILE_ONLY_NO_CUDA' if args.compile_only else command_version([args.nvcc, '--version'])
-    arch = 'COMPILE_ONLY' if args.compile_only else (args.arch if args.arch is not None else 'UNKNOWN')
+    cuda = command_version([args.nvcc, '--version'])
+    arch = args.arch if args.arch is not None else 'UNKNOWN'
     provenance = source_record(Path(__file__).resolve().parents[2])
     precision_bits = str(provenance['precision'])
-    data = {'artifact_kind': 'COMPILE_ONLY' if args.compile_only else 'CHMT_BUILD_MANIFEST',
+    data = {'artifact_kind': 'CHMT_BUILD_MANIFEST',
             'species_identity': 'runtime name/order hash', 'Ns': args.species_count,
             'precision': 'FP' + precision_bits, 'cuda_arch': arch, 'cuda_compiler': cuda,
             'host_compiler': host, 'openfoam_version': os.environ.get('WM_PROJECT_VERSION', 'UNKNOWN'),

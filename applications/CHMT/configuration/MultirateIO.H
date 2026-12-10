@@ -2,7 +2,6 @@
 #define CHMT_CONFIGURATION_MULTIRATEIO_H
 #include "configuration/ModelIO.H"
 #include "../../../common/thermal/ThermalCouplingSchedule.H"
-#include "configuration/CouplingEntry.H"
 #include "coupling/IntervalContracts.H"
 #include "materials/CpuMaterialDriver.H"
 

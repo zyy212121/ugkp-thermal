@@ -1,5 +1,10 @@
 #pragma once
 
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+#include "../wall/ContactLedger.cuh"
+#endif
+
+template<bool Lens=false>
 __device__ void atomicAddParticleWallEnergyByFace
 (
     DeviceState& s,
@@ -21,7 +26,7 @@ __device__ void atomicAddParticleWallEnergyByFace
         __match_any_sync(active, faceChannelKey);
     const int leader = __ffs(static_cast<int>(group)) - 1;
     const int lane = static_cast<int>(threadIdx.x) & 31;
-    GpuWallEnergy groupEnergy = 0.0;
+    GpuWallEnergy groupEnergy = GpuWallEnergy(0);
     unsigned int remaining = group;
     while (remaining != 0u)
     {
@@ -32,8 +37,16 @@ __device__ void atomicAddParticleWallEnergyByFace
     if (lane == leader)
     {
         atomicAdd(&wallEnergyLedger[globalFaceId], groupEnergy);
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+        if (wallEnergyLedger == s.particleWallReflectedEnergy)
+            ugkp::gpu::recordContactOutput<Lens>(s.wallEnergy, globalFaceId, groupEnergy);
+#endif
     }
 #else
     atomicAdd(&wallEnergyLedger[globalFaceId], static_cast<GpuWallEnergy>(wallEnergyJ));
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+    if (wallEnergyLedger == s.particleWallReflectedEnergy)
+        ugkp::gpu::recordContactOutput<Lens>(s.wallEnergy, globalFaceId, static_cast<GpuWallEnergy>(wallEnergyJ));
+#endif
 #endif
 }

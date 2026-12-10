@@ -2,6 +2,7 @@
 #define CHMT_MESH_EMPTY_EXTRUSION_H
 #include "core/HostState.H"
 #include "gpu/GeometryBoundaryMath.H"
+#include "gpu/PolyhedralGeometry.H"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -130,20 +131,26 @@ inline bool trajectory(const HostMesh& old,const Extrusion& extrusion,const std:
     return true;
 }
 inline bool prescribedMotion(const Extrusion& extrusion,const std::vector<Vec3>& displacement,
-    const std::vector<unsigned char>& fixed,std::string& error) {
+    const std::vector<unsigned char>& fixed,std::string& error,const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
     if(extrusion.axis<0)return true;
     for(std::size_t p=0;p<displacement.size();++p) {
-        if(!fixed[p])return reject(error,"Empty layer vertices require prescribed paired motion");
-        if(component(displacement[p],extrusion.axis)!=0)return reject(error,"nonzero normal input displacement");
         const int q=extrusion.mate[p];
+        if(fixed[p]!=fixed[q])return reject(error,"Empty layer pair has inconsistent prescribed motion");
+        if(!fixed[p]) {
+            if(slide.size()!=displacement.size()||slide[p].mate!=q||slide[p].kind<1)
+                return reject(error,"free Empty layer vertex requires paired in-plane sliding");
+            continue;
+        }
+        if(component(displacement[p],extrusion.axis)!=0)return reject(error,"nonzero normal input displacement");
         if(!same(displacement[p],displacement[q]))return reject(error,"paired prescribed displacements differ");
     }
     return true;
 }
 inline bool motionData(const Extrusion& extrusion,const std::vector<Vec3>& displacement,
-    const std::vector<unsigned char>& fixed,const std::vector<Vec3>& directions,std::string& error) {
+    const std::vector<unsigned char>& fixed,const std::vector<Vec3>& directions,std::string& error,
+    const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
     if(extrusion.axis<0)return true;
-    if(!prescribedMotion(extrusion,displacement,fixed,error))return false;
+    if(!prescribedMotion(extrusion,displacement,fixed,error,slide))return false;
     for(std::size_t p=0;p<displacement.size();++p) {
         if(component(directions[p],extrusion.axis)!=0)return reject(error,"nonzero normal input direction");
         const int q=extrusion.mate[p];

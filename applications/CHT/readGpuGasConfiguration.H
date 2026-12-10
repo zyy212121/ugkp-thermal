@@ -57,50 +57,13 @@ if (sharedGasModel.model().mode != ugkwp::GasMode::SingleLegacy)
         << exit(FatalError);
 }
 
-MolecularTransportInput molecularTransport(runTime,mesh,sharedGasModel.model());
-
-scalar gammaGasValue = 0;
-scalar specificGasConstantValue = 0;
-scalar gasMuValue = 0;
-scalar gasPrValue = 0;
-
-{
-    const dictionary& thermoType =
-        physicalProperties.subDict("thermoType");
-    const word equationOfState(thermoType.lookup("equationOfState"));
-    const word thermoModel(thermoType.lookup("thermo"));
-    const word transportModel(thermoType.lookup("transport"));
-    const word energyVariable(thermoType.lookup("energy"));
-    if
-    (
-        equationOfState != "perfectGas"
-     || thermoModel != "hConst"
-     || transportModel != "const"
-     || energyVariable != "sensibleInternalEnergy"
-    )
-    {
-        FatalErrorInFunction
-            << "UGKP currently supports the OpenFOAM thermo combination "
-            << "equationOfState=perfectGas, thermo=hConst, transport=const, "
-            << "energy=sensibleInternalEnergy. Current thermoType is "
-            << thermoType << exit(FatalError);
-    }
-
-    const dictionary& mixture = physicalProperties.subDict("mixture");
-    const dictionary& specie = mixture.subDict("specie");
-    const dictionary& thermodynamics =
-        mixture.subDict("thermodynamics");
-    const dictionary& transport = mixture.subDict("transport");
-    const scalar molWeight = readScalar(specie.lookup("molWeight"));
-    const scalar gasCp = readScalar(thermodynamics.lookup("Cp"));
-    gasMuValue = readScalar(transport.lookup("mu"));
-    gasPrValue = readScalar(transport.lookup("Pr"));
-    specificGasConstantValue =
-        constant::physicoChemical::RR.value()/molWeight;
-    const scalar gasCv = gasCp - specificGasConstantValue;
-    gammaGasValue = gasCp/gasCv;
-
-}
+MolecularTransportInput molecularTransport(runTime,mesh,physicalProperties,sharedGasModel.model());
+const auto gasThermoInput=Foam::readGasThermoInput
+    (physicalProperties,molecularTransport.config(),sharedGasModel.active());
+const scalar gammaGasValue=gasThermoInput.gamma;
+const scalar specificGasConstantValue=gasThermoInput.specificGasConstant;
+const scalar gasMuValue=gasThermoInput.mu;
+const scalar gasPrValue=gasThermoInput.Pr;
 
 const scalar rhoMinValue =
     gpuSolutionControls

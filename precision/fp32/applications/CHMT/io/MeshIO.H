@@ -56,6 +56,7 @@ namespace chmt {
             out.neighbour.assign(nf, -1);
             out.periodicPartner.assign(nf, -1);
             out.boundaryKind.assign(nf, BoundaryKind::Internal);
+            out.boundaryPatch.assign(nf, -1);
             out.boundaryPrimitive.resize(nf);
             out.thermalBoundary.assign(nf,ThermalBoundaryKind::ZeroGradient);
             out.boundarySst.resize(nf);
@@ -68,6 +69,7 @@ namespace chmt {
             }
             const Foam::dictionary* prescribed = properties.subDictPtr("boundaries");
             for (const auto& patch:mesh.boundaryMesh()) {
+                for (int i = 0; i<patch.size(); ++i)out.boundaryPatch[patch.start()+i] = patch.index();
                 if (Foam::isA<Foam::cyclicPolyPatch>(patch)) {
                     const auto& cyclic = Foam::refCast<const Foam::cyclicPolyPatch>(patch);
                     require(!cyclic.transform().transforms(),
@@ -116,54 +118,16 @@ namespace chmt {
             std::vector<Bounds> bounds;
             std::vector<std::vector<Vec3>> vertices;
         };
-        inline void requireAxisAlignedRectangle(const SurfaceImport& imported, int face, int axis) {
-            const auto& points = imported.vertices.at(face);
-            const auto& bounds = imported.bounds.at(face);
-            const Vec3 extent = bounds.hi-bounds.lo;
-            const Real scale = std::max(1.0, mag(extent)), tolerance = 1e-11*scale;
-            require(points.size() == 4 && axis >= 0 && axis<3,
-                "FilmSineTemperature requires an axis-aligned rectangle");
-            std::vector<int> tangentAxes;
-            for (int a = 0; a<3; ++a) if (component(extent, a)>tolerance) tangentAxes.push_back(a);
-            require(tangentAxes.size() == 2 && component(extent, axis)>tolerance,
-                "FilmSineTemperature requires an axis-aligned rectangle with a tangential sine axis");
-            const Real rectangleArea = component(extent, tangentAxes[0])*component(extent, tangentAxes[1]);
-            require(closeEnough(rectangleArea, imported.mesh.area.at(face), 1e-13*scale*scale, 1e-11),
-                "FilmSineTemperature requires an axis-aligned rectangle, not a bounding-box approximation");
-            std::set<int> corners;
-            std::vector<int> ordered;
-            for (Vec3 point:points) {
-                int mask = 0;
-                for (int j = 0; j<2; ++j) {
-                    const int a = tangentAxes[j];
-                    const Real coordinate = component(point, a);
-                    if (std::abs(coordinate-component(bounds.hi, a)) <= tolerance) mask|=1<<j;
-                    else require(std::abs(coordinate-component(bounds.lo, a)) <= tolerance,
-                        "FilmSineTemperature requires axis-aligned rectangle vertices");
-                }
-                require(corners.insert(mask).second, "duplicate rectangle corner");
-                ordered.push_back(mask);
-            }
-            for (int j = 0; j<4; ++j) {
-                const int changed = ordered[j]^ordered[(j+1)%4];
-                require(changed == 1 || changed == 2, "noncyclic rectangle corner order");
-            }
-        }
         inline void initializeDryInterfaceAux(HostState& state) {
             const auto& surface = state.surface;
             require(surface.area.size() == surface.normal.size()
                 && surface.area.size() == surface.baseVelocity.size(), "incomplete dry interface geometry");
-            require(state.film.empty(), "dry interface must not fabricate film inventory");
-            state.filmAux.resize(surface.area.size());
+            state.surfaceFront.resize(surface.area.size());
             for (std::size_t face = 0; face<surface.area.size(); ++face) {
-                auto& auxiliary = state.filmAux[face];
+                auto& auxiliary = state.surfaceFront[face];
                 auxiliary.area = surface.area[face];
                 auxiliary.normal = toPhysical(surface.normal[face]);
                 auxiliary.baseVelocity = surface.baseVelocity[face];
-                auxiliary.meanVelocity = auxiliary.baseVelocity;
-                auxiliary.topVelocity = auxiliary.baseVelocity;
-                auxiliary.thickness = 0;
-                auxiliary.temperature = undefinedValue();
             }
         }
         inline void attachCoupledSurface(const Foam::fvMesh& gasSource, const Foam::dictionary& d,
@@ -171,14 +135,12 @@ namespace chmt {
             const auto& specification = d.subDict("surface");
             const auto candidates=selectedPatchFaces(gasSource,specification,"gasPatches","gasPatch");
             auto& surface = state.surface;
-            require(state.filmAux.size() == surface.area.size(),
-                "coupled surface requires explicit dry/film geometry auxiliaries");
-            std::vector<Real> thickness;
-            for (const auto& auxiliary:state.filmAux) thickness.push_back(auxiliary.thickness);
+            require(state.surfaceFront.size() == surface.area.size(),
+                "coupled surface requires explicit surface front state");
 
             std::vector<int> mapping, vertices;
             std::string error;
-            const bool strictMapping=mapConformalInterface(state.gasMesh, state.solidMesh, surface.solidFace, thickness,
+            const bool strictMapping=mapConformalInterface(state.gasMesh, state.solidMesh, surface.solidFace,
                 candidates, mapping, vertices, error);
             require(strictMapping, error);
             surface.gasFace = mapping;
@@ -431,6 +393,8 @@ namespace chmt {
                         array(d,"savedVelocity",h.savedVelocity);
                         h.contactMaximumArea=readPhysical(d,"contactMaximumArea");
                         h.contactPeakFraction=readPhysical(d,"contactPeakFraction");
+                        h.coldEnthalpyDatum=readPhysical(d,"coldEnthalpyDatum",0);
+                        h.coldProfileRemainder=readPhysical(d,"coldProfileRemainder",0);
                         h.coldFrozenArea=readPhysical(d,"coldFrozenArea",0);h.coldContactAge=readNumber(d,"coldContactAge",0);
                         h.cold2DFrozenArea=readPhysical(d,"cold2DFrozenArea",0);
                         if(p.state&&model.particleContact.model==3){
@@ -438,12 +402,6 @@ namespace chmt {
                             require(nodes.size()==8,"coldWall1D history requires 8 node enthalpies");
                             for(int j=0;j<8;++j)h.coldNodeSpecificEnthalpy[j]=float(nodes[j]);
                             array(d,"coldRingSolidMass",h.coldRingSolidMass);
-                        }
-                        if(p.state&&model.particleContact.model==4){
-                            const auto nodes=scalars(d,"cold2DNodeSpecificEnthalpy");
-                            require(nodes.size()==64,"coldWall2D history requires 64 node enthalpies");
-                            for(int j=0;j<64;++j)h.cold2DNodeSpecificEnthalpy[j]=float(nodes[j]);
-                            array(d,"cold2DRingContactAge",h.cold2DRingContactAge);
                         }
                         ugkwp::legacyRestart::ParticleCaloric legacyLaw;
                         legacyLaw.phaseChange=true;

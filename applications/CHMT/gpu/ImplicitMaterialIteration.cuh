@@ -15,6 +15,7 @@ struct IterationView {
     const int* incidentOffsets;
     const int* incident;
     const int* orderedFaces;
+    const int* conductionFace;
     Face* faces;
     int faceCount;
     Amount* fixedMass;
@@ -218,10 +219,15 @@ __global__ void coefficients(IterationView v,GpuReal* solution){
 }
 
 // signed power is outward for the owner. Boundary reporting excludes periodic faces.
+struct ConductionPowers {
+    const GpuReal* flux;
+    const int* slot;
+    __device__ GpuReal operator[](int face)const{const int s=slot[face];return s<0?GpuReal(0):flux[s];}
+};
 __device__ inline EnergyReal inwardConduction(IterationView v,int cell,const GpuReal* flux,
     EnergyReal interval,EnergyReal* boundary=nullptr){
     return ugkp::thermal::energyBalance::cellInwardHeat(v.mesh.cellFaceOffsets[cell],
-        v.mesh.cellFaceOffsets[cell+1],v.mesh.cellFaces,v.mesh.cellFaceSigns,flux,interval,
+        v.mesh.cellFaceOffsets[cell+1],v.mesh.cellFaces,v.mesh.cellFaceSigns,ConductionPowers{flux,v.conductionFace},interval,
         [&](int face,EnergyReal heat){
             if(boundary&&v.mesh.neighbour[face]<0&&v.mesh.boundaryKind[face]!=BoundaryKind::Periodic)
                 *boundary+=heat;

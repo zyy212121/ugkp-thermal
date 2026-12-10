@@ -43,7 +43,7 @@ bool configureColors(MaterialBackend& b,const HostMesh& m){
 IterationView view(MaterialBackend& b){
     auto& s=b.implicit;auto transport=b.workspace();transport.splitFlux=s.splitFlux.data();
     return {b.mesh(),transport,b.devicePhysics.data(),b.initial.data(),b.next.data(),b.initialVolumes.data(),s.swept.data(),
-        s.nativeVolume.data(),s.exchange.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.face.data(),
+        s.nativeVolume.data(),s.exchange.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
         int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.temperatureOffsetLow.data(),s.solutionLow.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
         s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
@@ -57,9 +57,10 @@ bool implicitWindowMeshConfigured(const MaterialBackend& b,const HostMesh& mesh,
 }
 
 bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const std::vector<Real>& swept,
-    const std::vector<Real>& nativeVolumes,std::string& error){
+    const std::vector<Real>& nativeVolumes,const std::vector<int>& conductionFaces,std::string& error){
     auto& s=b.implicit;
-    if((!swept.empty()&&swept.size()!=mesh.owner.size())||nativeVolumes.size()!=mesh.volumes.size()){
+    if((!swept.empty()&&swept.size()!=mesh.owner.size())||nativeVolumes.size()!=mesh.volumes.size()
+        ||conductionFaces.size()!=mesh.owner.size()){
         error="implicit material endpoint geometry extent mismatch";return false;
     }
     const bool topologyChanged=s.colorTopology!=mesh.topologyHash||s.colorCells!=int(mesh.volumes.size())
@@ -83,6 +84,10 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
     if(s.sweepValues!=swept){
         if(!b.upload(s.swept,swept))return b.failure(error);
         s.sweepValues=swept;
+    }
+    if(s.conductionFaceValues!=conductionFaces){
+        if(!b.upload(s.conductionFace,conductionFaces))return b.failure(error);
+        s.conductionFaceValues=conductionFaces;
     }
     s.darcy=darcy;s.diffusionActive=diffusion;
     const std::vector<PhysicalReal> volumes(nativeVolumes.begin(),nativeVolumes.end());
@@ -120,6 +125,7 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(b.devicePhysics.data());signature.add(s.controls.data());signature.add(s.exchange.data());
     signature.add(s.face.data());signature.add(s.face.size());signature.add(s.swept.data());
     signature.add(s.incident.data());signature.add(s.incidentOffsets.data());signature.add(s.orderedFaces.data());
+    signature.add(s.conductionFace.data());
     for(const int offset:s.colorOffsets)signature.add(offset);
     const auto m=b.mesh();const auto w=b.workspace();
     signature.add(m.volumes);signature.add(m.cellCentres);signature.add(m.owner);signature.add(m.neighbour);

@@ -1,10 +1,10 @@
 #pragma once
 
 __device__ PressureProjectionCell preparePressureProjectionCell
-(DeviceState& s, const int c, const double kickDt)
+(DeviceState& s, const int c, const PressureTime kickDt)
 {
     PressureProjectionCell projection{};
-    double scaledDelta[4];
+    PressureReal scaledDelta[4];
 
     accumulatePressureFaceDelta(s,c,kickDt,
         scaledDelta[0],scaledDelta[1],scaledDelta[2],scaledDelta[3]);
@@ -16,33 +16,33 @@ __device__ PressureProjectionCell preparePressureProjectionCell
 
 
     projection.active = false;
-    const double rhoP = clampMin(finiteOr(s.momRhoP[c], 0.0), 0.0);
+    const PressureReal rhoP = clampMin(finiteOr(s.momRhoP[c], PressureReal(0)), PressureReal(0));
     if (rhoP <= s.epsSMin*s.rhoSolid)
     {
         return projection;
     }
-    const double px0 = finiteOr(s.momRhoUPx[c], 0.0);
-    const double py0 = finiteOr(s.momRhoUPy[c], 0.0);
-    const double pz0 = finiteOr(s.momRhoUPz[c], 0.0);
-    const double e0 = clampMin(finiteOr(s.momRhoEP[c], 0.0), 0.0);
-    const double px1 = px0 + scaledDelta[0];
-    const double py1 = py0 + scaledDelta[1];
-    const double pz1 = pz0 + scaledDelta[2];
-    const double e1 = e0 + scaledDelta[3];
-    const double ux0 = px0/rhoP;
-    const double uy0 = py0/rhoP;
-    const double uz0 = pz0/rhoP;
-    const double ux1 = px1/rhoP;
-    const double uy1 = py1/rhoP;
-    const double uz1 = pz1/rhoP;
-    const double theta0 =
-        clampMin(pressureKickInternalEnergy(rhoP, px0, py0, pz0, e0)/(1.5*rhoP), 0.0);
-    const double theta1 =
-        clampMin(pressureKickInternalEnergy(rhoP, px1, py1, pz1, e1)/(1.5*rhoP), 0.0);
-    const bool resolved = theta0 > 10.0*s.thetaMin;
-    const double thermalScale =
-        resolved ? sqrt(clampMin(theta1/theta0, 0.0)) : 0.0;
-    const double thetaScale = resolved ? thermalScale*thermalScale : 0.0;
+    const PressureReal px0 = finiteOr(s.momRhoUPx[c], PressureReal(0));
+    const PressureReal py0 = finiteOr(s.momRhoUPy[c], PressureReal(0));
+    const PressureReal pz0 = finiteOr(s.momRhoUPz[c], PressureReal(0));
+    const PressureReal e0 = clampMin(finiteOr(s.momRhoEP[c], PressureReal(0)), PressureReal(0));
+    const PressureReal px1 = px0 + scaledDelta[0];
+    const PressureReal py1 = py0 + scaledDelta[1];
+    const PressureReal pz1 = pz0 + scaledDelta[2];
+    const PressureReal e1 = e0 + scaledDelta[3];
+    const PressureReal ux0 = px0/rhoP;
+    const PressureReal uy0 = py0/rhoP;
+    const PressureReal uz0 = pz0/rhoP;
+    const PressureReal ux1 = px1/rhoP;
+    const PressureReal uy1 = py1/rhoP;
+    const PressureReal uz1 = pz1/rhoP;
+    const PressureReal theta0 =
+        clampMin(pressureKickInternalEnergy(rhoP, px0, py0, pz0, e0)/(PressureReal(1.5)*rhoP), PressureReal(0));
+    const PressureReal theta1 =
+        clampMin(pressureKickInternalEnergy(rhoP, px1, py1, pz1, e1)/(PressureReal(1.5)*rhoP), PressureReal(0));
+    const bool resolved = theta0 > PressureReal(10)*s.thetaMin;
+    const PressureReal thermalScale =
+        resolved ? sqrt(clampMin(theta1/theta0, PressureReal(0))) : PressureReal(0);
+    const PressureReal thetaScale = resolved ? thermalScale*thermalScale : PressureReal(0);
 
 
     projection =
@@ -55,10 +55,10 @@ __device__ PressureProjectionCell preparePressureProjectionCell
 
     if (!s.csrCellLocalPathEnabled)
     {
-        const double ax1 = finiteOr(px1, 0.0);
-        const double ay1 = finiteOr(py1, 0.0);
-        const double az1 = finiteOr(pz1, 0.0);
-        const double ae1 = clampMin(finiteOr(e1, 0.0), 0.0);
+        const PressureReal ax1 = finiteOr(px1, PressureReal(0));
+        const PressureReal ay1 = finiteOr(py1, PressureReal(0));
+        const PressureReal az1 = finiteOr(pz1, PressureReal(0));
+        const PressureReal ae1 = clampMin(finiteOr(e1, PressureReal(0)), PressureReal(0));
         const UnsortedPressureKinematics recovered = recoverUnsortedPressureKinematics
         (
             rhoP,ax1,ay1,az1,ae1,scaledDelta[0],scaledDelta[1],

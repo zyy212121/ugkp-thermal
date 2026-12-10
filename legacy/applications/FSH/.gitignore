@@ -7,7 +7,7 @@ Make/linux*/
 
 
 
-/private_backend/
+/private_backend/build/
 
 
 log*

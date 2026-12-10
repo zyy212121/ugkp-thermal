@@ -185,14 +185,14 @@ struct ResidentStageGeometry::Implementation {
         if(rows){publishStageWarningCounts<<<(rows+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(rows,execution.pointer,warnings.pointer,conservation,face,diagnostics);checked(cudaGetLastError());}
     }
     void validate(ResidentPolyhedralGeometry& geometry,const Point* coordinates,StageGeometryPhase phase,int skip,
-        ugkp::diagnostics::DeviceContext* diagnostics,cudaStream_t stream){
+        ugkp::diagnostics::DeviceContext* diagnostics,cudaStream_t stream,bool distances=true){
         const auto v=geometry.view();begin(phase,cells,skip,stream);
         if(points){stageFinitePoints<<<(points+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(points,coordinates,execution.pointer);checked(cudaGetLastError());}
         if(faces){stageValidFaces<<<(faces+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(faces,v.face,execution.pointer);checked(cudaGetLastError());}
         if(cells){stageValidCells<<<(cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(cells,v.cell,execution.pointer,warnings.pointer);checked(cudaGetLastError());}
         boundary->periodic(coordinates,v.face,stream);boundary->emptyUniqueness(coordinates,stream);
         stageBoundaryResults<<<1,1,0,stream>>>(boundary->periodicStatus(),boundary->emptyUniquenessStatus(),execution.pointer);checked(cudaGetLastError());
-        if(hasWalls&&cells){stageValidDistances<<<(cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(cells,v.distance,execution.pointer);checked(cudaGetLastError());}
+        if(distances&&hasWalls&&cells){stageValidDistances<<<(cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(cells,v.distance,execution.pointer);checked(cudaGetLastError());}
         publishWarnings(cells,true,false,diagnostics,stream);
         finishStageGeometryPhase<<<1,1,0,stream>>>(v,boundary->periodicStatus(),execution.pointer,status.pointer);checked(cudaGetLastError());
     }
@@ -201,7 +201,7 @@ ResidentStageGeometry::ResidentStageGeometry(const Topology& topology,int pointC
     const std::vector<int>& partner,int axis,const std::vector<int>& mate):data_(new Implementation){
     auto& d=*data_;d.points=pointCount;d.axis=axis;d.hasWalls=!walls.empty();
     d.old.reset(new ResidentPolyhedralGeometry(topology,walls));d.end.reset(new ResidentPolyhedralGeometry(topology,walls));
-    d.sample.reset(new ResidentPolyhedralGeometry(topology,walls));d.trajectory.reset(new ResidentLinearTrajectory(topology,pointCount));
+    d.sample.reset(new ResidentPolyhedralGeometry(topology,{}));d.trajectory.reset(new ResidentLinearTrajectory(topology,pointCount));
     const auto v=d.old->view();d.faces=v.faces;d.cells=v.cells;
     d.boundary.reset(new ResidentGeometryBoundary(topology,v.topology,pointCount,partner,axis,mate));
     d.sampledPoints.reserve(pointCount);d.meshVelocity.reserve(d.faces);d.oneThird.reserve(d.cells);d.twoThird.reserve(d.cells);
@@ -232,7 +232,7 @@ void ResidentStageGeometry::prepare(const Point* old,const Point* endpoint,const
         if(d.points){interpolateStageSample<<<(d.points+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.points,sample,d.axis,old,endpoint,d.sampledPoints.pointer,d.execution.pointer);checked(cudaGetLastError());}
         d.sample->rebuild(d.sampledPoints.pointer,stream,{&d.execution.pointer->sampleDifferent,d.old->view().distance});
         const auto phase=sample==0?StageGeometryPhase::Midpoint:sample==1?StageGeometryPhase::OneThird:StageGeometryPhase::TwoThird;
-        d.validate(*d.sample,d.sampledPoints.pointer,phase,2,diagnostics,stream);
+        d.validate(*d.sample,d.sampledPoints.pointer,phase,2,diagnostics,stream,false);
         if(sample&&d.cells){saveStageSampleVolumes<<<(d.cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.cells,d.sample->view().cell,sample==1?d.oneThird.pointer:d.twoThird.pointer);checked(cudaGetLastError());}
     }
     const auto initial=d.old->view(),final=d.end->view();d.begin(StageGeometryPhase::Volume,d.cells,0,stream);

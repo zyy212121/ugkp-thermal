@@ -66,32 +66,20 @@ GPU_COLD_WALL_HD inline GpuReal coldWallClamp
     return value < lower ? lower : (value > upper ? upper : value);
 }
 
-GPU_COLD_WALL_HD inline GpuReal coldWallLiquidSpecificHeat
+GPU_COLD_WALL_HD inline GpuReal coldWallRingCapacity
 (
-    const GpuReal temperatureK
+    const GpuReal mass, const GpuReal wetArea, const GpuReal contactArea
 ) noexcept
 {
-    return aluminaSpecificHeatJkgK
-    (
-        temperatureK < aluminaPropertyTemperatureMinK
-      ? aluminaPropertyTemperatureMinK
-      : temperatureK
-    );
+    return mass*(wetArea/contactArea);
 }
 
-GPU_COLD_WALL_HD inline GpuReal coldWallLiquidSensibleIncrement
+GPU_COLD_WALL_HD inline ugkwp::ParticleCaloric coldWallCaloric
 (
-    const GpuReal lowerTemperatureK,
-    const GpuReal upperTemperatureK
+    const ColdWallSolidificationParameters& p
 ) noexcept
 {
-    if (!(upperTemperatureK > lowerTemperatureK))
-    {
-        return GPU_R(0.0);
-    }
-    const GpuReal cp0 = coldWallLiquidSpecificHeat(lowerTemperatureK);
-    const GpuReal cp1 = coldWallLiquidSpecificHeat(upperTemperatureK);
-    return GPU_R(0.5)*(cp0 + cp1)*(upperTemperatureK - lowerTemperatureK);
+    return {p.meltingTemperatureK,p.mushyRangeK,p.latentHeatJkg,p.solidSpecificHeatJkgK};
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallSolidusTemperature
@@ -99,7 +87,7 @@ GPU_COLD_WALL_HD inline GpuReal coldWallSolidusTemperature
     const ColdWallSolidificationParameters& parameters
 ) noexcept
 {
-    return parameters.meltingTemperatureK - GPU_R(0.5)*parameters.mushyRangeK;
+    return coldWallCaloric(parameters).solidus();
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallLiquidusTemperature
@@ -107,21 +95,7 @@ GPU_COLD_WALL_HD inline GpuReal coldWallLiquidusTemperature
     const ColdWallSolidificationParameters& parameters
 ) noexcept
 {
-    return parameters.meltingTemperatureK + GPU_R(0.5)*parameters.mushyRangeK;
-}
-
-GPU_COLD_WALL_HD inline GpuReal coldWallMushySpecificHeat
-(
-    const ColdWallSolidificationParameters& parameters
-) noexcept
-{
-    return
-        GPU_R(0.5)*
-        (
-            parameters.solidSpecificHeatJkgK
-          + coldWallLiquidSpecificHeat(parameters.meltingTemperatureK)
-        )
-      + parameters.latentHeatJkg/parameters.mushyRangeK;
+    return coldWallCaloric(parameters).liquidus();
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallSpecificEnthalpyJkg
@@ -130,22 +104,7 @@ GPU_COLD_WALL_HD inline GpuReal coldWallSpecificEnthalpyJkg
     const ColdWallSolidificationParameters& parameters
 ) noexcept
 {
-    const GpuReal solidus = coldWallSolidusTemperature(parameters);
-    const GpuReal liquidus = coldWallLiquidusTemperature(parameters);
-    const GpuReal hSolidus = parameters.solidSpecificHeatJkgK*solidus;
-    if (temperatureK <= solidus)
-    {
-        return parameters.solidSpecificHeatJkgK*temperatureK;
-    }
-    const GpuReal mushyCp = coldWallMushySpecificHeat(parameters);
-    if (temperatureK <= liquidus)
-    {
-        return hSolidus + mushyCp*(temperatureK - solidus);
-    }
-    const GpuReal hLiquidus = hSolidus + mushyCp*parameters.mushyRangeK;
-    return
-        hLiquidus
-      + coldWallLiquidSensibleIncrement(liquidus, temperatureK);
+    return coldWallCaloric(parameters).enthalpy(temperatureK);
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallTemperatureFromSpecificEnthalpyK
@@ -154,55 +113,7 @@ GPU_COLD_WALL_HD inline GpuReal coldWallTemperatureFromSpecificEnthalpyK
     const ColdWallSolidificationParameters& parameters
 ) noexcept
 {
-    const GpuReal solidus = coldWallSolidusTemperature(parameters);
-    const GpuReal liquidus = coldWallLiquidusTemperature(parameters);
-    const GpuReal hSolidus = parameters.solidSpecificHeatJkgK*solidus;
-    if (specificEnthalpyJkg <= hSolidus)
-    {
-        return specificEnthalpyJkg/parameters.solidSpecificHeatJkgK;
-    }
-    const GpuReal mushyCp = coldWallMushySpecificHeat(parameters);
-    const GpuReal hLiquidus = hSolidus + mushyCp*parameters.mushyRangeK;
-    if (specificEnthalpyJkg <= hLiquidus)
-    {
-        return solidus + (specificEnthalpyJkg - hSolidus)/mushyCp;
-    }
-
-    GpuReal lower = liquidus;
-    GpuReal upper = liquidus + GPU_R(1000.0);
-    while
-    (
-        coldWallSpecificEnthalpyJkg(upper, parameters)
-      < specificEnthalpyJkg
-     && upper < GPU_R(20000.0)
-    )
-    {
-        const GpuReal previousUpper = upper;
-        upper *= GPU_R(1.5);
-
-
-        if (upper == previousUpper)
-        {
-            break;
-        }
-    }
-    for (int iteration = 0; iteration < 40; ++iteration)
-    {
-        const GpuReal middle = GPU_R(0.5)*(lower + upper);
-        if
-        (
-            coldWallSpecificEnthalpyJkg(middle, parameters)
-          < specificEnthalpyJkg
-        )
-        {
-            lower = middle;
-        }
-        else
-        {
-            upper = middle;
-        }
-    }
-    return GPU_R(0.5)*(lower + upper);
+    return coldWallCaloric(parameters).temperature(specificEnthalpyJkg);
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallSolidFraction
@@ -235,17 +146,7 @@ GPU_COLD_WALL_HD inline GpuReal coldWallApparentSpecificHeat
     const ColdWallSolidificationParameters& parameters
 ) noexcept
 {
-    const GpuReal solidus = coldWallSolidusTemperature(parameters);
-    const GpuReal liquidus = coldWallLiquidusTemperature(parameters);
-    if (temperatureK <= solidus)
-    {
-        return parameters.solidSpecificHeatJkgK;
-    }
-    if (temperatureK < liquidus)
-    {
-        return coldWallMushySpecificHeat(parameters);
-    }
-    return coldWallLiquidSpecificHeat(temperatureK);
+    return coldWallCaloric(parameters).specificHeat(temperatureK);
 }
 
 GPU_COLD_WALL_HD inline GpuReal coldWallThermalConductivity
@@ -375,14 +276,14 @@ GPU_COLD_WALL_HD inline bool coldWallGasSpecificEnthalpyIncrement
     const GpuReal inverseRelativeTolerance = GPU_R(4.0/1099511627776.0)
       + GPU_R(8.0)*GPU_REAL_EPSILON;
     const GpuReal secantSpecificHeat =
-        ::fabs(temperatureDifference) <= inverseRelativeTolerance*temperatureScale
+        std::fabs(temperatureDifference) <= inverseRelativeTolerance*temperatureScale
       ? coldWallApparentSpecificHeat(bulkTemperatureK, parameters)
       : enthalpyDifference/temperatureDifference;
 
-    const GpuTime relaxation = deltaTSeconds
-      *static_cast<GpuTime>(gasConductanceWK)/physicalMassKg/secantSpecificHeat;
+    const GpuReal relaxation = GpuReal(deltaTSeconds)
+      *gasConductanceWK/physicalMassKg/secantSpecificHeat;
     specificEnthalpyIncrementJkg = enthalpyDifference
-      *static_cast<GpuReal>(-::expm1(-relaxation));
+      *static_cast<GpuReal>(-std::expm1(-relaxation));
     return finiteColdWallValue(specificEnthalpyIncrementJkg);
 }
 
@@ -460,7 +361,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
         gasDeltaTSeconds, parameters, gasSpecificEnthalpyIncrement
     );
     const GpuReal nodeGasPower = nodeMass*gasSpecificEnthalpyIncrement
-      /(deltaTSeconds + GPU_REAL_MIN);
+      /(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
 
     const GpuReal solidus = coldWallSolidusTemperature(parameters);
     bool initiallyAllSolid = true;
@@ -502,7 +403,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
                 (static_cast<GpuReal>(ring) + GPU_R(0.5))
                /static_cast<GpuReal>(coldWallRadialRingCount);
             const GpuReal spreadCoordinate =
-                GPU_R(1.0) - ::sqrt(coldWallClamp(GPU_R(1.0) - radialFraction, GPU_R(0.0), GPU_R(1.0)));
+                GPU_R(1.0) - std::sqrt(coldWallClamp(GPU_R(1.0) - radialFraction, GPU_R(0.0), GPU_R(1.0)));
             const GpuTime firstWetAge =
                 contactDurationS*peakTimeFraction*spreadCoordinate;
             const GpuTime localAge0 =
@@ -526,7 +427,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
                     parameters.wallTransientResistance != 0
                 );
             const GpuReal conductance =
-                conductanceIntegral/(deltaTSeconds + GPU_REAL_MIN);
+                conductanceIntegral/(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
 
             ringConductance[ring] = conductance;
             wallConductance += conductance;
@@ -565,12 +466,12 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
                 (
                     guessedTemperature[node],
                     parameters
-                )/(deltaTSeconds + GPU_REAL_MIN);
+                )/(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
             diagonal[node] = capacity;
 
             rightHandSide[node] = capacity*guessedTemperature[node]
               + nodeMass*(oldEnthalpy[node] - candidateEnthalpy[node])
-               /(deltaTSeconds + GPU_REAL_MIN)
+               /(GpuReal(deltaTSeconds) + GPU_REAL_MIN)
               + nodeGasPower;
             if (node > 0)
             {
@@ -620,7 +521,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
             }
             candidateEnthalpy[node] = oldEnthalpy[node]
               + gasSpecificEnthalpyIncrement
-              + deltaTSeconds*power/nodeMass;
+              + GpuReal(deltaTSeconds)*power/nodeMass;
 
             guessedTemperature[node] = coldWallTemperatureFromSpecificEnthalpyK
             (
@@ -656,6 +557,8 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
     GpuReal assignedMass = GPU_R(0.0);
     for (int ring = 0; ring < coldWallRadialRingCount; ++ring)
     {
+        const GpuReal capacity = coldWallRingCapacity(parcelMassKg,ringWetArea[ring],contactArea);
+        ringSolidMassKg[ring] = coldWallClamp(ringSolidMassKg[ring],GPU_R(0.0),capacity);
         assignedMass += ringSolidMassKg[ring];
     }
     if (connectedMass < assignedMass && assignedMass > GPU_R(0.0))
@@ -679,7 +582,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
         for (int ring = 0; ring < coldWallRadialRingCount; ++ring)
         {
             const GpuReal capacity =
-                parameters.solidDensityKgM3*ringWetArea[ring]*filmThickness;
+                coldWallRingCapacity(parcelMassKg,ringWetArea[ring],contactArea);
             if (capacity > ringSolidMassKg[ring])
             {
                 const GpuReal cooling = ringCoolingPower[ring] > GPU_R(0.0)
@@ -695,7 +598,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
         for (int ring = 0; ring < coldWallRadialRingCount; ++ring)
         {
             const GpuReal capacity =
-                parameters.solidDensityKgM3*ringWetArea[ring]*filmThickness;
+                coldWallRingCapacity(parcelMassKg,ringWetArea[ring],contactArea);
             const GpuReal available = capacity - ringSolidMassKg[ring];
             if (!(available > GPU_R(0.0)))
             {
@@ -723,8 +626,9 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
         {
             break;
         }
-        const GpuReal localSolidFraction = ringSolidMassKg[ring]
-           /(parameters.solidDensityKgM3*ringWetArea[ring]*filmThickness);
+        const GpuReal capacity = coldWallRingCapacity(parcelMassKg,ringWetArea[ring],contactArea);
+        const GpuReal localSolidFraction = capacity > GPU_R(0.0)
+            ? ringSolidMassKg[ring]/capacity : GPU_R(0.0);
         if (localSolidFraction < parameters.pinningThicknessFraction)
         {
             break;

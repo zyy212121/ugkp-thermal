@@ -74,7 +74,7 @@ namespace chmt {
                 auto& t = p.material;
                 t.minimumPorosity = readNumber(a, "minimumPorosity", 0);
                 t.maximumPorosity = readNumber(a, "maximumPorosity", 1);
-                t.phaseCondensed = a.lookupOrDefault<Foam::label>("phaseCondensed", -1);
+                require(!a.found("phaseCondensed"), "material.phaseCondensed belongs to the removed melting model");
                 t.enableSurfaceReactions = flag(a, "enableSurfaceReactions");
                 t.enablePoreOutflow = flag(a, "enablePoreOutflow");
                 t.gasContactResistance = readNumber(a, "gasContactResistance", 0);

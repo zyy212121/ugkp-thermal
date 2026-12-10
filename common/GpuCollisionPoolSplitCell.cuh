@@ -35,7 +35,7 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
 #endif
     const GPU_OPERATOR_REAL prob = s.poissonCellCollisionProbability[c];
     if (prob <= GPU_OPERATOR_R(0.0)) return;
-    GPU_OPERATOR_REAL sums[6] = {};
+    GpuReal sums[6] = {};
     for (unsigned int cursor = static_cast<unsigned int>(start) + threadIdx.x;
          cursor < static_cast<unsigned int>(end); cursor += blockDim.x)
     {
@@ -47,7 +47,7 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
         (s, c, i, prob, sums[0], sums[1], sums[2], sums[3], sums[4], sums[5]);
     }
 
-    extern __shared__ GPU_OPERATOR_REAL scratch[];
-    reducePoolMoments<GPU_POOL_SPLIT_REDUCTION_TOPOLOGY>(sums, scratch);
+    extern __shared__ GpuReal energyScratch[];
+    reducePoolMoments<GPU_POOL_SPLIT_REDUCTION_TOPOLOGY>(sums, energyScratch,end-start);
     if (threadIdx.x == 0) publishPoolCell<AddToExistingPool>(s, c, sums);
 }

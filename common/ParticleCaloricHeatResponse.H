@@ -27,10 +27,10 @@ struct ParticleCaloricHeatResponse {
             &&delta<maximumTemperature-initialTemperature;
         const double endpoint=initialTemperature+delta;
         if(active&&endpoint>2327.&&endpoint<4000.
-            &&(!law.phaseChange||endpoint>law.liquidus()))
+            &&endpoint>law.liquidus())
             out.curvature=(0.0031/0.101961276)*fraction*fraction;
         const double cuts[6]={minimumTemperature,maximumTemperature,2327.,4000.,
-            law.phaseChange?law.solidus():2327.,law.phaseChange?law.liquidus():4000.};
+            law.solidus(),law.liquidus()};
         for(int k=0;k<6;++k){
 
             if(k>=2&&!active)continue;

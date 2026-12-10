@@ -1,5 +1,6 @@
 #pragma once
 #include "GpuParticleExecutionContext.H"
+#include "GpuPressureTileProjection.cuh"
 template<bool FullMoments>
 struct ContactAwarePressureLaunch
 {
@@ -15,13 +16,22 @@ struct ContactAwarePressureLaunch
     static cudaError_t project(DeviceState* s,PressureTime dt,int grid,int block,int threads,bool split,bool compact)
     {
         const size_t shared=(FullMoments?7u:4u)*static_cast<size_t>((threads+31)/32)*sizeof(PressureReal);
-        if(split)applyContactAwarePressureProjectionKernel<FullMoments,true>
-            <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
-        else if(compact)applyContactAwarePressureProjectionKernel<FullMoments,false,true>
-            <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
-        else applyContactAwarePressureProjectionKernel<FullMoments,false>
-            <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
-        auto err=cudaGetLastError();if(err!=cudaSuccess)return err;
+        cudaError_t err=cudaSuccess;
+        if(s->csrHeavyReductionEnabled && s->particleCapacity>0)
+            err=split?launchPressureProjectionTiles<FullMoments,true,false>(s,dt,block)
+                :compact?launchPressureProjectionTiles<FullMoments,false,true>(s,dt,block)
+                :launchPressureProjectionTiles<FullMoments,false,false>(s,dt,block);
+        else
+        {
+            if(split)applyContactAwarePressureProjectionKernel<FullMoments,true>
+                <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
+            else if(compact)applyContactAwarePressureProjectionKernel<FullMoments,false,true>
+                <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
+            else applyContactAwarePressureProjectionKernel<FullMoments,false>
+                <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
+            err=cudaGetLastError();
+        }
+        if(err!=cudaSuccess)return err;
         // Each free cell has one independent face sum. Compute neighboring
         // cells in neighboring lanes after the constrained cells are known.
         preparePressureProjectionCacheKernel<true>

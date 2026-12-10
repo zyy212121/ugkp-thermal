@@ -77,8 +77,9 @@ inline MeshTopologyDefinition meshTopology(const HostMesh& mesh){
 class RebuiltGeometry {
     backend::Topology topology_;std::vector<unsigned char> manifold_;backend::RebuildResult result_;
 public:
-    explicit RebuiltGeometry(const HostMesh& mesh){
+    explicit RebuiltGeometry(const HostMesh& mesh,bool wallDistances=true){
         auto definition=meshTopology(mesh);topology_=std::move(definition.topology);manifold_=std::move(definition.manifold);
+        if(!wallDistances)definition.walls.clear();
         result_=workspace().rebuild(topology_,pack(mesh.points),definition.walls);
     }
     bool faces(HostMesh& mesh,std::string& error)const{const auto& result=result_.faces;

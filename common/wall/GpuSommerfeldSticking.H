@@ -36,6 +36,7 @@ GPU_SOMMERFELD_HD inline bool finiteSommerfeldValue
 
 GPU_SOMMERFELD_HD inline SommerfeldImpact evaluateSommerfeldImpact
 (
+    const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK,
     const GpuReal normalSpeed,
     const GpuReal particleDiameter,
@@ -43,7 +44,7 @@ GPU_SOMMERFELD_HD inline SommerfeldImpact evaluateSommerfeldImpact
 ) noexcept
 {
     const AluminaLiquidProperties material =
-        liquidAluminaProperties(particleTemperatureK);
+        liquidAluminaProperties(particle,particleTemperatureK);
 
     const GpuReal weber =
         material.densityKgM3*normalSpeed*normalSpeed*particleDiameter
@@ -51,7 +52,7 @@ GPU_SOMMERFELD_HD inline SommerfeldImpact evaluateSommerfeldImpact
     const GpuReal reynolds =
         material.densityKgM3*normalSpeed*particleDiameter
        /material.viscosityPaS;
-    const GpuReal sommerfeld = ::sqrt(weber)*::pow(reynolds, GPU_R(0.25));
+    const GpuReal sommerfeld = std::sqrt(weber)*std::pow(reynolds, GPU_R(0.25));
 
     return
     {
@@ -64,8 +65,8 @@ GPU_SOMMERFELD_HD inline SommerfeldImpact evaluateSommerfeldImpact
     };
 }
 
-}                        
-}                  
+}
+}
 
 #undef GPU_SOMMERFELD_HD
 

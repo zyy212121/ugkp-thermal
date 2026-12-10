@@ -13,6 +13,7 @@ struct HarmonicSweepDefinition {
     std::vector<Point> points;
     std::vector<int> offsets,neighbours,faces;
     std::vector<unsigned char> fixed;
+    std::vector<PointSlide> slide;
     std::vector<double> scales;
     std::vector<PlanarConstraint> planar;
     std::vector<HarmonicBoundaryMode> modes;

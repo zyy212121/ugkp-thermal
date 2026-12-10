@@ -11,7 +11,7 @@
 #include <vector>
 namespace ugkp { namespace gpu {
 struct ParticleRadiationMaterialInput {
-    std::vector<double> epsilon,mass,temperature,diameter,incident,volume,boundaryArea,boundaryFlux;
+    std::vector<double> epsilon,mass,temperature,diameter,volume;
     std::vector<unsigned char> coupledBoundary;
     ParticleRadiationResponseView response{};
     RadiationDeviceView resident{};
@@ -41,7 +41,6 @@ public:
     void* producerStream()const noexcept;
     ExecutionGraphNode appendAnchoredIteration(ExecutionGraph,ExecutionGraphNode,void*,const RadiationThermalIterationDeviceView&);
     ParticleRadiationMaterialResult finishAnchoredWindow(const RadiationDeviceView&,bool exportFields=true);
-    ParticleRadiationMaterialResult solve(const ParticleRadiationMaterialInput&,bool exportFields=true);
     ParticleRadiationMaterialResult collect();
     std::vector<RadiationReal> collectBoundaryEnergy();
 };

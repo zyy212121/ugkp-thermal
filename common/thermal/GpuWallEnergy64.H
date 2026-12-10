@@ -34,6 +34,7 @@ struct GpuWallEnergyState
     int* retiredFaceIds = nullptr;
     double* particleWallDepositedEnergy = nullptr;
     double* particleWallReflectedEnergy = nullptr;
+    double* particleContactOutput = nullptr;
 };
 
 extern "C" int ugkpInvalidateGasWallEnergyGraph(void*);

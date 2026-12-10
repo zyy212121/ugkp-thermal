@@ -26,8 +26,8 @@ CHMT_HD inline MaterialRecessionError addMaterialRecessionTarget(
     }
     return MaterialRecessionError::None;
 }
-CHMT_HD inline FilmAux materialRecessionFront(const FilmAux& previous,Real target,Real area,Real dt){
-    FilmAux next=previous;
+CHMT_HD inline SurfaceFront materialRecessionFront(const SurfaceFront& previous,Real target,Real area,Real dt){
+    SurfaceFront next=previous;
     next.solidNormalVelocity=PhysicalReal(area>0?target/(area*dt):0);
     next.normalVelocity=next.solidNormalVelocity;
     next.solidFront=previous.solidFront+dt*Real(next.solidNormalVelocity);

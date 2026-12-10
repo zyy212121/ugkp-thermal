@@ -25,10 +25,12 @@ namespace ugkwp
 
 
 
-template<class Real, class Time, class SstCoefficients, class Energy = Real>
+template<class Real, class Time, class SstCoefficients, class Energy = Real, class Geometry = Real, class Wall = Real>
 struct GasStateView
 {
     using RealType = Real;
+    using GeometryType = Geometry;
+    using WallType = Wall;
     using EnergyType = Energy;
     static_assert(std::is_floating_point<Energy>::value, "gas energy must be floating point");
     using TimeType = Time;
@@ -36,9 +38,9 @@ struct GasStateView
     static constexpr int speciesCount = 0;
     ugkp::diagnostics::DeviceContext* diagnostics = nullptr;
     ugkp::boundary::View gasBoundaryProgram;
-    MolecularViscosityView<Real> gasViscosity;
-    GasGeometryState<Real> gasGeometry;
-    GasBoundaryLayerState<Real> gasBoundaryLayer;
+    MolecularViscosityView<Wall> gasViscosity;
+    GasGeometryState<Geometry> gasGeometry;
+    GasBoundaryLayerState<Wall> gasBoundaryLayer;
     bool gasThermalConductivityConfigured = false;
     Real gasThermalConductivity = Real(-1);
 
@@ -52,16 +54,16 @@ struct GasStateView
 
 
 
-template<class Real, int Ns>
+template<class Real, int Ns, class TableReal = Real>
 struct GasSpeciesState
 {
     static constexpr int speciesCount = Ns;
     using RealType = Real;
     GasMode mode = GasMode::SingleLegacy;
-    SpeciesThermoView<Real, Ns> thermo;
-    ThermoInversionControls<Real> thermoControls;
-    GasMechanismView<Real, Ns> mechanism;
-    ChemistryControls<Real> chemistryControls;
+    SpeciesThermoView<TableReal, Ns> thermo;
+    ThermoInversionControls<TableReal> thermoControls;
+    GasMechanismView<TableReal, Ns> mechanism;
+    ChemistryControls<TableReal> chemistryControls;
     ChemistryStatus* chemistryStatus = nullptr;
     Real densityClosureTolerance = Real(64)*std::numeric_limits<Real>::epsilon();
     Real* rho = nullptr;
@@ -208,7 +210,7 @@ template<class State> UGKWP_GAS_HD inline auto gasFaceMolecularHeatCapacity(cons
             return cp;
         }
         const R w=nei>=0?(s.faceWeight[f]<0?R(0):(s.faceWeight[f]>1?R(1):s.faceWeight[f])):R(1);
-        return w*s.gasSpecies.heatCapacity[own]+(1-w)*s.gasSpecies.heatCapacity[nei>=0?nei:own];
+        return w*R(s.gasSpecies.heatCapacity[own])+(R(1)-w)*R(s.gasSpecies.heatCapacity[nei>=0?nei:own]);
     }
     return s.gasCp;
 }
@@ -264,6 +266,12 @@ UGKWP_GAS_HD inline bool gasMovingGeometry(const State& state)
 
 
 
+template<class State, class = void>
+struct GasWallScalar { using type = std::remove_pointer_t<decltype(std::declval<State>().rho)>; };
+template<class State>
+struct GasWallScalar<State, std::void_t<decltype(std::declval<State>().gasBoundaryLayer)>>
+{ using type = std::remove_pointer_t<decltype(std::declval<State>().gasBoundaryLayer.speciesFlux)>; };
+
 template<class State>
 inline auto makeGasStateView(const State& state)
     -> GasStateView
@@ -271,16 +279,20 @@ inline auto makeGasStateView(const State& state)
         typename std::remove_pointer<decltype(state.rho)>::type,
         double,
         decltype(state.sstCoefficients),
-        typename std::remove_pointer<decltype(state.rhoE)>::type
+        typename std::remove_pointer<decltype(state.rhoE)>::type,
+        typename std::remove_pointer<decltype(state.Cx)>::type,
+        typename GasWallScalar<State>::type
     >
 {
     using Real = typename std::remove_pointer<decltype(state.rho)>::type;
     using Time = double;
     using SstCoefficients = decltype(state.sstCoefficients);
     using Energy = typename std::remove_pointer<decltype(state.rhoE)>::type;
+    using Geometry = typename std::remove_pointer<decltype(state.Cx)>::type;
+    using Wall = typename GasWallScalar<State>::type;
     static_assert(std::is_same<decltype(state.rhoE), decltype(state.rhoENext)>::value,
         "live and RK gas energy must have identical storage types");
-    GasStateView<Real, Time, SstCoefficients, Energy> view{};
+    GasStateView<Real, Time, SstCoefficients, Energy, Geometry, Wall> view{};
     view.diagnostics = state.diagnostics;
     if constexpr(ugkp::boundary::Capability<State>::value)view.gasBoundaryProgram=state.gasBoundaryProgram;
     if constexpr(GasViscosityCapability<State>::value) view.gasViscosity=state.gasViscosity;

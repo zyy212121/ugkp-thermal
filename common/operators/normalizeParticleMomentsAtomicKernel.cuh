@@ -8,7 +8,7 @@ __global__ void normalizeParticleMomentsAtomicKernel(DeviceState* sp)
     {
         return;
     }
-    const GPU_OPERATOR_REAL invV = GPU_OPERATOR_R(1.0)/clampMin(s.V[c], s.rhoMin);
+    const double invV = 1.0/clampMin(s.V[c], s.rhoMin);
     s.momRhoP[c] *= invV;
     s.momRhoUPx[c] *= invV;
     s.momRhoUPy[c] *= invV;

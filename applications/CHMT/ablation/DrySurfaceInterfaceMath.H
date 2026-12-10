@@ -30,14 +30,14 @@ CHMT_HD inline dry::SurfaceProduction<Nc,Ns> drySurfaceProduction(const SurfaceP
 
 template<class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
-    const PhysicsConfig& p, const MaterialPrimitive& material, Real filmT, Real topT,
+    const PhysicsConfig& p, const MaterialPrimitive& material, Real topT,
     bool birth, SurfacePhysicsResult& out,bool* numericalFailure=nullptr,const Team& team=Team{},Real temperatureLow=0) {
     if constexpr(SurfaceProbeExecution<Team>::count>1){
         auto& slots=team.template storage<SurfacePhysicsResult>();
         if(team.probe()==0){
             bool numerical=true;SurfacePhysicsResult result;
             const auto inner=team.inner();
-            const bool valid=evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,result,&numerical,inner,temperatureLow);
+            const bool valid=evaluateDrySurfaceTemperature(in,p,material,topT,birth,result,&numerical,inner,temperatureLow);
             if(inner.leader()){slots.result[0]=result;slots.valid[0]=valid;slots.numerical[0]=numerical;}
         }
         team.sync();out=slots.result[0];
@@ -50,10 +50,9 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         ?in.wallContext.mechanicalPressure:in.bulk.pressure;
     if((!finite(mechanicalPressure)||mechanicalPressure<=0))return surfacePressureFailure(p,mechanicalPressure);
     SurfacePhysicsResult result;
-    (void)filmT; (void)birth;
+    (void)birth;
     const Real gasRatio=in.gasArea/in.area;
     const Real solidRatio=in.hasSolid ? in.solidArea/in.area : 0;
-    result.wet=false;
     result.topTemperature=topT;
     result.topTemperatureLow=temperatureLow;
     const Real gasConductivity=gasMolecularConductivity(p,topT,in.bulk.Y);
@@ -76,7 +75,6 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     for (int iteration=0; iteration<p.numerics.surface.compositionMaximumIterations; ++iteration) {
         SurfacePhysicsResult trial;
         Real trialPoreEnergy[Ns]{};
-        trial.wet=result.wet;
         GasPrimitive provisional;
         if (!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},in.gasNormal,0,0,p,provisional,numericalFailure)) return false;
         if (in.useAcceptedFlux) {
@@ -274,9 +272,9 @@ template<class Team=ugkwp::gaswall::detail::SerialWallTeam>
 struct DrySurfaceEvaluationWithTeam {
     using BisectionProbes=ugkp::gpu::OrderedBisectionProbe<Real,SurfaceProbeExecution<Team>::depth>;
     CHMT_HD static bool evaluate(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-        const MaterialPrimitive& material,Real filmT,Real topT,bool birth,
+        const MaterialPrimitive& material,Real topT,bool birth,
         SurfacePhysicsResult& out,bool* numericalFailure) {
-        return evaluateDrySurfaceTemperature(in,p,material,filmT,topT,birth,out,numericalFailure,Team{});
+        return evaluateDrySurfaceTemperature(in,p,material,topT,birth,out,numericalFailure,Team{});
     }
     CHMT_HD static bool supportsOffset(const PhysicsConfig& p){
         return p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
@@ -284,16 +282,16 @@ struct DrySurfaceEvaluationWithTeam {
                 &&p.gasTransportCoefficients.prandtlSpecies<0);
     }
     CHMT_HD static bool evaluateOffset(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-        const MaterialPrimitive& material,Real filmT,ugkp::gpu::CompensatedValue<Real> temperature,
+        const MaterialPrimitive& material,ugkp::gpu::CompensatedValue<Real> temperature,
         SurfacePhysicsResult& out,bool* numericalFailure){
-        return evaluateDrySurfaceTemperature(in,p,material,filmT,temperature.high,false,
+        return evaluateDrySurfaceTemperature(in,p,material,temperature.high,false,
             out,numericalFailure,Team{},temperature.low);
     }
     CHMT_HD static bool evaluateBisection(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-        const MaterialPrimitive& material,Real filmT,Real lo,Real hi,
+        const MaterialPrimitive& material,Real lo,Real hi,
         BisectionProbes& probes,SurfacePhysicsResult& out,bool* numericalFailure){
         if constexpr(SurfaceProbeExecution<Team>::count==1)
-            return evaluate(in,p,material,filmT,Real(.5)*(lo+hi),false,out,numericalFailure);
+            return evaluate(in,p,material,Real(.5)*(lo+hi),false,out,numericalFailure);
         else{
             const Team team{};auto& slots=team.template storage<SurfacePhysicsResult>();
             int selected=probes.find(Real(.5)*(lo+hi));
@@ -303,7 +301,7 @@ struct DrySurfaceEvaluationWithTeam {
                 input.wallContext.workspace=static_cast<unsigned char*>(in.wallContext.workspace)+probe*slots.workspaceStride;
                 input.wallContext.teamOutput=in.wallContext.teamOutput+probe;
                 bool numerical=true;SurfacePhysicsResult result;
-                const bool valid=evaluateDrySurfaceTemperature(input,p,material,filmT,probes.temperature[probe],false,result,&numerical,inner);
+                const bool valid=evaluateDrySurfaceTemperature(input,p,material,probes.temperature[probe],false,result,&numerical,inner);
                 if(inner.leader()){slots.result[probe]=result;slots.valid[probe]=valid;slots.numerical[probe]=numerical;}
                 team.sync();selected=0;
             }
@@ -339,14 +337,14 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
     for(int c=0;c<Nc;++c)if(in.solid.condensed[c]>0){lo=maxValue(lo,p.condensed[c].Tmin);hi=minValue(hi,p.condensed[c].Tmax);}
     SurfacePhysicsResult candidate;
     if constexpr(std::is_same<Team,ugkwp::gaswall::detail::SerialWallTeam>::value){
-        if(!findFeasibleSurfaceRoot<false,DrySurfaceEvaluation>(in,p,material,material.temperature,
+        if(!findFeasibleSurfaceRoot<false,DrySurfaceEvaluation>(in,p,material,
             lo,hi,candidate,nullptr,numericalFailure))return false;
     }else {
         if(!findFeasibleSurfaceRootImpl<false,DrySurfaceEvaluationWithTeam<Team>>(in,p,
-            *in.wallContext.quietPhysics,material,material.temperature,lo,hi,candidate,
+            *in.wallContext.quietPhysics,material,lo,hi,candidate,
             nullptr,numericalFailure,team))return false;
     }
-    if(!evaluateDrySurfaceTemperature(in,lanePhysics,material,material.temperature,
+    if(!evaluateDrySurfaceTemperature(in,lanePhysics,material,
         candidate.topTemperature,false,candidate,numericalFailure,team,candidate.topTemperatureLow))return false;
 
 
@@ -363,7 +361,7 @@ CHMT_HD inline bool solveDrySurfaceInterface(const SurfacePhysicsInput& in,const
             ||absValue(candidate.solidSpeed)*in.solidArea>rateTolerance
             ||(in.useSweptGeometry&&(absValue(in.gasSweptRate)>rateTolerance
                 ||absValue(in.solidSweptRate)>rateTolerance))))
-        return failStatus(status,ErrorCode::Unsupported,-1,candidate.filmVolumeResidual,ErrorLocation::Face);
+        return failStatus(status,ErrorCode::Unsupported,-1,0,ErrorLocation::Face);
     out=candidate;return true;
 }
 

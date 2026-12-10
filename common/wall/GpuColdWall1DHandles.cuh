@@ -4,15 +4,42 @@
 namespace Foam { namespace gpuWall {
 template<class State, class=void> struct HasColdHandles : std::false_type {};
 template<class State> struct HasColdHandles<State,std::void_t<decltype(State::pColdHandle)>> : std::true_type {};
+template<class State, class=void> struct HasColdEnthalpyDatum : std::false_type {};
+template<class State> struct HasColdEnthalpyDatum<State,std::void_t<decltype(State::pColdEnthalpyDatum)>> : std::true_type {};
 template<class State>
 __host__ __device__ inline int coldWallSlot(const State& s,int i,bool compact=false) {
     if constexpr(HasColdHandles<State>::value)
         return compact?s.compactPColdHandle[i]:s.pColdHandle[i];
     else return i;
 }
+// Mean nodal energy rounding is a physical part of the contact profile. The
+// first plane is the caloric reference datum; this separate second plane takes
+// part in temperatures, heat exchange and conservative release.
+template<class State>
+__host__ __device__ inline auto coldProfileRemainders(const State& s) {
+    if constexpr(HasColdEnthalpyDatum<State>::value)return s.pColdProfileRemainder;
+    else return static_cast<decltype(s.pT)>(nullptr);
+}
+template<class Real,class State>
+__device__ inline Real coldProfileRemainder(const State& s,int i,bool compact=false) {
+    if constexpr(HasColdEnthalpyDatum<State>::value){
+        const int slot=coldWallSlot(s,i,compact);
+        if(slot>=0 && s.pColdEnthalpyDatum)return coldProfileRemainders(s)[slot];
+    }
+    return Real(0);
+}
+template<class State,class Real>
+__device__ inline void setColdProfileRemainder(State& s,int i,Real value) {
+    if constexpr(HasColdEnthalpyDatum<State>::value){
+        const int slot=coldWallSlot(s,i);
+        if(slot>=0&&s.pColdEnthalpyDatum)coldProfileRemainders(s)[slot]=value;
+    }
+}
 template<class State,class Scalar>
 __device__ inline int coldWallFieldSlot(const State& s,const Scalar* field,int i) {
     const void* p=field;
+    if constexpr (HasColdEnthalpyDatum<State>::value)
+        if (p==static_cast<const void*>(s.pColdEnthalpyDatum) || p==static_cast<const void*>(s.pColdProfileRemainder)) return coldWallSlot(s,i);
     return p==static_cast<const void*>(s.pColdNodeSpecificEnthalpy)
         || p==static_cast<const void*>(s.pColdRingSolidMass)
         || p==static_cast<const void*>(s.pColdFrozenArea)

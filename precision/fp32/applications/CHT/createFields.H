@@ -3,33 +3,10 @@
 
 #include "readGpuGasConfiguration.H"
 
+const auto phaseInput=Foam::readParticlePhaseInput(ugkwpProps);
 autoPtr<GpuDragModel> gpuDragModel = GpuDragModel::New(ugkwpProps);
-
-const word particleGasHeatTransferModel
-(
-    ugkwpProps.lookupOrDefault<word>
-    (
-        "particleGasHeatTransferModel",
-        "RanzMarshall"
-    )
-);
-label particleGasHeatTransferModelId = -1;
-if (particleGasHeatTransferModel == "none")
-{
-    particleGasHeatTransferModelId = 0;
-}
-else if (particleGasHeatTransferModel == "RanzMarshall")
-{
-    particleGasHeatTransferModelId = 1;
-}
-else
-{
-    FatalErrorInFunction
-        << "Unknown particleGasHeatTransferModel '"
-        << particleGasHeatTransferModel
-        << "'. Supported models are none and RanzMarshall."
-        << exit(FatalError);
-}
+const word& particleGasHeatTransferModel=phaseInput.heat;
+const label particleGasHeatTransferModelId=phaseInput.heatId;
 
 uniformDimensionedVectorField g
 (
@@ -56,98 +33,13 @@ Info<< "GPU particle forces: dragModel=" << gpuDragModel->modelName()
     << " particleGasHeatTransferModel=" << particleGasHeatTransferModel
     << " gravity=" << g.value() << " m/s^2" << nl;
 
-Switch solveParticleTemperature
-(
-    ugkwpProps.lookupOrDefault<Switch>
-    (
-        "particleTemperatureTransport",
-        Switch(false)
-    )
-);
-
-if (!ugkwpProps.found("particleRho"))
-{
-    FatalErrorInFunction
-        << "CHT requires particleRho in constant/particleProperties."
-        << exit(FatalError);
-}
-if (!ugkwpProps.found("particleCp"))
-{
-    FatalErrorInFunction
-        << "CHT requires particleCp in constant/particleProperties."
-        << exit(FatalError);
-}
-
-dimensionedScalar particleThermalRho
-(
-    "particleRho",
-    dimensionSet(1, -3, 0, 0, 0, 0, 0),
-    readScalar(ugkwpProps.lookup("particleRho"))
-);
-
-dimensionedScalar particleCp
-(
-    "particleCp",
-    dimensionSet(0, 2, -2, -1, 0, 0, 0),
-    readScalar(ugkwpProps.lookup("particleCp"))
-);
-
-dimensionedScalar TpMin
-(
-    "TpMin",
-    dimTemperature,
-    ugkwpProps.lookupOrDefault<scalar>
-    (
-        "particleTMin",
-        scalar(300.0)
-    )
-);
-
-dimensionedScalar TpMax
-(
-    "TpMax",
-    dimTemperature,
-    ugkwpProps.lookupOrDefault<scalar>
-    (
-        "particleTMax",
-        scalar(5000.0)
-    )
-);
-
-dimensionedScalar rhoS
-(
-    "rhoS",
-    dimensionSet(1, -3, 0, 0, 0, 0, 0),
-    ugkwpProps.lookupOrDefault<scalar>("rhoS", 2500.0)
-);
-
-dimensionedScalar dS
-(
-    "dS",
-    dimensionSet(0, 1, 0, 0, 0, 0, 0),
-    ugkwpProps.lookupOrDefault<scalar>("dS", 1.0e-3)
-);
-
-dimensionedScalar parcelMass
-(
-    "parcelMass",
-    dimensionSet(1, 0, 0, 0, 0, 0, 0),
-    ugkwpProps.lookupOrDefault<scalar>("parcelMass", 1.0e-9)
-);
-
-
-
-
-dimensionedScalar injectionParcelMass
-(
-    "injectionParcelMass",
-    dimensionSet(1, 0, 0, 0, 0, 0, 0),
-    ugkwpProps.lookupOrDefault<scalar>
-    (
-        "injectionParcelMass",
-        parcelMass.value()
-    )
-);
+Switch solveParticleTemperature(phaseInput.transport);
+dimensionedScalar TpMin("TpMin",dimTemperature,phaseInput.minTemperature);
+dimensionedScalar TpMax("TpMax",dimTemperature,phaseInput.maxTemperature);
+dimensionedScalar rhoS("rhoS",dimDensity,phaseInput.density);
+dimensionedScalar dS("dS",dimLength,phaseInput.diameter);
+dimensionedScalar parcelMass("parcelMass",dimMass,phaseInput.parcelMass);
+dimensionedScalar injectionParcelMass("injectionParcelMass",dimMass,phaseInput.injectionMass);
 
 dimensionedScalar legacyRestartParcelMass
 (
@@ -389,10 +281,6 @@ else
 
 volScalarField& Tp = TpPtr();
 
-volScalarField rhoHp
-(
-    IOobject("rhoHp", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
-    epsS*particleThermalRho*particleCp*Tp
-);
+#include "FoamParticleEnthalpyField.inc"
 
 #endif

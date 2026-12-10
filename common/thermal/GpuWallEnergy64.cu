@@ -1,3 +1,4 @@
+#include "../wall/ContactLedger.cuh"
 #include "ThermalEventApi.H"
 #include "../gpu/WorkPlan.H"
 #include "GpuWallEnergy64.H"
@@ -71,6 +72,8 @@ int copyToHost(GpuWallEnergyState* s, T* destination, const T* source, size_t co
     return 1;
 }
 
+#include "ParticleWallLedgerTransfer.inc"
+
 int syncGasWallLedgerPointers(GpuWallEnergyState* s, const char* name)
 {
     const cudaError_t error = cudaMemcpy(s->deviceState, s, sizeof(*s), cudaMemcpyHostToDevice);
@@ -87,6 +90,7 @@ void releaseInterfaceExchange(GpuWallEnergyState* s)
     release(s->interfaceRadiationEnergy);
     release(s->interfaceCombinedEnergy);
     release(s->interfacePreview);
+    release(s->particleContactOutput);
     release(s->interfaceInterval);
     release(s->interfaceEmissivityByFace);
     if(s->interfaceInputReady)cudaEventDestroy(s->interfaceInputReady);
@@ -94,32 +98,6 @@ void releaseInterfaceExchange(GpuWallEnergyState* s)
     s->nInterfaceSolidFaces = 0;
 }
 
-__global__ void gatherInterfaceExchangeKernel
-(
-    const GpuWallEnergyState* state, double deltaT, bool hasRadiation,
-    const double* boundaryRadiation, int boundaryOffset,const ugkp::gpu::ThermalEventState* event=nullptr
-)
-{
-    const auto& s=*state;
-    if(event){deltaT=event->heatInterval;hasRadiation=event->radiationDue;}
-    const int slot=blockIdx.x*blockDim.x+threadIdx.x;
-    if(slot>=s.nEnabledFaces)return;
-    const int face=s.enabledFaceIds[slot];
-    const double gas=s.gasWallEnergy[face];
-    const double deposited=s.particleWallHeatTransferEnabled
-        ?s.particleWallDepositedEnergy[face]:0.0;
-    const double reflected=s.particleWallHeatTransferEnabled
-        ?s.particleWallReflectedEnergy[face]:0.0;
-
-    double combined=gas;
-    if(hasRadiation)combined+=boundaryRadiation?boundaryRadiation[face-boundaryOffset]:s.interfaceRadiationEnergy[slot];
-    if(s.particleWallHeatTransferEnabled)combined+=deposited+reflected;
-    s.interfaceCombinedEnergy[slot]=combined;
-    const double denominator=s.interfaceAreas[slot]*deltaT;
-    s.interfacePreview[slot]=gas/denominator;
-    s.interfacePreview[s.nEnabledFaces+slot]=deposited/denominator;
-    s.interfacePreview[2*s.nEnabledFaces+slot]=reflected/denominator;
-}
 __global__ void accumulateGasWallEnergy64Kernel
 (
     double* energy,
@@ -374,7 +352,9 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
     int nFaces,
     double* gasWallEnergyJ,
     double* particleDepositedWallEnergyJ,
-    double* particleReflectedWallEnergyJ
+    double* particleReflectedWallEnergyJ,
+    double* reboundOutputJ,
+    double* lensOutputJ
 )
 {
 
@@ -385,6 +365,7 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
      || gasWallEnergyJ == nullptr
      || particleDepositedWallEnergyJ == nullptr
      || particleReflectedWallEnergyJ == nullptr
+     || reboundOutputJ == nullptr || lensOutputJ == nullptr
      || s->gasWallEnergy == nullptr
     )
     {
@@ -408,24 +389,27 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
     {
         std::fill_n(particleDepositedWallEnergyJ, count, 0.0);
         std::fill_n(particleReflectedWallEnergyJ, count, 0.0);
+        std::fill_n(reboundOutputJ, count, 0.0);
+        std::fill_n(lensOutputJ, count, 0.0);
         return 0;
     }
     if
     (
         s->particleWallDepositedEnergy == nullptr
      || s->particleWallReflectedEnergy == nullptr
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             particleDepositedWallEnergyJ,
             s->particleWallDepositedEnergy + firstFace,
             count,
             "cudaMemcpy compact deposited-particle wall energy peek"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             particleReflectedWallEnergyJ,
             s->particleWallReflectedEnergy + firstFace,
             count,
             "cudaMemcpy compact reflected-particle wall energy peek"
         ) != 0
+     || peekContactOutput(s,firstFace,count,reboundOutputJ,lensOutputJ) != 0
     )
     {
         setLastErrorText(s, "invalid configured particle wall-energy ledgers");
@@ -441,7 +425,9 @@ extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
     int nFaces,
     const double* gasWallEnergyJ,
     const double* particleDepositedWallEnergyJ,
-    const double* particleReflectedWallEnergyJ
+    const double* particleReflectedWallEnergyJ,
+    const double* reboundOutputJ,
+    const double* lensOutputJ
 )
 {
 
@@ -453,6 +439,7 @@ extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
      || gasWallEnergyJ == nullptr
      || particleDepositedWallEnergyJ == nullptr
      || particleReflectedWallEnergyJ == nullptr
+     || reboundOutputJ == nullptr || lensOutputJ == nullptr
      || s->gasWallEnergy == nullptr
     )
     {
@@ -498,18 +485,19 @@ extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
     (
         s->particleWallDepositedEnergy == nullptr
      || s->particleWallReflectedEnergy == nullptr
-     || copyToDevice(s,
+     || uploadParticleLedger(s,
             s->particleWallDepositedEnergy + firstFace,
             particleDepositedWallEnergyJ,
             count,
             "cudaMemcpy compact deposited-particle wall energy restore"
         ) != 0
-     || copyToDevice(s,
+     || uploadParticleLedger(s,
             s->particleWallReflectedEnergy + firstFace,
             particleReflectedWallEnergyJ,
             count,
             "cudaMemcpy compact reflected-particle wall energy restore"
         ) != 0
+     || restoreContactOutput(s,firstFace,count,reboundOutputJ,lensOutputJ) != 0
     )
     {
         setLastErrorText(s, "invalid configured particle wall-energy ledgers");
@@ -589,13 +577,13 @@ extern "C" int ugkwpGpuResidentStrictPeekParticleWallHeatLedgers
     }
     if
     (
-        copyToHost(s,
+        downloadParticleLedger(s,
             depositedWallEnergyJ,
             s->particleWallDepositedEnergy,
             static_cast<size_t>(nFaces),
             "cudaMemcpy deposited-particle wall energy peek"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             reflectedWallEnergyJ,
             s->particleWallReflectedEnergy,
             static_cast<size_t>(nFaces),
@@ -632,13 +620,13 @@ extern "C" int ugkwpGpuResidentStrictDownloadAndResetParticleWallHeatLedgers
     }
     if
     (
-        copyToHost(s,
+        downloadParticleLedger(s,
             depositedWallEnergyJ,
             s->particleWallDepositedEnergy,
             static_cast<size_t>(nFaces),
             "cudaMemcpy deposited-particle wall energy download"
         ) != 0
-     || copyToHost(s,
+     || downloadParticleLedger(s,
             reflectedWallEnergyJ,
             s->particleWallReflectedEnergy,
             static_cast<size_t>(nFaces),
@@ -648,23 +636,14 @@ extern "C" int ugkwpGpuResidentStrictDownloadAndResetParticleWallHeatLedgers
     {
         return 1;
     }
-    cudaError_t err = cudaMemsetAsync
-    (
-        s->particleWallDepositedEnergy,
-        0,
-        static_cast<size_t>(nFaces)*sizeof(double), nullptr
-    );
+    cudaError_t err = clearParticleLedger(s->particleWallDepositedEnergy,s->nFaces,nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset deposited-particle wall energy reset", err);
         return 1;
     }
-    err = cudaMemsetAsync
-    (
-        s->particleWallReflectedEnergy,
-        0,
-        static_cast<size_t>(nFaces)*sizeof(double), nullptr
-    );
+    err = clearParticleLedger(s->particleWallReflectedEnergy,s->nFaces,nFaces,nullptr);
+    if (err == cudaSuccess) err = clearContactOutput(s,nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset reflected-particle wall energy reset", err);
@@ -715,23 +694,14 @@ extern "C" int ugkwpGpuResidentStrictResetParticleWallHeatLedgers(void* handle)
         setLastErrorText(s, "invalid particle wall heat-ledger reset");
         return 1;
     }
-    cudaError_t err = cudaMemsetAsync
-    (
-        s->particleWallDepositedEnergy,
-        0,
-        static_cast<size_t>(s->nFaces)*sizeof(double), nullptr
-    );
+    cudaError_t err = clearParticleLedger(s->particleWallDepositedEnergy,s->nFaces,s->nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset deposited-particle wall energy reset", err);
         return 1;
     }
-    err = cudaMemsetAsync
-    (
-        s->particleWallReflectedEnergy,
-        0,
-        static_cast<size_t>(s->nFaces)*sizeof(double), nullptr
-    );
+    err = clearParticleLedger(s->particleWallReflectedEnergy,s->nFaces,s->nFaces,nullptr);
+    if (err == cudaSuccess) err = clearContactOutput(s,s->nFaces,nullptr);
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset reflected-particle wall energy reset", err);
@@ -740,183 +710,4 @@ extern "C" int ugkwpGpuResidentStrictResetParticleWallHeatLedgers(void* handle)
     return 0;
 }
 
-
-
-extern "C" int ugkwpGpuResidentStrictConfigureInterfaceExchange
-(
-    void* handle,int nSolidFaces,const int* rowOffsets,
-    const int* sourceIndices,const double* areas
-)
-{
-    GpuWallEnergyState* s=asState(handle);
-    if(validateState(s,"configure interface exchange")!=0)return 1;
-    releaseInterfaceExchange(s);
-    s->nInterfaceSolidFaces=nSolidFaces;
-    const size_t count=static_cast<size_t>(s->nEnabledFaces);
-    if(allocate(s,s->interfaceRowOffsets,static_cast<size_t>(nSolidFaces)+1,
-                "cudaMalloc interface CSR offsets")!=0)return 1;
-    if(copyToDevice(s,s->interfaceRowOffsets,rowOffsets,
-                static_cast<size_t>(nSolidFaces)+1,"cudaMemcpy interface CSR offsets")!=0)return 1;
-    if(count>0)
-    {
-        if(allocate(s,s->interfaceSourceIndices,count,"cudaMalloc interface CSR sources")!=0
-         ||allocate(s,s->interfaceAreas,count,"cudaMalloc interface areas")!=0
-         ||allocate(s,s->interfaceRadiationEnergy,count,"cudaMalloc interface radiation")!=0
-         ||allocate(s,s->interfaceCombinedEnergy,count,"cudaMalloc interface energy")!=0
-         ||copyToDevice(s,s->interfaceSourceIndices,sourceIndices,count,
-                "cudaMemcpy interface CSR sources")!=0
-         ||copyToDevice(s,s->interfaceAreas,areas,count,"cudaMemcpy interface areas")!=0)
-            return 1;
-    }
-    if(3*count+static_cast<size_t>(nSolidFaces)>0
-     &&allocate(s,s->interfacePreview,3*count+static_cast<size_t>(nSolidFaces),
-                "cudaMalloc interface preview")!=0)return 1;
-    if(allocate(s,s->interfaceInterval,1,"cudaMalloc interface interval")!=0)return 1;
-    cudaError_t error=cudaMemset(s->interfaceInterval,0,sizeof(double));
-    if(error==cudaSuccess&&s->interfacePreview)error=cudaMemset(s->interfacePreview,0,(3*count+nSolidFaces)*sizeof(double));
-    if(error!=cudaSuccess){setLastError(s,"initialize interface exchange workspace",error);return 1;}
-    return syncGasWallLedgerPointers(s,"cudaMemcpy interface exchange pointers");
-}
-
-extern "C" int ugkwpGpuResidentStrictPreviewInterfaceExchange
-(
-    void* handle,double deltaT,const double* radiationEnergy,double* preview
-)
-{
-    GpuWallEnergyState* s=asState(handle);
-    if(validateState(s,"preview interface exchange")!=0)return 1;
-    const int count=s->nEnabledFaces;
-    if(count>0)
-    {
-        if(radiationEnergy&&copyToDevice(s,s->interfaceRadiationEnergy,
-                radiationEnergy,static_cast<size_t>(count),
-                "cudaMemcpy compact interface radiation energy")!=0)return 1;
-        gatherInterfaceExchangeKernel<<<(count+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads>>>
-            (s->deviceState,deltaT,radiationEnergy!=nullptr,nullptr,0);
-        const cudaError_t error=cudaGetLastError();
-        if(error!=cudaSuccess)
-        {
-            setLastError(s,"gatherInterfaceExchangeKernel launch",error);return 1;
-        }
-    }
-    if(s->nInterfaceSolidFaces>0)
-    {
-        ugkp::interfaceExchange::sumMappedFaceValues<<<
-            (s->nInterfaceSolidFaces+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads>>>
-            (s->nInterfaceSolidFaces,s->interfaceRowOffsets,
-             s->interfaceSourceIndices,s->interfaceCombinedEnergy,
-             s->interfacePreview+3*count);
-        const cudaError_t error=cudaGetLastError();
-        if(error!=cudaSuccess)
-        {
-            setLastError(s,"sumMappedFaceValues launch",error);return 1;
-        }
-    }
-    return copyToHost(s,preview,s->interfacePreview,
-        static_cast<size_t>(3*count+s->nInterfaceSolidFaces),
-        "cudaMemcpy compact interface exchange preview");
-}
-
-namespace {
-__global__ void setInterfaceInterval(double* interval,double value){if(!threadIdx.x)*interval=value;}
-}
-extern "C" int ugkwpGpuResidentStrictBorrowInterfaceExchange(void* handle,ugkp::gpu::ThermalInterfaceEnergyDeviceView* output){
-    auto* s=asState(handle);if(!output||validateState(s,"borrow interface exchange")!=0)return 1;
-    *output={true,s->nInterfaceSolidFaces,s->interfacePreview?s->interfacePreview+3*s->nEnabledFaces:nullptr,nullptr,s->interfaceInterval};
-    return 0;
-}
-extern "C" int ugkwpGpuResidentStrictCollectInterfaceExchange(void* handle,double* output){
-    auto* s=asState(handle);if(validateState(s,"publish interface exchange")!=0)return 1;
-    return copyToHost(s,output,s->interfacePreview,3*s->nEnabledFaces+s->nInterfaceSolidFaces,"publish interface exchange");
-}
-
-
-
-extern "C" int ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice
-(
-    void* handle,double deltaT,
-    const ugkp::gpu::RadiationMaterialDeviceView* radiation,double* preview,
-    ugkp::gpu::ThermalInterfaceEnergyDeviceView* solidEnergy
-)
-{
-    if(solidEnergy)*solidEnergy={};
-    GpuWallEnergyState* s=asState(handle);
-    if(validateState(s,"preview resident interface exchange")!=0)return 1;
-    const int count=s->nEnabledFaces;
-    if(s->interfaceInterval)setInterfaceInterval<<<1,1>>>(s->interfaceInterval,deltaT);
-    if(radiation&&(!radiation->enabled
-        ||radiation->boundaryFaces!=s->nFaces-s->nInternalFaces
-        ||(radiation->boundaryFaces&&!radiation->boundaryEnergy))){
-        setLastErrorText(s,"invalid resident interface radiation energy view");return 1;
-    }
-    if(radiation){
-        cudaError_t error=cudaSuccess;
-        if(!s->interfaceInputReady)error=cudaEventCreateWithFlags(&s->interfaceInputReady,cudaEventDisableTiming);
-        if(error==cudaSuccess)error=cudaEventRecord(s->interfaceInputReady,static_cast<cudaStream_t>(radiation->producerStream));
-        if(error==cudaSuccess)error=cudaStreamWaitEvent(nullptr,s->interfaceInputReady,0);
-        if(error!=cudaSuccess){setLastError(s,"wait for resident interface radiation",error);return 1;}
-    }
-    if(count){
-        gatherInterfaceExchangeKernel<<<(count+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads>>>(s->deviceState,deltaT,radiation!=nullptr,
-            radiation?radiation->boundaryEnergy:nullptr,s->nInternalFaces);
-        const cudaError_t error=cudaGetLastError();
-        if(error!=cudaSuccess){setLastError(s,"gather resident interface exchange",error);return 1;}
-    }
-    if(s->nInterfaceSolidFaces){
-        ugkp::interfaceExchange::sumMappedFaceValues<<<(s->nInterfaceSolidFaces+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads>>>(
-            s->nInterfaceSolidFaces,s->interfaceRowOffsets,s->interfaceSourceIndices,
-            s->interfaceCombinedEnergy,s->interfacePreview+3*count);
-        const cudaError_t error=cudaGetLastError();
-        if(error!=cudaSuccess){setLastError(s,"sum resident interface exchange",error);return 1;}
-    }
-    if(radiation){
-        cudaError_t error=cudaEventRecord(s->interfaceInputReady,nullptr);
-        if(error==cudaSuccess)error=cudaStreamWaitEvent(static_cast<cudaStream_t>(radiation->producerStream),s->interfaceInputReady,0);
-        if(error!=cudaSuccess){setLastError(s,"return resident interface radiation",error);return 1;}
-    }
-    if(preview&&copyToHost(s,preview,s->interfacePreview,
-        static_cast<size_t>(3*count+s->nInterfaceSolidFaces),"publish interface exchange preview")!=0)return 1;
-    if(solidEnergy)*solidEnergy={true,s->nInterfaceSolidFaces,
-        s->interfacePreview?s->interfacePreview+3*count:nullptr,nullptr,s->interfaceInterval};
-    return 0;
-}
-
-namespace ugkp { namespace thermal {
-namespace {
-__global__ void setThermalInterfaceInterval(double* interval,const gpu::ThermalEventState* event){
-    if(!threadIdx.x)*interval=event->heatInterval;
-}
-}
-int enqueueThermalInterface(void* handle,const gpu::ThermalEventState* event,
-    const gpu::RadiationMaterialDeviceView* radiation,void* executionStream){
-    auto* s=asState(handle);const auto stream=static_cast<cudaStream_t>(executionStream);
-    if(validateState(s,"parent thermal interface")||!event||!s->interfaceInterval)return 1;
-    if(radiation&&(!radiation->enabled||radiation->boundaryFaces!=s->nFaces-s->nInternalFaces
-        ||(radiation->boundaryFaces&&!radiation->boundaryEnergy))){
-        setLastErrorText(s,"parent thermal radiation face layout is incomplete");return 1;
-    }
-    setThermalInterfaceInterval<<<1,1,0,stream>>>(s->interfaceInterval,event);
-    const int width=gpu::workPlan().faceBlockThreads;
-    if(s->nEnabledFaces)gatherInterfaceExchangeKernel<<<(s->nEnabledFaces+width-1)/width,width,0,stream>>>(
-        s->deviceState,1,false,radiation?radiation->boundaryEnergy:nullptr,s->nInternalFaces,event);
-    if(s->nInterfaceSolidFaces)interfaceExchange::sumMappedFaceValues<<<(s->nInterfaceSolidFaces+width-1)/width,width,0,stream>>>(
-        s->nInterfaceSolidFaces,s->interfaceRowOffsets,s->interfaceSourceIndices,
-        s->interfaceCombinedEnergy,s->interfacePreview+3*s->nEnabledFaces);
-    const auto error=cudaGetLastError();
-    if(error!=cudaSuccess){setLastError(s,"prepare parent thermal interface",error);return 1;}return 0;
-}
-int enqueueThermalLedgerReset(void* handle,void* executionStream){
-    auto* s=asState(handle);const auto stream=static_cast<cudaStream_t>(executionStream);
-    if(validateState(s,"parent thermal ledger commit"))return 1;
-    if(!s->gasWallEnergy){setLastErrorText(s,"parent gas wall ledger is unavailable");return 1;}
-    cudaError_t error=cudaMemsetAsync(s->gasWallEnergy,0,s->nFaces*sizeof(*s->gasWallEnergy),stream);
-    if(error==cudaSuccess&&s->particleWallHeatTransferEnabled){
-        if(!s->particleWallDepositedEnergy||!s->particleWallReflectedEnergy){
-            setLastErrorText(s,"parent particle wall ledgers are unavailable");return 1;
-        }
-        error=cudaMemsetAsync(s->particleWallDepositedEnergy,0,s->nFaces*sizeof(*s->particleWallDepositedEnergy),stream);
-        if(error==cudaSuccess)error=cudaMemsetAsync(s->particleWallReflectedEnergy,0,s->nFaces*sizeof(*s->particleWallReflectedEnergy),stream);
-    }
-    if(error!=cudaSuccess){setLastError(s,"commit parent thermal ledgers",error);return 1;}return 0;
-}
-}}
+#include "RadiationSettlement.H"

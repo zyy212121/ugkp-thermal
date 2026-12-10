@@ -1,5 +1,6 @@
 #pragma once
 #include "configuration/ModelIO.H"
+#include "FoamParticleMaterial.H"
 #include "FoamMomentumTransportInput.H"
 namespace chmt { namespace io {
 inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& momentum,
@@ -35,40 +36,45 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
             }
             if (p.enableParticles) {
                 const auto& a=particles;
+                const auto phase=Foam::readParticlePhaseInput(a);
                 auto& t=m.particlePhase;
                 t.randomSeed=std::stoull(text(a,"gpuResidentRandomSeed","1"));
 #define CHMT_PARTICLE_NUMBER(name) t.name=readPhysical(a,#name,t.name)
-                t.injectionParcelMass=readPhysical(a,"parcelMass",t.injectionParcelMass);
-                t.rhoSolid=readPhysical(a,"rhoS",t.rhoSolid);t.diameter=readPhysical(a,"dS",t.diameter);
+                t.injectionParcelMass=phase.injectionMass;
+                t.rhoSolid=phase.density;t.diameter=phase.diameter;
                 t.dn=Foam::readParticleDiameterShape(a);
                 t.minimumDiameter=readPhysical(a,"dMin",t.minimumDiameter);t.maximumDiameter=readPhysical(a,"dMax",t.maximumDiameter);
-                t.minimumTemperature=readPhysical(a,"TpMin",t.minimumTemperature);t.maximumTemperature=readPhysical(a,"TpMax",t.maximumTemperature);
-                CHMT_PARTICLE_NUMBER(dragResidualRe);t.minimumSolidFraction=readPhysical(a,"epsSMin",t.minimumSolidFraction);
+                t.minimumTemperature=phase.minTemperature;t.maximumTemperature=phase.maxTemperature;
+                t.minimumSolidFraction=readPhysical(a,"epsSMin",t.minimumSolidFraction);
                 t.minimumTheta=readPhysical(a,"thetaMin",t.minimumTheta);CHMT_PARTICLE_NUMBER(collisionalRestitution);
                 CHMT_PARTICLE_NUMBER(pressureKickFraction);CHMT_PARTICLE_NUMBER(packingFraction);
 #undef CHMT_PARTICLE_NUMBER
-                t.solveTemperature=flag(a,"solveParticleTemperature",t.solveTemperature);
+                t.solveTemperature=phase.transport;
                 t.collisionalPressure=flag(a,"collisionalPressure",t.collisionalPressure);
                 t.packingPressure=flag(a,"packingPressure",t.packingPressure);
-                const auto drag=text(a,"dragModel","SchillerNaumann");
-                require(drag=="none"||drag=="SchillerNaumann"||drag=="GidaspowErgunWenYu","unsupported shared particle dragModel");
-                t.dragModel=drag=="none"?0:drag=="SchillerNaumann"?1:2;
-                const auto heat=text(a,"particleGasHeatTransferModel","RanzMarshall");
-                require(heat=="none"||heat=="RanzMarshall","unsupported shared particle heatTransferModel");
-                t.heatTransferModel=heat=="none"?0:1;
+                const auto drag=Foam::GpuDragModel::New(a);
+                t.dragModel=drag->modelId();
+                t.dragResidualRe=drag->residualRe();
+                t.heatTransferModel=phase.heatId;
                 auto& w=m.particleContact;
                 const auto contactProperties=a.subOrEmptyDict("gpuResidentStuckModel");
                 const auto contact=text(contactProperties,"wallInteractionModel","coldWall1D");
-                require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D"||contact=="coldWall2D","unsupported shared particle contactModel");
-                w.model=contact=="reboundContact"?1:contact=="coldWall2D"?4:3;
+                require(contact!="coldWall2D","wallInteractionModel coldWall2D is a legacy, unmaintained contact model and is not supported by CHMT; use coldWall1D");
+                require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D","unsupported shared particle contactModel");
+                w.model=contact=="reboundContact"?1:3;
                 {
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
                     w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
-                    CHMT_CONTACT_NUMBER(adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
-                    CHMT_CONTACT_NUMBER(meltingTemperature);CHMT_CONTACT_NUMBER(mushyRange);CHMT_CONTACT_NUMBER(latentHeat);
-                    CHMT_CONTACT_NUMBER(solidDensity);CHMT_CONTACT_NUMBER(solidSpecificHeat);CHMT_CONTACT_NUMBER(solidThermalConductivity);
+                    w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
+                    const ugkwp::ParticleCaloric law;
+                    w.solidDensity=t.rhoSolid;
+                    w.solidSpecificHeat=law.solidCp;
+                    w.meltingTemperature=law.meltingTemperature;
+                    w.mushyRange=law.mushyRange;
+                    w.latentHeat=law.latentHeat;
+                    CHMT_CONTACT_NUMBER(solidThermalConductivity);
                     CHMT_CONTACT_NUMBER(pinningThicknessFraction);w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);
 #undef CHMT_CONTACT_NUMBER
                     w.heatTransfer=flag(c,"heatTransfer",false);

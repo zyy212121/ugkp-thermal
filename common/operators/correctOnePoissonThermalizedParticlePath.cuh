@@ -34,7 +34,7 @@ __device__ void correctOnePoissonThermalizedStuckParticle
 }
 
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-template<bool PairedHeat = false>
+template<bool PairedHeat = false, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
 #endif
 __global__ void correctPoissonThermalizedMobileParticlesKernel
 (
@@ -72,7 +72,7 @@ __global__ void correctPoissonThermalizedMobileParticlesKernel
                 );
             }
             if (!deferredHeatCandidate)
-                accumulatePairedParticleHeatCandidate(s, i, heatDt);
+                accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
         }
         else
 #endif
@@ -92,7 +92,7 @@ __global__ void correctPoissonThermalizedMobileParticlesKernel
 }
 
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-template<bool PairedHeat = false>
+template<bool PairedHeat = false, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
 #endif
 __global__ void correctPoissonThermalizedStuckParticlesKernel
 (
@@ -129,7 +129,7 @@ __global__ void correctPoissonThermalizedStuckParticlesKernel
         );
 #ifdef GPU_PAIRED_PARTICLE_HEAT
         if constexpr (PairedHeat)
-            accumulatePairedParticleHeatCandidate(s, i, heatDt);
+            accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
 #endif
     }
 }

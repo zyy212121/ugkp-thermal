@@ -1,3 +1,4 @@
+#include "FoamParticleMaterial.H"
 #pragma once
 #include "FoamGasNumericsControls.H"
 #include "FoamSolverScheme.H"

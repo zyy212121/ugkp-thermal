@@ -2,6 +2,7 @@
 #define UGKP_GPU_IMPLICIT_DIFFUSION_H
 #include "SparseConjugateGradient.H"
 #include "FixedGradientBoundary.H"
+#include "../Diagnostics.H"
 #include "ThermalFieldOperators.H"
 #include "ThermalInterfaceDeviceView.H"
 #include <memory>
@@ -56,10 +57,11 @@ public:
 
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval=nullptr);
     void enqueueResidentAssembly(void* executionStream,const double* deviceInterval,const GpuReal* offsets,GpuReal origin,const GpuReal* low=nullptr);
+    void bindParticleContact(ParticleSolidContactPort&,const std::vector<int>& boundaryFaces);
     void prepareTemperatureIncrement();
     GpuReal* deviceTemperatureRemainder() const;
     void enqueueTemperatureIncrementAssembly(void* stream,const double* interval,const GpuReal* anchors,
-        CompensatedField<GpuReal> offsets,const GpuReal* storage,CompensatedField<GpuReal> correction,GpuReal* rhs);
+        CompensatedField<GpuReal> offsets,const GpuReal* storage,CompensatedField<GpuReal> correction,GpuReal* rhs,const int* iteration,diagnostics::DeviceContext* diagnostics);
     void enqueueIncrementBoundaryFlux(void* stream,const GpuReal* anchors,CompensatedField<GpuReal> offsets);
     const GpuReal* deviceAppliedConductivity() const;
     void enqueueResidentSnapshot(void* executionStream);

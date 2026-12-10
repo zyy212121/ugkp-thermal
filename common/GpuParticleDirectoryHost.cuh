@@ -185,8 +185,7 @@ int preparePreTransportParticleDirectory(DeviceState* s, const int block)
 int prepareParticleDirectoryAndSchedule(DeviceState* s, const int block)
 {
     if (s->csrCellLocalPathEnabled == 0) return 0;
-    if (preparePreTransportParticleDirectory(s, block) != 0) return 1;
-    return runAutomaticCsrSchedule(s, block, currentPreTransportDirectoryKind(s));
+    return preparePreTransportParticleDirectory(s, block);
 }
 
 int buildSplitPreDirectory(DeviceState* s, const int block)

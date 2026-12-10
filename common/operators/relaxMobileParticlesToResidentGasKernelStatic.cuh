@@ -1,7 +1,7 @@
 #pragma once
 #include "ParticleResidentInterval.H"
 
-template<class DragModel>
+template<class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
 __global__ void relaxMobileParticlesToResidentGasKernelStatic
 (
     DeviceState* sp,
@@ -22,14 +22,15 @@ __global__ void relaxMobileParticlesToResidentGasKernelStatic
         if
         (
             s.pStatus[i] != 0
-         && s.pStuck[i] == Foam::gpuThermal::particleWallMobile
+         && exchangeParticleMobile(s,i)
         )
         {
-            relaxOneParticleToResidentGas<true>(s, i, dt, dragModel);
+            relaxOneParticleToResidentGas<true, DragModel, Seen, SeenDrag>(s, i, dt, dragModel);
         }
     }
 }
 
+#if GPU_OPERATOR_THERMAL
 template<class DragModel>
 __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
 (
@@ -63,3 +64,4 @@ __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
         }
     }
 }
+#endif

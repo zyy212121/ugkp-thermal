@@ -74,7 +74,7 @@ bool enqueueResidentMaterialLocalWindow(MaterialBackend&,std::string&);
 void acceptResidentMaterialLocalCompletion(MaterialBackend&,const std::shared_future<void>&);
 void acceptResidentMaterialLocalExecution(MaterialBackend&,void*);
 MaterialLocalDeviceView residentMaterialLocalDeviceView(const MaterialBackend&);
-bool collectResidentMaterialLocalWindow(MaterialBackend&,MaterialLocalReport&,std::vector<FilmAux>&,std::string&);
+bool collectResidentMaterialLocalWindow(MaterialBackend&,MaterialLocalReport&,std::vector<SurfaceFront>&,std::string&);
 
 
 bool prepareMaterialLocalConduction(MaterialBackend&,ugkp::gpu::ImplicitDiffusion&,

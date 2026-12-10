@@ -25,7 +25,6 @@ struct CapillaryDetachmentState
     GpuReal adhesionSpecificEnergyJkg;
     GpuReal contactAngleCosine;
     GpuReal equilibriumContactAreaM2;
-    AluminaLiquidProperties material;
 };
 
 struct CapillaryContactDamageResult
@@ -57,15 +56,13 @@ GPU_CAPILLARY_HD inline GpuReal clampCapillary
 GPU_CAPILLARY_HD inline CapillaryDetachmentState
 evaluateCapillaryDetachmentState
 (
+    const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK,
     const GpuReal particleDiameterM,
     const GpuReal adhesionEnergyScale,
     const GpuReal contactAngleCosine
 ) noexcept
 {
-    const AluminaLiquidProperties material =
-        liquidAluminaProperties(particleTemperatureK);
-
     const GpuReal cosine = clampCapillary
     (
         contactAngleCosine,
@@ -78,12 +75,12 @@ evaluateCapillaryDetachmentState
     const GpuReal capDenominator = GPU_R(2.0) - GPU_R(3.0)*cosine + cosine*cosine*cosine;
 
     const GpuReal capRadiusM =
-        ::cbrt(GPU_R(3.0)*volumeM3/(capillaryPi*capDenominator));
+        std::cbrt(GPU_R(3.0)*volumeM3/(capillaryPi*capDenominator));
     const GpuReal contactAreaM2 =
         capillaryPi*capRadiusM*capRadiusM*(GPU_R(1.0) - cosine*cosine);
     const GpuReal workOfAdhesionJM2 =
-        material.surfaceTensionNM*(GPU_R(1.0) + cosine);
-    const GpuReal physicalMassKg = material.densityKgM3*volumeM3;
+        aluminaSurfaceEnergy(particleTemperatureK)*(GPU_R(1.0) + cosine);
+    const GpuReal physicalMassKg = particle.sphereMass(particleDiameterM);
     const GpuReal adhesionSpecificEnergyJkg =
         adhesionEnergyScale*workOfAdhesionJM2*contactAreaM2/physicalMassKg;
 
@@ -95,8 +92,7 @@ evaluateCapillaryDetachmentState
         valid,
         adhesionSpecificEnergyJkg,
         cosine,
-        contactAreaM2,
-        material
+        contactAreaM2
     };
 }
 
@@ -145,8 +141,8 @@ applyCapillaryContactDamage
     };
 }
 
-}                        
-}                  
+}
+}
 
 #undef GPU_CAPILLARY_HD
 

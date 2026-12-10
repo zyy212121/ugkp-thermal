@@ -9,6 +9,7 @@
 #include "../../../common/FoamGasSolverControls.H"
 #include "io/MeshIO.H"
 #include "gpu/StateValidation.H"
+#include "configuration/InputValidation.H"
 #include "../../../common/gasTransport/GasNumericsIO.H"
 #include "../../../common/FoamGasNumericsControls.H"
 #include "../../../common/gasTransport/GasMechanismIO.H"
@@ -74,10 +75,15 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     Foam::IOdictionary fluidProperties(regionalInputObject("fluidProperties",time,*candidate.gasMesh,Foam::IOobject::MUST_READ));
     const auto& fluidMixture=fluidProperties.subDict("mixture");
     const auto& fluidTransport=fluidMixture.subDict("transport");
-    candidate.model.physics.gasViscosity=readPhysical(fluidTransport,"mu");
+    const auto transport=Foam::readFoamMolecularTransport
+        (time,*candidate.gasMesh,fluidProperties,candidate.gasModel.speciesNames);
+    ugkwp::validateTransportMolarMasses(transport,candidate.gasModel.species);
+    candidate.model.physics.gasViscosity=Foam::gasViscosityInput(fluidTransport,transport);
     if(fluidTransport.found("kappa"))candidate.model.physics.gasConductivity=readPhysical(fluidTransport,"kappa");
     else if(d.found("gasConductivity"))candidate.model.physics.gasConductivity=readPhysical(d,"gasConductivity");
     else{
+        require(transport.model==ugkwp::MolecularViscosityModel::Constant,
+            "CHMT variable viscosity requires explicit kappa or gasConductivity for the reference conductivity");
         const auto prandtl=readPhysical(fluidTransport,"Pr");
         require(std::isfinite(prandtl)&&prandtl>0,"fluid transport requires positive Pr");
         candidate.model.physics.gasConductivity=candidate.model.physics.gasViscosity
@@ -104,25 +110,12 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     particlePlan.maxFaceWalkHops=plan.maxFaceWalkHops;
     particlePlan.csrCellLocalPath=plan.csrCellLocalPath;
     particlePlan.heavyReductionMode=int(plan.heavyReductionMode);
-    particlePlan.heavyAutoInterval=plan.heavyReductionAutoInterval;
     particlePlan.particleBlockThreads=plan.particleBlockThreads;
     particlePlan.reductionBlockThreads=plan.reductionBlockThreads;
     particlePlan.warpAggregatedBinning=plan.warpAggregatedBinning;
 
     readModelSolverControls(candidate.model,time,gasRegion,solidRegion,candidate.gasTime);
     {
-        auto names=candidate.gasModel.speciesNames;
-        if(candidate.model.physics.gasMode==ugkwp::GasMode::SingleLegacy)
-            names={candidate.model.speciesNames[candidate.model.physics.singleGasSpecies]};
-        const auto transportObject=regionalInputObject("gasTransportProperties",time,*candidate.gasMesh,Foam::IOobject::READ_IF_PRESENT);
-        const auto transport=Foam::readFoamMolecularTransport(time,transportObject.db(),
-            candidate.model.physics.gasMode==ugkwp::GasMode::SingleLegacy?std::vector<std::string>{}:names);
-        if(candidate.model.physics.gasMode==ugkwp::GasMode::SingleLegacy&&!transport.speciesNames.empty()&&transport.speciesNames!=names)
-            throw std::runtime_error("molecular transport species must match the active legacy gas");
-        auto masses=candidate.gasModel.species;
-        if(candidate.model.physics.gasMode==ugkwp::GasMode::SingleLegacy)
-            masses={masses[candidate.model.physics.singleGasSpecies]};
-        ugkwp::validateTransportMolarMasses(transport,masses);
         auto& p=candidate.model.physics;
         p.gasViscosityModel=transport.model;p.gasTransportFingerprint=transport.hash;
         p.gasViscositySpecies=int(transport.species.size());
@@ -170,6 +163,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     }
     importParticles(particlePhysics,candidate.model,state);
     std::string error;
+    require(validateCoupledInput(candidate.model,state,error),error);
     require(validateRuntimeState(candidate.model,state,error),error);
     const Real dt=time.controlDict().lookup<Foam::scalar>("deltaT");
     candidate.state.nextDt=dt;

@@ -17,7 +17,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
     unsigned long long rngSeed, double gammaGas, double Rgas,
     double rhoSolid, int solveParticleTemperature,
     int particleGasHeatTransferModelId,
-    double particleThermalRho, double particleCp, double gasMu,
+    double gasMu,
     double gasPr, double particleDiameterFallback,
     double particleDiameterMin, double particleDiameterMax,
     double particleDiameterN, double injectionTheta, double rhoMin,
@@ -31,12 +31,11 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double lesDeltaCoeff,
     double turbulentPrandtl, double waleCw, double smagorinskyCs,
     int csrCellLocalPathEnabled,
-    int csrHeavyReductionMode, int csrHeavyAutoInterval,
+    int csrHeavyReductionMode,
     int particleBlockThreads, int reductionBlockThreads,
     int csrWarpAggregatedBinning,
     int csrSplitPreDirectoryEnabled, int dragModel,
-    double dragParameter0, double dragParameter1,
-    double dragParameter2, double dragParameter3,
+    double dragResidualRe,
     double gravityX, double gravityY, double gravityZ,
     void** handle
 );

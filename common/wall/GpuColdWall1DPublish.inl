@@ -1,6 +1,6 @@
 
     ringCoolingPower = ringConductance*
-        (__shfl_sync(mask, guessedTemperature, 0, 8) - wallTemperatureK);
+        ((__shfl_sync(mask, guessedTemperature, 0, 8) - wallTemperatureK) - wallTemperatureLow);
     ColdWallThermalReal connectedFraction = coldWall1DSolidFractionFromKnownTemperature
     (
         guessedTemperature,
@@ -17,6 +17,9 @@
         nodeMass*connectedFraction,
         mask
     );
+    const ColdWallThermalReal ringCapacity =
+        Foam::gpuThermal::coldWallRingCapacity(physicalMassKg,ringWetArea,contactArea);
+    ringSolidMass = Foam::gpuThermal::coldWallClamp(ringSolidMass,GPU_R(0.0),ringCapacity);
     ColdWallThermalReal assignedMass = coldWall1DGroupSum(ringSolidMass, mask);
     if (connectedMass < assignedMass && assignedMass > GPU_R(0.0))
     {
@@ -24,9 +27,6 @@
         assignedMass = connectedMass;
     }
     ColdWallThermalReal remainingMass = connectedMass - assignedMass;
-    const ColdWallThermalReal ringCapacity =
-        s.coldWallSolidificationParameters.solidDensityKgM3
-       *ringWetArea*filmThickness;
     for
     (
         int pass = 0;
@@ -59,11 +59,8 @@
         }
     }
 
-    const ColdWallThermalReal localSolidFraction = ringWetArea > GPU_R(0.0)
-      ? ringSolidMass
-       /(s.coldWallSolidificationParameters.solidDensityKgM3
-        *ringWetArea*filmThickness)
-      : GPU_R(0.0);
+    const ColdWallThermalReal localSolidFraction = ringCapacity > GPU_R(0.0)
+      ? ringSolidMass/ringCapacity : GPU_R(0.0);
     const unsigned int eligibleMask = __ballot_sync
     (
         mask,
@@ -103,11 +100,11 @@
         groupMeanTemperature =
             coldWallCarryTemperature
             (
-                meanEnthalpy,
+                meanEnthalpy+(conservativelyAccounted?publishedRemainder:GpuReal(0)),
                 s.coldWallSolidificationParameters
             );
     }
     meanTemperatureK = __shfl_sync(mask, groupMeanTemperature, 0, 8);
     frozenFootprintAreaM2 = frozenArea;
-    wallEnergyJ = acceptedWallPower*deltaTSeconds;
+    if constexpr (!conservativelyAccounted) wallEnergyJ = acceptedWallPower*GpuReal(deltaTSeconds);
     return true;

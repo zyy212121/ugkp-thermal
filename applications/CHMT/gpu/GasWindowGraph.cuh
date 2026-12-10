@@ -283,7 +283,7 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
                 ||transport::CoupledTrialPolicy::validate(&b))throw std::runtime_error(b.error.empty()?transport::lastError:b.error);
             enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
                 {frame.surface,frame.wall,&b.windowProgress.data()->batchFrames,b.historyArchive->retainsHistory()},b.interfaceFailure.data(),
-                int(b.host.accepted.solid.size()),int(b.host.accepted.film.size()),b.diagnostics.device(),b.fixedFaceBlockThreads,stream);
+                int(b.host.accepted.solid.size()),b.diagnostics.device(),b.fixedFaceBlockThreads,stream);
             const auto& model=b.storage.hostView().gasBoundaryLayerModel;
             if(model.acceptedHistory&&b.gasBoundaryLayer.count)
                 ::commitAcceptedWallHistory<<<(b.gasBoundaryLayer.count+b.fixedFaceBlockThreads-1)/b.fixedFaceBlockThreads,b.fixedFaceBlockThreads,0,stream>>>(b.deviceState);

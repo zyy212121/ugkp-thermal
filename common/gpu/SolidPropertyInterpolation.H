@@ -65,6 +65,32 @@ UGKP_THERMAL_HD inline Value lookupSolidProperty(const Table& table,Value input,
 }
 
 template<class Table>
+UGKP_THERMAL_HD inline bool recoverCoolingSurface(const Table& table,FixedGradientFace& wall){
+    using Pair=FixedGradientFace::Pair;
+    const Pair zero{},cell=wall.temperature.minus(wall.temperatureJump);
+    if(table.constant||!wall.temperature.less(zero)||!wall.temperatureJump.less(zero)
+        ||!zero.less(cell)||!zero.less(wall.appliedConductivity)||!std::isfinite(cell.high))return false;
+    const auto imposed=wall.temperatureJump.times(wall.appliedConductivity);
+    if(!std::isfinite(imposed.high))return false;
+    ThermalPropertyStatus status{};
+    const auto cold=lookupSolidProperty(table,zero,2,status);
+    if(status.error!=ThermalPropertyError::None||!cell.times(cold).times(GpuReal(-1)).less(imposed))
+        return false;
+    Pair lower{},upper=cell;
+    for(int i=0;i<2*std::numeric_limits<GpuReal>::digits;++i){
+        auto trial=lower;
+        trial.add(upper.minus(lower).times(GpuReal(0.5)));
+        if(!lower.less(trial)||!trial.less(upper))break;
+        const auto k=lookupSolidProperty(table,trial,2,status);
+        if(status.error!=ThermalPropertyError::None)return false;
+        if(trial.minus(cell).times(k).less(imposed))lower=trial;
+        else upper=trial;
+    }
+    wall.temperature=upper;
+    return true;
+}
+
+template<class Table>
 UGKP_THERMAL_HD inline auto thermalProperty(const Table& table,decltype(table.constantValue) t,int property,ThermalPropertyStatus& status){
     return lookupSolidProperty(table,t,property,status);
 }

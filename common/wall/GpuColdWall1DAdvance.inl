@@ -13,9 +13,6 @@
         return false;
     }
 
-#ifdef GPU_PAIRED_PARTICLE_HEAT
-    if(lane==0)s.pThermalEnthalpyResidual[particleI]=0.0;
-#endif
     const int nodeBase =
         Foam::gpuWall::coldWallSlot(s,particleI)*Foam::gpuThermal::coldWallAxialNodeCount;
     const int ringBase =
@@ -24,7 +21,14 @@
     (
         s.pColdNodeSpecificEnthalpy[nodeBase + lane]
     );
-    const ColdWallThermalReal oldEnthalpy = storedOldEnthalpy;
+    using ThermalPair=ugkp::gpu::CompensatedValue<GpuReal>;
+    const GpuReal entryRemainder=conservativelyAccounted?
+        Foam::gpuWall::coldProfileRemainder<GpuReal>(s,particleI):GpuReal(0);
+    const auto entryEnergy=ThermalPair{GpuReal(storedOldEnthalpy),0}.shifted(entryRemainder);
+    auto nodeEnergy=entryEnergy;
+    GpuReal publishedRemainder=entryRemainder;
+    const ColdWallThermalReal oldEnthalpy=conservativelyAccounted?
+        entryEnergy.high:storedOldEnthalpy;
     ColdWallThermalReal candidateEnthalpy = oldEnthalpy;
     ColdWallThermalReal guessedTemperature =
         coldWallCarryTemperature
@@ -89,7 +93,7 @@
     const ColdWallThermalReal nodeThickness = filmThickness/GPU_R(8.0);
     const ColdWallThermalReal nodeMass = physicalMassKg/GPU_R(8.0);
     const ColdWallThermalReal nodeGasPower = nodeMass*gasSpecificEnthalpyIncrement
-      /(deltaTSeconds + GPU_REAL_MIN);
+      /(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
     const ColdWallThermalReal ringArea = maximumAreaM2/GPU_R(8.0);
     const ColdWallThermalReal ringInnerArea = static_cast<ColdWallThermalReal>(lane)*ringArea;
     const ColdWallThermalReal ringWetArea = Foam::gpuThermal::coldWallClamp
@@ -99,7 +103,7 @@
         ringArea
     );
     const ColdWallThermalReal radialFraction = (static_cast<ColdWallThermalReal>(lane) + GPU_R(0.5))/GPU_R(8.0);
-    const ColdWallThermalReal spreadCoordinate = GPU_R(1.0) - ::sqrt
+    const ColdWallThermalReal spreadCoordinate = GPU_R(1.0) - std::sqrt
     (
         Foam::gpuThermal::coldWallClamp(GPU_R(1.0) - radialFraction, GPU_R(0.0), GPU_R(1.0))
     );
@@ -128,7 +132,10 @@
     const bool initiallyAllSolid = __all_sync(mask, postGasTemperature <= solidusTemperature);
     if (initiallyAllSolid)
     {
-        candidateEnthalpy = oldEnthalpy + gasSpecificEnthalpyIncrement;
+        if constexpr(conservativelyAccounted){
+            nodeEnergy=entryEnergy.shifted(gasSpecificEnthalpyIncrement);
+            candidateEnthalpy=nodeEnergy.high;
+        }else candidateEnthalpy = oldEnthalpy + gasSpecificEnthalpyIncrement;
         guessedTemperature = postGasTemperature;
     }
 
@@ -169,14 +176,14 @@
                     wallEffusivity,
                     s.coldWallSolidificationParameters.wallTransientResistance != 0
                 );
-            ringConductance = ringConductanceIntegral/(deltaTSeconds + GPU_REAL_MIN);
+            ringConductance = ringConductanceIntegral/(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
             wallConductance = coldWall1DGroupSum(ringConductance, mask);
             previousBottomConductivity = bottomConductivity;
         }
         const ColdWallThermalReal bottomTemperature =
             __shfl_sync(mask, guessedTemperature, 0, 8);
         ringCoolingPower =
-            ringConductance*(bottomTemperature - wallTemperatureK);
+            ringConductance*((bottomTemperature - wallTemperatureK) - wallTemperatureLow);
 
         const ColdWallThermalReal rightConductivity =
             __shfl_down_sync(mask, conductivity, 1, 8);
@@ -192,21 +199,26 @@
             (
                 guessedTemperature,
                 s.coldWallSolidificationParameters
-            )/(deltaTSeconds + GPU_REAL_MIN);
+            )/(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
         ColdWallThermalReal lower = lane > 0 ? -leftFaceConductance : GPU_R(0.0);
         ColdWallThermalReal diagonal = capacity
           + (lane > 0 ? leftFaceConductance : GPU_R(0.0))
           + (lane + 1 < 8 ? faceConductance : GPU_R(0.0));
         ColdWallThermalReal upper = lane + 1 < 8 ? -faceConductance : GPU_R(0.0);
 
-        ColdWallThermalReal rightHandSide = capacity*guessedTemperature
-          + nodeMass*(oldEnthalpy - candidateEnthalpy)
-           /(deltaTSeconds + GPU_REAL_MIN)
+        // In a coupled trial solve for T - wall.high. Both sides then use the
+        // same two-part face temperature, even when its low part is sub-ULP.
+        const ColdWallThermalReal coordinate=conservativelyAccounted
+            ? guessedTemperature-wallTemperatureK : guessedTemperature;
+        ColdWallThermalReal rightHandSide = capacity*coordinate
+          + nodeMass*(conservativelyAccounted?entryEnergy.minus(nodeEnergy).high:(oldEnthalpy - candidateEnthalpy))
+           /(GpuReal(deltaTSeconds) + GPU_REAL_MIN)
           + nodeGasPower;
         if (lane == 0)
         {
             diagonal += wallConductance;
-            rightHandSide += wallConductance*wallTemperatureK;
+            rightHandSide += wallConductance*(conservativelyAccounted
+                ? wallTemperatureLow : wallTemperatureK);
         }
         const ColdWallThermalReal solvedTemperature = coldWall1DPcrSolve
         (
@@ -225,7 +237,8 @@
         const ColdWallThermalReal leftInternalPower =
             __shfl_up_sync(mask, internalPower, 1, 8);
         const ColdWallThermalReal wallPower = wallConductance
-          *(__shfl_sync(mask, solvedTemperature, 0, 8) - wallTemperatureK);
+          *(__shfl_sync(mask, solvedTemperature, 0, 8)
+                - (conservativelyAccounted ? wallTemperatureLow : wallTemperatureK));
         ColdWallThermalReal power =
             (lane > 0 ? leftInternalPower : GPU_R(0.0))
           - (lane + 1 < 8 ? internalPower : GPU_R(0.0));
@@ -233,9 +246,23 @@
         {
             power -= wallPower;
         }
-        candidateEnthalpy = oldEnthalpy
+        if constexpr(conservativelyAccounted){
+            // Equal and opposite internal face powers cancel before rounding the
+            // mean energy. Each node keeps its own high part after this solve.
+            const auto internal=lane+1<8 ? ThermalPair{solvedTemperature,0}.shifted(-rightSolvedTemperature).times(faceConductance):ThermalPair{};
+            ThermalPair left{__shfl_up_sync(mask,internal.high,1,8),__shfl_up_sync(mask,internal.low,1,8)};
+            if(lane==0)left={};
+            auto net=left.minus(internal);
+            const auto boundaryPower=ThermalPair{__shfl_sync(mask,solvedTemperature,0,8),0}.shifted(-wallTemperatureLow).times(wallConductance);
+            if(lane==0)net=net.minus(boundaryPower);
+            nodeEnergy=entryEnergy.shifted(gasSpecificEnthalpyIncrement);
+            nodeEnergy.add(net.times(GpuReal(deltaTSeconds)).dividedBy({nodeMass,0}));
+            candidateEnthalpy=nodeEnergy.high;
+        }else {
+            candidateEnthalpy = oldEnthalpy
           + gasSpecificEnthalpyIncrement
-          + deltaTSeconds*power/nodeMass;
+          + GpuReal(deltaTSeconds)*power/nodeMass;
+        }
         guessedTemperature =
             coldWallCarryTemperature
             (
@@ -248,5 +275,24 @@
         if (iteration == 0 && initiallyAllSolid && __all_sync(mask, guessedTemperature <= solidusTemperature))
             break;
     }
-
+    if constexpr (conservativelyAccounted){
+        // Account for exactly the node enthalpies that will be published, including
+        // gas heat where it is solved here. Both sides receive the same extensive J.
+        publishedRemainder=__shfl_sync(mask,coldWall1DGroupSum(nodeEnergy.low/GpuReal(8),mask),0,8);
+        const GpuReal after=static_cast<GpuReal>(candidateEnthalpy);
+        auto change=ugkp::gpu::CompensatedValue<GpuReal>{static_cast<GpuReal>(storedOldEnthalpy),0};
+        change.add(-after);
+        change.add(static_cast<GpuReal>(gasSpecificEnthalpyIncrement));
+        auto mean=change.times(GpuReal(.125));
+        for(int stride=4;stride;stride/=2){
+            const ugkp::gpu::CompensatedValue<GpuReal> other{
+                __shfl_down_sync(mask,mean.high,stride,8),__shfl_down_sync(mask,mean.low,stride,8)};
+            if(lane<stride)mean.add(other);
+        }
+        mean.add(entryRemainder);
+        mean.add(-publishedRemainder);
+        wallEnergyJ=mean.times(representedMassKg).high;
+    }
+    if constexpr(conservativelyAccounted)
+        if(!lane)Foam::gpuWall::setColdProfileRemainder(s,particleI,publishedRemainder);
 #include "GpuColdWall1DPublish.inl"

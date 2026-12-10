@@ -1,6 +1,7 @@
 #include "GpuPrecisionTypes.H"
 #include "GpuColdWallThermalCarry.cuh"
 #include "GpuColdWall1DAlgebra.cuh"
+#include "ContactLedger.cuh"
 #include "GpuColdWall1DGasOnly.cuh"
 #include "GpuPrecisionTypes.H"
 #ifndef GPU_THERMAL_GPU_COLD_WALL_1D_DEVICE_CUH
@@ -13,6 +14,7 @@
 
 
 
+template<bool conservativelyAccounted=false>
 __device__ bool advanceColdWall1DThermalGroup
 (
     DeviceState& s,
@@ -34,13 +36,81 @@ __device__ bool advanceColdWall1DThermalGroup
     GpuReal& meanTemperatureK,
     GpuReal& frozenFootprintAreaM2,
     GpuReal& wallEnergyJ,
-    const GpuTime gasExchangeDurationS = -1.0
+    const GpuTime gasExchangeDurationS = -1.0,
+    const GpuReal wallTemperatureLow = GpuReal(0),
+    const GpuReal representedMassKg = GpuReal(0)
 )
 {
 #include "GpuColdWall1DAdvance.inl"
 }
 
 #ifndef GPU_COLD_WALL_1D_ALGEBRA_ONLY
+
+template<bool conservativelyAccounted>
+__device__ inline GpuReal coldWallParcelAtWall(DeviceState& s,int i,int faceI,int lane,
+    unsigned mask,GpuTime dt,GpuReal wallTemperature,GpuReal wallLow=GpuReal(0))
+{
+#include "GpuColdWall1DInputs.inl"
+    const bool valid = advanceColdWall1DThermalGroup<conservativelyAccounted>
+    (
+        s,
+        i,
+        lane,
+        mask,
+        physicalVolume,
+        physicalMass,
+        maximumArea,
+        intrinsicArea,
+        duration,
+        peakTimeFraction,
+        activeDt,
+        wallTemperature,
+        wallEffusivity,
+        efficiency*s.particleWallContactAreaScale[faceI],
+        gasTemperatureK,
+        gasConductanceWK,
+        meanTemperature,
+        frozenArea,
+        wallEnergy,
+        dt,wallLow,s.pm[i]
+    );
+    if (!valid)
+    {
+        asm("trap;");
+    }
+    const GpuReal booked=conservativelyAccounted ? wallEnergy : parcelMultiplicity*wallEnergy;
+    if (lane == 0)
+    {
+        s.pT[i]=meanTemperature;
+        auto* ledger=finiteContact?s.particleWallReflectedEnergy:s.particleWallDepositedEnergy;
+        if constexpr(conservativelyAccounted){
+            ugkp::gpu::addContactLedger(ledger,s.nFaces,faceI,booked);
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+            if(finiteContact)ugkp::gpu::recordContactOutput<false>(s.wallEnergy,faceI,booked);
+#endif
+        }
+        else atomicAddParticleWallEnergyByFace(s,ledger,faceI,booked);
+    }
+    return booked;
+}
+
+__device__ void stageContactParcel(ugkp::gpu::ParticleSolidContactWorkspace& work,int row,int i,int face,
+    GpuReal gap)
+{
+    auto& link=work.links[i];
+    link.face=face;
+    link.gap=gap;
+    if(work.directoryLevel==1){
+        const int rank=atomicAdd(work.rowCount+row,1);
+        const unsigned leaders=__activemask();
+        const int warpLane=threadIdx.x&31;
+        const int first=__ffs(leaders)-1;
+        int base=0;
+        if(warpLane==first)base=atomicAdd(work.stagedCount,__popc(leaders));
+        base=__shfl_sync(leaders,base,first);
+        work.staged[base+__popc(leaders&((1u<<warpLane)-1u))]={i,rank};
+    }else link.next=atomicExch(work.heads+row,i);
+}
 
 __global__ void relaxColdWall1DParticlesToResidentGasKernel
 (
@@ -83,47 +153,22 @@ __global__ void relaxColdWall1DParticlesToResidentGasKernel
         {
             continue;
         }
-#include "GpuColdWall1DInputs.inl"
-        const bool valid = advanceColdWall1DThermalGroup
-        (
-            s,
-            i,
-            lane,
-            mask,
-            physicalVolume,
-            physicalMass,
-            maximumArea,
-            intrinsicArea,
-            duration,
-            peakTimeFraction,
-            activeDt,
-            ugkwp::particleWallTemperature(s,faceI),
-            wallEffusivity,
-            efficiency*s.particleWallContactAreaScale[faceI],
-            gasTemperatureK,
-            gasConductanceWK,
-            meanTemperature,
-            frozenArea,
-            wallEnergy,
-            dt
-        );
-        if (!valid)
-        {
-            asm("trap;");
+#ifdef GPU_PAIRED_PARTICLE_HEAT
+        __syncwarp(mask);
+        if(lane==0)publishPairedParticleGasHeat(s,i,dt);
+        __syncwarp(mask);
+#endif
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+        if(s.particleSolidContact.rowForFace){
+            const int row=s.particleSolidContact.rowForFace[faceI];
+            if(row>=0){
+                if(lane==0)stageContactParcel(s.particleSolidContact,row,i,faceI,GpuReal(0));
+                continue;
+            }
         }
-        if (lane == 0)
-        {
-            s.pT[i] = meanTemperature;
-            atomicAddParticleWallEnergyByFace
-            (
-                s,
-                finiteContact
-                  ? s.particleWallReflectedEnergy
-                  : s.particleWallDepositedEnergy,
-                faceI,
-                parcelMultiplicity*wallEnergy
-            );
-        }
+#endif
+        (void)coldWallParcelAtWall<false>(s,i,faceI,lane,mask,dt,
+            ugkwp::particleWallTemperature(s,faceI));
     }
 }
 

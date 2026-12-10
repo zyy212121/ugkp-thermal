@@ -11,12 +11,12 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     const int c,
     const int i,
     const GPU_OPERATOR_REAL collisionProbability,
-    GPU_OPERATOR_REAL& mass,
-    GPU_OPERATOR_REAL& momX,
-    GPU_OPERATOR_REAL& momY,
-    GPU_OPERATOR_REAL& momZ,
-    GPU_OPERATOR_REAL& energy,
-    GPU_OPERATOR_REAL& count
+    GpuReal& mass,
+    GpuReal& momX,
+    GpuReal& momY,
+    GpuReal& momZ,
+    GpuReal& energy,
+    GpuReal& count
 )
 {
     if
@@ -67,12 +67,10 @@ __device__ __forceinline__ void accumulateOnePoolParticle
 #define GPU_POOL_LOAD_LATE_THETA() if constexpr (LateThetaAndRng) theta = GPU_POOL_PARTICLE_THETA(s, i);
 #include "GpuPoolParticleContribution.inl"
 #undef GPU_POOL_LOAD_LATE_THETA
-    mass += m;
-    momX += m*ux;
-    momY += m*uy;
-    momZ += m*uz;
-    energy += m*specificEnergy;
-    count += GPU_OPERATOR_R(1.0);
+    const auto merged=mergeCollisionCentralMoments({mass,momX,momY,momZ,energy},
+        particleCollisionCentralMoment(m,ux,uy,uz,theta));
+    mass=merged.mass;momX=merged.ux;momY=merged.uy;momZ=merged.uz;energy=merged.q;
+    count = collisionCountWord(collisionCountFromWord(count)+1);
     if constexpr (PoissonMode && LateThetaAndRng) s.pRng[i] = rng;
     s.pStatus[i] = 2;
 }

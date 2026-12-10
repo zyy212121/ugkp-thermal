@@ -1,6 +1,7 @@
 #pragma once
 #include "../GpuPrecisionTypes.H"
 #include "CompensatedArithmetic.H"
+#include <limits>
 
 namespace ugkp::gpu {
 
@@ -57,6 +58,8 @@ struct FixedGradientBoundary {
     const int* selected=nullptr;
     FixedGradientFace* faces=nullptr;
     int count=0;
+    GpuReal* published=nullptr;
+    const GpuReal* gradientEnergy=nullptr;
     UGKP_FIXED_GRADIENT_HD FixedGradientFace* face(int b) const{
         return faces&&b>=0&&b<count&&selected[b]?faces+b:nullptr;
     }

@@ -33,9 +33,10 @@ View layout(ugkp::gpu::SnapshotLayout& layout, unsigned char* buffer, std::size_
 #undef UGKP_PARTICLE_ARRAY
     return out;
 }
-__global__ void pack(const DeviceState* state,gpuFshRestart::MutableView out) {
+__global__ void pack(const DeviceState* state,gpuFshRestart::MutableView out,double* clocks) {
     const auto& s=*state;
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<int(out.count);i+=blockDim.x*gridDim.x){
+        if(clocks)clocks[i]=s.particleEddyClock[i];
 #define UGKP_PARTICLE_WIRE_THETA(field) out.field[i]=particleRestartTheta(s.pStuck[i],s.field[i],s.pContactAge[i]);
 #define UGKP_PARTICLE_FIELD(field,value) out.field[i]=s.field[i];
 #define UGKP_PARTICLE_OPTIONAL(field,value) if(out.field) { const int j=s.field ? gpuWall::coldWallFieldSlot(s,s.field,i) : -1; out.field[i]=j>=0?s.field[j]:0; }
@@ -62,6 +63,9 @@ struct ChtRestartSnapshot::Storage {
     ugkp::gpu::FrozenReadback transfer;
     ugkp::gpu::SnapshotRange<GpuReal> previousFraction,residualMass;
     ugkp::gpu::SnapshotRange<int> sourceFaces;
+    ugkp::gpu::SnapshotRange<double> eddyClocks;
+    ugkp::gpu::SnapshotRange<unsigned long long> eddySerials;
+    bool dispersion=false;
     gpuFshRestart::MutableView frozenFields{};
     int count=0;
     cudaStream_t producer=nullptr;
@@ -81,14 +85,18 @@ int ChtRestartSnapshot::freeze(void* handle){
     target.previousFraction=size.allocate<GpuReal>(s->nCells);
     target.sourceFaces=size.allocate<int>(shape.sources);
     target.residualMass=size.allocate<GpuReal>(shape.sources);
+    target.dispersion=s->particleNearWall.dispersion && s->particleEddyClock;
+    target.eddyClocks=size.allocate<double>(target.dispersion?target.count:0);
+    target.eddySerials=size.allocate<unsigned long long>(target.dispersion?shape.sources:0);
     target.transfer.freeze(size.bytes,target.producer,[&](unsigned char* storage){
         if(target.count){
             ugkp::gpu::SnapshotLayout offsets;
             target.frozenFields=chtSnapshot::layout<gpuFshRestart::MutableView>(offsets,storage,target.count,*s);
             const int width=ugkp::gpu::workPlan().particleBlockThreads;
-            chtSnapshot::pack<<<(target.count+width-1)/width,width,0,target.producer>>>(s->deviceState,target.frozenFields);
+            chtSnapshot::pack<<<(target.count+width-1)/width,width,0,target.producer>>>(s->deviceState,target.frozenFields,target.eddyClocks.at(storage));
             ugkp::gpu::checkSnapshotCopy(cudaGetLastError(),"freeze CHT particle history");
         }
+        target.eddySerials.copy(storage,s->particleEddySerial,target.producer);
         target.previousFraction.copy(storage,s->epsGPrev,target.producer);
         target.sourceFaces.copy(storage,shape.sourceFaces,target.producer);
         target.residualMass.copy(storage,shape.sourceResidualMass,target.producer);
@@ -104,6 +112,8 @@ void ChtRestartSnapshot::write(const std::string& directory){
         // The new, truncated file may represent implicit-zero snapshot fields by holes.
         const ugkp::gpu::RestartZeroExtent zeros(out);
         gpuFshRestart::writeCurrent(out,particles,zeros);
+        if(s.dispersion)gpuFshRestart::writeEddyHistory(out,s.count,s.eddyClocks.at(bytes),
+            s.eddySerials.count,s.eddySerials.at(bytes));
     });
     chtSnapshot::publish(directory+"/gpuResidentStrictEpsGPrev.dat",[&](auto& out){
         out.precision(std::numeric_limits<double>::max_digits10);out<<std::scientific<<s.previousFraction.count<<'\n';

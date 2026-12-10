@@ -45,11 +45,8 @@
                    *s.particleWallSpecificHeatJkgK
                    *s.particleWallConductivityWmK
                 ));
-            const Foam::gpuThermal::AluminaLiquidProperties material =
-                Foam::gpuThermal::liquidAluminaProperties(s.pT[i]);
             const GPU_OPERATOR_REAL physicalMass =
-                (Foam::gpuThermal::finiteContactPi/GPU_OPERATOR_R(6.0))
-               *material.densityKgM3*s.pd[i]*s.pd[i]*s.pd[i];
+                ugkwp::ParticleMaterial{s.rhoSolid}.sphereMass(s.pd[i]);
             const GPU_OPERATOR_REAL conductanceTimeIntegral =
                 Foam::gpuThermal::finiteContactWallConductanceTimeIntegral
                 (
@@ -124,6 +121,7 @@
             const Foam::gpuThermal::CapillaryDetachmentState capillary =
                 Foam::gpuThermal::evaluateCapillaryDetachmentState
                 (
+                    ugkwp::ParticleMaterial{s.rhoSolid},
                     s.pT[i], s.pd[i], s.particleWallAdhesionEnergyScale,
                     s.particleWallContactAngleCosine
                 );
@@ -146,12 +144,14 @@
 
         if (detach)
         {
-            const double releaseEnergy = releaseAtRest
-                ? frozenReleaseSpecificEnergy(s,i,8) : 0.;
+            if (coldWallContact)
+                ugkp::finishColdWallEnthalpy(s,i,releaseAtRest,
+                    frozenReleaseKineticHeat(GPU_OPERATOR_REAL(s.puxOld[i]),
+                        GPU_OPERATOR_REAL(s.puyOld[i]),GPU_OPERATOR_REAL(s.puzOld[i])));
             if (releaseAtRest) {
-                s.puxOld[i] = GPU_OPERATOR_R(0.0);
-                s.puyOld[i] = GPU_OPERATOR_R(0.0);
-                s.puzOld[i] = GPU_OPERATOR_R(0.0);
+                s.puxOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
+                s.puyOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
+                s.puzOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
             }
             s.pux[i] = s.puxOld[i];
             s.puy[i] = s.puyOld[i];
@@ -166,7 +166,6 @@
             s.pContactPeakFraction[i] = 0.0;
             clearColdWallParticleState(s, i);
             clearColdWall2DParticleState(s, i);
-            if (releaseAtRest) publishFrozenReleaseEnergy(s,i,releaseEnergy,true);
         }
         else if (enterLongDeposit)
         {

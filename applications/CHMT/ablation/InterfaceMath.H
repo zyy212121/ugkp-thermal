@@ -1,7 +1,8 @@
 #ifndef CHMT_ABLATION_INTERFACEMATH_H
 #define CHMT_ABLATION_INTERFACEMATH_H
 #include "gpu/OrderedBisectionProbe.H"
-#include "film/FilmMath.H"
+#include "materials/Reaction.H"
+#include "coupling/ExchangeLedger.H"
 #include "gpu/CommonGasTraction.H"
 #include "../../../common/gasWall/WallModel.H"
 #include "ablation/SurfaceRootOffset.H"
@@ -304,33 +305,13 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
     }
     output=result;team.sync();return true;
 }
-CHMT_HD inline bool hertzKnudsenFlux(const FilmQ& film, const Real* gasY, Real pressure,
-    Real T, const PhysicsConfig& p, Real* flux) {
-    if ((film.mass<=0 || T<=0 || !finite(T))) return false;
-    Real molecularSum=0;
-    for (int s=0; s<Ns; ++s) molecularSum+=film.species[s]*p.species[s].R;
-    if ((!(molecularSum>0))) return false;
-    for (int s=0; s<Ns; ++s) {
-        const Real alpha=physicalFraction(p,p.material.evaporationAccommodation[s],s);
-        const Real activity=film.species[s]*p.species[s].R/molecularSum;
-        const Real saturation=p.material.saturationPressureScale[s]
-            *::exp(-p.material.saturationTemperature[s]/T);
-        flux[s]=alpha*(activity*saturation-interfacePartialPressure(pressure,gasY,p,s))
-            /::sqrt(2*3.14159265358979323846*p.species[s].R*T);
-        if ((!finite(flux[s]))) return false;
-    }
-    return true;
-}
-
 struct SurfacePhysicsInput {
     GasWallClosureContext wallContext{};
     GasPrimitive bulk{};
     GasGradient gradient{};
     GasQ gasInventory{};
     SolidQ solid{}, solidBase{}, solidLocalRate{};
-    FilmQ film{}, filmBase{}, filmLocalRate{};
-    FilmAux aux{};
-    bool hasSolid=false, hasFilm=false, useAcceptedFlux=false;
+    bool hasSolid=false, useAcceptedFlux=false;
     bool ablating=true;
     Real solidVolume=0, area=0, gasDistance=0, solidDistance=0, dt=0;
     Vec3 normal{}, baseVelocity{};
@@ -338,7 +319,7 @@ struct SurfacePhysicsInput {
     Vec3 gasNormal{}, solidNormal{};
     bool useSweptGeometry=false;
     Real gasSweptRate=0, solidSweptRate=0;
-    Real filmTransportMassRate=0, sideMeshVolumeRate=0;
+    Real sideMeshVolumeRate=0;
     Real acceptedGasSpecies[Ns]{}, acceptedPoreSpecies[Ns]{}, acceptedPoreSweep[Ns]{}, acceptedCondensed[Nc]{};
     Real acceptedPhaseMass=0;
 };
@@ -357,381 +338,14 @@ struct SurfacePhysicsResult {
     Real topTemperature=0, topTemperatureLow=0, bottomTemperature=0, solidSpeed=0, topSpeed=0;
     Real radiationFlux=0, thermalResidual=0;
     Real gasWallSpeed=0, solidWallSpeed=0;
-    Real liquidTopNormal=0, liquidBottomNormal=0;
-    Real solidRecessionResidual=0, filmVolumeResidual=0;
+    Real solidRecessionResidual=0;
     Vec3 shear{}, gasShear{}, traction{};
-    bool wet=false;
 };
-CHMT_HD inline Real phaseRateFromHeat(Real power, Real latent, Real densityJump) {
-    if ((!(latent>0) || !finite(power))) return undefinedValue();
-    Real low=0, high=absValue(power)/latent;
-    for (int iteration=0; iteration<80; ++iteration) {
-        const Real rate=0.5*(low+high);
-        const Real value=rate*(latent+0.5*rate*rate*densityJump*densityJump);
-        if (value>absValue(power)) high=rate; else low=rate;
-    }
-    return (power>=0 ? 1 : -1)*0.5*(low+high);
-}
-
-
 CHMT_HD inline Real surfaceDonorFraction(Real available,Real scale,Real loss) {
     const Real withdrawal=auditProduct(scale,loss);
     if(withdrawal<=available)return 1;
     return scale>=1?(available/scale)/loss:(available/loss)/scale;
 }
-CHMT_HD inline Real surfaceArrheniusRate(const Reaction& r, const Real* gasOrder,
-    const SurfacePhysicsInput& in, const GasPrimitive& gas, Real T) {
-    if(!finite(T)||T<=0||!finite(r.A)||r.A<0||!finite(r.temperaturePower)
-        ||!finite(r.activationEnergy)||r.activationEnergy<0)return undefinedValue();
-    bool zero=r.A==0;Real concentrationLog=0;
-    for(int c=0;c<Nc;++c){const Real order=r.order[c];
-        if(!finite(order)||order<0)return undefinedValue();
-        if(order==0)continue;
-        const Real mass=in.solid.condensed[c];
-        if(!finite(mass)||mass<0||!finite(in.solidVolume)||in.solidVolume<=0)return undefinedValue();
-        if(mass==0)zero=true;
-        else concentrationLog=auditAdd(concentrationLog,auditProduct(order,::log(mass)-::log(in.solidVolume)));
-    }
-    for(int species=0;species<Ns;++species){const Real order=gasOrder[species];
-        if(!finite(order)||order<0)return undefinedValue();
-        if(order==0)continue;
-        if(!finite(gas.rho)||gas.rho<0||!finite(gas.Y[species])||gas.Y[species]<0)return undefinedValue();
-        if(gas.rho==0||gas.Y[species]==0)zero=true;
-        else concentrationLog=auditAdd(concentrationLog,auditProduct(order,::log(gas.rho)+::log(gas.Y[species])));
-    }
-    if(zero)return 0;
-    const Real activation=(T<1&&r.activationEnergy>std::numeric_limits<Real>::max()*T)
-        ?std::numeric_limits<Real>::infinity():(r.activationEnergy/T)/universalGasConstant;
-    Real logarithm=auditAdd(::log(r.A),auditProduct(r.temperaturePower,::log(T)));
-    logarithm=auditAdd(auditDifference(logarithm,activation),concentrationLog);
-    if(logarithm!=logarithm)return undefinedValue();
-    const Real maximumLog=::log(std::numeric_limits<Real>::max());
-    if(logarithm>maximumLog)return std::numeric_limits<Real>::infinity();
-    if(logarithm<::log(std::numeric_limits<Real>::denorm_min())-::log(Real(2)))return 0;
-    return ::exp(logarithm);
-}
-CHMT_HD inline bool evaluateSurfaceTemperature(const SurfacePhysicsInput& in,
-    const PhysicsConfig& p, const MaterialPrimitive& material, Real filmT, Real topT,
-    bool birth, SurfacePhysicsResult& out,bool* numericalFailure=nullptr) {
-    if(numericalFailure)*numericalFailure=true;
-    if((p.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe&&p.wallModel.family!=ugkwp::gaswall::WallFamily::BoundaryLayer))return false;
-    const Real mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-        ?in.wallContext.mechanicalPressure:in.bulk.pressure;
-    if((!finite(mechanicalPressure)||mechanicalPressure<=0))return surfacePressureFailure(p,mechanicalPressure);
-    SurfacePhysicsResult result;
-    const int phase=p.material.phaseCondensed;
-    const Real gasRatio=in.gasArea/in.area;
-    const Real solidRatio=in.hasSolid ? in.solidArea/in.area : 0;
-    const Real gasProjection=dot(in.normal,in.gasNormal);
-    const Real solidProjection=in.hasSolid ? dot(in.normal,in.solidNormal) : 1;
-    result.wet=in.hasFilm && (in.film.mass>0 || birth);
-    result.topTemperature=topT;
-    const Real gasConductivity=gasMolecularConductivity(p,topT,in.bulk.Y);
-    const Real gasConductance=gasConductivity>0
-        ? 1/(in.gasDistance/gasConductivity+p.material.gasContactResistance) : 0;
-    const Real solidConductance=in.hasSolid && material.conductivity>0
-        ? 1/(in.solidDistance/material.conductivity+p.material.solidContactResistance) : 0;
-    const Real thickness=in.hasFilm && in.film.mass>0 ? in.film.mass/(p.liquid.rho*in.area) : 0;
-    const Real liquidConductance=thickness>0 && p.liquid.conductivity>0
-        ? 2*p.liquid.conductivity/thickness : 0;
-    result.radiationFlux=0;
-    Real bottomT=in.hasSolid ? material.temperature : filmT;
-    EnergyReal bottomLow=in.hasSolid?material.temperatureLow:EnergyReal(0);
-    Real phaseRate=0;
-    if (result.wet && in.hasSolid) {
-        if (p.material.enableMelting) {
-            if ((phase<0 || phase>=Nc)) return false;
-            bottomT=p.meltTemperature;bottomLow=0;
-            const Real latent=liquidH(p,bottomT,in.bulk.pressure)
-                -condensedE(p.condensed[phase],bottomT)-in.bulk.pressure/p.condensed[phase].rho;
-            Real gasIncomingHeat=gasRatio*gasConductance*(in.bulk.temperature-bottomT);
-            if(birth&&p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
-                Real zeroFlux[Ns]{};InterfaceGasClosure birthClosure;
-                if(!evaluateInterfaceGasClosure(in.bulk,in.gradient,bottomT,in.gasDistance,in.baseVelocity,
-                    in.gasNormal,0,zeroFlux,p.tolerances.absoluteMass,p,in.wallContext,birthClosure,numericalFailure))return false;
-                gasIncomingHeat=-gasRatio*birthClosure.conductiveHeatFlux;
-            }
-            const Real heat=birth
-                ? solidConductance*material.temperatureDifference(bottomT,bottomLow)
-                    +(gasIncomingHeat+result.radiationFlux)/solidRatio
-                : solidConductance*material.temperatureDifference(bottomT,bottomLow)
-                    +solidProjection*liquidConductance*(filmT-bottomT);
-            phaseRate=solidRatio*phaseRateFromHeat(heat,latent,1/p.liquid.rho-1/p.condensed[phase].rho);
-            if ((!finite(phaseRate))) return interfaceFailure(p,3846,phaseRate,phase,ugkp::diagnostics::Code::NonFinite);
-            if ((birth && phaseRate<0)) return false;
-        } else if (solidConductance+solidProjection*liquidConductance>0) {
-            const auto delta=MaterialTemperature{material.temperature,material.temperatureLow}.shifted(-filmT);
-            const auto bottom=delta.times(solidConductance/(solidConductance+solidProjection*liquidConductance)).shifted(filmT);
-            bottomT=bottom.high;bottomLow=bottom.low;
-        }
-    }
-    if (in.useAcceptedFlux) phaseRate=in.acceptedPhaseMass;
-    result.bottomTemperature=bottomT;
-    Real Y[Ns]{};
-    for (int s=0; s<Ns; ++s) Y[s]=in.bulk.Y[s];
-    bool compositionConverged=false;Real compositionChange=0;
-    InterfaceGasClosure wallClosure;
-
-
-    bool wallClosureReady=false;
-    Real wallClosureSpecies[Ns]{},wallClosureSpeed=0;
-    Vec3 wallClosureVelocity{};
-    for (int iteration=0; iteration<60; ++iteration) {
-        SurfacePhysicsResult trial;
-        trial.wet=result.wet;
-        trial.phaseMass=phaseRate;
-        GasPrimitive provisional;
-        if (!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},in.gasNormal,0,0,p,provisional,numericalFailure)) return false;
-        if (in.useAcceptedFlux) {
-            for (int s=0; s<Ns; ++s) {
-                trial.gasSpecies[s]=in.acceptedGasSpecies[s];
-                trial.poreSpecies[s]=in.acceptedPoreSpecies[s];
-                trial.poreSweep[s]=in.acceptedPoreSweep[s];
-                trial.poreDarcy[s]=trial.poreSpecies[s]-trial.poreSweep[s];
-            }
-            for (int c=0; c<Nc; ++c) trial.condensed[c]=in.acceptedCondensed[c];
-        } else {
-            if (result.wet && p.material.evaporation==EvaporationLaw::HertzKnudsen && !birth) {
-                if (!hertzKnudsenFlux(in.film,Y,in.bulk.pressure,topT,p,trial.gasSpecies)) return false;
-                for (int species=0; species<Ns; ++species) trial.gasSpecies[species]*=gasRatio;
-            }
-            if (!result.wet && p.material.enableSurfaceReactions) {
-                if (!in.hasSolid) {if(numericalFailure)*numericalFailure=false;return false;}
-                for (int r=0; r<p.material.nSurfaceReactions; ++r) {
-                    const Reaction& reaction=p.material.surfaceReactions[r];
-                    const Real rate=solidRatio*surfaceArrheniusRate(
-                        reaction,p.material.surfaceGasOrder[r],in,provisional,topT);
-                    if ((!finite(rate) || rate<0)) return interfaceFailure(p,3845,rate,r);
-                    for (int c=0; c<Nc; ++c) trial.condensed[c]-=rate*reaction.condensedNu[c];
-                    for (int s=0; s<Ns; ++s) trial.gasSpecies[s]+=rate*reaction.gasNu[s];
-                }
-            }
-        }
-        Real consumedVolume=0;
-        for (int c=0; c<Nc; ++c) if (trial.condensed[c]!=0) {
-            if (!in.hasSolid) {if(numericalFailure)*numericalFailure=false;return false;}
-            if(!validCondensed(p.condensed[c]))return false;
-            consumedVolume+=trial.condensed[c]/p.condensed[c].rho;
-        }
-        if (trial.phaseMass!=0) {
-            if (!in.hasSolid) {if(numericalFailure)*numericalFailure=false;return false;}
-            if((phase<0 || phase>=Nc || !validCondensed(p.condensed[phase])))return false;
-            consumedVolume+=trial.phaseMass/p.condensed[phase].rho;
-        }
-        const Real packing=in.hasSolid ? 1-material.porosity : 1;
-        trial.solidSpeed=in.hasSolid ? -consumedVolume/(solidRatio*packing) : 0;
-        trial.solidWallSpeed=in.hasSolid && in.useSweptGeometry
-            ? in.solidSweptRate/in.solidArea : trial.solidSpeed;
-        if (!in.useAcceptedFlux && in.hasSolid) {
-            Real superficial=0;
-            if (p.material.enablePoreOutflow && p.permeability>0) {
-                superficial=p.permeability/p.poreViscosity
-                    *((material.pressure-in.bulk.pressure)/in.solidDistance
-                        +material.poreDensity*dot(p.gravity,in.solidNormal));
-            }
-
-            const Real poreSweep=-material.porosity*trial.solidWallSpeed;
-            for (int s=0; s<Ns; ++s) {
-                const Real poreDensity=material.porosity>0
-                    ? in.solid.pore[s]/(material.porosity*in.solidVolume) : 0;
-                trial.poreDarcy[s]=solidRatio*(superficial>=0 ? superficial*poreDensity
-                    : superficial*provisional.rho*Y[s]);
-                trial.poreSweep[s]=solidRatio*(poreSweep>=0 ? poreSweep*poreDensity
-                    : poreSweep*provisional.rho*Y[s]);
-                trial.poreSpecies[s]=trial.poreDarcy[s]+trial.poreSweep[s];
-
-
-
-
-
-                if(result.wet&&(trial.poreDarcy[s]!=0||trial.poreSweep[s]!=0))
-                    return interfaceFailure(p,3870,trial.poreDarcy[s]!=0?trial.poreDarcy[s]:trial.poreSweep[s],s,
-                        ugkp::diagnostics::Code::MissingOperator,trial.poreDarcy[s]!=0?trial.poreSweep[s]:trial.poreDarcy[s]);
-            }
-        }
-        Real factor=1;
-        if (!in.useAcceptedFlux && in.dt>0) {
-            const Real scale=in.area*in.dt;
-            for (int c=0; c<Nc; ++c) {
-                const Real loss=trial.condensed[c]+(c==phase ? trial.phaseMass : 0);
-                if (loss>0) {
-                    const Real available=in.solidBase.condensed[c]+in.dt*in.solidLocalRate.condensed[c];
-                    factor=minValue(factor,surfaceDonorFraction(available,scale,loss));
-                }
-            }
-            for (int s=0; s<Ns; ++s) {
-                if (trial.poreSpecies[s]>0) {
-                    const Real available=in.solidBase.pore[s]+in.dt*in.solidLocalRate.pore[s];
-                    factor=minValue(factor,surfaceDonorFraction(available,scale,trial.poreSpecies[s]));
-                }
-                const Real gasLoss=-trial.gasSpecies[s]-trial.poreSpecies[s];
-                if (gasLoss>0) factor=minValue(factor,surfaceDonorFraction(in.gasInventory.species[s],scale,gasLoss));
-                if (result.wet) {
-                    const Real filmLoss=trial.gasSpecies[s]-trial.phaseMass*physicalFraction(p,p.material.phaseFilmY[s],s);
-                    if (filmLoss>0) {
-                        const Real available=in.filmBase.species[s]+in.dt*in.filmLocalRate.species[s];
-                        factor=minValue(factor,surfaceDonorFraction(available,scale,filmLoss));
-                    }
-                }
-            }
-            if ((!finite(factor) || factor<0)) return false;
-        }
-
-
-
-        if (in.useSweptGeometry && factor<1) {
-            for (int species=0; species<Ns; ++species) if ((trial.poreSweep[species]!=0)) return false;
-        }
-        trial.phaseMass*=factor;
-        trial.solidSpeed*=factor;
-        if (!in.useSweptGeometry) trial.solidWallSpeed=trial.solidSpeed;
-        Real J=0, filmLoss=0;
-        Real allSpecies[Ns]{};
-        for (int c=0; c<Nc; ++c) trial.condensed[c]*=factor;
-        for (int s=0; s<Ns; ++s) {
-            trial.gasSpecies[s]*=factor;
-            trial.poreSpecies[s]*=factor;
-            trial.poreDarcy[s]*=factor;
-            trial.poreSweep[s]*=factor;
-            allSpecies[s]=trial.gasSpecies[s]+trial.poreSpecies[s];
-            J+=allSpecies[s]; filmLoss+=trial.gasSpecies[s];
-        }
-        const Real filmVolumeRate=result.wet
-            ? (in.filmTransportMassRate+in.area*(trial.phaseMass-filmLoss))/p.liquid.rho : 0;
-        trial.topSpeed=result.wet
-            ? (in.solidArea*trial.solidSpeed+filmVolumeRate-in.sideMeshVolumeRate)/in.gasArea
-            : trial.solidSpeed;
-        trial.gasWallSpeed=in.useSweptGeometry ? in.gasSweptRate/in.gasArea : trial.topSpeed;
-        trial.solidRecessionResidual=in.hasSolid && in.useSweptGeometry
-            ? in.solidSweptRate-in.solidArea*trial.solidSpeed : 0;
-        trial.filmVolumeResidual=in.useSweptGeometry
-            ? filmVolumeRate-(in.gasSweptRate-in.solidSweptRate
-                +(result.wet ? in.sideMeshVolumeRate : 0)) : 0;
-        for (int species=0; species<Ns; ++species) allSpecies[species]/=gasRatio;
-        Real nextY[Ns]{};
-        const Real fluxTolerance=in.dt>0
-            ? p.tolerances.absoluteMass/(in.dt*in.gasArea) : p.tolerances.absoluteMass;
-        if(p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
-            Vec3 velocity=in.baseVelocity;
-            if(result.wet){const Vec3 tangent=in.aux.topVelocity-in.normal*dot(in.aux.topVelocity,in.normal);
-                const Real normalVelocity=(trial.gasWallSpeed+filmLoss/(gasRatio*p.liquid.rho)-dot(tangent,in.gasNormal))/gasProjection;
-                velocity=tangent+in.normal*normalVelocity;}
-            bool sameClosure=wallClosureReady && trial.gasWallSpeed==wallClosureSpeed
-                && velocity.x==wallClosureVelocity.x && velocity.y==wallClosureVelocity.y
-                && velocity.z==wallClosureVelocity.z;
-            for(int s=0;s<Ns;++s) sameClosure=sameClosure && allSpecies[s]==wallClosureSpecies[s];
-            if(!sameClosure){
-                if(!evaluateInterfaceGasClosure(in.bulk,in.gradient,topT,in.gasDistance,velocity,in.gasNormal,
-                    trial.gasWallSpeed,allSpecies,fluxTolerance,p,in.wallContext,wallClosure,numericalFailure))return false;
-                wallClosureReady=true;wallClosureSpeed=trial.gasWallSpeed;wallClosureVelocity=velocity;
-                for(int s=0;s<Ns;++s)wallClosureSpecies[s]=allSpecies[s];
-            }
-            for(int s=0;s<Ns;++s)nextY[s]=wallClosure.trace.Y[s];
-        }else if (!interfaceComposition(allSpecies,in.bulk.Y,in.bulk.pressure,topT,in.gasDistance,
-            p,fluxTolerance,nextY)) return false;
-        Real change=0;
-        for (int s=0; s<Ns; ++s) change=maxValue(change,absValue(nextY[s]-Y[s]));
-        for (int s=0; s<Ns; ++s) Y[s]=0.5*(Y[s]+nextY[s]);
-        result.gasState=provisional;
-        for (int s=0; s<Ns; ++s) {
-            result.gasSpecies[s]=trial.gasSpecies[s]; result.poreSpecies[s]=trial.poreSpecies[s];
-            result.poreDarcy[s]=trial.poreDarcy[s]; result.poreSweep[s]=trial.poreSweep[s];
-        }
-        for (int c=0; c<Nc; ++c) result.condensed[c]=trial.condensed[c];
-        result.phaseMass=trial.phaseMass;
-        result.solidSpeed=trial.solidSpeed; result.topSpeed=trial.topSpeed;
-        result.solidWallSpeed=trial.solidWallSpeed; result.gasWallSpeed=trial.gasWallSpeed;
-        result.solidRecessionResidual=trial.solidRecessionResidual;
-        result.filmVolumeResidual=trial.filmVolumeResidual;
-        Vec3 liquidTrace=in.baseVelocity;
-        if (result.wet) {
-            const Vec3 tangent=in.aux.topVelocity-in.normal*dot(in.aux.topVelocity,in.normal);
-            result.liquidTopNormal=(trial.gasWallSpeed+filmLoss/(gasRatio*p.liquid.rho)
-                -dot(tangent,in.gasNormal))/gasProjection;
-            liquidTrace=tangent+in.normal*result.liquidTopNormal;
-        }
-        if (!makeInterfacePrimitive(nextY,topT,in.bulk.pressure,liquidTrace,in.gasNormal,
-            trial.gasWallSpeed,J/gasRatio,p,result.gasState,numericalFailure)) return false;
-        compositionChange=change;
-        if (change<=p.tolerances.relativeMass+1e-12) { compositionConverged=true; break; }
-    }
-    if (!compositionConverged) surfaceCompositionWarning(p,compositionChange,p.tolerances.relativeMass+1e-12);
-    Vec3 liquidTop{};
-    if (result.wet) {
-        liquidTop=in.aux.topVelocity-in.normal*dot(in.aux.topVelocity,in.normal)
-            +in.normal*result.liquidTopNormal;
-    }
-    GasGradient gradient=in.gradient;
-    const Vec3 difference=in.bulk.velocity-result.gasState.velocity;
-    gradient.velocity[0]+=in.gasNormal*(difference.x/in.gasDistance-dot(gradient.velocity[0],in.gasNormal));
-    gradient.velocity[1]+=in.gasNormal*(difference.y/in.gasDistance-dot(gradient.velocity[1],in.gasNormal));
-    gradient.velocity[2]+=in.gasNormal*(difference.z/in.gasDistance-dot(gradient.velocity[2],in.gasNormal));
-
-    result.traction=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-        ?wallClosure.traction:viscousTraction(gradient,in.gasNormal,gasMolecularViscosity(p,result.gasState.temperature,result.gasState.Y),0);
-    result.gasShear=result.traction-in.gasNormal*dot(result.traction,in.gasNormal);
-    result.shear=(result.gasShear-in.normal*dot(result.gasShear,in.normal))*gasRatio;
-    Real primaryJ=0, poreJ=0, poreDonorEnergy=0, solidDonorEnergy=0;
-    for (int s=0; s<Ns; ++s) {
-        primaryJ+=result.gasSpecies[s]; poreJ+=result.poreSpecies[s];
-        result.gasAdvective+=result.gasSpecies[s]*speciesH(p.species[s],topT);
-        result.poreEnergy+=result.poreSpecies[s]*speciesH(p.species[s],topT);
-        const Real darcyT=result.poreDarcy[s]>=0 ? material.temperature : topT;
-        const Real sweepT=result.poreSweep[s]>=0 ? material.temperature : topT;
-        poreDonorEnergy+=result.poreDarcy[s]*speciesH(p.species[s],darcyT)
-            +result.poreSweep[s]*speciesE(p.species[s],sweepT);
-    }
-    const Real gasKE=0.5*dot(result.gasState.velocity,result.gasState.velocity);
-    result.gasAdvective+=primaryJ*gasKE;
-    result.poreEnergy+=poreJ*gasKE;
-    result.gasConductive=gasRatio*((p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer||p.gasTransportCoefficients.prandtlSpecies>=0)
-        ?wallClosure.conductiveHeatFlux:gasConductance*(topT-in.bulk.temperature));
-    result.gasPressureWork=gasRatio*mechanicalPressure*result.gasWallSpeed;
-    result.gasViscousWork=-gasRatio*dot(result.traction,result.gasState.velocity);
-    result.gasEnergy=result.gasAdvective+result.gasConductive+result.gasPressureWork+result.gasViscousWork;
-    const Real solidHeat=solidRatio*solidConductance*material.temperatureDifference(bottomT,bottomLow);
-    if (result.wet && in.hasSolid) {
-        if (result.phaseMass!=0) {
-            if ((phase<0 || phase>=Nc || !validCondensed(p.condensed[phase]))) return false;
-            result.phaseAdvective=result.phaseMass*(condensedE(p.condensed[phase],bottomT)
-                +in.bulk.pressure/p.condensed[phase].rho);
-        }
-        result.phaseConductive=solidHeat;
-        result.phasePressureWork=solidRatio*in.bulk.pressure*result.solidWallSpeed;
-        result.phaseViscousWork=0;
-        result.phaseEnergy=result.phaseAdvective+result.phaseConductive+result.phasePressureWork;
-        const Vec3 baseTangent=in.baseVelocity-in.normal*dot(in.baseVelocity,in.normal);
-        result.liquidBottomNormal=(result.solidWallSpeed+result.phaseMass/(solidRatio*p.liquid.rho)
-            -dot(baseTangent,in.solidNormal))/solidProjection;
-        const Vec3 liquidBottom=baseTangent+in.normal*result.liquidBottomNormal;
-        result.bottomKineticAdvection=-0.5*result.phaseMass*dot(liquidBottom,liquidBottom);
-    }
-    if (result.wet) {
-        result.topKineticAdvection=0.5*primaryJ*dot(liquidTop,liquidTop);
-        const Real liquidOut=gasRatio*physicalInterfaceEnergy(primaryJ/gasRatio,
-            primaryJ/gasRatio*liquidH(p,topT,in.bulk.pressure),liquidTop,mechanicalPressure,
-            result.gasWallSpeed,dot(result.gasShear,liquidTop),
-            gasProjection*liquidConductance*(filmT-topT));
-        result.thermalResidual=birth ? 0 : result.gasEnergy-liquidOut-result.radiationFlux;
-    } else {
-        for (int c=0; c<Nc; ++c) if (result.condensed[c]!=0) {
-            solidDonorEnergy+=result.condensed[c]*condensedE(p.condensed[c],topT);
-        }
-        result.thermalResidual=result.gasEnergy+result.poreEnergy-solidDonorEnergy-poreDonorEnergy
-            -solidRatio*solidConductance*material.temperatureDifference(topT)-result.radiationFlux;
-    }
-    if ((!finite(result.thermalResidual) || !finite(result.phaseEnergy))) return surfaceEnergyFailure(p,result.thermalResidual,result.phaseEnergy);
-    out=result; return true;
-}
-
-
-struct LegacySurfaceEvaluation {
-    CHMT_HD static bool evaluate(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-        const MaterialPrimitive& material,Real filmT,Real topT,bool birth,
-        SurfacePhysicsResult& out,bool* numericalFailure) {
-        return evaluateSurfaceTemperature(in,p,material,filmT,topT,birth,out,numericalFailure);
-    }
-};
 struct SurfaceRootTrace {
     Real attempted=0;bool hasAttempt=false,hasCompleted=false;
     SurfacePhysicsResult completedState{};
@@ -789,9 +403,9 @@ template<class Evaluation,class=void> struct HasSurfaceBisectionBatch:std::false
 template<class Evaluation> struct HasSurfaceBisectionBatch<Evaluation,std::void_t<decltype(&Evaluation::evaluateBisection)>>:std::true_type {};
 template<class Evaluation,class=void> struct HasSurfaceTemperatureOffset:std::false_type {};
 template<class Evaluation> struct HasSurfaceTemperatureOffset<Evaluation,std::void_t<decltype(&Evaluation::evaluateOffset)>>:std::true_type {};
-template<bool Track=false,class Evaluation=LegacySurfaceEvaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
+template<bool Track=false,class Evaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, const PhysicsConfig& p,
-    const PhysicsConfig& trialPhysics,const MaterialPrimitive& material, Real filmT, Real lo, Real hi,
+    const PhysicsConfig& trialPhysics,const MaterialPrimitive& material, Real lo, Real hi,
     SurfacePhysicsResult left, SurfacePhysicsResult right, SurfacePhysicsResult& out,SurfaceRootTrace* trace=nullptr,bool* numericalFailure=nullptr,
     const Team& team=Team{}) {
     if ((left.thermalResidual>0)==(right.thermalResidual>0)
@@ -805,8 +419,8 @@ CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, con
         if(Track){trace->attempted=T;trace->hasAttempt=true;}
         bool valid=false;
         if constexpr(HasSurfaceBisectionBatch<Evaluation>::value)
-            valid=Evaluation::evaluateBisection(in,trialPhysics,material,filmT,lo,hi,probes,candidate,numericalFailure);
-        else valid=Evaluation::evaluate(in,trialPhysics,material,filmT,T,false,candidate,numericalFailure);
+            valid=Evaluation::evaluateBisection(in,trialPhysics,material,lo,hi,probes,candidate,numericalFailure);
+        else valid=Evaluation::evaluate(in,trialPhysics,material,T,false,candidate,numericalFailure);
         if(!valid)return false;
         if(Track){trace->completedState=candidate;trace->hasCompleted=true;}
         const Real fluxTolerance=surfaceThermalFluxTolerance(in,p,candidate);
@@ -819,7 +433,7 @@ CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, con
             if constexpr(HasSurfaceTemperatureOffset<Evaluation>::value){
                 if((T==lo||T==hi)&&Evaluation::supportsOffset(p)){
                     auto evaluate=[&](auto value,SurfacePhysicsResult& result){
-                        return Evaluation::evaluateOffset(in,trialPhysics,material,filmT,value,result,numericalFailure);
+                        return Evaluation::evaluateOffset(in,trialPhysics,material,value,result,numericalFailure);
                     };
                     auto tolerance=[&](const SurfacePhysicsResult& result){return surfaceThermalFluxTolerance(in,p,result);};
                     bool converged=false;
@@ -838,35 +452,20 @@ CHMT_HD inline bool bisectFeasibleSurfaceImpl(const SurfacePhysicsInput& in, con
     }
     return false;
 }
-template<bool Track=false,class Evaluation=LegacySurfaceEvaluation>
-CHMT_HD inline bool bisectFeasibleSurface(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-    const MaterialPrimitive& material,Real filmT,Real lo,Real hi,
-    SurfacePhysicsResult left,SurfacePhysicsResult right,SurfacePhysicsResult& out,
-    SurfaceRootTrace* trace=nullptr,bool* numericalFailure=nullptr) {
-    if(!surfaceTemperatureConfiguration(in,p))return false;
-    auto trialPhysics=p;
-    trialPhysics.diagnostics=nullptr;trialPhysics.tolerances.diagnostics=nullptr;
-    auto trialInput=in;trialInput.wallContext.failureStatus=nullptr;
-    SurfacePhysicsResult candidate;
-    if(!bisectFeasibleSurfaceImpl<Track,Evaluation>(trialInput,p,trialPhysics,material,filmT,lo,hi,left,right,candidate,trace,numericalFailure))return false;
-    if constexpr(HasSurfaceTemperatureOffset<Evaluation>::value)
-        return Evaluation::evaluateOffset(in,p,material,filmT,{candidate.topTemperature,candidate.topTemperatureLow},out,numericalFailure);
-    return Evaluation::evaluate(in,p,material,filmT,candidate.topTemperature,false,out,numericalFailure);
-}
-template<bool Track=false,class Evaluation=LegacySurfaceEvaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
+template<bool Track=false,class Evaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool findFeasibleSurfaceRootImpl(const SurfacePhysicsInput& in, const PhysicsConfig& p,
     const PhysicsConfig& trialPhysics,
-    const MaterialPrimitive& material, Real filmT, Real lo, Real hi, SurfacePhysicsResult& out,SurfaceRootTrace* trace=nullptr,bool* numericalFailure=nullptr,
+    const MaterialPrimitive& material, Real lo, Real hi, SurfacePhysicsResult& out,SurfaceRootTrace* trace=nullptr,bool* numericalFailure=nullptr,
     const Team& team=Team{}) {
     if (!(hi>lo)) return false;
-    const Real preferred=maxValue(lo,minValue(hi,in.hasFilm && in.film.mass>0 ? filmT : material.temperature));
+    const Real preferred=maxValue(lo,minValue(hi,material.temperature));
     bool configured=false;
     if(team.leader())configured=surfaceTemperatureConfiguration(in,p);
     if(!team.broadcast(configured))return false;
     auto trialInput=in;trialInput.wallContext.failureStatus=nullptr;
     SurfacePhysicsResult seed;
     if(Track){trace->attempted=preferred;trace->hasAttempt=true;}
-    const bool seedValid=Evaluation::evaluate(trialInput,trialPhysics,material,filmT,preferred,false,seed,numericalFailure);
+    const bool seedValid=Evaluation::evaluate(trialInput,trialPhysics,material,preferred,false,seed,numericalFailure);
     if(Track&&seedValid){trace->completedState=seed;trace->hasCompleted=true;}
 
 
@@ -891,7 +490,7 @@ CHMT_HD inline bool findFeasibleSurfaceRootImpl(const SurfacePhysicsInput& in, c
                 const Real T=insert && part==0 ? preferred : gridT;
                 SurfacePhysicsResult current;
                 if(Track){trace->attempted=T;trace->hasAttempt=true;}
-                const bool valid=Evaluation::evaluate(trialInput,trialPhysics,material,filmT,T,false,current,numericalFailure);
+                const bool valid=Evaluation::evaluate(trialInput,trialPhysics,material,T,false,current,numericalFailure);
                             if(!valid){previousValid=false;continue;}
                 last=current;hasValid=true;
                 if(Track){trace->completedState=current;trace->hasCompleted=true;}
@@ -899,7 +498,7 @@ CHMT_HD inline bool findFeasibleSurfaceRootImpl(const SurfacePhysicsInput& in, c
                 if (valid && previousValid
                     && (current.thermalResidual>0)!=(previous.thermalResidual>0)) {
                     SurfacePhysicsResult root;
-                    if(!bisectFeasibleSurfaceImpl<Track,Evaluation>(trialInput,p,trialPhysics,material,filmT,previousT,T,previous,current,root,trace,numericalFailure,team)){
+                    if(!bisectFeasibleSurfaceImpl<Track,Evaluation>(trialInput,p,trialPhysics,material,previousT,T,previous,current,root,trace,numericalFailure,team)){
                         if(team.broadcast(ugkp::diagnostics::hasFatal(p.diagnostics)))return false;
                         previousValid=false;continue;}
                     out=root;return true;
@@ -916,7 +515,7 @@ CHMT_HD inline bool findFeasibleSurfaceRootImpl(const SurfacePhysicsInput& in, c
     if(!hasValid){
 
         SurfacePhysicsResult failed;
-        if(!Evaluation::evaluate(in,team.leader()?p:trialPhysics,material,filmT,preferred,false,failed,numericalFailure)){
+        if(!Evaluation::evaluate(in,team.leader()?p:trialPhysics,material,preferred,false,failed,numericalFailure)){
             if(team.leader()&&!ugkp::diagnostics::hasFatal(p.diagnostics))interfaceFailure(p,3860,preferred);
             return false;
         }
@@ -930,74 +529,18 @@ CHMT_HD inline bool findFeasibleSurfaceRootImpl(const SurfacePhysicsInput& in, c
 
 
 
-template<bool Track=false,class Evaluation=LegacySurfaceEvaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
+template<bool Track=false,class Evaluation,class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool findFeasibleSurfaceRoot(const SurfacePhysicsInput& in,const PhysicsConfig& p,
-    const MaterialPrimitive& material,Real filmT,Real lo,Real hi,SurfacePhysicsResult& out,
+    const MaterialPrimitive& material,Real lo,Real hi,SurfacePhysicsResult& out,
     SurfaceRootTrace* trace=nullptr,bool* numericalFailure=nullptr,const Team& team=Team{}) {
     auto trialPhysics=p;
     trialPhysics.diagnostics=nullptr;trialPhysics.tolerances.diagnostics=nullptr;
-    return findFeasibleSurfaceRootImpl<Track,Evaluation>(in,p,trialPhysics,material,filmT,
+    return findFeasibleSurfaceRootImpl<Track,Evaluation>(in,p,trialPhysics,material,
         lo,hi,out,trace,numericalFailure,team);
-}
-CHMT_HD inline bool solveSurfaceInterface(const SurfacePhysicsInput& in,
-    const PhysicsConfig& p, SurfacePhysicsResult& out, DeviceStatus* status=nullptr,bool* numericalFailure=nullptr) {
-    if(numericalFailure)*numericalFailure=true;
-    if ((!(in.area>0 && in.gasArea>0 && in.gasDistance>0) || !finite(in.normal) || !finite(in.gasNormal)
-        || mag(in.normal)==0
-        || mag(in.gasNormal)==0 || dot(in.normal,in.gasNormal)<=0
-        || (in.hasSolid && (mag(in.baseVelocity)!=0 || in.solidDistance<=0 || in.solidArea<=0
-            || !finite(in.solidNormal) || mag(in.solidNormal)==0
-            || dot(in.normal,in.solidNormal)<=0))
-        || (in.useSweptGeometry && (!finite(in.gasSweptRate) || !finite(in.solidSweptRate))))) return surfaceGeometryFailure(p,in.area,in.gasDistance);
-    const Real normalResidual=surfaceNormalResidual(in);
-    if(normalResidual>1e-12)surfaceNormalWarning(p,normalResidual);
-    MaterialPrimitive material;
-    if (in.hasSolid && !recoverMaterial(in.solid,in.solidVolume,p,material,nullptr,-1,numericalFailure)) return false;
-    FilmAux filmAux=in.aux;
-    const bool wet=in.hasFilm && in.film.mass>0;
-    if (wet && !recoverFilm(in.film,in.area,in.aux.pressure,p,filmAux,nullptr,-1)) return false;
-    if (!wet && !in.hasSolid) {if(numericalFailure)*numericalFailure=false;return false;}
-    if (!wet && (!closeEnough(in.gasArea,in.solidArea,p.tolerances.absoluteGeometry,
-        p.tolerances.relativeGeometry) || mag(in.gasNormal-in.solidNormal)>1e-10))
-        surfaceAreaWarning(p,in.gasArea-in.solidArea,mag(in.gasNormal-in.solidNormal));
-    if (wet && p.material.enableSurfaceReactions) return interfaceFailure(p,3829,in.film.mass,-1,ugkp::diagnostics::Code::MissingOperator);
-
-
-    if (in.hasSolid && p.material.enableMelting && material.porosity>p.tolerances.relativeGeometry) return interfaceFailure(p,3830,material.porosity,-1,ugkp::diagnostics::Code::MissingOperator);
-    Real lo=0, hi=std::numeric_limits<Real>::max();
-    for (int s=0; s<Ns; ++s) { lo=maxValue(lo,p.species[s].Tmin); hi=minValue(hi,p.species[s].Tmax); }
-    if (wet) { lo=maxValue(lo,p.liquid.Tmin); hi=minValue(hi,p.liquid.Tmax); }
-    if (in.hasSolid) for (int c=0; c<Nc; ++c) if (in.solid.condensed[c]>0) {
-        lo=maxValue(lo,p.condensed[c].Tmin); hi=minValue(hi,p.condensed[c].Tmax);
-    }
-    const Real filmT=wet ? filmAux.temperature : p.meltTemperature;
-    SurfacePhysicsResult candidate;
-    if (!findFeasibleSurfaceRoot(in,p,material,filmT,lo,hi,candidate,nullptr,numericalFailure)) return false;
-
-    SurfacePhysicsResult accepted;
-    if(!evaluateSurfaceTemperature(in,p,material,filmT,candidate.topTemperature,false,accepted,numericalFailure))return false;
-    candidate=accepted;
-    if (!wet && in.hasFilm && p.material.enableMelting && !in.useAcceptedFlux
-        && candidate.topTemperature>p.meltTemperature) {
-        if (!evaluateSurfaceTemperature(in,p,material,p.meltTemperature,p.meltTemperature,true,candidate,numericalFailure)) return false;
-    }
-    const bool offsetGeometry=!closeEnough(in.gasArea,in.area,0,p.tolerances.relativeGeometry)
-        || mag(in.gasNormal-in.normal)>1e-10
-        || (in.hasSolid && (!closeEnough(in.solidArea,in.area,0,p.tolerances.relativeGeometry)
-            || mag(in.solidNormal-in.normal)>1e-10));
-    const Real rateTolerance=p.tolerances.absoluteGeometry/(in.dt>0 ? in.dt : 1);
-    if (offsetGeometry && (absValue(candidate.topSpeed)*in.gasArea>rateTolerance
-        || absValue(candidate.solidSpeed)*in.solidArea>rateTolerance
-        || (in.useSweptGeometry && (absValue(in.gasSweptRate)>rateTolerance
-            || absValue(in.solidSweptRate)>rateTolerance)))) {
-        return failStatus(status,ErrorCode::Unsupported,-1,candidate.filmVolumeResidual,ErrorLocation::Face);
-    }
-    out=candidate; return true;
 }
 struct SurfacePacketIdentity {
     std::uint64_t step=0, geometry=0, face=0;
-    int stage=0, gasCell=-1, solidCell=-1, filmFace=-1;
-    Real oldFilmPV=0;
+    int stage=0, gasCell=-1, solidCell=-1;
 };
 CHMT_HD inline ExchangePacket surfacePacketIdentity(ExchangeKind kind, const SurfacePacketIdentity& id) {
     ExchangePacket packet;
@@ -1005,97 +548,7 @@ CHMT_HD inline ExchangePacket surfacePacketIdentity(ExchangeKind kind, const Sur
     packet.face=id.face; packet.stage=id.stage;
     if (requiredConsumers(kind)&ConsumeGas) packet.gasCell=id.gasCell;
     if (requiredConsumers(kind)&ConsumeSolid) packet.solidCell=id.solidCell;
-    if (requiredConsumers(kind)&ConsumeFilm) packet.filmFace=id.filmFace;
     return packet;
-}
-CHMT_HD inline bool assembleSurfacePackets(const SurfacePhysicsInput& input,
-    const SurfacePhysicsResult& result, const SurfacePacketIdentity& identity,
-    const PhysicsConfig& p, ExchangePacket* output, DeviceStatus* status=nullptr) {
-    const int face=identity.filmFace;
-    const Real dt=input.dt;
-    const Real scale=input.area*dt;
-    const ExchangeKind primaryKind=result.wet ? ExchangeKind::GasFilm : ExchangeKind::GasSolid;
-    ExchangePacket primary=surfacePacketIdentity(primaryKind,identity);
-    ExchangePacket pore=surfacePacketIdentity(primaryKind,identity);
-    ExchangePacket phase=surfacePacketIdentity(primaryKind,identity);
-    for (int s=0; s<Ns; ++s) {
-        primary.species[s]=scale*result.gasSpecies[s];
-        primary.mass+=primary.species[s];
-    }
-    for (int c=0; c<Nc; ++c) primary.condensed[c]=scale*result.condensed[c];
-    const Real mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-        ?input.wallContext.mechanicalPressure:result.gasState.pressure;
-    primary.momentum=result.gasState.velocity*primary.mass
-        +(input.gasNormal*mechanicalPressure-result.traction)*(input.gasArea*dt);
-    primary.advective=scale*result.gasAdvective;
-    primary.conductive=scale*result.gasConductive;
-    primary.pressureWork=scale*result.gasPressureWork;
-    primary.viscousWork=scale*result.gasViscousWork;
-    primary.energy=primary.advective+primary.conductive+primary.pressureWork+primary.viscousWork;
-    primary.liquidKineticAdvection=result.wet ? scale*result.topKineticAdvection : 0;
-    if (input.hasSolid) {
-        pore=surfacePacketIdentity(ExchangeKind::PoreGas,identity);
-        for (int s=0; s<Ns; ++s) {
-            pore.species[s]=pore.pore[s]=scale*result.poreSpecies[s];
-            pore.poreSweep[s]=scale*result.poreSweep[s];
-            pore.mass+=pore.species[s];
-        }
-        pore.momentum=result.gasState.velocity*pore.mass;
-        pore.energy=pore.advective=scale*result.poreEnergy;
-    }
-    if (input.hasSolid && result.wet) {
-        phase=surfacePacketIdentity(ExchangeKind::SolidFilm,identity);
-        phase.mass=scale*result.phaseMass;
-        if (phase.mass!=0) phase.condensed[p.material.phaseCondensed]=phase.mass;
-        for (int s=0; s<Ns; ++s) phase.species[s]=phase.mass*physicalFraction(p,p.material.phaseFilmY[s],s);
-        phase.advective=scale*result.phaseAdvective;
-        phase.conductive=scale*result.phaseConductive;
-        phase.pressureWork=scale*result.phasePressureWork;
-        phase.viscousWork=scale*result.phaseViscousWork;
-        phase.energy=phase.advective+phase.conductive+phase.pressureWork+phase.viscousWork;
-        phase.liquidKineticAdvection=scale*result.bottomKineticAdvection;
-
-
-
-        FilmQ available=input.filmBase;
-        available.mass+=dt*input.filmLocalRate.mass-primary.mass;
-        for (int s=0; s<Ns; ++s) {
-            available.species[s]+=dt*input.filmLocalRate.species[s]-primary.species[s];
-        }
-        const Real Uavailable=input.filmBase.enthalpy-identity.oldFilmPV
-            +dt*input.filmLocalRate.enthalpy-primary.energy+primary.liquidKineticAdvection
-            +scale*result.radiationFlux;
-        if (phase.mass<0 && -phase.mass>=available.mass && available.mass>=0) {
-            for (int s=0; s<Ns; ++s) {
-                const Real expected=available.mass*physicalFraction(p,p.material.phaseFilmY[s],s);
-                const Real residual=available.species[s]-expected;
-                const Real tolerance=p.tolerances.absoluteMass+p.tolerances.relativeMass
-                    *maxValue(absValue(available.species[s]),absValue(expected));
-                if(!finite(available.species[s])||!finite(expected)||!finite(residual)||!finite(tolerance))
-                    return failStatus(status,ErrorCode::Nonfinite,face,residual,ErrorLocation::Face);
-                if (!closeEnough(available.species[s],expected,
-                    p.tolerances.absoluteMass,p.tolerances.relativeMass)) {
-                    reportPhysicsWarning(p,ugkp::diagnostics::Code::ConservationResidual,30901,
-                        residual,tolerance,residual,s);
-                }
-            }
-            phase.mass=-available.mass;
-            for (int c=0; c<Nc; ++c) phase.condensed[c]=c==p.material.phaseCondensed ? phase.mass : 0;
-            for (int s=0; s<Ns; ++s) phase.species[s]=-available.species[s];
-            phase.energy=-Uavailable-phase.liquidKineticAdvection;
-            phase.advective=phase.energy-phase.conductive-phase.pressureWork-phase.viscousWork;
-        } else if (available.mass+phase.mass==0) {
-            phase.energy=-Uavailable-phase.liquidKineticAdvection;
-            phase.advective=phase.energy-phase.conductive-phase.pressureWork-phase.viscousWork;
-        }
-    }
-    DeviceStatus local;
-    if (!validatePacketMath(primary,p.tolerances,&local)
-        || !validatePacketMath(pore,p.tolerances,&local) || !validatePacketMath(phase,p.tolerances,&local)) {
-        return failStatus(status,ErrorCode::Packet,face,local.value,ErrorLocation::Face);
-    }
-    output[0]=primary; output[1]=pore; output[2]=phase;
-    return true;
 }
 }
 #endif

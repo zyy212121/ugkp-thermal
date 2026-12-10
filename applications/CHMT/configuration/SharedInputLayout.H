@@ -24,11 +24,9 @@ inline void normalizeParticleInput(Foam::dictionary& input) {
     const auto boolean=[&](const char* current,const char* previous){
         if(!input.found(current)&&input.found(previous))input.set(current,Foam::Switch(flag(input,previous)));
     };
-    number("TpMin","particleTMin");number("TpMax","particleTMax");
     number("collisionalRestitution","gpuResidentCollisionalRestitution");
     number("pressureKickFraction","gpuResidentPressureKickFraction");
     number("packingFraction","gpuResidentPackingFraction");
-    boolean("solveParticleTemperature","particleTemperatureTransport");
     boolean("collisionalPressure","gpuResidentCollisionalPressure");
     boolean("packingPressure","gpuResidentJammingPressure");
 }

@@ -21,7 +21,7 @@ namespace chmt {
 
 
     bool mapConformalInterface(const HostMesh& gas, const HostMesh& solid,
-        const std::vector<int>& solidFaces, const std::vector<Real>& thickness,
+        const std::vector<int>& solidFaces,
         const std::vector<int>& gasCandidates, std::vector<int>& mappedGasFaces,
         std::vector<int>& solidToGas, std::string& error);
 

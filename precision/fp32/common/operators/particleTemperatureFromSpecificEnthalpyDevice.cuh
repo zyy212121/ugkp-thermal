@@ -9,8 +9,5 @@ __device__ GPU_OPERATOR_REAL particleTemperatureFromSpecificEnthalpyDevice
     if (!Foam::gpuThermal::finiteAluminaValue(specificEnthalpyJkg)
         || specificEnthalpyJkg < GPU_OPERATOR_R(0.0))
         return -GPU_OPERATOR_R(1.0);
-    return Foam::gpuThermal::aluminaTemperatureFromSpecificEnthalpyK<GPU_OPERATOR_REAL>
-    (
-        specificEnthalpyJkg
-    );
+    return GPU_OPERATOR_REAL(ugkwp::ParticleCaloric{}.temperature(specificEnthalpyJkg));
 }

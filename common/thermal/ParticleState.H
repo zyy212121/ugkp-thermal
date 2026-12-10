@@ -1,57 +1,67 @@
 #pragma once
 #include <cstdint>
+#include "../GpuPrecisionTypes.H"
 namespace ugkp { namespace thermal {
 
 
 struct ParticleThermalHistory {
     bool initialized=false;
     int status=1;
-    double temperature=0,theta=0,specificEnthalpyResidual=0;
-    double savedVelocity[3]{};
-    double contactMaximumArea=0,contactPeakFraction=0;
-    double coldNodeSpecificEnthalpy[8]{};
-    double coldRingSolidMass[8]{},coldFrozenArea=0,coldContactAge=0;
+    GpuReal temperature=0,theta=0;
+    GpuReal coldEnthalpyDatum=0;
+    GpuReal coldProfileRemainder=0;
+    GpuReal savedVelocity[3]{};
+    GpuReal contactMaximumArea=0,contactPeakFraction=0;
+    GpuReal coldNodeSpecificEnthalpy[8]{};
+    GpuReal coldRingSolidMass[8]{},coldFrozenArea=0;
+    double coldContactAge=0;
     float cold2DNodeSpecificEnthalpy[64]{};
-    double cold2DRingContactAge[8]{},cold2DFrozenArea=0;
+    double cold2DRingContactAge[8]{};
+    GpuReal cold2DFrozenArea=0;
 };
 template<class Archive,class History>
 void visitParticleThermalHistory(Archive& a,History& h) {
-    a(h.initialized);a(h.status);a(h.temperature);a(h.theta);a(h.specificEnthalpyResidual);
+    a(h.initialized);a(h.status);a(h.temperature);a(h.theta);
     a(h.savedVelocity);a(h.contactMaximumArea);a(h.contactPeakFraction);
     a(h.coldNodeSpecificEnthalpy);a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);
     a(h.cold2DNodeSpecificEnthalpy);a(h.cold2DRingContactAge);a(h.cold2DFrozenArea);
 }
-struct ParticleVector {double x=0,y=0,z=0;};
-template<class Vector=ParticleVector>
+
+struct ParticleVector {GpuGeometry x=0,y=0,z=0;};
+
+struct ParticlePhysicalVector {GpuReal x=0,y=0,z=0;};
+template<class Vector=ParticleVector,class PhysicalVector=ParticlePhysicalVector>
 struct ParticleState {
-    Vector contactRelativeVelocity{};
-    double contactMechanicalEnergy=0;
-    std::uint64_t id=0;int cell=-1,face=-1,state=0;Vector position{},velocity{};
-    double mass=0,energy=0,diameter=0,contactAge=0,contactDuration=0,contactArea=0;
+    PhysicalVector contactRelativeVelocity{};
+    GpuReal contactMechanicalEnergy=0;
+    std::uint64_t id=0;int cell=-1,face=-1,state=0;
+    Vector position{};PhysicalVector velocity{};
+    GpuReal mass=0,energy=0,diameter=0,contactArea=0;
+    GpuTime contactAge=0,contactDuration=0;
     std::uint64_t rng=0;
     ParticleThermalHistory thermal{};
 
 
 
-
 };
 
 
 
-template<class Vector>
+template<class Vector,class PhysicalVector>
 #if defined(__CUDACC__)
 __host__ __device__
 #endif
-inline void normalizeParticleContactMechanicalEnergy(ParticleState<Vector>& p) {
+inline void normalizeParticleContactMechanicalEnergy(ParticleState<Vector,PhysicalVector>& p) {
     p.contactMechanicalEnergy=0;
     if(p.state==2 || p.state==3){
         const auto& u=p.thermal.savedVelocity;
-        p.contactMechanicalEnergy=.5*p.mass*(u[0]*u[0]+u[1]*u[1]+u[2]*u[2]);
+        p.contactMechanicalEnergy=GpuReal(.5f)*p.mass*(u[0]*u[0]+u[1]*u[1]+u[2]*u[2]);
     }
 }
-template<class ToVector,class FromVector>
-ParticleState<ToVector> adaptParticleState(const ParticleState<FromVector>& from) {
-    ParticleState<ToVector> to;
+template<class ToVector,class ToPhysicalVector=ParticlePhysicalVector,class FromVector,class FromPhysicalVector>
+ParticleState<ToVector,ToPhysicalVector> adaptParticleState
+(const ParticleState<FromVector,FromPhysicalVector>& from) {
+    ParticleState<ToVector,ToPhysicalVector> to;
     to.contactRelativeVelocity={from.contactRelativeVelocity.x,from.contactRelativeVelocity.y,from.contactRelativeVelocity.z};
     to.position={from.position.x,from.position.y,from.position.z};
     to.velocity={from.velocity.x,from.velocity.y,from.velocity.z};

@@ -196,8 +196,6 @@ auto initialiseGasParticles = [&](GpuParticleResidentSolver& resident)
         rhoS.value(),
         solveParticleTemperature,
         particleGasHeatTransferModelId,
-        particleThermalRho.value(),
-        particleCp.value(),
         muG.value(),
         PrG.value(),
         gasFluxScheme,
@@ -222,7 +220,7 @@ auto initialiseGasParticles = [&](GpuParticleResidentSolver& resident)
         TpMinStrict,
         TpMaxStrict,
         gpuDragModel->modelId(),
-        gpuDragModel->parameters(),
+        gpuDragModel->residualRe(),
         g.value(),
         gpuScheduling,
         ugkwpProps

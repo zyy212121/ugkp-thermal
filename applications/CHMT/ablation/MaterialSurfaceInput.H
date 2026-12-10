@@ -25,7 +25,7 @@ CHMT_HD inline void setMaterialSurfaceGasGeometry(SurfacePhysicsInput& in,Real a
     const Real gasArea=mag(gasAreaVector);
     in.area=area;in.normal=normal;in.gasArea=gasArea;
     in.gasNormal=-gasAreaVector/gasArea;in.gasDistance=gasDistance;in.dt=dt;
-    in.aux.pressure=in.bulk.pressure;in.baseVelocity=baseVelocity;
+    in.baseVelocity=baseVelocity;
 }
 CHMT_HD inline void setMaterialSurfaceSolidGeometry(SurfacePhysicsInput& in,Real distance,Vec3 areaVector){
     const Real area=mag(areaVector);

@@ -30,7 +30,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double lesDeltaCoeff,
     double turbulentPrandtl, double waleCw, double smagorinskyCs,
     int csrCellLocalPathEnabled,
-    int csrHeavyReductionMode, int csrHeavyAutoInterval,
+    int csrHeavyReductionMode,
     int particleBlockThreads, int reductionBlockThreads,
     int csrWarpAggregatedBinning,
     void** handle
@@ -54,6 +54,20 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     const double* planeD
 );
 
+extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
+(
+    void* handle, int count, int sources, double* clocks, unsigned long long* serials, int upload
+);
+extern "C" int ugkwpGpuResidentStrictConfigureParticleNearWallGas
+(
+    void* handle, int mode, int drag, int* source
+);
+
+extern "C" int ugkwpGpuResidentStrictConfigureParticleForces
+(
+    void* handle, int dispersion, double dispersionTimeScale, int lift, int* source
+);
+
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
 (
     void* handle, int nFaces, const unsigned char* candidateFaceMask,
@@ -64,11 +78,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
-    double meltingTemperatureK,
-    double mushyRangeK,
-    double latentHeatJkg,
-    double solidDensityKgM3,
-    double solidSpecificHeatJkgK,
     double solidThermalConductivityWmK,
     double pinningThicknessFraction,
     double interfaceResistanceM2KW
@@ -212,6 +221,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdRingSolidMass,
     const double* pColdFrozenArea,
     const double* pColdContactAge,
+    const double* pColdEnthalpyDatum,
+    const double* pColdProfileRemainder,
     const float* pCold2DNodeSpecificEnthalpy,
     const double* pCold2DRingContactAge,
     const double* pCold2DFrozenArea,
@@ -231,6 +242,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdRingSolidMass,
     double* pColdFrozenArea,
     double* pColdContactAge,
+    double* pColdEnthalpyDatum,
+    double* pColdProfileRemainder,
     float* pCold2DNodeSpecificEnthalpy,
     double* pCold2DRingContactAge,
     double* pCold2DFrozenArea,

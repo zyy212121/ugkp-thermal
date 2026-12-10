@@ -6,9 +6,6 @@ __global__ void accumulateParticleMomentsAtomicKernel(DeviceState* sp)
     DeviceState& s = *sp;
     const int nParticles =
         clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-#if !GPU_OPERATOR_THERMAL
-    const GPU_OPERATOR_REAL heatFactor = particleHeatFactorDevice(s);
-#endif
     for
     (
         int i = blockIdx.x*blockDim.x + threadIdx.x;
@@ -42,11 +39,7 @@ __global__ void accumulateParticleMomentsAtomicKernel(DeviceState* sp)
             particleEnergy
         );
         atomicAdd(&s.momRhoPD[c], m*d);
-#if GPU_OPERATOR_THERMAL
-        atomicAdd(&s.momRhoHpP[c], particleHeat);
-#else
-        if (heatFactor > GPU_OPERATOR_R(0.0)) atomicAdd(&s.momRhoHpP[c], particleHeat);
-#endif
+        if (s.solveParticleTemperature) atomicAdd(&s.momRhoHpP[c], particleHeat);
         atomicAdd(&s.cellParticleCount[c], 1);
     }
 }

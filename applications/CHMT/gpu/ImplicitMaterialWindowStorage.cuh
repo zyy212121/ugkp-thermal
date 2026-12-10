@@ -35,7 +35,8 @@ struct ImplicitWindowStorage {
     std::vector<int> surfaceOwners;
     bool surfaceReady=false;
     Buffer<implicitMaterial::Face> face;
-    Buffer<int> incidentOffsets,incident,orderedFaces;
+    Buffer<int> incidentOffsets,incident,orderedFaces,conductionFace;
+    std::vector<int> conductionFaceValues;
     std::vector<int> colorOffsets;
     std::vector<Real> sweepValues;
     std::uint64_t colorTopology=0;

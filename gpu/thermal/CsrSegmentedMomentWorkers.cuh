@@ -1,7 +1,7 @@
 
 #pragma once
 #include "GpuPrecisionTypes.H"
-#define GPU_PIPELINE_REAL GpuReal
+#define GPU_PIPELINE_REAL GpuEnergy
 #include "GpuSegmentedMomentWorkers.cuh"
 
 

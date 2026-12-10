@@ -64,6 +64,8 @@ struct SstWallTransport
     GpuReal excessConductivity{};
     GpuReal heatFlux{};
     bool valid{};
+    GpuReal molecularConductivity{};
+    GpuReal recoveryRise{};
 };
 
 template<class GasState>
@@ -227,5 +229,5 @@ SstWallTransport evaluateCompressibleSstWallFace(const GasState& s, int f, int o
     for(int component=0;component<3;++component)
         if(!ugkwp::gasFinite(outputs[component]))
         {failure(Code::NonFinite,2662,outputs[component],Quantity::Unspecified,component);return {};}
-    return {density,wall.momentum.nut,outputs[0],outputs[2],outputs[1],true};
+    return {density,wall.momentum.nut,outputs[0],outputs[2],outputs[1],true,wallConductivity,wall.recoveryRise};
 }

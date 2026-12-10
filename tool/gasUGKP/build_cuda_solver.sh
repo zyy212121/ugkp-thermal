@@ -29,15 +29,22 @@ case "${GAS_UGKP_FMAD:-1}" in
   0|off|false|no) fmad_flag=--fmad=false;;
   *) echo 'ERROR: GAS_UGKP_FMAD must be 0 or 1' >&2; exit 2;;
 esac
-ugkp_nvcc "${NVCC:-$cuda_home/bin/nvcc}" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr \
+ugkp_nvcc_unit "${NVCC:-$cuda_home/bin/nvcc}" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr \
  -DUGKWP_GAS_SPECIES="$gas_species" -O3 "${probe_flags[@]}" "$fmad_flag" \
  -arch="$cuda_arch" -Xcompiler=-fPIC -I"$solver_root/gpu" -I"$source_root/common" \
  -c "$solver_root/private_backend/GpuResidentStrict.cu" -o "$build/GpuResidentStrict.o"
+ugkp_nvcc_wait
+rm -f "$build/libugkwp_cuda_backend.a"
 ar rcs "$build/libugkwp_cuda_backend.a" "$build/GpuResidentStrict.o"
 cd "$solver_root"
 
-rm -f "Make/$WM_OPTIONS/diluteUgkwpFoam.o" "Make/$WM_OPTIONS/diluteUgkwpFoam.C.dep"
-UGKWP_CUDA_EXE_INC="-DUGKWP_USE_CUDA -DUGKWP_GAS_SPECIES=$gas_species" \
+host_flags="-DUGKWP_USE_CUDA -DUGKWP_GAS_SPECIES=$gas_species -MMD"
+if ugkp_host_flags_changed "Make/$WM_OPTIONS/ugkp-host-flags" "$host_flags"; then
+  rm -f "Make/$WM_OPTIONS/diluteUgkwpFoam.o" "Make/$WM_OPTIONS/diluteUgkwpFoam.C.dep"
+fi
+ugkp_host_prune_stale "Make/$WM_OPTIONS"
+rm -f "$FOAM_USER_APPBIN/gasUGKP"
+UGKWP_CUDA_EXE_INC="$host_flags" \
 UGKWP_CUDA_EXE_LIBS="$build/libugkwp_cuda_backend.a -L$cuda_home/lib64 -Wl,-rpath,$cuda_home/lib64 -lcudart" wmake
 test -x "$FOAM_USER_APPBIN/gasUGKP"
 echo "Built resident single-process solver: $FOAM_USER_APPBIN/gasUGKP"

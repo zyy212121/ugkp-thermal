@@ -11,36 +11,35 @@
 namespace ugkwp
 {
 
-
 template<class TemperatureStorage>
 struct ParticleThermalCarry
 {
     TemperatureStorage temperature;
-    double specificEnthalpyResidual;
 };
 struct ParticleThermalPublication
 {
     bool valid;
     bool limited;
-    double acceptedSpecificHeat;
+    GpuReal acceptedSpecificHeat;
 };
-UGKWP_THERMAL_CARRY_HD inline bool finiteThermalCarry(const double x)
+UGKWP_THERMAL_CARRY_HD inline bool finiteThermalCarry(const GpuReal x)
 {
-    return x==x && x<=1.7976931348623157e308 && x>=-1.7976931348623157e308;
+    return x==x && x<=3.4028234663852886e38f && x>=-3.4028234663852886e38f;
 }
 
 template<class Storage,class Caloric>
-UGKWP_THERMAL_CARRY_HD inline double effectiveParticleEnthalpy
+UGKWP_THERMAL_CARRY_HD inline GpuReal effectiveParticleEnthalpy
 (const ParticleThermalCarry<Storage>& state,const Caloric& caloric)
 {
-    return caloric.enthalpy(double(state.temperature))+state.specificEnthalpyResidual;
+    return caloric.enthalpy(GpuReal(state.temperature));
 }
 
 template<class Storage,class Caloric>
-UGKWP_THERMAL_CARRY_HD inline double effectiveParticleTemperature
+UGKWP_THERMAL_CARRY_HD inline GpuReal effectiveParticleTemperature
 (const ParticleThermalCarry<Storage>& state,const Caloric& caloric)
 {
-    return caloric.temperature(effectiveParticleEnthalpy(state,caloric));
+    (void)caloric;
+    return GpuReal(state.temperature);
 }
 
 
@@ -52,52 +51,49 @@ template<bool LimitAcceptedHeat, bool TerminalPublication = false, class Storage
 UGKWP_THERMAL_CARRY_HD inline ParticleThermalPublication publishParticleThermalHeatImpl
 (
     ParticleThermalCarry<Storage>& state,
-    const double proposedSpecificHeat,
+    const GpuReal proposedSpecificHeat,
     const Storage minimumTemperature,
     const Storage maximumTemperature,
     const Caloric& caloric
 )
 {
-    const double base=caloric.enthalpy(double(state.temperature));
-    const double residual=state.specificEnthalpyResidual;
-    if (!TerminalPublication && (!finiteThermalCarry(base)||!finiteThermalCarry(residual)
-        ||!finiteThermalCarry(proposedSpecificHeat)))
-        return {false,false,0.0};
-    if (proposedSpecificHeat==0.0) return {true,false,0.0};
+    const GpuReal base=caloric.enthalpy(GpuReal(state.temperature));
 
-    double accepted=proposedSpecificHeat;
+    if (!TerminalPublication && (!finiteThermalCarry(base)
+        ||!finiteThermalCarry(proposedSpecificHeat)))
+        return {false,false,0.0f};
+    if (proposedSpecificHeat==0.0f) return {true,false,0.0f};
+
+    GpuReal accepted=proposedSpecificHeat;
     if constexpr (LimitAcceptedHeat)
     {
 
 
-        const double minimum=caloric.enthalpy(double(minimumTemperature));
-        const double maximum=caloric.enthalpy(double(maximumTemperature));
+        const GpuReal minimum=caloric.enthalpy(GpuReal(minimumTemperature));
+        const GpuReal maximum=caloric.enthalpy(GpuReal(maximumTemperature));
         if (!TerminalPublication && (!finiteThermalCarry(minimum)||!finiteThermalCarry(maximum)))
-            return {false,false,0.0};
-        const double lowerBound=(minimum-base)-residual;
-        const double upperBound=(maximum-base)-residual;
+            return {false,false,0.0f};
+        const GpuReal lowerBound=minimum-base;
+        const GpuReal upperBound=maximum-base;
         const bool originalState = minimum<=maximum
-            && base+residual>=minimum && base+residual<=maximum;
-        const double lower=originalState ? lowerBound : (lowerBound<0.0?lowerBound:0.0);
-        const double upper=originalState ? upperBound : (upperBound>0.0?upperBound:0.0);
+            && base>=minimum && base<=maximum;
+        const GpuReal lower=originalState ? lowerBound : (lowerBound<0.0f?lowerBound:0.0f);
+        const GpuReal upper=originalState ? upperBound : (upperBound>0.0f?upperBound:0.0f);
         accepted=proposedSpecificHeat<lower ? lower
             : (proposedSpecificHeat>upper ? upper : proposedSpecificHeat);
     }
-    const double target=base+(residual+accepted);
-    const double candidateTemperature=caloric.temperature(target);
-    if (!TerminalPublication && (!finiteThermalCarry(candidateTemperature))) return {false,false,0.0};
+    const GpuReal target=base+accepted;
+    const GpuReal candidateTemperature=caloric.temperature(target);
+    if (!TerminalPublication && (!finiteThermalCarry(candidateTemperature))) return {false,false,0.0f};
     Storage published=Storage(candidateTemperature);
     if (published<minimumTemperature) published=minimumTemperature;
     if (published>maximumTemperature) published=maximumTemperature;
-    const double publishedBase=caloric.enthalpy(double(published));
+    const GpuReal publishedBase=caloric.enthalpy(GpuReal(published));
 
-
-    const double publishedResidual=((base-publishedBase)+residual)+accepted;
-    const double actual=(publishedBase-base)+(publishedResidual-residual);
-    if (!TerminalPublication && (!finiteThermalCarry(publishedBase)||!finiteThermalCarry(publishedResidual)
-        ||!finiteThermalCarry(actual))) return {false,false,0.0};
+    const GpuReal actual=publishedBase-base;
+    if (!TerminalPublication && (!finiteThermalCarry(publishedBase)
+        ||!finiteThermalCarry(actual))) return {false,false,0.0f};
     state.temperature=published;
-    state.specificEnthalpyResidual=publishedResidual;
     return {finiteThermalCarry(actual),accepted!=proposedSpecificHeat,actual};
 }
 
@@ -105,7 +101,7 @@ template<class Storage,class Caloric>
 UGKWP_THERMAL_CARRY_HD inline ParticleThermalPublication publishParticleThermalHeat
 (
     ParticleThermalCarry<Storage>& state,
-    const double proposedSpecificHeat,
+    const GpuReal proposedSpecificHeat,
     const Storage minimumTemperature,
     const Storage maximumTemperature,
     const Caloric& caloric

@@ -1,7 +1,6 @@
 #ifndef UGKP_GPU_POLYHEDRAL_GEOMETRY_H
 #define UGKP_GPU_POLYHEDRAL_GEOMETRY_H
 #include "PolyhedralGeometryMath.H"
-#include "PointMotionMath.H"
 #include "LinearTrajectoryMath.H"
 #include "GeometryBoundaryMath.H"
 #include <memory>
@@ -18,8 +17,8 @@ struct CoincidentWallDistance {
     const int* coordinatesDiffer=nullptr;
     const WallDistanceResult* previous=nullptr;
 };
-struct BoundaryMotionFace {int face;double previousOffset,offset,thickness;Point supportVelocity;};
-struct BoundaryMotionPoint {Point displacement,direction;double weight=0,thickness=0;};
+struct BoundaryMotionFace {int face;double previousOffset,offset;Point supportVelocity;};
+struct BoundaryMotionPoint {Point displacement,direction;double weight=0;};
 struct BoundaryMotionDeviceInput {
     const Point* area=nullptr;
     const BoundaryMotionFace* faces=nullptr;
@@ -27,15 +26,6 @@ struct BoundaryMotionDeviceInput {
 };
 
 
-class ResidentBoundaryMotion {
-    struct Implementation;std::unique_ptr<Implementation> data_;
-public:
-    ResidentBoundaryMotion(const Topology&,int pointCount,const std::vector<int>& faces,
-        const std::vector<unsigned char>& sideFaces);
-    ~ResidentBoundaryMotion();
-    const BoundaryMotionPoint* points()const;
-    void evaluate(const BoundaryMotionDeviceInput*,void* stream=nullptr);
-};
 struct RebuildResult {
     std::vector<FaceResult> faces;std::vector<CellResult> cells;std::vector<WallDistanceResult> distance;
 };
@@ -138,7 +128,7 @@ public:
     RebuildResult rebuild(const Topology&,const std::vector<Point>& points,const std::vector<int>& wallFaces);
     std::vector<BoundaryMotionPoint> boundaryMotion(const Topology&,int pointCount,
         const std::vector<Point>& faceArea,const std::vector<BoundaryMotionFace>&,
-        const std::vector<unsigned char>& sideFaces,double interval);
+        const std::vector<int>& sidePatches,double interval);
     std::vector<FaceResult> faces(const Topology&,const std::vector<Point>&);
     std::vector<CellResult> cells(const Topology&,const std::vector<Point>&,const std::vector<Point>& area);
     std::vector<WallDistanceResult> wallDistance(const Topology&,const std::vector<Point>& points,
@@ -198,20 +188,6 @@ public:
     void resetCorrection(void* stream=nullptr);
     void accumulate(const SweepLinearizationDeviceInput*,void* stream=nullptr);
 };
-struct MinimumNormResult {
-    std::vector<double> delta,rhs;
-    int rank=0;
-    bool initialized=false,valid=false;
-};
-
-
-class DenseMinimumNorm {
-    struct Implementation;std::unique_ptr<Implementation> data_;
-public:
-    DenseMinimumNorm();~DenseMinimumNorm();
-    MinimumNormResult solve(int rows,int columns,const std::vector<double>& matrix,
-        const std::vector<double>& rhs,double rankTolerance);
-};
 
 
 struct MinimumNormDeviceProblem {
@@ -243,6 +219,11 @@ public:
 
     void solve(const MinimumNormDeviceProblem*,void* stream=nullptr);
 };
+struct PointSlide {
+    Point axis;
+    int kind=0;
+    int mate=-1;
+};
 struct HarmonicResult {
     std::vector<Point> points;
     double residual=0;
@@ -259,7 +240,6 @@ struct HarmonicDeviceView {
 struct HarmonicMotionDeviceInput {
     const Point* points=nullptr;
     const Point* boundary=nullptr;
-    const MotionPenalty* penalties=nullptr;
     const double* tolerance=nullptr;
 };
 
@@ -269,7 +249,7 @@ class HarmonicPointMotion {
 public:
     HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,
         const std::vector<int>& neighbours,const std::vector<unsigned char>& fixed,
-        double tolerance,int maximumIterations=20000,const std::vector<MotionPenalty>& penalties={});
+        double tolerance,int maximumIterations=20000,const std::vector<PointSlide>& slide={});
     ~HarmonicPointMotion();
     HarmonicResult solve(const std::vector<Point>& boundary,bool representedDisplacement=false);
     HarmonicDeviceView deviceView()const;
@@ -286,10 +266,10 @@ public:
 
     void prepareDeviceGeometry(const Point* points,void* stream=nullptr);
     HarmonicDeviceView solvePreparedDevice(const Point* points,const Point* boundary,
-        const MotionPenalty* penalties,const double* tolerance,
+        const double* tolerance,
         bool representedDisplacement=false,void* stream=nullptr);
     HarmonicDeviceView solveDevice(const Point* points,const Point* boundary,
-        const MotionPenalty* penalties,const double* tolerance,
+        const double* tolerance,
         bool representedDisplacement=false,void* stream=nullptr);
 };
 }}}

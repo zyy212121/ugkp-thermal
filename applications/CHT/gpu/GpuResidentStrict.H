@@ -102,7 +102,6 @@ extern "C" int ugkwpGpuResidentStrictCreate
     double smagorinskyCs,
     int csrCellLocalPathEnabled,
     int csrHeavyReductionMode,
-    int csrHeavyAutoInterval,
     int particleBlockThreads,
     int reductionBlockThreads,
     int csrWarpAggregatedBinning,
@@ -177,11 +176,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
-    double meltingTemperatureK,
-    double mushyRangeK,
-    double latentHeatJkg,
-    double solidDensityKgM3,
-    double solidSpecificHeatJkgK,
     double solidThermalConductivityWmK,
     double pinningThicknessFraction,
     double interfaceResistanceM2KW
@@ -255,19 +249,20 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
 extern "C" int ugkwpGpuResidentStrictConfigureInterfaceExchange
 (
     void* handle, int nSolidFaces, const int* rowOffsets,
-    const int* sourceIndices, const double* areas
+    const int* sourceIndices, const double* areas, const double* initialRadiationPower
 );
 extern "C" int ugkwpGpuResidentStrictPreviewInterfaceExchange
 (
-    void* handle, double deltaT, const double* radiationEnergy, double* preview
+    void* handle, double deltaT, const double* radiationEnergy, double* preview, double radiationInterval
 );
 extern "C" int ugkwpGpuResidentStrictBorrowInterfaceExchange(void*,ugkp::gpu::ThermalInterfaceEnergyDeviceView*);
 extern "C" int ugkwpGpuResidentStrictCollectInterfaceExchange(void*,double*);
 extern "C" int ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice
 (
     void* handle, double deltaT, const ugkp::gpu::RadiationMaterialDeviceView* radiation,
-    double* preview, ugkp::gpu::ThermalInterfaceEnergyDeviceView* solidEnergy
+    double* preview, ugkp::gpu::ThermalInterfaceEnergyDeviceView* solidEnergy, double radiationInterval
 );
+extern "C" int ugkwpGpuResidentStrictCommitInterfaceRadiation(void* handle);
 
 extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
 (
@@ -276,7 +271,9 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
     int nFaces,
     double* gasWallEnergyJ,
     double* particleDepositedWallEnergyJ,
-    double* particleReflectedWallEnergyJ
+    double* particleReflectedWallEnergyJ,
+    double* reboundOutputJ,
+    double* lensOutputJ
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
@@ -286,7 +283,9 @@ extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
     int nFaces,
     const double* gasWallEnergyJ,
     const double* particleDepositedWallEnergyJ,
-    const double* particleReflectedWallEnergyJ
+    const double* particleReflectedWallEnergyJ,
+    const double* reboundOutputJ,
+    const double* lensOutputJ
 );
 
 extern "C" int ugkwpGpuResidentStrictPeekGasWallEnergy
@@ -405,6 +404,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdRingSolidMass,
     const double* pColdFrozenArea,
     const double* pColdContactAge,
+    const double* pColdEnthalpyDatum,
+    const double* pColdProfileRemainder,
     const float* pCold2DNodeSpecificEnthalpy,
     const double* pCold2DRingContactAge,
     const double* pCold2DFrozenArea,
@@ -440,6 +441,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdRingSolidMass,
     double* pColdFrozenArea,
     double* pColdContactAge,
+    double* pColdEnthalpyDatum,
+    double* pColdProfileRemainder,
     float* pCold2DNodeSpecificEnthalpy,
     double* pCold2DRingContactAge,
     double* pCold2DFrozenArea,
@@ -525,6 +528,9 @@ class GpuResidentStrictBase
 protected:
     SharedGasModelInput* sharedGasModel_=nullptr;
     void* handle_;
+    std::streamoff eddyPayloadOffset_=-1;
+    bool eddyHistoryEnabled_=false;
+    int eddyHistorySources_=0;
     const Time* diagnosticTime_=nullptr;
     mutable std::uint64_t diagnosticSequence_=0;
     label hostMirrorCells_;
@@ -535,8 +541,8 @@ protected:
     bool particleWallHeatTransferEnabled_;
     word particleStuckWallHeatFluxFieldName_;
     word particleReflectedWallHeatFluxFieldName_;
+    word particleLensWallHeatFluxFieldName_{"particleLensWallHeatFlux"};
     List<unsigned char> particleStuckCandidateFaceMask_;
-    scalar residentParticleHeatFactorJkgK_;
     scalar residentRhoSolid_;
     scalar residentTpMin_;
     scalar residentTpMax_;
@@ -564,6 +570,93 @@ public:
     ugkp::gpu::AdvanceState collectAdvance(const Foam::Time* time=nullptr){
         ugkp::gpu::AdvanceState report;
         check(ugkp::gpu::collectFoamAdvance(handle_,report,time),"collect device advance");return report;
+    }
+
+    void configureParticleNearWallGas(const dictionary& ugkwpProps)
+    {
+        requireInitialised("configure particle near-wall gas");
+        const dictionary* model = ugkwpProps.found("particleNearWallGas")
+          ? &ugkwpProps.subDict("particleNearWallGas") : nullptr;
+        const word name = model ? model->lookupOrDefault<word>("model", "cellMean") : word("cellMean");
+        int mode = 0;
+        if (name == "wallProfile") mode = 1;
+        else if (name != "cellMean")
+        {
+            FatalIOErrorInFunction(*model)
+                << "particleNearWallGas model must be cellMean or wallProfile, not " << name
+                << exit(FatalIOError);
+        }
+        const bool drag = model ? model->lookupOrDefault<bool>("drag", true) : true;
+        int source = 0;
+        check
+        (
+            ugkwpGpuResidentStrictConfigureParticleNearWallGas(handle_, mode, drag ? 1 : 0, &source),
+            "configure GPU resident particle near-wall gas"
+        );
+        static const char* sources[] =
+            {"cellMean", "molecularSublayer", "wallFunctionSublayer", "boundaryLayerProfile"};
+        Info<< "Particle near-wall gas: model=" << name << " drag=" << drag
+            << " source=" << sources[source] << endl;
+
+        const dictionary forces = ugkwpProps.subOrEmptyDict("particleForces");
+        const dictionary dispersionDict = forces.subOrEmptyDict("turbulentDispersion");
+        const dictionary liftDict = forces.subOrEmptyDict("lift");
+        const word dispersionName = dispersionDict.lookupOrDefault<word>("model", "none");
+        const word liftName = liftDict.lookupOrDefault<word>("model", "none");
+        if (dispersionName != "none" && dispersionName != "eddyInteraction")
+        {
+            FatalIOErrorInFunction(dispersionDict)
+                << "particleForces.turbulentDispersion model must be none or eddyInteraction, not "
+                << dispersionName << exit(FatalIOError);
+        }
+        if (liftName != "none" && liftName != "saffmanMei")
+        {
+            FatalIOErrorInFunction(liftDict)
+                << "particleForces.lift model must be none or saffmanMei, not " << liftName
+                << exit(FatalIOError);
+        }
+        if (liftName == "saffmanMei"
+         && ugkwpProps.lookupOrDefault<word>("dragModel", "SchillerNaumann") == "none")
+        {
+            FatalIOErrorInFunction(liftDict)
+                << "particleForces.lift saffmanMei requires an active dragModel."
+                << exit(FatalIOError);
+        }
+        const scalar timeScale = dispersionDict.lookupOrDefault<scalar>("timeScaleConstant", 0.15);
+        check
+        (
+            ugkwpGpuResidentStrictConfigureParticleForces
+            (
+                handle_, dispersionName == "eddyInteraction" ? 1 : 0, timeScale,
+                liftName == "saffmanMei" ? 1 : 0, &source
+            ),
+            "configure GPU resident particle forces"
+        );
+        eddyHistoryEnabled_=dispersionName=="eddyInteraction" && residentParticleCapacity_>0;
+        if (eddyHistoryEnabled_)
+        {
+            check(ugkwpGpuResidentStrictDownloadSourceResidualMass(handle_,&eddyHistorySources_,0,nullptr,nullptr),
+                "read injection sequence count");
+            const int n=particleCount();
+            if (eddyPayloadOffset_>=0)
+            {
+                const fileName path=particleRestartFile(*diagnosticTime_);
+                std::ifstream is(path.c_str(),std::ios::binary);
+                is.seekg(eddyPayloadOffset_,std::ios::beg);
+                List<double> clocks(n);
+                List<unsigned long long> serials(eddyHistorySources_);
+                try {gpuFshRestart::readEddyHistory(is,n,clocks.begin(),eddyHistorySources_,serials.begin());}
+                catch(const std::exception& e){failParticleRestartInput(path,e.what());}
+                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
+                    clocks.begin(),serials.begin(),1),"restore particle eddy history");
+            }
+            else if (n)
+                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
+                    nullptr,nullptr,2),"initialise legacy particle eddy history");
+        }
+        Info<< "Particle forces: turbulentDispersion=" << dispersionName
+            << " timeScaleConstant=" << timeScale << " lift=" << liftName
+            << " nearWallSource=" << sources[source] << endl;
     }
 
     void configureBoundaryLayer(BoundaryLayerInput& input,const Time& time,
@@ -613,7 +706,6 @@ public:
             "particleReflectedWallHeatFlux"
         ),
         particleStuckCandidateFaceMask_(),
-        residentParticleHeatFactorJkgK_(0),
         residentRhoSolid_(0),
         residentTpMin_(0),
         residentTpMax_(0),
@@ -675,6 +767,11 @@ public:
     const word& particleReflectedWallHeatFluxFieldName() const
     {
         return particleReflectedWallHeatFluxFieldName_;
+    }
+
+    const word& particleLensWallHeatFluxFieldName() const
+    {
+        return particleLensWallHeatFluxFieldName_;
     }
 
     void resetParticleWallHeatLedgers()
@@ -764,7 +861,7 @@ public:
     (
         const labelList& solidPatchSizes,
         const List<labelList>& solidFaceForFluidFace,
-        const scalarField& fluidFaceAreas
+        const scalarField& fluidFaceAreas, const scalarField& initialRadiationPower
     )
     {
         requireInitialised("configureInterfaceExchange");
@@ -800,7 +897,7 @@ public:
                 handle_, int(solidCount),
                 reinterpret_cast<const int*>(rowOffsets.begin()),
                 reinterpret_cast<const int*>(sources.begin()),
-                fluidFaceAreas.begin()
+                fluidFaceAreas.begin(), initialRadiationPower.empty()?nullptr:initialRadiationPower.begin()
             ),
             "configure GPU interface exchange"
         );
@@ -812,22 +909,45 @@ public:
         check(ugkwpGpuResidentStrictBorrowInterfaceExchange(handle_,&view),"borrow resident interface energy");
         return view;
     }
-    void prepareInterfaceExchangeDevice(scalar interval,const ugkp::gpu::RadiationMaterialDeviceView* radiation) const
+    void commitInterfaceRadiation() const
     {
-        check(ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice(handle_,interval,radiation,nullptr,nullptr),"prepare resident interface exchange");
+        check(ugkwpGpuResidentStrictCommitInterfaceRadiation(handle_),"commit interface radiation power");
     }
-    void collectInterfaceExchange(List<scalarField>& gas,List<scalarField>& deposited,List<scalarField>& reflected) const
+    void prepareInterfaceExchangeDevice(scalar interval,const ugkp::gpu::RadiationMaterialDeviceView* radiation,scalar radiationInterval) const
     {
-        const label count=gasWallEnergyFaceIds_.size();label solidCount=0;
-        forAll(interfaceSolidPatchSizes_,i)solidCount+=interfaceSolidPatchSizes_[i];
-        scalarField preview(3*count+solidCount);
-        check(ugkwpGpuResidentStrictCollectInterfaceExchange(handle_,preview.begin()),"publish resident interface exchange");
-        gas.setSize(gasWallEnergyPatchSizes_.size());deposited.setSize(gas.size());reflected.setSize(gas.size());
-        label offset=0;forAll(gas,i){const label size=gasWallEnergyPatchSizes_[i];
-            gas[i].setSize(size);deposited[i].setSize(size);reflected[i].setSize(size);
-            for(label f=0;f<size;++f){gas[i][f]=preview[offset+f];deposited[i][f]=preview[count+offset+f];reflected[i][f]=preview[2*count+offset+f];}
+        check(ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice(handle_,interval,radiation,nullptr,nullptr,radiationInterval),"prepare resident interface exchange");
+    }
+    void unpackWallFlux(const scalarField& preview,List<scalarField>& gas,List<scalarField>& deposited,
+        List<scalarField>& reflected,List<scalarField>& lens) const
+    {
+        const label count=gasWallEnergyFaceIds_.size();
+        gas.setSize(gasWallEnergyPatchSizes_.size());
+        deposited.setSize(gas.size());
+        reflected.setSize(gas.size());
+        lens.setSize(gas.size());
+        label offset=0;
+        forAll(gas,i){
+            const label size=gasWallEnergyPatchSizes_[i];
+            gas[i].setSize(size);
+            deposited[i].setSize(size);
+            reflected[i].setSize(size);
+            lens[i].setSize(size);
+            for(label f=0;f<size;++f){
+                const label slot=offset+f;
+                gas[i][f]=preview[slot];
+                deposited[i][f]=preview[count+slot];
+                reflected[i][f]=preview[2*count+slot];
+                lens[i][f]=preview[3*count+slot];
+            }
             offset+=size;
         }
+    }
+    void collectInterfaceExchange(List<scalarField>& gas,List<scalarField>& deposited,
+        List<scalarField>& reflected,List<scalarField>& lens) const
+    {
+        scalarField preview(4*gasWallEnergyFaceIds_.size());
+        check(ugkwpGpuResidentStrictCollectInterfaceExchange(handle_,preview.begin()),"publish resident interface exchange");
+        unpackWallFlux(preview,gas,deposited,reflected,lens);
     }
     void previewInterfaceExchange
     (
@@ -837,8 +957,10 @@ public:
         List<scalarField>& gasHeatFlux,
         List<scalarField>& depositedHeatFlux,
         List<scalarField>& reflectedHeatFlux,
+        List<scalarField>& lensHeatFlux,
         const ugkp::gpu::RadiationMaterialDeviceView* residentRadiation=nullptr,
-        ugkp::gpu::ThermalInterfaceEnergyDeviceView* residentSolidEnergy=nullptr
+        ugkp::gpu::ThermalInterfaceEnergyDeviceView* residentSolidEnergy=nullptr,
+        scalar radiationInterval=0,List<scalarField>* gradientEnergy=nullptr
     ) const
     {
         requireInitialised("previewInterfaceExchange");
@@ -846,41 +968,31 @@ public:
         label solidCount = 0;
         forAll(interfaceSolidPatchSizes_, pairI)
             solidCount += interfaceSolidPatchSizes_[pairI];
-        scalarField preview(3*count + solidCount);
+        scalarField preview(4*count + 2*solidCount);
         check
         (
             residentSolidEnergy
             ? ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice
-              (handle_, deltaT, residentRadiation, preview.begin(), residentSolidEnergy)
+              (handle_, deltaT, residentRadiation, preview.begin(), residentSolidEnergy,radiationInterval)
             : ugkwpGpuResidentStrictPreviewInterfaceExchange
-              (handle_, deltaT, radiationEnergy.empty() ? nullptr : radiationEnergy.begin(), preview.begin()),
+              (handle_, deltaT, radiationEnergy.empty() ? nullptr : radiationEnergy.begin(), preview.begin(),radiationInterval),
             "preview compact GPU interface exchange"
         );
         const label pairs = gasWallEnergyPatchSizes_.size();
         solidEnergy.setSize(pairs);
-        gasHeatFlux.setSize(pairs);
-        depositedHeatFlux.setSize(pairs);
-        reflectedHeatFlux.setSize(pairs);
-        label fluidOffset = 0;
-        label solidOffset = 3*count;
+        if(gradientEnergy)gradientEnergy->setSize(pairs);
+        unpackWallFlux(preview,gasHeatFlux,depositedHeatFlux,reflectedHeatFlux,lensHeatFlux);
+        label solidOffset = 4*count;
         forAll(gasWallEnergyPatchSizes_, pairI)
         {
-            const label fluidSize = gasWallEnergyPatchSizes_[pairI];
-            gasHeatFlux[pairI].setSize(fluidSize);
-            depositedHeatFlux[pairI].setSize(fluidSize);
-            reflectedHeatFlux[pairI].setSize(fluidSize);
-            for (label faceI=0; faceI<fluidSize; ++faceI)
-            {
-                const label slot = fluidOffset + faceI;
-                gasHeatFlux[pairI][faceI] = preview[slot];
-                depositedHeatFlux[pairI][faceI] = preview[count + slot];
-                reflectedHeatFlux[pairI][faceI] = preview[2*count + slot];
-            }
             const label solidSize = interfaceSolidPatchSizes_[pairI];
+            if(gradientEnergy){
+                auto& mapped=(*gradientEnergy)[pairI];mapped.setSize(solidSize);
+                forAll(mapped,f)mapped[f]=preview[solidOffset+solidCount+f];
+            }
             solidEnergy[pairI].setSize(solidSize);
             for (label faceI=0; faceI<solidSize; ++faceI)
                 solidEnergy[pairI][faceI] = preview[solidOffset + faceI];
-            fluidOffset += fluidSize;
             solidOffset += solidSize;
         }
     }
@@ -894,7 +1006,9 @@ public:
     (
         scalarField& gasEnergy,
         scalarField& depositedEnergy,
-        scalarField& reflectedEnergy
+        scalarField& reflectedEnergy,
+        scalarField& reboundOutput,
+        scalarField& lensOutput
     ) const
     {
         requireInitialised("peekPendingWallEnergyLedgers");
@@ -902,6 +1016,8 @@ public:
         gasEnergy.setSize(nConfigured, scalar(0));
         depositedEnergy.setSize(nConfigured, scalar(0));
         reflectedEnergy.setSize(nConfigured, scalar(0));
+        reboundOutput.setSize(nConfigured, scalar(0));
+        lensOutput.setSize(nConfigured, scalar(0));
         label offset = 0;
         forAll(gasWallEnergyPatchSizes_, patchListI)
         {
@@ -920,7 +1036,9 @@ public:
                     int(patchSize),
                     gasEnergy.begin() + offset,
                     depositedEnergy.begin() + offset,
-                    reflectedEnergy.begin() + offset
+                    reflectedEnergy.begin() + offset,
+                    reboundOutput.begin() + offset,
+                    lensOutput.begin() + offset
                 ),
                 "peek compact GPU pending wall-energy ledgers"
             );
@@ -932,7 +1050,9 @@ public:
     (
         const scalarField& gasEnergy,
         const scalarField& depositedEnergy,
-        const scalarField& reflectedEnergy
+        const scalarField& reflectedEnergy,
+        const scalarField& reboundOutput,
+        const scalarField& lensOutput
     )
     {
         requireInitialised("restorePendingWallEnergyLedgers");
@@ -953,7 +1073,9 @@ public:
                     int(patchSize),
                     gasEnergy.begin() + offset,
                     depositedEnergy.begin() + offset,
-                    reflectedEnergy.begin() + offset
+                    reflectedEnergy.begin() + offset,
+                    reboundOutput.begin() + offset,
+                    lensOutput.begin() + offset
                 ),
                 "restore compact GPU pending wall-energy ledgers"
             );
@@ -1139,11 +1261,6 @@ public:
         }
     }
 
-    scalar particleHeatFactorJkgK() const
-    {
-        return residentParticleHeatFactorJkgK_;
-    }
-
     scalar rhoSolid() const
     {
         return residentRhoSolid_;
@@ -1182,7 +1299,8 @@ public:
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr,
                 nullptr, nullptr,
-                nullptr
+                nullptr,
+                nullptr, nullptr
             ),
             "query GPU resident particle count"
         );
@@ -1194,8 +1312,7 @@ public:
         const fvMesh& mesh,
         const scalarField& deltaParticleRadiationEnergyJ,
         const scalarField& frozenParticleMassInCellKg,
-        const scalarField& frozenParticleMeanTemperatureK,
-        const scalar particleHeatFactorJkgK
+        const scalarField& frozenParticleMeanTemperatureK
     )
     {
         requireInitialised("applyParticleRadiationEnergy");
@@ -1216,7 +1333,6 @@ public:
             "apply caloric particle-radiation energy");
 
 
-        (void)particleHeatFactorJkgK;
     }
 
     ugkp::gpu::ParticleRadiationResponseView particleRadiationResponse() const
@@ -1476,8 +1592,6 @@ protected:
                 << " warpAggregatedBinning=" << csrWarpAggregatedBinning
                 << " B2=" << scheduling.particleBlockThreads
                 << " B3=" << scheduling.reductionBlockThreads
-                << " heavyAutoInterval="
-                << scheduling.heavyReductionAutoInterval
                 << endl;
         }
 
@@ -1531,7 +1645,6 @@ protected:
             smagorinskyCs,
             csrCellLocalPathEnabled ? 1 : 0,
             csrHeavyReductionMode,
-            int(scheduling.heavyReductionAutoInterval),
             int(scheduling.particleBlockThreads),
             int(scheduling.reductionBlockThreads),
             csrWarpAggregatedBinning ? 1 : 0,
@@ -1555,7 +1668,8 @@ protected:
             (
                 mesh,
                 *particleWallProps,
-                solveParticleTemperature
+                solveParticleTemperature,
+                scheduling.csrLevel
             );
         }
         uploadGasBoundaryFields
@@ -1745,7 +1859,6 @@ protected:
             smagorinskyCs,
             scheduling.csrCellLocalPath ? 1 : 0,
             int(scheduling.heavyReductionMode),
-            int(scheduling.heavyReductionAutoInterval),
             int(scheduling.particleBlockThreads),
             int(scheduling.reductionBlockThreads),
             scheduling.warpAggregatedBinning ? 1 : 0,
@@ -2125,45 +2238,7 @@ public:
 
         mkDir(runTime.timePath());
 
-        int nParticles = 0;
-        check
-        (
-            ugkwpGpuResidentStrictDownloadParticleRestartMirror
-            (
-                handle_,
-                &nParticles,
-                0,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr
-            ),
-            "query GPU resident particle restart mirror count"
-        );
+        int nParticles=particleCount();
 
         scalarField px(nParticles);
         scalarField py(nParticles);
@@ -2198,6 +2273,8 @@ public:
         );
         List<double> pColdFrozenArea(nParticles, 0.0);
         List<double> pColdContactAge(nParticles, 0.0);
+        List<double> pColdEnthalpyDatum(nParticles, 0.0);
+        List<double> pColdProfileRemainder(nParticles, 0.0);
         List<float> pCold2DNodeSpecificEnthalpy
         (
             nParticles*gpuFshRestart::coldWall2DNodeCount,
@@ -2243,6 +2320,8 @@ public:
                     pColdRingSolidMass.begin(),
                     pColdFrozenArea.begin(),
                     pColdContactAge.begin(),
+                    pColdEnthalpyDatum.begin(),
+                    pColdProfileRemainder.begin(),
                     pCold2DNodeSpecificEnthalpy.begin(),
                     pCold2DRingContactAge.begin(),
                     pCold2DFrozenArea.begin(),
@@ -2290,11 +2369,19 @@ public:
             , pCold2DRingContactAge.cdata()
             , pCold2DFrozenArea.cdata()
             , puxOld.cdata(), puyOld.cdata(), puzOld.cdata()
-            , pThermalEnthalpyResidual.cdata()
+            , pThermalEnthalpyResidual.cdata(), pColdEnthalpyDatum.cdata(), pColdProfileRemainder.cdata()
         };
         try
         {
             gpuFshRestart::writeCurrent(os, restartView);
+            if (eddyHistoryEnabled_)
+            {
+                List<double> clocks(nParticles);
+                List<unsigned long long> serials(eddyHistorySources_);
+                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,nParticles,eddyHistorySources_,
+                    clocks.begin(),serials.begin(),0),"download particle eddy history");
+                gpuFshRestart::writeEddyHistory(os,nParticles,clocks.cdata(),eddyHistorySources_,serials.cdata());
+            }
             os.close();
             if (!os.good() || std::rename(stagingFile.c_str(),restartFile.c_str())!=0)
                 throw std::runtime_error("failed publishing complete particle restart");
@@ -2753,6 +2840,8 @@ protected:
         );
         List<double> pColdFrozenArea(nParticles, 0.0);
         List<double> pColdContactAge(nParticles, 0.0);
+        List<double> pColdEnthalpyDatum(nParticles, 0.0);
+        List<double> pColdProfileRemainder(nParticles, 0.0);
         List<float> pCold2DNodeSpecificEnthalpy
         (
             nParticles*gpuFshRestart::coldWall2DNodeCount,
@@ -2793,11 +2882,12 @@ protected:
                 , pCold2DRingContactAge.begin()
                 , pCold2DFrozenArea.begin()
                 , puxOld.begin(), puyOld.begin(), puzOld.begin()
-                , pThermalEnthalpyResidual.begin()
+                , pThermalEnthalpyResidual.begin(), pColdEnthalpyDatum.begin(), pColdProfileRemainder.begin()
             };
             try
             {
                 gpuFshRestart::readBinaryPayload(is,header.chunk,restartView,header.encoding);
+                if (is.peek()!=std::char_traits<char>::eof()) eddyPayloadOffset_=is.tellg();
             }
             catch (const std::exception& error)
             {
@@ -2964,6 +3054,8 @@ protected:
                 pColdRingSolidMass.begin(),
                 pColdFrozenArea.begin(),
                 pColdContactAge.begin(),
+                pColdEnthalpyDatum.begin(),
+                pColdProfileRemainder.begin(),
                 pCold2DNodeSpecificEnthalpy.begin(),
                 pCold2DRingContactAge.begin(),
                 pCold2DFrozenArea.begin(),
@@ -3083,7 +3175,8 @@ protected:
     (
         const fvMesh& mesh,
         const dictionary& ugkwpProps,
-        const bool solveParticleTemperature
+        const bool solveParticleTemperature,
+        const GpuCsrLevel csrLevel
     )
     {
         const dictionary* model = nullptr;
@@ -3123,10 +3216,7 @@ protected:
         const scalar adhesionEnergyScale =
             model == nullptr
           ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "adhesionEnergyScale", scalar(1)
-            );
+          : readAdhesionEnergyScale(*model);
         const scalar contactAngleDegree =
             model == nullptr
           ? scalar(145)
@@ -3140,28 +3230,6 @@ protected:
           : model->lookupOrDefault<word>
             (
                 "wallInteractionModel", word("coldWall1D")
-            );
-        const scalar meltingTemperatureK =
-            model == nullptr
-          ? scalar(2327)
-          : model->lookupOrDefault<scalar>
-            (
-                "meltingTemperature", scalar(2327)
-            );
-        const scalar mushyRangeK = model == nullptr
-          ? scalar(20)
-          : model->lookupOrDefault<scalar>("mushyRange", scalar(20));
-        const scalar latentHeatJkg = model == nullptr
-          ? scalar(1.16e6)
-          : model->lookupOrDefault<scalar>("latentHeat", scalar(1.16e6));
-        const scalar solidDensityKgM3 = model == nullptr
-          ? scalar(3990)
-          : model->lookupOrDefault<scalar>("solidDensity", scalar(3990));
-        const scalar solidSpecificHeatJkgK = model == nullptr
-          ? scalar(1273)
-          : model->lookupOrDefault<scalar>
-            (
-                "solidSpecificHeat", scalar(1273)
             );
         const scalar solidThermalConductivityWmK = model == nullptr
           ? scalar(5.9)
@@ -3202,6 +3270,15 @@ protected:
                 "reflectionHeatFluxField",
                 word("particleReflectedWallHeatFlux")
             );
+        particleLensWallHeatFluxFieldName_ = model
+            ? model->lookupOrDefault<word>("lensHeatFluxField",word("particleLensWallHeatFlux"))
+            : word("particleLensWallHeatFlux");
+        if(particleLensWallHeatFluxFieldName_==heatFluxField
+        || particleLensWallHeatFluxFieldName_==reflectionHeatFluxField
+        || particleLensWallHeatFluxFieldName_=="particleRadiationWallHeatFlux"
+        || particleLensWallHeatFluxFieldName_=="gasConvectiveWallHeatFlux")
+            FatalErrorInFunction << "Duplicate wall flux field " << particleLensWallHeatFluxFieldName_ << exit(FatalError);
+
 
         const wordList candidatePatches =
             ugkwpProps.lookupOrDefault<wordList>
@@ -3218,7 +3295,20 @@ protected:
         {
             if (name == "reboundContact") return 1;
             if (name == "solidifyingDeposition" || name == "coldWall1D") return 3;
-            if (name == "coldWall2D") return 4;
+            if (name == "coldWall2D")
+            {
+                if (csrLevel != GpuCsrLevel::L0)
+                {
+                    FatalErrorInFunction
+                        << "coldWall2D is a legacy, unmaintained contact model "
+                        << "and only runs with workDistribution/gasCell L0; "
+                        << "current gasCell is " << gpuCsrLevelName(csrLevel)
+                        << " (the default is L1; set "
+                        << "workDistribution { gasCell L0; } explicitly)."
+                        << exit(FatalError);
+                }
+                return 4;
+            }
             return 0;
         };
         const unsigned char defaultInteractionCode =
@@ -3304,11 +3394,6 @@ protected:
                 contactAngleDegree,
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
-                meltingTemperatureK,
-                mushyRangeK,
-                latentHeatJkg,
-                solidDensityKgM3,
-                solidSpecificHeatJkgK,
                 solidThermalConductivityWmK,
                 pinningThicknessFraction,
                 interfaceResistanceM2KW
@@ -3322,14 +3407,16 @@ protected:
 
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
-            << " SommerfeldThreshold=" << sommerfeldThreshold
+            << " SommerfeldThreshold="
+            << (std::isinf(sommerfeldThreshold) ? word("false") : Foam::name(sommerfeldThreshold))
             << " heatTransfer=" << heatTransfer
             << " aluminaWallProperties=temperatureDependent"
             << " depositionHeatTransferEfficiency="
             << depositionHeatTransferEfficiency
             << " reflectionHeatTransferEfficiency="
             << reflectionHeatTransferEfficiency
-            << " adhesionEnergyScale=" << adhesionEnergyScale
+            << " adhesionEnergyScale="
+            << (std::isinf(adhesionEnergyScale) ? word("false") : Foam::name(adhesionEnergyScale))
             << " contactAngleDegree=" << contactAngleDegree
             << " defaultWallInteractionModel="
             << defaultWallInteractionModel
@@ -4205,8 +4292,6 @@ public:
         const scalar rhoSolid,
         const bool solveParticleTemperature,
         const label particleGasHeatTransferModelId,
-        const scalar particleThermalRho,
-        const scalar particleCp,
         const scalar gasMu,
         const scalar gasPr,
         const label gasFluxScheme,
@@ -4231,15 +4316,13 @@ public:
         const scalar TpMin,
         const scalar TpMax,
         const label dragModelId,
-        const FixedList<scalar, 4>& dragParameters,
+        const scalar dragResidualRe,
         const vector& gravity,
         const GpuSchedulingConfiguration& scheduling,
         const dictionary& ugkwpProps
     )
     {
 
-        residentParticleHeatFactorJkgK_ =
-            particleThermalRho*particleCp/rhoSolid;
         residentRhoSolid_ = rhoSolid;
         residentTpMin_ = TpMin;
         residentTpMax_ = TpMax;
@@ -4277,9 +4360,7 @@ public:
             gasMu,
             gasPr,
             dragModelId,
-            dragParameters[0] > scalar(0)
-          ? dragParameters[0]
-          : scalar(1.0e-3),
+            dragResidualRe,
             gravity.x(),
             gravity.y(),
             gravity.z(),

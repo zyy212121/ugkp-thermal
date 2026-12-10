@@ -110,11 +110,6 @@ int submitPostTransportMomentPipeline(DeviceState* s,const int particleGrid,cons
 }
 int launchPostTransportMomentPipeline(DeviceState* s,const int particleGrid,const int block)
 {
-#ifdef UGKP_RESIDENT_CSR_CHOICE
-    if(s->csrHeavyReductionMode==2&&particleGrid>0&&s->csrCellLocalPathEnabled)
-        return launchCsrConditional(s,4,block,0,postTransportFusePayload?1:0,
-            [&](cudaStream_t stream,bool heavy){return submitPostTransportMomentPipeline(s,particleGrid,block,stream,heavy);});
-#endif
     return submitPostTransportMomentPipeline(s,particleGrid,block,ugkp::gpu::particleRecordingStream(s),s->csrHeavyReductionEnabled!=0);
 }
 #undef GPU_PIPELINE_REAL

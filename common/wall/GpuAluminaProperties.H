@@ -1,4 +1,5 @@
 #include "GpuPrecisionTypes.H"
+#include "ParticleMaterial.H"
 #ifndef GPU_THERMAL_GPU_ALUMINA_PROPERTIES_H
 #define GPU_THERMAL_GPU_ALUMINA_PROPERTIES_H
 
@@ -16,11 +17,9 @@ namespace Foam
 {
 namespace gpuThermal
 {
-constexpr GpuReal aluminaPropertyTemperatureMinK = GPU_R(2327.0);
-constexpr GpuReal aluminaPropertyTemperatureMaxK = GPU_R(4000.0);
+constexpr GpuReal aluminaPropertyTemperatureMinK = ugkwp::ParticleCaloric::liquidMin;
+constexpr GpuReal aluminaPropertyTemperatureMaxK = ugkwp::ParticleCaloric::liquidMax;
 constexpr GpuReal aluminaMolarMassKgMol = GPU_R(0.101961276);
-constexpr GpuReal aluminaCpAtMeltingMolarJMolK = GPU_R(153.5);
-constexpr GpuReal aluminaCpMolarSlopeJMolK2 = GPU_R(3.1e-3);
 constexpr GpuReal aluminaThermalConductivityWmK = GPU_R(2.70);
 
 constexpr GpuReal aluminaViscosityActivationK = GPU_R(9743.0);
@@ -43,111 +42,31 @@ GPU_ALUMINA_HD inline bool finiteAluminaValue(const Real value) noexcept
         && value <= std::numeric_limits<Real>::max();
 }
 
-GPU_ALUMINA_HD inline GpuReal clampAlumina
+template<class Real>
+GPU_ALUMINA_HD inline Real clampAlumina
 (
-    const GpuReal value,
-    const GpuReal lower,
-    const GpuReal upper
+    const Real value,
+    const Real lower,
+    const Real upper
 ) noexcept
 {
     return value < lower ? lower : (value > upper ? upper : value);
 }
 
-GPU_ALUMINA_HD inline GpuReal aluminaSpecificHeatJkgK
-(
-    const GpuReal temperatureK
-) noexcept
+GPU_ALUMINA_HD inline GpuReal aluminaSpecificHeatJkgK(GpuReal temperatureK) noexcept
 {
-    const GpuReal boundedTemperatureK = clampAlumina
-    (
-        temperatureK,
-        aluminaPropertyTemperatureMinK,
-        aluminaPropertyTemperatureMaxK
-    );
-    return
-    (
-        aluminaCpAtMeltingMolarJMolK
-      + aluminaCpMolarSlopeJMolK2
-       *(boundedTemperatureK - aluminaPropertyTemperatureMinK)
-    )/aluminaMolarMassKgMol;
+    return ugkwp::ParticleCaloric::liquidCp(temperatureK);
 }
 
-GPU_ALUMINA_HD inline GpuReal aluminaSpecificEnthalpyJkg
-(
-    const GpuReal temperatureK
-) noexcept
+GPU_ALUMINA_HD inline GpuReal aluminaSurfaceEnergy(const GpuReal t) noexcept
 {
-    const GpuReal cpMin = aluminaSpecificHeatJkgK
-    (
-        aluminaPropertyTemperatureMinK
-    );
-    const GpuReal cpMax = aluminaSpecificHeatJkgK
-    (
-        aluminaPropertyTemperatureMaxK
-    );
-    const GpuReal cpSlope = aluminaCpMolarSlopeJMolK2/aluminaMolarMassKgMol;
-    if (temperatureK <= aluminaPropertyTemperatureMinK)
-    {
-        return cpMin*temperatureK;
-    }
-
-    const GpuReal spanK =
-        aluminaPropertyTemperatureMaxK - aluminaPropertyTemperatureMinK;
-    const GpuReal hAtMin = cpMin*aluminaPropertyTemperatureMinK;
-    if (temperatureK <= aluminaPropertyTemperatureMaxK)
-    {
-        const GpuReal deltaK =
-            temperatureK - aluminaPropertyTemperatureMinK;
-        return hAtMin + cpMin*deltaK + GPU_R(0.5)*cpSlope*deltaK*deltaK;
-    }
-
-    const GpuReal hAtMax =
-        hAtMin + cpMin*spanK + GPU_R(0.5)*cpSlope*spanK*spanK;
-    return
-        hAtMax
-      + cpMax*(temperatureK - aluminaPropertyTemperatureMaxK);
-}
-
-GPU_ALUMINA_HD inline GpuReal aluminaTemperatureFromSpecificEnthalpyK
-(
-    const GpuReal specificEnthalpyJkg
-) noexcept
-{
-    const GpuReal cpMin = aluminaSpecificHeatJkgK
-    (
-        aluminaPropertyTemperatureMinK
-    );
-    const GpuReal cpMax = aluminaSpecificHeatJkgK
-    (
-        aluminaPropertyTemperatureMaxK
-    );
-    const GpuReal cpSlope = aluminaCpMolarSlopeJMolK2/aluminaMolarMassKgMol;
-    const GpuReal hAtMin = cpMin*aluminaPropertyTemperatureMinK;
-    if (specificEnthalpyJkg <= hAtMin)
-    {
-        return specificEnthalpyJkg/cpMin;
-    }
-
-    const GpuReal spanK =
-        aluminaPropertyTemperatureMaxK - aluminaPropertyTemperatureMinK;
-    const GpuReal hAtMax =
-        hAtMin + cpMin*spanK + GPU_R(0.5)*cpSlope*spanK*spanK;
-    if (specificEnthalpyJkg <= hAtMax)
-    {
-        const GpuReal deltaH = specificEnthalpyJkg - hAtMin;
-        const GpuReal root = ::sqrt(cpMin*cpMin + GPU_R(2.0)*cpSlope*deltaH);
-        const GpuReal deltaK = GPU_R(2.0)*deltaH/(cpMin + root);
-        return aluminaPropertyTemperatureMinK + deltaK;
-    }
-
-    return
-        aluminaPropertyTemperatureMaxK
-      + (specificEnthalpyJkg - hAtMax)/cpMax;
+    const GpuReal temperature=clampAlumina(t,aluminaPropertyTemperatureMinK,aluminaPropertyTemperatureMaxK);
+    return GPU_R(0.632)-GPU_R(2.310e-5)*(temperature-aluminaPropertyTemperatureMinK);
 }
 
 GPU_ALUMINA_HD inline AluminaLiquidProperties liquidAluminaProperties
 (
-    const GpuReal particleTemperatureK
+    const ugkwp::ParticleMaterial& particle, const GpuReal particleTemperatureK
 ) noexcept
 {
     const GpuReal temperatureK = clampAlumina
@@ -156,12 +75,10 @@ GPU_ALUMINA_HD inline AluminaLiquidProperties liquidAluminaProperties
         aluminaPropertyTemperatureMinK,
         aluminaPropertyTemperatureMaxK
     );
-    const GpuReal densityKgM3 =
-        GPU_R(1000.0)*(GPU_R(2.917) - GPU_R(1.228e-4)*(temperatureK - GPU_R(2327.0)));
-    const GpuReal surfaceTensionNM =
-        GPU_R(0.632) - GPU_R(2.310e-5)*(temperatureK - GPU_R(2327.0));
+    const GpuReal densityKgM3 = particle.density;
+    const GpuReal surfaceTensionNM = aluminaSurfaceEnergy(temperatureK);
     const GpuReal viscosityPaS =
-        GPU_R(5.77e-4)*::exp(aluminaViscosityActivationK/temperatureK);
+        GPU_R(5.77e-4)*std::exp(aluminaViscosityActivationK/temperatureK);
     const GpuReal specificHeatJkgK = aluminaSpecificHeatJkgK(temperatureK);
     const GpuReal thermalConductivityWmK = aluminaThermalConductivityWmK;
 

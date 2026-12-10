@@ -1,18 +1,14 @@
 #include "mesh/MeshConnectivity.H"
 #include "mesh/Geometry.H"
-#include "../../../common/gpu/PointMotionMath.H"
-#include "../../../common/gpu/NormalHeightMotionMath.H"
 #include "../../../common/gpu/LinearTrajectoryMath.H"
 #include "../../../common/gpu/GeometryBoundaryMath.H"
 #include "../../../common/gpu/StageGeometryMath.H"
 #include "../../../common/gpu/SurfaceGeometryMath.H"
 #include "../../../common/gpu/SurfaceSeamMath.H"
-#ifdef CHMT_DEVICE_GEOMETRY
 #include "mesh/GeometryGpu.H"
 #include "../../../common/gpu/HarmonicSweepCorrection.H"
 #include "../../../common/gpu/InterfaceGasPointMotion.H"
 #include "../../../common/gpu/SweepResidual.H"
-#endif
 #include "mesh/GeometryDiagnostics.H"
 #include "mesh/Motion.H"
 #include "mesh/SweepConstraints.H"
@@ -23,13 +19,6 @@
 #include <algorithm>
 #include <map>
 #include <set>
-#include <sstream>
-#include <cfenv>
-#include <cerrno>
-#include <cstring>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 namespace chmt {
     namespace {
         bool errorAt(std::string& e, const char* what, int index) {
@@ -122,7 +111,7 @@ namespace chmt {
             }
             return true;
         }
-        bool geometryInPlace(HostMesh& m, std::string& error,empty_detail::Extrusion* extrusion=nullptr,bool* numericalFailure=nullptr,ugkp::diagnostics::DeviceContext* diagnostics=nullptr) {
+        bool geometryInPlace(HostMesh& m, std::string& error,empty_detail::Extrusion* extrusion=nullptr,bool* numericalFailure=nullptr,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,bool wallDistances=true) {
             if(numericalFailure)*numericalFailure=true;
             if(extrusion)*extrusion=empty_detail::Extrusion{};
             const int nf = static_cast<int>(m.owner.size()), np = static_cast<int>(m.points.size());
@@ -191,80 +180,9 @@ namespace chmt {
                     m.cellFaceSigns[k] = -1;
                 }
             }
-#ifdef CHMT_DEVICE_GEOMETRY
-            geometry_device::RebuiltGeometry deviceGeometry(m);
+            geometry_device::RebuiltGeometry deviceGeometry(m,wallDistances);
             if(!deviceGeometry.faces(m,error))return false;
-#else
-            m.areaVectors.assign(nf, {});
-            m.faceCentres.assign(nf, {});
-            for (int f = 0; f<nf; ++f) {
-                const int begin = m.faceOffsets[f], end = m.faceOffsets[f+1];
-                const Vec3 a = m.points[m.facePoints[begin]];
-                for (int j = begin+1; j+1<end; ++j)m.areaVectors[f] += triangleArea(a,
-                    m.points[m.facePoints[j]], m.points[m.facePoints[j+1]]);
-                const Real area = mag(m.areaVectors[f]);
-                if ((!(area>0) || !finite(area)))return errorAt(error, "degenerate face area", f);
-                const Vec3 n = m.areaVectors[f]/area;
-                Real weight = 0;
-                for (int j = begin+1; j+1<end; ++j) {
-                    const Vec3 b = m.points[m.facePoints[j]], c = m.points[m.facePoints[j+1]];
-                    const Real w = dot(triangleArea(a, b, c), n);
-                    m.faceCentres[f] += (a+b+c)*(w/3);
-                    weight += w;
-                }
-                m.faceCentres[f] = m.faceCentres[f]/weight;
-            }
-#endif
-#ifdef CHMT_DEVICE_GEOMETRY
             if(!deviceGeometry.cells(m,error,diagnostics))return false;
-#else
-            m.volumes.assign(nc, 0);
-            m.cellCentres.assign(nc, {});
-            for (int c = 0; c<nc; ++c) {
-                std::set<int> vertices;
-                std::map<std::pair<int, int>, std::pair<int, int>> edges;
-                Vec3 closure{};
-                Real areaSum = 0;
-                for (int k = m.cellFaceOffsets[c]; k<m.cellFaceOffsets[c+1]; ++k) {
-                    int f = m.cellFaces[k], sign = m.cellFaceSigns[k], begin = m.faceOffsets[f],
-                        end = m.faceOffsets[f+1];
-                    {closure += m.areaVectors[f]*sign;
-                    areaSum += mag(m.areaVectors[f]);}
-                    for (int j = begin; j<end; ++j) {
-                        int a = m.facePoints[j], b = m.facePoints[j+1 == end?begin:j+1];
-                        vertices.insert(a);
-                        {auto& count = edges[std::minmax(a, b)];
-                        ++count.first;
-                        count.second += (a<b?1:-1)*sign;}
-                    }
-                }
-                if (vertices.size()<4)return errorAt(error,"degenerate cell geometry",c);
-                if(!finite(closure)||!finite(areaSum))return errorAt(error,"nonfinite cell area closure",c);
-                if(mag(closure)>1e-10*areaSum)geometryWarning(diagnostics,mag(closure),1e-10*areaSum,c,true,ugkp::diagnostics::EntityKind::Cell);
-                for (const auto& edge:edges)if ((edge.second.first != 2
-                    || edge.second.second != 0))return errorAt(error, "nonclosed/nonmanifold cell edges", c);
-                Vec3 ref{};
-                for (int v:vertices)ref += m.points[v];
-                ref = ref/static_cast<Real>(vertices.size());
-                Vec3 moment{};
-                Real vol = 0;
-                for (int k = m.cellFaceOffsets[c]; k<m.cellFaceOffsets[c+1]; ++k) {
-                    int f = m.cellFaces[k], sign = m.cellFaceSigns[k], begin = m.faceOffsets[f],
-                        end = m.faceOffsets[f+1];
-                    Vec3 a = m.points[m.facePoints[begin]];
-                    for (int j = begin+1; j+1<end; ++j) {
-                        Vec3 b = m.points[m.facePoints[j]], d = m.points[m.facePoints[j+1]];
-                        Real tetra = sign*dot(a-ref, cross(b-ref, d-ref))/6;
-                        vol += tetra;
-                        moment += (ref+a+b+d)*(tetra/4);
-                    }
-                }
-                if ((!finite(vol) || vol <= 0))return errorAt(error, "inverted/nonpositive cell volume", c);
-                m.volumes[c] = vol;
-                m.cellCentres[c] = moment/vol;
-                if ((!finite(m.cellCentres[c])))return errorAt(error, "nonfinite cell centroid", c);
-            }
-#endif
             if (!periodicGeometry(m, error))return false;
             m.wallDistance.assign(nc, 0);
             std::vector<int> wallFaces;
@@ -272,105 +190,15 @@ namespace chmt {
             for (int f = 0; f<nf; ++f) {
                 const auto kind = m.boundaryKind[f];
                 hasEmpty=hasEmpty || kind==BoundaryKind::Empty;
-                if (kind == BoundaryKind::NoSlip || kind == BoundaryKind::Slip
-                    || kind == BoundaryKind::Interface)wallFaces.push_back(f);
+                if (wallDistances && (kind == BoundaryKind::NoSlip || kind == BoundaryKind::Slip
+                    || kind == BoundaryKind::Interface))wallFaces.push_back(f);
             }
             if(hasEmpty) {
                 empty_detail::Extrusion representation;
                 if(!(empty_detail::build(m,representation,error)))return false;
                 if(extrusion)*extrusion=std::move(representation);
             }
-#ifdef CHMT_DEVICE_GEOMETRY
             if(!deviceGeometry.wallDistance(m,wallFaces,error))return false;
-#else
-            struct WallDistanceResult {
-                Real distance=std::numeric_limits<Real>::max();
-                int invalidFace=-1;
-            };
-
-
-            const auto cellWallDistance=[&](int c) {
-                WallDistanceResult result;
-                for (int f:wallFaces) {
-                    int begin = m.faceOffsets[f], end = m.faceOffsets[f+1];
-                    for (int j = begin+1; j+1<end; ++j) {
-                        const Real triangle=triangleDistance(m.cellCentres[c], m.points[m.facePoints[begin]],
-                            m.points[m.facePoints[j]], m.points[m.facePoints[j+1]]);
-                        if(!finite(triangle)){result.invalidFace=f;return result;}
-                        result.distance=std::min(result.distance,triangle);
-                    }
-                }
-                return result;
-            };
-            bool distancesReady=false;
-#ifdef _OPENMP
-            std::size_t triangleCount=0;
-            for(int f:wallFaces)triangleCount+=m.faceOffsets[f+1]-m.faceOffsets[f]-2;
-
-
-            if(nc>=32 && triangleCount>=(65536+std::size_t(nc)-1)/std::size_t(nc)
-                && omp_get_max_threads()>1 && !omp_in_parallel()) {
-                std::fenv_t callerEnvironment;
-                const int callerErrno=errno;
-                if(std::fegetenv(&callerEnvironment)==0) {
-                    const int callerExceptions=std::fetestexcept(FE_ALL_EXCEPT);
-                    std::vector<WallDistanceResult> results(nc);
-                    struct WorkerResult {int lastCell=-1,error=0;};
-                    std::vector<WorkerResult> workers(omp_get_max_threads());
-                    int environmentFailures=0,exceptions=0;
-#pragma omp parallel reduction(|:exceptions)
-                    {
-                        std::fenv_t workerEnvironment;
-                        const int workerErrno=errno;
-                        const bool saved=std::fegetenv(&workerEnvironment)==0;
-                        const bool ready=saved && std::fesetenv(&callerEnvironment)==0;
-                        if(!ready) {
-#pragma omp atomic update
-                            ++environmentFailures;
-                        }
-#pragma omp barrier
-                        if(environmentFailures==0) {
-                            errno=callerErrno;
-                            auto& worker=workers[omp_get_thread_num()];
-#pragma omp for schedule(static)
-                            for(int c=0;c<nc;++c) {
-                                results[c]=cellWallDistance(c);
-                                worker.lastCell=c;
-                            }
-                            worker.error=errno;
-                            exceptions|=std::fetestexcept(FE_ALL_EXCEPT);
-                        }
-                        if(saved)std::fesetenv(&workerEnvironment);
-                        errno=workerErrno;
-                    }
-
-
-
-                    distancesReady=environmentFailures==0;
-                    for(int c=0;c<nc && distancesReady;++c)
-                        distancesReady=results[c].invalidFace<0
-                            && results[c].distance>0 && finite(results[c].distance);
-                    std::fesetenv(&callerEnvironment);
-                    errno=callerErrno;
-                    if(distancesReady) {
-                        std::feraiseexcept(exceptions & ~callerExceptions);
-                        int lastChangedCell=-1;
-                        for(const auto& worker:workers)
-                            if(worker.lastCell>lastChangedCell && worker.error!=callerErrno) {
-                                lastChangedCell=worker.lastCell;errno=worker.error;
-                            }
-                        for(int c=0;c<nc;++c)m.wallDistance[c]=results[c].distance;
-                    }
-                }
-            }
-#endif
-            if (!wallFaces.empty() && !distancesReady)for (int c = 0; c<nc; ++c) {
-                const auto result=cellWallDistance(c);
-                if(result.invalidFace>=0)return errorAt(error,"nonfinite wall triangle distance",result.invalidFace);
-                if ((!(result.distance>0) || !finite(result.distance)))return errorAt(error, "invalid wall distance", c);
-                m.wallDistance[c] = result.distance;
-            }
-#endif
             std::uint64_t h = 14695981039346656037ULL;
             auto mix = [&](std::uint64_t v) {
                 for (int k = 0; k<8; ++k) {
@@ -448,39 +276,23 @@ namespace chmt {
             sweep.assign(m.owner.size(), 0);
             bool emptyChecked=representation!=nullptr;
             if(representation && !empty_detail::trajectory(m,*representation,endpoint,error))return false;
-#ifdef CHMT_DEVICE_GEOMETRY
             const auto deviceSweep=geometry_device::workspace().sweep(geometry_device::faceTopology(m),geometry_device::pack(m.points),geometry_device::pack(endpoint));
-#endif
             for (int f = 0; f<static_cast<int>(m.owner.size()); ++f) {
                 if(!emptyChecked && m.boundaryKind[f]==BoundaryKind::Empty) {
                     empty_detail::Extrusion extrusion;
                     if(!empty_detail::build(m,extrusion,error) || !empty_detail::trajectory(m,extrusion,endpoint,error))return false;
                     emptyChecked=true;
                 }
-#ifdef CHMT_DEVICE_GEOMETRY
                 area[f]=geometry_device::unpack(deviceSweep[f].area);sweep[f]=deviceSweep[f].volume;
-#else
-                int begin = m.faceOffsets[f], end = m.faceOffsets[f+1], ia = m.facePoints[begin];
-                for (int j = begin+1; j+1<end; ++j) {
-                    int ib = m.facePoints[j], ic = m.facePoints[j+1];
-                    Vec3 a = m.points[ia], b = m.points[ib], c = m.points[ic], da = endpoint[ia]-a,
-                        db = endpoint[ib]-b, dc = endpoint[ic]-c;
-
-                    Vec3 average = (triangleArea(a, b, c)+triangleArea(a+da*.5, b+db*.5,
-                        c+dc*.5)*4+triangleArea(a+da, b+db, c+dc))/6;
-                    area[f] += average;
-                    sweep[f] += dot((da+db+dc)/3, average);
-                }
-#endif
                 if (!finite(area[f]) || !finite(sweep[f]))
                     return errorAt(error,"nonfinite stage area/swept volume",f);
             }
             return true;
         }
     }
-    bool rebuildGeometryImpl(HostMesh& mesh, std::string& error,bool* numericalFailure,ugkp::diagnostics::DeviceContext* diagnostics=nullptr) {
+    bool rebuildGeometryImpl(HostMesh& mesh, std::string& error,bool* numericalFailure,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,bool wallDistances=true) {
         HostMesh candidate = mesh;
-        if (!geometryInPlace(candidate, error,nullptr,numericalFailure,diagnostics))return false;
+        if (!geometryInPlace(candidate, error,nullptr,numericalFailure,diagnostics,wallDistances))return false;
         mesh = std::move(candidate);
         return true;
     }
@@ -510,7 +322,7 @@ namespace chmt {
         return r;
     }
     bool makeStageGeometryImpl(const HostMesh& accepted, const std::vector<Vec3>& endpoint, double interval,
-        HostMesh& output, std::vector<double>& outputSweep, std::string& error, const Tolerances& tol,bool* numericalFailure) {
+        HostMesh& output, std::vector<double>& outputSweep, std::string& error, const Tolerances& tol,bool* numericalFailure,bool endpointWallDistances=true) {
         if(numericalFailure)*numericalFailure=true;
 
         if ((!finite(tol.absoluteGeometry) || tol.absoluteGeometry<0
@@ -525,7 +337,7 @@ namespace chmt {
         const bool stationary=identicalPoints(old.points,endpoint);
         HostMesh candidate = old;
         candidate.points = endpoint;
-        if (!stationary && !geometryInPlace(candidate, error,nullptr,numericalFailure,tol.diagnostics))return false;
+        if (!stationary && !geometryInPlace(candidate, error,nullptr,numericalFailure,tol.diagnostics,endpointWallDistances))return false;
         if ((!sameMeshConnectivity(candidate,old)))return errorAt(error, "topology change unsupported", -1);
         {
         if (!stationary && !certifyLinearTrajectory(old, endpoint, error,tol.diagnostics))return false;
@@ -537,7 +349,7 @@ namespace chmt {
 
 
         if ((!stationary || !identicalPoints(old.points,mid.points))
-            && !geometryInPlace(mid, error,nullptr,numericalFailure,tol.diagnostics))return false;
+            && !geometryInPlace(mid, error,nullptr,numericalFailure,tol.diagnostics,false))return false;
 
 
 
@@ -547,9 +359,9 @@ namespace chmt {
             twoThird.points[p] = ugkp::gpu::geometry::stageSample(old.points[p],endpoint[p],2,extrusion.axis);
         }
         if (((!stationary || !identicalPoints(old.points,oneThird.points))
-                && !geometryInPlace(oneThird, error,nullptr,numericalFailure,tol.diagnostics))
+                && !geometryInPlace(oneThird, error,nullptr,numericalFailure,tol.diagnostics,false))
             || ((!stationary || !identicalPoints(old.points,twoThird.points))
-                && !geometryInPlace(twoThird, error,nullptr,numericalFailure,tol.diagnostics)))return false;
+                && !geometryInPlace(twoThird, error,nullptr,numericalFailure,tol.diagnostics,false)))return false;
         for (int c = 0; c<static_cast<int>(old.volumes.size()); ++c) {
             if(ugkp::gpu::geometry::stageInteriorVolumeInverts(old.volumes[c],oneThird.volumes[c],twoThird.volumes[c],candidate.volumes[c]))
                 return errorAt(error,"cell inversion inside linear stage trajectory",c);
@@ -591,7 +403,7 @@ namespace chmt {
     namespace {
     bool validatePrescribedPointMotion(const HostMesh& mesh,const std::vector<Vec3>& prescribedDisplacement,
         const std::vector<unsigned char>& prescribed,const std::vector<std::set<int>>& adjacency,bool hasEmpty,
-        const empty_detail::Extrusion* knownExtrusion,std::string& error){
+        const empty_detail::Extrusion* knownExtrusion,std::string& error,const std::vector<ugkp::gpu::geometry::PointSlide>& slide){
         const int np=mesh.points.size();
         if(prescribed.size()!=mesh.points.size()||prescribedDisplacement.size()!=mesh.points.size())
             return errorAt(error,"point-motion array size",-1);
@@ -601,7 +413,7 @@ namespace chmt {
                 if(!empty_detail::build(mesh,local,error))return false;
                 knownExtrusion=&local;
             }
-            if(!empty_detail::prescribedMotion(*knownExtrusion,prescribedDisplacement,prescribed,error))return false;
+            if(!empty_detail::prescribedMotion(*knownExtrusion,prescribedDisplacement,prescribed,error,slide))return false;
         }
         bool any = false;
         for (int p = 0; p<np; ++p) {
@@ -617,7 +429,7 @@ namespace chmt {
     bool harmonicPointMotionRepresentedImpl(const HostMesh& mesh, const std::vector<Vec3>& prescribedDisplacement,
         const std::vector<unsigned char>& prescribed, std::vector<Vec3>& output, std::string& error,
         const empty_detail::Extrusion* knownExtrusion,bool* numericalFailure=nullptr,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,
-        const std::vector<ugkp::gpu::geometry::MotionPenalty>& penalties={},Real normalLengthScale=0,const SweepConstraintControls& controls=SweepConstraintControls{}) {
+        const SweepConstraintControls& controls=SweepConstraintControls{},const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
         if(numericalFailure)*numericalFailure=true;
 
         const int np = static_cast<int>(mesh.points.size());
@@ -635,51 +447,14 @@ namespace chmt {
                 adjacency[b].insert(a);
             }
         }
-        if(!validatePrescribedPointMotion(mesh,prescribedDisplacement,prescribed,adjacency,hasEmpty,knownExtrusion,error))return false;
-#ifndef CHMT_DEVICE_GEOMETRY
-        std::vector<Vec3> displacement(np),next(np);
-        for(int p=0;p<np;++p)if(prescribed[p])displacement[p]=prescribedDisplacement[p];
-#endif
+        if(!validatePrescribedPointMotion(mesh,prescribedDisplacement,prescribed,adjacency,hasEmpty,knownExtrusion,error,slide))return false;
         Real tolerance = controls.harmonicRelativeTolerance*meshScale(mesh.points);
-        tolerance=ugkp::gpu::geometry::normalHeightMotionTolerance(tolerance,normalLengthScale);
-#ifdef CHMT_DEVICE_GEOMETRY
         std::vector<int> offsets,neighbours;geometry_device::adjacency(adjacency,offsets,neighbours);
-        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,prescribed,tolerance,controls.harmonicMaximumIterations,penalties);
+        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,prescribed,tolerance,controls.harmonicMaximumIterations,slide);
         const auto result=device.solve(geometry_device::pack(prescribedDisplacement));
         if(result.errorPoint>=0)return errorAt(error,result.errorKind==1?"zero-length motion edge":"nonfinite harmonic displacement",result.errorPoint);
         if(np && !(result.residual<=tolerance))geometryWarning(diagnostics,result.residual,tolerance,-1,false);
         geometry_device::unpack(result.points,output);
-#else
-        bool converged = np == 0;
-        Real finalResidual=0;
-        for (int iter = 0; iter<controls.harmonicMaximumIterations && !converged; ++iter) {
-            Real residual = 0;
-            for (int p = 0; p<np; ++p) {
-                if (prescribed[p]) {
-                    next[p] = displacement[p];
-                    continue;
-                }
-                Vec3 sum{};
-                Real total = 0;
-                for (int other:adjacency[p]) {
-                    const Real length = mag(mesh.points[p]-mesh.points[other]);
-                    if ((!(length>0)))return errorAt(error, "zero-length motion edge", p);
-                    Real weight = 1/length;
-                    sum += displacement[other]*weight;
-                    total += weight;
-                }
-                if(penalties.empty())next[p]=sum/total;
-                else {const auto q=ugkp::gpu::geometry::motionUpdate({sum.x,sum.y,sum.z},total,penalties[p]);next[p]={q.x,q.y,q.z};}
-                if (!finite(next[p]))return errorAt(error,"nonfinite harmonic displacement",p);
-                residual = std::max(residual, mag(next[p]-displacement[p]));
-            }
-            displacement.swap(next);
-            finalResidual=residual; converged = residual <= tolerance;
-        }
-        if (!converged) geometryWarning(diagnostics,finalResidual,tolerance,-1,false);
-        output = mesh.points;
-        for (int p = 0; p<np; ++p)output[p] += displacement[p];
-#endif
         error.clear();
         return true;
     }
@@ -693,135 +468,15 @@ namespace chmt {
 
 
 
-        class GeometryTrialEnvironment {
-            std::fenv_t saved_;bool active_;
-        public:
-            GeometryTrialEnvironment():active_(std::feholdexcept(&saved_)==0){}
-            ~GeometryTrialEnvironment(){if(active_)std::fesetenv(&saved_);}
-            bool active()const{return active_;}
-            bool invalid()const{return std::fetestexcept(FE_INVALID|FE_DIVBYZERO|FE_OVERFLOW)!=0;}
-            GeometryTrialEnvironment(const GeometryTrialEnvironment&)=delete;
-            GeometryTrialEnvironment&operator=(const GeometryTrialEnvironment&)=delete;
-        };
-#ifdef CHMT_DEVICE_GEOMETRY
         using DeviceGasStage = std::function<geometry_device::backend::InterfaceGasStage*(std::string&)>;
         using TrajectoryCheck = std::function<bool(const HostMesh&,const geometry_device::backend::LocalFrameStageView&,bool,std::string&,ugkp::diagnostics::DeviceContext*,bool&)>;
-#else
-        struct DeviceGasStage {};
-        using TrajectoryCheck = std::function<bool(const HostMesh&, std::string&,ugkp::diagnostics::DeviceContext*,bool&)>;
-#endif
-        struct PlanarTriangleConstraint { int a,b,c,d; Real scale,tolerance; };
-        Real triple(Vec3 a, Vec3 b, Vec3 c) { return dot(a,cross(b,c)); }
-        Real tripleDerivative(Vec3 a, Vec3 b, Vec3 c, Vec3 da, Vec3 db, Vec3 dc) {
-            return triple(da,b,c)+triple(a,db,c)+triple(a,b,dc);
-        }
-
-
-        Real sweepDerivative(const HostMesh& old, const std::vector<Vec3>& end,
-            const Vec3* mode, int f) {
-            Real result=0;
-            const int begin=old.faceOffsets[f], stop=old.faceOffsets[f+1], ia=old.facePoints[begin];
-            for (int k=begin+1;k+1<stop;++k) {
-                const int ib=old.facePoints[k],ic=old.facePoints[k+1];
-                const Vec3 a=old.points[ia],b=old.points[ib],c=old.points[ic];
-                const Vec3 da=end[ia]-a,db=end[ib]-b,dc=end[ic]-c;
-                const Vec3 ea=mode[ia],eb=mode[ib],ec=mode[ic];
-                const Vec3 u=b-a,v=c-a,du=db-da,dv=dc-da,eu=eb-ea,ev=ec-ea;
-                const Vec3 area=cross(u,v)*.5+(cross(du,v)+cross(u,dv))*.25+cross(du,dv)/6;
-                const Vec3 derivative=(cross(eu,v)+cross(u,ev))*.25
-                    +(cross(eu,dv)+cross(du,ev))/6;
-                result+=dot((ea+eb+ec)/3,area)+dot((da+db+dc)/3,derivative);
-            }
-            return result;
-        }
-        void planarPolynomial(const HostMesh& old, const std::vector<Vec3>& end,
-            const PlanarTriangleConstraint& p, Real out[3], const Vec3* mode=nullptr) {
-            const Vec3 u=old.points[p.b]-old.points[p.a],v=old.points[p.c]-old.points[p.a],
-                w=old.points[p.d]-old.points[p.a];
-            const Vec3 da=end[p.a]-old.points[p.a],du=end[p.b]-old.points[p.b]-da,
-                dv=end[p.c]-old.points[p.c]-da,dw=end[p.d]-old.points[p.d]-da;
-            if (!mode) {
-                out[0]=triple(du,v,w)+triple(u,dv,w)+triple(u,v,dw);
-                out[1]=triple(du,dv,w)+triple(du,v,dw)+triple(u,dv,dw);
-                out[2]=triple(du,dv,dw);
-            } else {
-                const Vec3 eu=mode[p.b]-mode[p.a],ev=mode[p.c]-mode[p.a],
-                    ew=mode[p.d]-mode[p.a];
-                out[0]=triple(eu,v,w)+triple(u,ev,w)+triple(u,v,ew);
-                out[1]=tripleDerivative(du,dv,w,eu,ev,{})
-                    +tripleDerivative(du,v,dw,eu,{},ew)+tripleDerivative(u,dv,dw,{},ev,ew);
-                out[2]=tripleDerivative(du,dv,dw,eu,ev,ew);
-            }
-        }
-
-
-
-        bool minimumNormCorrection(sweep_detail::Rows rows, sweep_detail::Reals rhs,
-            Real rankTolerance, Real consistencyTolerance, sweep_detail::Reals& delta, int& rank,ugkp::diagnostics::DeviceContext* diagnostics) {
-#ifdef CHMT_DEVICE_GEOMETRY
-            const int nr=static_cast<int>(rows.size()),nc=static_cast<int>(delta.size());
-            std::vector<double> packed;packed.reserve(sweep_detail::product(rows.size(),delta.size()));
-            for(const auto& row:rows)packed.insert(packed.end(),row.begin(),row.end());
-            static thread_local geometry_device::backend::DenseMinimumNorm solver;
-            const auto result=solver.solve(nr,nc,packed,std::vector<double>(rhs.begin(),rhs.end()),rankTolerance);
-            if(!result.initialized)return false;
-            rank=result.rank;delta.assign(result.delta.begin(),result.delta.end());
-            if(!result.valid)return false;
-            for(int i=rank;i<nr;++i){
-                if(!finite(result.rhs[i]))return false;
-                if(absValue(result.rhs[i])>consistencyTolerance)
-                    geometryWarning(diagnostics,result.rhs[i],consistencyTolerance,i,false);
-            }
-            for(Real x:delta)if(!finite(x))return false;
-            return true;
-#else
-            const int nr=static_cast<int>(rows.size()),nc=static_cast<int>(delta.size());
-            sweep_detail::Reals norm(nr,0,delta.get_allocator());
-            Real largest=0;
-            for (int i=0;i<nr;++i) {
-                for (Real x:rows[i]) { if (!finite(x))return false; norm[i]+=x*x; }
-                if (!finite(norm[i]))return false;
-                largest=maxValue(largest,::sqrt(norm[i]));
-            }
-            rank=0; std::fill(delta.begin(),delta.end(),0);
-            while (rank<nr && rank<nc) {
-                int pivot=rank;
-                for (int i=rank+1;i<nr;++i) if (norm[i]>norm[pivot]) pivot=i;
-                const Real length=::sqrt(norm[pivot]);
-                if (!(length>rankTolerance*largest)) break;
-                rows[rank].swap(rows[pivot]); std::swap(rhs[rank],rhs[pivot]);
-                std::swap(norm[rank],norm[pivot]);
-                for (Real& x:rows[rank]) x/=length;
-                rhs[rank]/=length;
-                if (!finite(rhs[rank])) return false;
-                for (int j=0;j<nc;++j) delta[j]+=rows[rank][j]*rhs[rank];
-                for (int i=rank+1;i<nr;++i) {
-                    for (int pass=0;pass<2;++pass) {
-                        Real projection=0;
-                        for (int j=0;j<nc;++j) projection+=rows[i][j]*rows[rank][j];
-                        for (int j=0;j<nc;++j) rows[i][j]-=projection*rows[rank][j];
-                        rhs[i]-=projection*rhs[rank];
-                    }
-                    norm[i]=0; for (Real x:rows[i]) norm[i]+=x*x;
-                }
-                ++rank;
-            }
-            for (int i=rank;i<nr;++i) {
-                if (!finite(rhs[i])) return false;
-                if (absValue(rhs[i])>consistencyTolerance)
-                    geometryWarning(diagnostics,rhs[i],consistencyTolerance,i,false);
-            }
-            for (Real x:delta) if (!finite(x)) return false;
-            return true;
-#endif
-        }
         bool constrainedMotionImpl(const HostMesh& input, const std::vector<int>& faces,
             const std::vector<Real>& targets, const std::vector<Vec3>& prescribedDisplacement,
             const std::vector<unsigned char>& prescribed, const std::vector<Vec3>& directions,
             Real interval, HostMesh& output, std::vector<Real>& actualSweeps,
             SweepConstraintReport& report, std::string& error, const SweepConstraintControls& controls,
             const TrajectoryCheck& extraCheck, const Tolerances& tolerances,
-            bool* numericalFailure,const DeviceGasStage& gasStage) {
+            bool* numericalFailure,const DeviceGasStage& gasStage,const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
             report=SweepConstraintReport{};
             if(numericalFailure)*numericalFailure=true;
 
@@ -829,7 +484,7 @@ namespace chmt {
                 report.status=status; error=message; return false;
             };
             const std::size_t np=input.points.size();
-            if ((faces.size()!=targets.size() || prescribedDisplacement.size()!=np
+            if ((faces.size()!=targets.size() || (!slide.empty()&&slide.size()!=np) || prescribedDisplacement.size()!=np
                 || prescribed.size()!=np || directions.size()!=np || !(interval>0) || !finite(interval)
                 || !finite(controls.absoluteVolumeTolerance) || controls.absoluteVolumeTolerance<0
                 || !finite(controls.relativeVolumeTolerance) || controls.relativeVolumeTolerance<0
@@ -895,7 +550,7 @@ namespace chmt {
                 paired=empty_detail::build(old,extrusion,error);
 
                 if(!paired)return false;
-                if(paired && !empty_detail::motionData(extrusion,prescribedDisplacement,prescribed,directions,error))return false;
+                if(paired && !empty_detail::motionData(extrusion,prescribedDisplacement,prescribed,directions,error,slide))return false;
             }
             std::vector<int> movable;
             for (std::size_t p=0;p<np;++p) {
@@ -913,39 +568,9 @@ namespace chmt {
                 for(int p:metricMovable)if(p<extrusion.mate[p])movable.push_back(p);
             }
             report.degreesOfFreedom=static_cast<int>(movable.size());
-#ifndef CHMT_DEVICE_GEOMETRY
-            std::vector<PlanarTriangleConstraint> planar;
-            for (int f=0;f<static_cast<int>(old.owner.size());++f) {
-                const int begin=old.faceOffsets[f],stop=old.faceOffsets[f+1];
-                const int a=old.facePoints[begin],b=old.facePoints[begin+1],c=old.facePoints[begin+2];
-                Real faceLength=0;
-                for (int k=begin+1;k<stop;++k)
-                    faceLength=maxValue(faceLength,mag(old.points[old.facePoints[k]]-old.points[a]));
-                const Real scale=mag(cross(old.points[b]-old.points[a],old.points[c]-old.points[a]))*faceLength;
-                for (int k=begin+3;k<stop;++k) {
-                    const int d=old.facePoints[k];
-                    const Real volume=triple(old.points[b]-old.points[a],old.points[c]-old.points[a],old.points[d]-old.points[a]);
-
-
-
-
-                    const Real uncertainty=64*std::numeric_limits<Real>::epsilon()*scale
-                        +8*coordinateUncertainty*faceLength*faceLength;
-                    if (scale>0 && absValue(volume)<=uncertainty)
-                        planar.push_back({a,b,c,d,scale,
-                            32*std::numeric_limits<Real>::epsilon()
-                                +8*coordinateUncertainty*faceLength*faceLength/scale});
-                }
-            }
-            const std::size_t constraintCount=sweep_detail::sum(faces.size(),sweep_detail::product(3,planar.size()));
-            if((constraintCount>static_cast<std::size_t>(std::numeric_limits<int>::max())))
-                return reject(SweepConstraintStatus::SizeLimit,"swept-volume constraints exceed index representation");
-            report.constraints=static_cast<int>(constraintCount);
-#endif
             std::vector<Vec3> start;
             if (!harmonicPointMotionRepresentedImpl(old,prescribedDisplacement,prescribed,start,error,
-                hasEmpty&&paired?&extrusion:nullptr,numericalFailure,tolerances.diagnostics,{},0,controls)) return false;
-#ifdef CHMT_DEVICE_GEOMETRY
+                hasEmpty&&paired?&extrusion:nullptr,numericalFailure,tolerances.diagnostics,controls,slide)) return false;
             geometry_device::backend::SweepResidualDefinition residualDefinition;
             residualDefinition.topology=geometry_device::faceTopology(old);residualDefinition.old=geometry_device::pack(old.points);
             residualDefinition.faces=faces;residualDefinition.targets=targets;residualDefinition.scales=sweepScale;
@@ -954,7 +579,6 @@ namespace chmt {
             residualDefinition.rankTolerance=controls.rankTolerance;
             if(hasEmpty&&paired){residualDefinition.emptyAxis=extrusion.axis;residualDefinition.emptyMate=extrusion.mate;}
             geometry_device::backend::SweepResidualEvaluation deviceResidual(residualDefinition,coordinateUncertainty);
-            geometry_device::backend::SweepResidualStatus lastResidualStatus;
             auto stageTopology=geometry_device::meshTopology(worldOld);
             geometry_device::backend::LocalFrameStageDefinition stageDefinition;
             stageDefinition.topology=std::move(stageTopology.topology);stageDefinition.walls=std::move(stageTopology.walls);
@@ -964,11 +588,9 @@ namespace chmt {
                 stageDefinition.emptyAxis=worldExtrusion.axis;stageDefinition.emptyMate=worldExtrusion.mate;}
             geometry_device::backend::LocalFrameStageGeometry deviceStage(stageDefinition);
             bool residentCertified=false;
-#endif
-#ifdef CHMT_DEVICE_GEOMETRY
             const auto publishResidual=[&](const geometry_device::backend::SweepResidualStatus& result,Real& metric){
                 if(numericalFailure)*numericalFailure=true;
-                lastResidualStatus=result;report.constraints=result.rows;metric=result.metric;
+                report.constraints=result.rows;metric=result.metric;
                 report.maximumSweepResidual=result.maximumSweep;report.maximumPlanarityResidual=result.maximumPlanarity;
                 using Failure=geometry_device::backend::SweepResidualFailure;
                 switch(result.failure){
@@ -984,61 +606,22 @@ namespace chmt {
                 }
                 return false;
             };
-#endif
             auto evaluate=[&](const std::vector<Vec3>& points,std::vector<Real>& residual,
                 std::vector<Real>& sweeps, Real& metric) {
-#ifdef CHMT_DEVICE_GEOMETRY
                 residual.clear();sweeps.clear();
                 return publishResidual(deviceResidual.evaluate(geometry_device::pack(points)),metric);
-#else
-                std::vector<Vec3> area;
-                if (!stageIntegrals(old,points,area,sweeps,error,hasEmpty&&paired?&extrusion:nullptr,numericalFailure)) return false;
-                residual.clear(); metric=0;
-                report.maximumSweepResidual=0; report.maximumPlanarityResidual=0;
-                for (std::size_t i=0;i<faces.size();++i) {
-                    const Real r=sweeps[faces[i]]-targets[i];
-                    if (!finite(r))return errorAt(error,"nonfinite swept-volume residual",faces[i]);
-                    residual.push_back(r/sweepScale[i]);
-                    metric=maxValue(metric,geometryResidualRatio(absValue(r),sweepTolerance(i,sweeps[faces[i]])));
-                    report.maximumSweepResidual=maxValue(report.maximumSweepResidual,absValue(r));
-                }
-                for (const auto& p:planar) {
-                    Real coefficients[3]; planarPolynomial(old,points,p,coefficients);
-                    for (Real coefficient:coefficients) {
-                        const Real r=coefficient/p.scale;
-                        if (!finite(r))return errorAt(error,"nonfinite planarity residual",p.a);
-                        residual.push_back(r); metric=maxValue(metric,geometryResidualRatio(absValue(r),p.tolerance));
-                        report.maximumPlanarityResidual=maxValue(report.maximumPlanarityResidual,absValue(r));
-                    }
-                }
-                return finite(metric);
-#endif
             };
             auto certify=[&](const std::vector<Vec3>& localPoints,HostMesh& certified,
                 std::vector<Real>& measured,std::string& failure,bool enforceTargets,
                 ugkp::diagnostics::DeviceContext* diagnostics,bool& recoverable) {
-                recoverable=true;Tolerances evaluationTolerances=tolerances;evaluationTolerances.diagnostics=diagnostics;
-#ifdef CHMT_DEVICE_GEOMETRY
+                recoverable=true;
 
 
 
                 const auto stage=residentCertified?deviceStage.collect():deviceStage.solveBorrowed(deviceResidual.endpoint(),
                     {interval,tolerances.absoluteGeometry,tolerances.relativeGeometry});
                 if(!geometry_device::publishLocalFrameStage(worldOld,stage,certified,measured,failure,diagnostics))return false;
-#else
-                std::vector<Vec3> worldPoints=worldOld.points;
-                for (std::size_t p=0;p<np;++p) {
-                    const Vec3 displacement=localPoints[p]-old.points[p];
-                    if (displacement.x!=0 || displacement.y!=0 || displacement.z!=0)
-                        worldPoints[p]+=displacement;
-                }
-                if (!makeStageGeometry(worldOld,worldPoints,interval,certified,measured,failure,evaluationTolerances))return false;
-#endif
-#ifdef CHMT_DEVICE_GEOMETRY
                 if(extraCheck&&!extraCheck(certified,deviceStage.view(),residentCertified,failure,diagnostics,recoverable))return false;
-#else
-                if(extraCheck&&!extraCheck(certified,failure,diagnostics,recoverable))return false;
-#endif
                 if (enforceTargets) {
                     report.maximumSweepResidual=0;
                     for (std::size_t i=0;i<faces.size();++i) {
@@ -1061,30 +644,6 @@ namespace chmt {
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite swept-volume constraint residual");
             }
 
-            // Fixed boundary points can make an unconstrained harmonic extension warp
-            // planar internal faces. Keep the prescribed boundary, and admit interior
-            // smoothing only when the same sweep and planarity certificates allow it.
-            if(!controls.restrictMotionToAblatingFaces&&metric>1){
-                const Real harmonicMetric=metric;
-                std::vector<Vec3> boundaryOnly=start;
-                for(std::size_t p=0;p<np;++p)if(!prescribed[p])boundaryOnly[p]=old.points[p];
-                if(!evaluate(boundaryOnly,residual,sweeps,metric))
-                    return reject(SweepConstraintStatus::InvalidInput,"invalid boundary motion residual");
-                if(metric<=1){
-                    const Real scale=(1-metric)/harmonicMetric;
-                    points=boundaryOnly;
-                    if(scale>0 && scale<1){
-                        for(std::size_t p=0;p<np;++p)if(!prescribed[p]){
-                            points[p]+=(start[p]-old.points[p])*scale;
-                        }
-                        if(!evaluate(points,residual,sweeps,metric))
-                            return reject(SweepConstraintStatus::InvalidInput,"invalid constrained harmonic residual");
-                        if(metric>1)points=boundaryOnly;
-                    }
-                }
-                if(!evaluate(points,residual,sweeps,metric))
-                    return reject(SweepConstraintStatus::InvalidInput,"invalid retained geometry residual");
-            }
             if (metric<=1) {
                 HostMesh certified; std::vector<Real> measured;
                 bool recoverable=true;
@@ -1102,11 +661,6 @@ namespace chmt {
             using namespace sweep_detail;
             sweep_detail::Budget workspace(controls.maximumWorkspaceBytes,report.peakWorkspaceBytes);
             Reals pointWeight(np,0,Allocator<Real>(workspace));
-#ifndef CHMT_DEVICE_GEOMETRY
-            HarmonicModes harmonic(old,prescribed,workspace,controls.harmonicRelativeTolerance*length,controls.harmonicMaximumIterations);
-            Points boundary(np,Vec3{},Allocator<Vec3>(workspace));
-#endif
-            Points correction(np,Vec3{},Allocator<Vec3>(workspace));
             for (int f:faces) {
                 const Real share=mag(old.areaVectors[f])/(old.faceOffsets[f+1]-old.faceOffsets[f]);
                 for (int k=old.faceOffsets[f];k<old.faceOffsets[f+1];++k) pointWeight[old.facePoints[k]]+=share;
@@ -1114,14 +668,12 @@ namespace chmt {
             Real meanWeight=0; int weighted=0;
             for (int p:hasEmpty?metricMovable:movable) if (pointWeight[p]>0) { meanWeight+=pointWeight[p]; ++weighted; }
             meanWeight=weighted?meanWeight/weighted:1;
-            const std::size_t columns=movable.size(),rows=report.constraints;
 
 
             report.streamedModes=true;
-#ifdef CHMT_DEVICE_GEOMETRY
             geometry_device::backend::HarmonicSweepDefinition definition;
             definition.topology=geometry_device::faceTopology(old);definition.points=geometry_device::pack(old.points);
-            definition.fixed=prescribed;definition.faces=faces;definition.scales=sweepScale;
+            definition.fixed=prescribed;definition.slide=slide;definition.faces=faces;definition.scales=sweepScale;
             definition.harmonicTolerance=controls.harmonicRelativeTolerance*length;
             definition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
             std::set<std::pair<int,int>> edges;
@@ -1140,24 +692,6 @@ namespace chmt {
                 definition.modes.push_back({p,partner,{displacement.x,displacement.y,displacement.z}});
             }
             geometry_device::backend::HarmonicSweepCorrection deviceCorrection(definition,deviceResidual.planeCapacity());
-#else
-            Points streamedMode(np,Vec3{},Allocator<Vec3>(workspace));
-            auto generateMode=[&](int p,Points& end) {
-                std::fill(boundary.begin(),boundary.end(),Vec3{});
-                const Real weight=pointWeight[p]>0?pointWeight[p]:meanWeight;
-                boundary[p]=normalized(directions[p])*(length*::sqrt(meanWeight/weight));
-                if(hasEmpty) {
-                    const int q=extrusion.mate[p];const Real other=pointWeight[q]>0?pointWeight[q]:meanWeight;
-                    const Real scale=empty_detail::pairedScale(length*::sqrt(meanWeight/weight),length*::sqrt(meanWeight/other));
-                    boundary[p]=normalized(directions[p])*scale;boundary[q]=boundary[p];
-                }
-                if((!finite(boundary[p])))return errorAt(error,"nonfinite correction boundary mode",p);
-                ++report.modeSolves;
-                if(!harmonic.solve(boundary,end,tolerances.diagnostics))return errorAt(error,"harmonic point motion did not converge",-1);
-                return true;
-            };
-#endif
-#ifdef CHMT_DEVICE_GEOMETRY
             auto* gas=gasStage?gasStage(error):nullptr;
             if(gasStage&&!gas)return false;
             const auto solved=deviceResidual.refine(deviceCorrection,deviceStage,gas,
@@ -1171,7 +705,6 @@ namespace chmt {
                 ugkp::diagnostics::recordFatal(tolerances.diagnostics,solved.fatal);
                 return reject(SweepConstraintStatus::InvalidTrajectory,"resident trajectory certification failed");
             }
-            if(solved.wetFace>=0)return errorAt(error,"moving curved wet-offset geometry unsupported",solved.wetFace);
             if(solved.correctionError==1)return errorAt(error,"nonfinite correction boundary mode",solved.index);
             if(solved.correctionError==2)return errorAt(error,"harmonic point motion did not converge",-1);
             if(solved.correctionError)return reject(SweepConstraintStatus::Incompatible,"incompatible swept-volume/planarity constraints");
@@ -1187,128 +720,6 @@ namespace chmt {
             if(metric>1)geometryWarning(tolerances.diagnostics,metric,1,-1,false);
             output=std::move(certified);actualSweeps=std::move(measured);
             report.status=SweepConstraintStatus::Success;error.clear();return true;
-#else
-            for (int iteration=0;iteration<=controls.maximumIterations;++iteration) {
-                report.iterations=iteration;
-                if (metric<=1) {
-                    HostMesh certified; std::vector<Real> measured;
-                    bool recoverable=true;
-                    if (!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)) {
-
-                        report.status=SweepConstraintStatus::InvalidTrajectory; return false;
-                    }
-                    output=std::move(certified); actualSweeps=std::move(measured);
-                    report.status=SweepConstraintStatus::Success; error.clear(); return true;
-                }
-                if (iteration==controls.maximumIterations) break;
-                Rows jacobian{Allocator<Reals>(workspace)};
-                jacobian.reserve(rows);
-                for(std::size_t i=0;i<rows;++i)jacobian.emplace_back(columns,0,Allocator<Real>(workspace));
-                for (std::size_t j=0;j<columns;++j) {
-                    if(!generateMode(movable[j],streamedMode))return false;
-                    const auto& mode=streamedMode;
-                    std::size_t row=0;
-                    for (std::size_t i=0;i<faces.size();++i)
-                        jacobian[row++][j]=sweepDerivative(old,points,mode.data(),faces[i])/sweepScale[i];
-                    for (const auto& p:planar) {
-                        Real derivative[3]; planarPolynomial(old,points,p,derivative,mode.data());
-                        for (Real value:derivative) {
-
-
-
-                            jacobian[row][j]=value/p.scale;
-                            ++row;
-                        }
-                    }
-                }
-                Reals rhs(residual.begin(),residual.end(),Allocator<Real>(workspace));
-                std::size_t planarRow=faces.size();
-                for(const auto& p:planar)for(int coefficient=0;coefficient<3;++coefficient){
-                    if(absValue(rhs[planarRow])<=p.tolerance)rhs[planarRow]=0;
-                    ++planarRow;
-                }
-                Reals delta(columns,0,Allocator<Real>(workspace));
-                Real maxResidual=0;
-                for (Real& r:rhs) { maxResidual=maxValue(maxResidual,absValue(r)); r=-r; }
-                if (!minimumNormCorrection(std::move(jacobian),std::move(rhs),controls.rankTolerance,
-                    maxValue(128*std::numeric_limits<Real>::epsilon(),controls.rankTolerance*maxResidual),delta,report.rank,tolerances.diagnostics)) {
-                    std::ostringstream detail; detail << "incompatible swept-volume/planarity constraints: numerical rank "
-                        << report.rank << " of " << report.constraints << ", boundary DOFs " << report.degreesOfFreedom;
-
-                    return reject(SweepConstraintStatus::Incompatible,detail.str());
-                }
-                std::fill(correction.begin(),correction.end(),Vec3{});
-                for (std::size_t j=0;j<columns;++j) {
-                    if(!generateMode(movable[j],streamedMode))return false;
-                    const auto& mode=streamedMode;
-                    for (std::size_t p=0;p<np;++p) correction[p]+=mode[p]*delta[j];
-                }
-
-
-                bool accepted=false;
-                for(int backtrack=0;backtrack<std::max(1,controls.maximumLineSearch);++backtrack){
-                    const Real alpha=std::ldexp(Real(1),-backtrack);if(alpha==0)break;
-                    std::vector<Vec3> trial=points;bool changed=false,representable=true;
-                    for(std::size_t p=0;p<np;++p){
-                        Real* next[3]={&trial[p].x,&trial[p].y,&trial[p].z};
-                        const Real origin[3]={points[p].x,points[p].y,points[p].z};
-                        const Real update[3]={correction[p].x,correction[p].y,correction[p].z};
-                        for(int d=0;d<3;++d){
-                            const long double value=static_cast<long double>(origin[d])+static_cast<long double>(alpha)*update[d];
-                            if(!std::isfinite(value)||std::abs(value)>std::numeric_limits<Real>::max()){representable=false;break;}
-                            *next[d]=origin[d]+alpha*update[d];changed=changed||*next[d]!=origin[d];
-                        }
-                        if(!representable)break;
-                    }
-                    if(!representable)continue;
-                    if(!changed)break;
-                    ++report.lineSearchTrials;
-                    GeometryTrialEnvironment environment;
-                    if(!environment.active())return reject(SweepConstraintStatus::InvalidInput,"floating-point trial environment unavailable");
-                    std::vector<Real> trialResidual,trialSweeps;Real trialMetric=0;
-                    if(!evaluate(trial,trialResidual,trialSweeps,trialMetric)||environment.invalid())continue;
-                    if(!(trialMetric<=1||trialMetric<metric*(1-1e-4*alpha)))continue;
-                    HostMesh certified;std::vector<Real> measured;std::string failure;bool recoverable=true;
-
-
-                    using namespace ugkp::diagnostics;
-                    DeviceContext trialDiagnostics{};
-                    if(tolerances.diagnostics){
-                        trialDiagnostics.operationSequence=tolerances.diagnostics->operationSequence;
-                        trialDiagnostics.instanceId=tolerances.diagnostics->instanceId;
-                        trialDiagnostics.step=tolerances.diagnostics->step;
-                        trialDiagnostics.simulationTime=tolerances.diagnostics->simulationTime;
-                    }
-                    const bool certifiedTrial=certify(trial,certified,measured,failure,false,&trialDiagnostics,recoverable);
-                    if(trialDiagnostics.fatalClaim){
-                        const Code code=trialDiagnostics.firstFatal.code;
-                        recoverable=recoverable&&code!=Code::MissingOperator&&code!=Code::InvalidIndex&&code!=Code::CudaRuntime;
-                    }
-                    if(!recoverable){
-                        if(trialDiagnostics.fatalClaim)recordFatal(tolerances.diagnostics,trialDiagnostics.firstFatal);
-                        error=failure;report.status=SweepConstraintStatus::InvalidTrajectory;return false;
-                    }
-                    if(!certifiedTrial||trialDiagnostics.fatalClaim||environment.invalid())continue;
-                    points.swap(trial);residual.swap(trialResidual);sweeps.swap(trialSweeps);
-                    metric=trialMetric;accepted=true;error.clear();break;
-                }
-                if(!accepted)break;
-
-
-            }
-
-            if(!evaluate(points,residual,sweeps,metric))
-                return reject(SweepConstraintStatus::InvalidInput,"nonfinite retained swept-volume residual");
-            HostMesh certified; std::vector<Real> measured;bool recoverable=true;
-            if (!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)) {
-                report.status=SweepConstraintStatus::InvalidTrajectory; return false;
-            }
-            if(metric>1&&!controls.restrictMotionToAblatingFaces)
-                return reject(SweepConstraintStatus::Nonconverged,"thermal expansion sweep/planarity constraints did not converge");
-            geometryWarning(tolerances.diagnostics,metric,1,-1,false);
-            output=std::move(certified); actualSweeps=std::move(measured);
-            report.status=SweepConstraintStatus::Success; error.clear(); return true;
-#endif
             } catch(const sweep_detail::WorkspaceLimit&) {
 
                 throw;
@@ -1320,10 +731,10 @@ namespace chmt {
             Real interval,HostMesh& output,std::vector<Real>& sweeps,SweepConstraintReport& report,
             std::string& error,const SweepConstraintControls& controls,
             const TrajectoryCheck& extraCheck,const Tolerances& tolerances,
-            bool* numericalFailure=nullptr,const DeviceGasStage& gasStage={}) {
+            bool* numericalFailure=nullptr,const DeviceGasStage& gasStage={},const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
             try {
                 return constrainedMotionImpl(input,faces,targets,displacement,fixed,directions,interval,
-                    output,sweeps,report,error,controls,extraCheck,tolerances,numericalFailure,gasStage);
+                    output,sweeps,report,error,controls,extraCheck,tolerances,numericalFailure,gasStage,slide);
             } catch(const sweep_detail::WorkspaceLimit&) {
                 report.status=SweepConstraintStatus::SizeLimit;
                 if(numericalFailure)*numericalFailure=false;
@@ -1358,6 +769,66 @@ namespace chmt {
                     fixed[mesh.facePoints[k]] = 1;
                 }
             }
+        }
+        bool slidingBoundaries(const HostMesh& mesh,const std::vector<int>& movingFaces,std::vector<unsigned char>& fixed,
+            std::vector<ugkp::gpu::geometry::PointSlide>& slide,std::vector<int>& sideFaces,
+            const empty_detail::Extrusion* extrusion,std::string& error) {
+            const std::size_t np=mesh.points.size(),nf=mesh.owner.size();
+            slide.assign(np,{});sideFaces.clear();
+            if(mesh.boundaryPatch.size()!=nf||fixed.size()!=np)return errorAt(error,"boundary patch identity missing",-1);
+            const int emptyAxis=extrusion?extrusion->axis:-1;
+            if(emptyAxis>=0&&extrusion->mate.size()!=np)return errorAt(error,"Empty layer pairing missing",-1);
+            const auto empty=[&](std::size_t f){return emptyAxis>=0&&mesh.boundaryKind[f]==BoundaryKind::Empty;};
+            const auto slidable=[&](std::size_t f){const auto kind=mesh.boundaryKind[f];
+                return mesh.neighbour[f]<0&&kind!=BoundaryKind::Interface&&kind!=BoundaryKind::Empty&&kind!=BoundaryKind::Periodic;};
+            std::vector<unsigned char> touched(np,0),interfacePoint(np,0);
+            for(int f:movingFaces)for(int k=mesh.faceOffsets[f];k<mesh.faceOffsets[f+1];++k)touched[mesh.facePoints[k]]=1;
+            std::set<int> patches;
+            for(std::size_t f=0;f<nf;++f){
+                if(mesh.neighbour[f]>=0)continue;
+                if(mesh.boundaryKind[f]==BoundaryKind::Interface){
+                    for(int k=mesh.faceOffsets[f];k<mesh.faceOffsets[f+1];++k)interfacePoint[mesh.facePoints[k]]=1;
+                    continue;
+                }
+                if(!slidable(f))continue;
+                for(int k=mesh.faceOffsets[f];k<mesh.faceOffsets[f+1];++k)
+                    if(touched[mesh.facePoints[k]]){patches.insert(mesh.boundaryPatch[f]);break;}
+            }
+            if(patches.empty()&&emptyAxis<0)return true;
+            std::vector<std::vector<int>> incident(np);
+            for(std::size_t f=0;f<nf;++f)if(mesh.neighbour[f]<0){
+                for(int k=mesh.faceOffsets[f];k<mesh.faceOffsets[f+1];++k)incident[mesh.facePoints[k]].push_back(int(f));
+                if(slidable(f)&&patches.count(mesh.boundaryPatch[f]))sideFaces.push_back(int(f));
+            }
+            for(std::size_t p=0;p<np;++p){
+                if(interfacePoint[p]||incident[p].empty())continue;
+                bool free=true;
+                for(int f:incident[p])free=free&&(empty(f)||(slidable(f)&&patches.count(mesh.boundaryPatch[f])));
+                if(!free)continue;
+                std::vector<Vec3> basis;
+                if(emptyAxis>=0){Vec3 e{};(emptyAxis==0?e.x:emptyAxis==1?e.y:e.z)=1;basis.push_back(e);}
+                for(std::size_t i=0;i<incident[p].size();++i){
+                    if(empty(incident[p][i]))continue;
+                    const int patch=mesh.boundaryPatch[incident[p][i]];bool seen=false;
+                    for(std::size_t j=0;j<i;++j)seen=seen||mesh.boundaryPatch[incident[p][j]]==patch;
+                    if(seen)continue;
+                    Vec3 q{};
+                    for(std::size_t j=i;j<incident[p].size();++j)if(mesh.boundaryPatch[incident[p][j]]==patch)q+=mesh.areaVectors[incident[p][j]];
+                    if(emptyAxis>=0)(emptyAxis==0?q.x:emptyAxis==1?q.y:q.z)=0;
+                    q=normalized(q);
+                    for(const auto& b:basis)q-=b*dot(q,b);
+                    if(mag(q)>1e-10)basis.push_back(normalized(q));
+                }
+                if(basis.size()>=3)continue;
+                const Vec3 axis=basis.size()==1?basis[0]:normalized(cross(basis[0],basis[1]));
+                slide[p]={{axis.x,axis.y,axis.z},int(basis.size())};fixed[p]=0;
+            }
+            if(emptyAxis>=0)for(std::size_t p=0;p<np;++p){
+                const int q=extrusion->mate[p];
+                if(q<0||fixed[p]!=fixed[q])return errorAt(error,"Empty layer pair has inconsistent motion constraints",int(p));
+                if(int(p)<q){slide[q]=slide[p];slide[p].mate=q;slide[q].mate=int(p);}
+            }
+            return true;
         }
         using SurfaceEdge=ugkp::gpu::geometry::SurfaceTopologyEdge;
         bool surfaceEdgeTopology(const HostMesh& solid, const SurfaceMesh& surface, std::vector<SurfaceEdge>& edges,
@@ -1486,23 +957,15 @@ namespace chmt {
             || pointA >= static_cast<int>(mesh.points.size())
             || pointB >= static_cast<int>(mesh.points.size()) || pointA == pointB
             || segments<1)return errorAt(error, "invalid surface edge quadrature input", faceOwner);
-        SurfaceMesh s;
-        s.solidFace = {faceOwner};
-        if (faceNeighbour >= 0)s.solidFace.push_back(faceNeighbour);
-        SurfaceEdge edge{pointA, pointB, 0, faceNeighbour >= 0?1:-1, -1, -1};
         empty_detail::Extrusion extrusion;
         for(auto kind:mesh.boundaryKind)if(kind==BoundaryKind::Empty) {
             if(!empty_detail::build(mesh,extrusion,error) || !empty_detail::trajectory(mesh,extrusion,endpoint,error))return false;
             break;
         }
-#ifdef CHMT_DEVICE_GEOMETRY
         const auto result=geometry_device::workspace().surfaceEdges(geometry_device::faceTopology(mesh),
             geometry_device::pack(mesh.points),geometry_device::pack(endpoint),
             {{pointA,pointB,faceOwner,faceNeighbour,-1,-1}},extrusion.axis>=0,segments);
         const Real value=result.front().sweep;
-#else
-        const Real value = edgeSweepQuadrature(mesh, endpoint, s, edge, segments,extrusion.axis>=0);
-#endif
         if (!finite(value))return errorAt(error, "degenerate moving surface hinge/edge", faceOwner);
         output = value;
         error.clear();
@@ -1531,7 +994,7 @@ namespace chmt {
         return true;
     }
     bool mapConformalInterfaceImpl(const HostMesh& gas, const HostMesh& solid,
-        const std::vector<int>& solidFaces, const std::vector<Real>& thickness,
+        const std::vector<int>& solidFaces,
         const std::vector<int>& gasCandidates, std::vector<int>& mappedGasFaces,
         std::vector<int>& solidToGas, std::string& error,bool* numericalFailure=nullptr) {
             if(numericalFailure)*numericalFailure=true;
@@ -1547,21 +1010,20 @@ namespace chmt {
         };
         if ((!topologyValid(solid) || (!gasCandidates.empty() && !topologyValid(gas))))
             return errorAt(error,"invalid interface face CSR",-1);
-        if ((thickness.size()!=count || (!gasCandidates.empty() && gasCandidates.size()!=count)))
+        if ((!gasCandidates.empty() && gasCandidates.size()!=count))
             return errorAt(error,"nonconformal interface face counts",-1);
         if ((solid.faceOffsets.size()!=solid.owner.size()+1
             || solid.areaVectors.size()!=solid.owner.size()
             || solid.neighbour.size()!=solid.owner.size()))
             return errorAt(error,"incomplete base interface geometry",-1);
         std::vector<Vec3> normal(solid.points.size());
-        std::vector<Real> weight(solid.points.size(),0), depth(solid.points.size(),0);
+        std::vector<Real> weight(solid.points.size(),0);
         std::set<int> baseFaces, candidates;
         for (std::size_t i=0;i<count;++i) {
             const int face=solidFaces[i];
             if ((face<0 || face>=static_cast<int>(solid.owner.size())
-                || solid.neighbour[face]>=0 || !baseFaces.insert(face).second
-                || !finite(thickness[i]) || thickness[i]<0))
-                return errorAt(error,"invalid base interface face/thickness",i);
+                || solid.neighbour[face]>=0 || !baseFaces.insert(face).second))
+                return errorAt(error,"invalid base interface face",i);
             const Real area=mag(solid.areaVectors[face]);
             if ((!finite(area) || area<=0)) return errorAt(error,"invalid base face area",i);
             for (int k=solid.faceOffsets[face];k<solid.faceOffsets[face+1];++k) {
@@ -1570,7 +1032,6 @@ namespace chmt {
                     return errorAt(error,"invalid base interface vertex",i);
                 normal[vertex]+=solid.areaVectors[face];
                 weight[vertex]+=area;
-                depth[vertex]+=area*thickness[i];
             }
         }
         std::vector<int> faces(count,-1), forward(solid.points.size(),-1);
@@ -1588,11 +1049,8 @@ namespace chmt {
             if ((!finite(area) || area<=0))
                 return errorAt(error,"invalid gas interface area",face);
         }
-        for (std::size_t vertex=0;vertex<weight.size();++vertex) if (weight[vertex]>0) {
+        for (std::size_t vertex=0;vertex<weight.size();++vertex) if (weight[vertex]>0)
             if ((!(mag(normal[vertex])>0))) return errorAt(error,"cancelling base vertex normals",vertex);
-            normal[vertex]=normalized(normal[vertex]);
-            depth[vertex]/=weight[vertex];
-        }
         std::vector<int> reverse(gas.points.size(),-1);
         std::set<int> usedFaces;
         const Real tolerance=1e-9*maxValue(meshScale(solid.points),meshScale(gas.points));
@@ -1609,7 +1067,7 @@ namespace chmt {
                 bool valid=true;
                 for (int k=0;k<vertices && valid;++k) {
                     const int sv=solid.facePoints[begin+k];
-                    const Vec3 expected=solid.points[sv]+normal[sv]*depth[sv];
+                    const Vec3 expected=solid.points[sv];
                     for (int j=0;j<vertices;++j) {
                         const int gv=gas.facePoints[gas.faceOffsets[candidate]+j];
                         if ((gv<0 || gv>=static_cast<int>(gas.points.size()))) {valid=false;break;}
@@ -1626,7 +1084,7 @@ namespace chmt {
                 if ((faceMatch>=0)) return errorAt(error,"ambiguous conforming interface face",i);
                 faceMatch=candidate;matchedVertices.swap(candidateVertices);
             }
-            if (faceMatch<0) {return errorAt(error,"nonmatching dry/film-offset interface vertices",i);}
+            if (faceMatch<0) {return errorAt(error,"nonmatching interface vertices",i);}
             faces[i]=faceMatch;usedFaces.insert(faceMatch);
             for (int k=0;k<vertices;++k) {
                 const int sv=solid.facePoints[begin+k],gv=matchedVertices[k];
@@ -1638,12 +1096,12 @@ namespace chmt {
         mappedGasFaces.swap(faces);solidToGas.swap(forward);error.clear();return true;
     }
     bool mapConformalInterface(const HostMesh& gas,const HostMesh& solid,const std::vector<int>& faces,
-        const std::vector<Real>& thickness,const std::vector<int>& candidates,std::vector<int>& mapped,
+        const std::vector<int>& candidates,std::vector<int>& mapped,
         std::vector<int>& vertices,std::string& error) {
-        return mapConformalInterfaceImpl(gas,solid,faces,thickness,candidates,mapped,vertices,error);
+        return mapConformalInterfaceImpl(gas,solid,faces,candidates,mapped,vertices,error);
     }
-    bool rebuildTrajectorySurfaceImpl(const HostMesh& acceptedGas,const HostMesh& acceptedSolid,
-        const SurfaceMesh& reference,const HostMesh& gasEndpoint,const HostMesh& solidEndpoint,
+    bool assembleTrajectorySurface(const HostMesh& oldGas,const HostMesh& oldSolid,
+        const SurfaceMesh& reference,const HostMesh& gas,const HostMesh& solid,
         Real dt,SurfaceMesh& output,std::string& error,const Tolerances& tolerances,bool* numericalFailure) {
         if(numericalFailure)*numericalFailure=true;
 
@@ -1652,14 +1110,8 @@ namespace chmt {
         if ((reference.gasFace.size()!=reference.solidFace.size()
             || !reference.gasMapOffsets.empty() || !reference.gasMapFaces.empty() || !reference.gasMapWeights.empty()))
             return errorAt(error,"nonconformal/invalid trajectory surface mapping unsupported",-1);
-        HostMesh oldSolid=acceptedSolid,oldGas=acceptedGas,endSolid=solidEndpoint,endGas=gasEndpoint;
-        if (!rebuildGeometryImpl(oldSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(oldGas,error,numericalFailure,tolerances.diagnostics)
-            || !rebuildGeometryImpl(endSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(endGas,error,numericalFailure,tolerances.diagnostics)) return false;
-        if ((!sameMeshConnectivity(oldSolid,endSolid) || !sameMeshConnectivity(oldGas,endGas)))
+        if ((!sameMeshConnectivity(oldSolid,solid) || !sameMeshConnectivity(oldGas,gas)))
             return errorAt(error,"surface trajectory topology change unsupported",-1);
-        HostMesh solid,gas; std::vector<Real> actual;
-        if (!makeStageGeometryImpl(oldSolid,endSolid.points,dt,solid,actual,error,tolerances,numericalFailure)
-            || !makeStageGeometryImpl(oldGas,endGas.points,dt,gas,actual,error,tolerances,numericalFailure)) return false;
         std::set<int> usedSolid,usedGas;
         for (int i=0;i<ns;++i) {
             const int f=reference.solidFace[i],g=reference.gasFace[i];
@@ -1707,7 +1159,6 @@ namespace chmt {
         surface.edgeOwnerOffset.clear();
         surface.edgeNeighbourOffset.clear();
         const Real edgeMeshScale=edges.empty()?Real(0):meshScale(oldSolid.points);
-#ifdef CHMT_DEVICE_GEOMETRY
         std::vector<geometry_device::backend::SurfaceEdge> deviceEdges;deviceEdges.reserve(edges.size());
         for(const auto& e:edges)deviceEdges.push_back({e.a,e.b,reference.solidFace[e.owner],
             e.neighbour>=0?reference.solidFace[e.neighbour]:-1,e.neighbourA,e.neighbourB});
@@ -1723,47 +1174,26 @@ namespace chmt {
             if(!value.converged)geometryWarning(tolerances.diagnostics,value.residual,value.tolerance,edge.owner,false);
             surface.sweptEdgeArea.push_back(value.sweep);
         }
-#else
-        for (const auto& edge:edges) {
-            Vec3 tangent = solid.points[edge.b]-solid.points[edge.a], normal = surface.normal[edge.owner];
-            if (edge.neighbour >= 0)normal = normalized(normal+surface.normal[edge.neighbour]);
-            Vec3 conormal = normalized(cross(tangent, normal));
-            if ((mag(conormal) == 0))return errorAt(error, "degenerate surface edge conormal", edge.owner);
-            Vec3 edgeCentre = (solid.points[edge.a]+solid.points[edge.b])*.5;
-            surface.edgeOwnerOffset.push_back(edgeCentre-surface.centre[edge.owner]);
-            Vec3 neighbourOffset{};
-            if (edge.neighbour >= 0) {
-                const Vec3 neighbourEdgeCentre = (solid.points[edge.neighbourA]+solid.points[edge.neighbourB])*.5;
-                neighbourOffset = neighbourEdgeCentre-surface.centre[edge.neighbour];
-            }
-            surface.edgeNeighbourOffset.push_back(neighbourOffset);
-            surface.edgeOwner.push_back(edge.owner);
-            surface.edgeNeighbour.push_back(edge.neighbour);
-            surface.edgeLength.push_back(mag(tangent));
-            surface.edgeConormal.push_back(conormal);
-            Real sweep = edgeSweepQuadrature(oldSolid, solid.points, reference, edge, 8,emptySolid);
-            bool converged = false;
-            const Real scale = edgeMeshScale*edgeMeshScale;
-            Real quadratureResidual=0,quadratureTolerance=0;
-            for (int segments = 16; segments <= 1024; segments *= 2) {
-                Real refined = edgeSweepQuadrature(oldSolid, solid.points, reference, edge, segments,emptySolid);
-                if ((!finite(refined) || !finite(sweep)))return errorAt(error, "degenerate moving surface hinge",
-                    edge.owner);
-                const Real tolerance = 256*std::numeric_limits<Real>::epsilon()*scale
-                    +1e-11*maxValue(absValue(refined), absValue(sweep));
-                quadratureResidual=absValue(refined-sweep); quadratureTolerance=tolerance;
-                if (quadratureResidual <= tolerance) {
-                    sweep = refined;
-                    converged = true;
-                    break;
-                }
-                sweep = refined;
-            }
-            if (!converged) geometryWarning(tolerances.diagnostics,quadratureResidual,quadratureTolerance,edge.owner,false);
-            surface.sweptEdgeArea.push_back(sweep);
-        }
-#endif
         output=std::move(surface); error.clear(); return true;
+    }
+    bool rebuildTrajectorySurfaceImpl(const HostMesh& acceptedGas,const HostMesh& acceptedSolid,
+        const SurfaceMesh& reference,const HostMesh& gasEndpoint,const HostMesh& solidEndpoint,
+        Real dt,SurfaceMesh& output,std::string& error,const Tolerances& tolerances,bool* numericalFailure) {
+        if(numericalFailure)*numericalFailure=true;
+
+        if ((!(dt>0) || !finite(dt))) return errorAt(error,"invalid surface trajectory interval",-1);
+        if ((reference.gasFace.size()!=reference.solidFace.size()
+            || !reference.gasMapOffsets.empty() || !reference.gasMapFaces.empty() || !reference.gasMapWeights.empty()))
+            return errorAt(error,"nonconformal/invalid trajectory surface mapping unsupported",-1);
+        HostMesh oldSolid=acceptedSolid,oldGas=acceptedGas,endSolid=solidEndpoint,endGas=gasEndpoint;
+        if (!rebuildGeometryImpl(oldSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(oldGas,error,numericalFailure,tolerances.diagnostics)
+            || !rebuildGeometryImpl(endSolid,error,numericalFailure,tolerances.diagnostics,false) || !rebuildGeometryImpl(endGas,error,numericalFailure,tolerances.diagnostics,false)) return false;
+        if ((!sameMeshConnectivity(oldSolid,endSolid) || !sameMeshConnectivity(oldGas,endGas)))
+            return errorAt(error,"surface trajectory topology change unsupported",-1);
+        HostMesh solid,gas; std::vector<Real> actual;
+        if (!makeStageGeometryImpl(oldSolid,endSolid.points,dt,solid,actual,error,tolerances,numericalFailure,false)
+            || !makeStageGeometryImpl(oldGas,endGas.points,dt,gas,actual,error,tolerances,numericalFailure,false)) return false;
+        return assembleTrajectorySurface(oldGas,oldSolid,reference,gas,solid,dt,output,error,tolerances,numericalFailure);
     }
     bool rebuildGeometry(HostMesh& m,std::string& e,ugkp::diagnostics::DeviceContext* diagnostics) {return rebuildGeometryImpl(m,e,nullptr,diagnostics);}
     bool makeStageAreaVectors(const HostMesh& m,const std::vector<Vec3>& p,std::vector<Vec3>& a,std::string& e) {
@@ -1782,7 +1212,7 @@ namespace chmt {
         Real interval,SurfaceMesh& output,std::string& error,const Tolerances& tolerances,bool* numericalFailure) {
         return rebuildTrajectorySurface(base.gasMesh,base.solidMesh,base.surface,gas,solid,interval,output,error,tolerances,numericalFailure);
     }
-    bool moveCoupledMeshesConstrainedImpl(const HostState& accepted, const std::vector<FilmAux>& previousFilm, const std::vector<FilmAux>& candidateFilm,
+    bool moveCoupledMeshesConstrainedImpl(const HostState& accepted, const std::vector<SurfaceFront>& previousFront, const std::vector<SurfaceFront>& candidateFront,
         const std::vector<Real>& solidTargets, std::size_t materialCellCount, Real dt, HostMesh& gasOut, HostMesh& solidOut,
         SurfaceMesh& surfaceOut, SweepConstraintReport& report, std::string& error,
         const SweepConstraintControls& controls, const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps) {
@@ -1797,9 +1227,9 @@ namespace chmt {
             "nonconformal coupled surface mapping not implemented", -1);
         if ((reference.gasFace.size() != reference.solidFace.size()
             || solidTargets.size() != reference.solidFace.size()
-            || candidateFilm.size() != reference.solidFace.size()
-            || previousFilm.size() != reference.solidFace.size()))return errorAt(error,
-            "coupled surface/film size mismatch", -1);
+            || candidateFront.size() != reference.solidFace.size()
+            || previousFront.size() != reference.solidFace.size()))return errorAt(error,
+            "coupled surface/front size mismatch", -1);
         HostMesh oldSolid = accepted.solidMesh, oldGas = accepted.gasMesh;
         if (!rebuildGeometryImpl(oldSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(oldGas,error,numericalFailure,tolerances.diagnostics))return false;
         if (ns == 0) {
@@ -1809,14 +1239,11 @@ namespace chmt {
             report.status=SweepConstraintStatus::Success;
             return true;
         }
-        std::vector<Real> acceptedThickness(ns);
         std::vector<int> gasCandidates;
-        for (int i=0;i<ns;++i) {
-            acceptedThickness[i]=previousFilm[i].thickness;
+        for (int i=0;i<ns;++i)
             if (reference.gasFace[i]>=0) gasCandidates.push_back(reference.gasFace[i]);
-        }
         std::vector<int> mappedGasFaces,solidToGas;
-        if (!mapConformalInterfaceImpl(oldGas,oldSolid,reference.solidFace,acceptedThickness,
+        if (!mapConformalInterfaceImpl(oldGas,oldSolid,reference.solidFace,
             gasCandidates,mappedGasFaces,solidToGas,error,numericalFailure))return false;
         if ((mappedGasFaces!=reference.gasFace))
             return errorAt(error,"coupled face identity differs from canonical correspondence",-1);
@@ -1824,10 +1251,8 @@ namespace chmt {
         fixedPhysicalBoundaries(oldSolid, fixedSolid);
         fixedPhysicalBoundaries(oldGas, fixedGas);
         std::vector<Vec3> displacement(oldSolid.points.size()),directions(oldSolid.points.size()),support(oldSolid.points.size());
-        std::vector<Real> weight(oldSolid.points.size(), 0), newThickness(weight);
-#ifdef CHMT_DEVICE_GEOMETRY
+        std::vector<Real> weight(oldSolid.points.size(), 0);
         std::vector<geometry_device::backend::BoundaryMotionFace> motionFaces;motionFaces.reserve(ns);
-#endif
         if(!controls.restrictMotionToAblatingFaces&&!accepted.solidSweepRemainder.empty()
             &&accepted.solidSweepRemainder.size()!=solidTargets.size())
             return errorAt(error,"thermal expansion swept-volume remainder layout mismatch",-1);
@@ -1836,14 +1261,10 @@ namespace chmt {
             if ((f<0 || f >= static_cast<int>(oldSolid.owner.size()) || g<-1
                 || g >= static_cast<int>(oldGas.owner.size()) || oldSolid.neighbour[f] >= 0 || (g >= 0
                 && oldGas.neighbour[g] >= 0)))return errorAt(error, "invalid coupled physical face", i);
-            const auto& old = previousFilm[i];
-            const auto& now = candidateFilm[i];
+            const auto& old = previousFront[i];
+            const auto& now = candidateFront[i];
             Vec3 n = normalized(oldSolid.areaVectors[f]);
-#ifndef CHMT_DEVICE_GEOMETRY
-            Real area = mag(oldSolid.areaVectors[f]);
-#endif
-            if ((!finite(now.thickness) || now.thickness<0 || !finite(old.thickness) || old.thickness<0
-                || !finite(now.solidFront) || !finite(old.solidFront)
+            if ((!finite(now.solidFront) || !finite(old.solidFront)
                 || !finite(now.baseVelocity)))return errorAt(error, "invalid coupled front data", i);
             if ((absValue(dot(toGeometry(now.baseVelocity), n))>1e-12*maxValue(1,
                 mag(now.baseVelocity))))return errorAt(error,
@@ -1854,61 +1275,18 @@ namespace chmt {
                 ?Real(now.solidFront)-Real(old.solidFront)
                 :(solidTargets[i]+(accepted.solidSweepRemainder.empty()?Real(0):accepted.solidSweepRemainder[i]))
                     /mag(oldSolid.areaVectors[f]);
-#ifdef CHMT_DEVICE_GEOMETRY
-            motionFaces.push_back({f,0,normalDisplacement,now.thickness,
+            motionFaces.push_back({f,0,normalDisplacement,
                 {now.baseVelocity.x,now.baseVelocity.y,now.baseVelocity.z}});
-#else
-            const Vec3 delta = n*normalDisplacement+toGeometry(now.baseVelocity)*dt;
-            for (int k = oldSolid.faceOffsets[f]; k<oldSolid.faceOffsets[f+1]; ++k) {
-                int v = oldSolid.facePoints[k];
-                displacement[v] += delta*area;
-                support[v] += toGeometry(now.baseVelocity)*(dt*area);
-                directions[v] += oldSolid.areaVectors[f];
-                weight[v] += area;
-                newThickness[v] += now.thickness*area;
-                fixedSolid[v] = 1;
-            }
-#endif
         }
-#ifdef CHMT_DEVICE_GEOMETRY
-        std::vector<unsigned char> sideFaces;sideFaces.reserve(oldSolid.owner.size());
-        for(auto kind:oldSolid.boundaryKind)sideFaces.push_back(kind!=BoundaryKind::Interface);
+        if(oldSolid.boundaryPatch.size()!=oldSolid.owner.size())return errorAt(error,"boundary patch identity missing",-1);
+        std::vector<int> sidePatches(oldSolid.owner.size(),-1);
+        for(std::size_t f=0;f<sidePatches.size();++f)
+            if(oldSolid.neighbour[f]<0&&oldSolid.boundaryKind[f]!=BoundaryKind::Interface)sidePatches[f]=oldSolid.boundaryPatch[f];
         const auto motion=geometry_device::workspace().boundaryMotion(geometry_device::faceTopology(oldSolid),
-            oldSolid.points.size(),geometry_device::pack(oldSolid.areaVectors),motionFaces,sideFaces,dt);
+            oldSolid.points.size(),geometry_device::pack(oldSolid.areaVectors),motionFaces,sidePatches,dt);
         for(std::size_t p=0;p<motion.size();++p){displacement[p]=geometry_device::unpack(motion[p].displacement);
-            directions[p]=geometry_device::unpack(motion[p].direction);newThickness[p]=motion[p].thickness;
+            directions[p]=geometry_device::unpack(motion[p].direction);
             if(motion[p].weight>0)fixedSolid[p]=1;}
-#else
-        for (std::size_t v = 0; v<weight.size(); ++v)if (weight[v]>0) {
-            displacement[v] = displacement[v]/weight[v];
-            support[v] = support[v]/weight[v];
-            newThickness[v] /= weight[v];
-        }
-
-
-
-
-
-        std::vector<std::vector<Vec3>> sideNormals(oldSolid.points.size());
-        for (std::size_t f=0;f<oldSolid.owner.size();++f)if(oldSolid.boundaryKind[f]!=BoundaryKind::Interface){
-            const Vec3 normal=normalized(oldSolid.areaVectors[f]);
-            for(int k=oldSolid.faceOffsets[f];k<oldSolid.faceOffsets[f+1];++k){
-                const int p=oldSolid.facePoints[k];if(weight[p]<=0)continue;
-                Vec3 q=normal;for(const auto& n:sideNormals[p])q-=n*dot(q,n);
-                if(mag(q)>1e-10)sideNormals[p].push_back(normalized(q));
-            }
-        }
-        for(std::size_t p=0;p<directions.size();++p){
-            Vec3 recession=displacement[p]-support[p];
-            for(const auto& n:sideNormals[p]){
-                recession-=n*dot(recession,n);
-                directions[p]-=n*dot(directions[p],n);
-            }
-            if(sideNormals[p].size()==3){recession={};directions[p]={};}
-            displacement[p]=recession+support[p];
-        }
-        for (auto& direction:directions) direction=normalized(direction);
-#endif
         if(controls.restrictMotionToAblatingFaces&&!reference.ablating.empty()){
             if(reference.ablating.size()!=std::size_t(ns))return errorAt(error,"surface ablation mask size mismatch",-1);
             for(int i=0;i<ns;++i)if(!reference.ablating[i]){
@@ -1919,9 +1297,16 @@ namespace chmt {
                 }
             }
         }
+        std::vector<int> movingSolidFaces,movingGasFaces;
+        for(int i=0;i<ns;++i)if(!controls.restrictMotionToAblatingFaces||reference.ablating.empty()||reference.ablating[i]){
+            movingSolidFaces.push_back(reference.solidFace[i]);if(reference.gasFace[i]>=0)movingGasFaces.push_back(reference.gasFace[i]);}
+        bool solidHasEmpty=false;for(auto kind:oldSolid.boundaryKind)solidHasEmpty=solidHasEmpty||kind==BoundaryKind::Empty;
+        empty_detail::Extrusion solidExtrusion;
+        if(solidHasEmpty&&!empty_detail::build(oldSolid,solidExtrusion,error))return false;
+        std::vector<ugkp::gpu::geometry::PointSlide> solidSlide;std::vector<int> solidSideFaces;
+        if(!slidingBoundaries(oldSolid,movingSolidFaces,fixedSolid,solidSlide,solidSideFaces,solidHasEmpty?&solidExtrusion:nullptr,error))return false;
         HostMesh gas,solid;
         std::vector<Real> gasSweeps,solidSweeps;
-#ifdef CHMT_DEVICE_GEOMETRY
         std::unique_ptr<ugkp::gpu::geometry::InterfaceGasStage> gasPointMotion;
         std::vector<std::set<int>> gasPointAdjacency;empty_detail::Extrusion gasExtrusion;
         bool gasMotionTopologyReady=false,gasHasEmpty=false;
@@ -1941,61 +1326,34 @@ namespace chmt {
             if(!gasPointMotion){
                 InterfaceGasStageDefinition stageDefinition;auto& definition=stageDefinition.motion;auto& gasDefinition=definition.gas;
                 auto gasTopology=geometry_device::meshTopology(oldGas);
-                gasDefinition.topology=std::move(gasTopology.topology);gasDefinition.owner=oldGas.owner;
-                gasDefinition.wallFaces=reference.gasFace;gasDefinition.points=geometry_device::pack(oldGas.points);
-                gasDefinition.reference=geometry_device::pack(oldGas.referencePoints.empty()?oldGas.points:oldGas.referencePoints);
+                gasDefinition.topology=std::move(gasTopology.topology);gasDefinition.points=geometry_device::pack(oldGas.points);
                 gasDefinition.fixed=fixedGas;gasDefinition.geometricTolerance=controls.harmonicRelativeTolerance*meshScale(oldGas.points);
+                std::vector<int> gasSideFaces;
+                if(!slidingBoundaries(oldGas,movingGasFaces,gasDefinition.fixed,gasDefinition.slide,gasSideFaces,gasHasEmpty?&gasExtrusion:nullptr,failure))return false;
                 gasDefinition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
                 geometry_device::adjacency(gasPointAdjacency,gasDefinition.offsets,gasDefinition.neighbours);
                 definition.solidTopology=geometry_device::faceTopology(oldSolid);definition.oldSolid=geometry_device::pack(oldSolid.points);
-                definition.solidFaces=reference.solidFace;definition.solidToGas=solidToGas;definition.pointThickness=newThickness;
-                for(int i=0;i<ns;++i){definition.previousFilmThickness.push_back(previousFilm[i].thickness);definition.filmThickness.push_back(candidateFilm[i].thickness);}
+                definition.solidFaces=reference.solidFace;definition.solidToGas=solidToGas;
                 if(gasHasEmpty){definition.emptyAxis=gasExtrusion.axis;definition.emptyMate=gasExtrusion.mate;}
                 stageDefinition.wallFaces=std::move(gasTopology.walls);stageDefinition.periodicPartner=oldGas.periodicPartner;
-                for(int i=0;i<ns;++i){
-                    const int g=reference.gasFace[i],f=reference.solidFace[i];
-                    if(g<0||(previousFilm[i].thickness==0&&candidateFilm[i].thickness==0))continue;
-                    WetOffsetFace face;face.solid=f;face.gas=g;face.interfaceIndex=i;
-                    const auto ga=mag(oldGas.areaVectors[g]),sa=mag(oldSolid.areaVectors[f]);
-                    face.oldMismatch=absValue(ga-sa)>1e-10*maxValue(ga,sa)||
-                        mag(normalized(oldGas.areaVectors[g])+normalized(oldSolid.areaVectors[f]))>1e-10;
-                    face.first=stageDefinition.wetVertices.size();
-                    for(int j=oldSolid.faceOffsets[f];j<oldSolid.faceOffsets[f+1];++j){
-                        const int sv=oldSolid.facePoints[j],gv=solidToGas[sv];const auto sp=oldSolid.points[sv];
-                        WetOffsetVertex v;v.solid=sv;v.gas=gv;v.oldSolid={sp.x,sp.y,sp.z};
-                        if(gv>=0){const auto gp=oldGas.points[gv];v.oldGas={gp.x,gp.y,gp.z};}
-                        stageDefinition.wetVertices.push_back(v);
-                    }
-                    face.end=stageDefinition.wetVertices.size();stageDefinition.wetFaces.push_back(face);
-                }
                 gasPointMotion.reset(new InterfaceGasStage(stageDefinition));
             }
             return true;
         };
         DeviceGasStage graphGas=[&](std::string& failure){return prepareGas(failure)?gasPointMotion.get():nullptr;};
-#else
-        DeviceGasStage graphGas{};
-#endif
         auto buildGas=[&](const HostMesh& trialSolid,
-#ifdef CHMT_DEVICE_GEOMETRY
             const geometry_device::backend::LocalFrameStageView& residentSolid,bool fromGraph,
-#endif
-            std::string& failure,ugkp::diagnostics::DeviceContext* diagnostics,bool& recoverable) {
-            Tolerances evaluationTolerances=tolerances;evaluationTolerances.diagnostics=diagnostics;
-            auto stage=[&](const std::vector<Vec3>& points) {
-                return makeStageGeometry(oldGas,points,dt,gas,gasSweeps,failure,evaluationTolerances);
-            };
+            std::string& failure,ugkp::diagnostics::DeviceContext* diagnostics,bool&) {
             std::vector<Vec3> gasPoints;
-#ifdef CHMT_DEVICE_GEOMETRY
             using namespace ugkp::gpu::geometry;
             if(!prepareGas(failure))return false;
-            const auto certified=fromGraph?gasPointMotion->collect():gasPointMotion->solveBorrowed(residentSolid.points,residentSolid.geometry.endpointGeometry.area,
+            const auto certified=fromGraph?gasPointMotion->collect():gasPointMotion->solveBorrowed(residentSolid.points,
                 {dt,tolerances.absoluteGeometry,tolerances.relativeGeometry});
             const auto& result=certified.motion;
             using Failure=InterfaceGasMotionFailure;
             switch(result.status.failure){
                 case Failure::None:break;
-                case Failure::EmptyFreePoint:return empty_detail::reject(failure,"Empty layer vertices require prescribed paired motion");
+                case Failure::EmptyFreePoint:return empty_detail::reject(failure,"Empty layer pair has inconsistent prescribed motion");
                 case Failure::EmptyNormal:return empty_detail::reject(failure,"nonzero normal input displacement");
                 case Failure::EmptyPair:return empty_detail::reject(failure,"paired prescribed displacements differ");
                 case Failure::NonfiniteFixed:return errorAt(failure,"nonfinite prescribed motion",result.status.index);
@@ -2005,71 +1363,8 @@ namespace chmt {
             }
             if(!geometry_device::publishInterfaceStage(oldGas,certified,gas,gasSweeps,failure,diagnostics))return false;
             if(!result.status.changed||fromGraph)return true;
-#else
 
 
-
-            bool unchanged=true;
-            for (std::size_t p=0;p<oldSolid.points.size();++p)
-                unchanged=unchanged && mag(trialSolid.points[p]-oldSolid.points[p])==0;
-            for (int i=0;i<ns;++i)
-                unchanged=unchanged && candidateFilm[i].thickness==previousFilm[i].thickness;
-            if (unchanged) return stage(oldGas.points);
-            std::vector<Vec3> newNormal(oldSolid.points.size());
-            for (int f:reference.solidFace)
-                for (int k=trialSolid.faceOffsets[f];k<trialSolid.faceOffsets[f+1];++k)
-                    newNormal[trialSolid.facePoints[k]]+=trialSolid.areaVectors[f];
-            for (auto& n:newNormal) n=normalized(n);
-            std::vector<Vec3> gasDisplacement(oldGas.points.size());
-            for (std::size_t sv=0;sv<solidToGas.size();++sv) if (solidToGas[sv]>=0) {
-                const int gv=solidToGas[sv];
-                gasDisplacement[gv]=trialSolid.points[sv]+newNormal[sv]*newThickness[sv]-oldGas.points[gv];
-                fixedGas[gv]=1;
-            }
-
-
-
-            using namespace ugkp::gpu::geometry;
-
-            std::vector<MotionPenalty> penalties(oldGas.points.size());
-            Real minimumNormalHeight=std::numeric_limits<Real>::infinity();
-            const auto& ref=oldGas.referencePoints.empty()?oldGas.points:oldGas.referencePoints;
-            const TopologyView heightTopology{oldGas.faceOffsets.data(),oldGas.facePoints.data(),nullptr,nullptr,nullptr,nullptr,nullptr};
-            for(int f:reference.gasFace)if(f>=0){
-                const auto wall=wallNormalHeightGeometry(heightTopology,f,ref.data(),oldGas.points.data(),gasDisplacement.data());
-                std::set<int> vertices;const int cell=oldGas.owner[f];
-                for(int k=oldGas.cellFaceOffsets[cell];k<oldGas.cellFaceOffsets[cell+1];++k){const int cf=oldGas.cellFaces[k];
-                    for(int j=oldGas.faceOffsets[cf];j<oldGas.faceOffsets[cf+1];++j)vertices.insert(oldGas.facePoints[j]);}
-                for(int v:vertices)if(!fixedGas[v]){
-                    const Real height=addWallNormalHeight(penalties[v],wall,
-                        {ref[v].x,ref[v].y,ref[v].z},{oldGas.points[v].x,oldGas.points[v].y,oldGas.points[v].z});
-                    minimumNormalHeight=std::min(minimumNormalHeight,height);
-                }
-            }
-            const bool harmonicOk=harmonicPointMotionRepresentedImpl(oldGas,gasDisplacement,fixedGas,gasPoints,failure,nullptr,nullptr,diagnostics,penalties,minimumNormalHeight,controls);
-
-            if(!harmonicOk)return false;
-            if(!stage(gasPoints))return false;
-#endif
-
-
-            for (int i=0;i<ns;++i) {
-                const int f=reference.solidFace[i],g=reference.gasFace[i];
-                if (g<0 || (previousFilm[i].thickness==0 && candidateFilm[i].thickness==0)) continue;
-                bool moving=false;
-                for (int k=oldSolid.faceOffsets[f];k<oldSolid.faceOffsets[f+1];++k) {
-                    const int sv=oldSolid.facePoints[k],gv=solidToGas[sv];
-                    moving=moving || mag(trialSolid.points[sv]-oldSolid.points[sv])>0
-                        || (gv>=0 && mag(gas.points[gv]-oldGas.points[gv])>0);
-                }
-                auto offset=[&](const HostMesh& gm,const HostMesh& sm) {
-                    const Real ga=mag(gm.areaVectors[g]),sa=mag(sm.areaVectors[f]);
-                    return absValue(ga-sa)>1e-10*maxValue(ga,sa)
-                        || mag(normalized(gm.areaVectors[g])+normalized(sm.areaVectors[f]))>1e-10;
-                };
-                if (moving && (offset(oldGas,oldSolid) || offset(gas,trialSolid))){
-                    recoverable=false;return errorAt(failure,"moving curved wet-offset geometry unsupported",i);}
-            }
             return true;
         };
 
@@ -2111,8 +1406,13 @@ namespace chmt {
                 materialControls.faceVolumeTolerance[f]=physicalLimits[f]*.5;
             }else materialControls.faceVolumeTolerance[f]=physicalLimits[f];
         }
-        if (!constrainedMotion(oldSolid,reference.solidFace,solveTargets,displacement,fixedSolid,directions,
-            dt,solid,solidSweeps,report,error,materialControls,buildGas,tolerances,numericalFailure,graphGas)) return false;
+        std::vector<int> constrainedFaces=reference.solidFace;
+        constrainedFaces.insert(constrainedFaces.end(),solidSideFaces.begin(),solidSideFaces.end());
+        std::vector<Real> constrainedTargets=solveTargets;constrainedTargets.resize(constrainedFaces.size(),0);
+        if(!materialControls.faceVolumeTolerance.empty())
+            materialControls.faceVolumeTolerance.resize(constrainedFaces.size(),std::numeric_limits<Real>::max());
+        if (!constrainedMotion(oldSolid,constrainedFaces,constrainedTargets,displacement,fixedSolid,directions,
+            dt,solid,solidSweeps,report,error,materialControls,buildGas,tolerances,numericalFailure,graphGas,solidSlide)) return false;
         if(materialCellCount!=0){
             report.maximumSweepResidual=0;
             for(std::size_t f=0;f<physicalLimits.size();++f){
@@ -2126,10 +1426,10 @@ namespace chmt {
             }
         }
         SurfaceMesh surface;
-        if (!rebuildTrajectorySurfaceImpl(oldGas,oldSolid,reference,gas,solid,dt,surface,error,tolerances,numericalFailure)) {
+        if (!assembleTrajectorySurface(oldGas,oldSolid,reference,gas,solid,dt,surface,error,tolerances,numericalFailure)) {
             report.status=SweepConstraintStatus::InvalidTrajectory; return false;
         }
-        for (int i=0;i<ns;++i) surface.baseVelocity[i]=candidateFilm[i].baseVelocity;
+        for (int i=0;i<ns;++i) surface.baseVelocity[i]=candidateFront[i].baseVelocity;
         if(sweeps){sweeps->gas=std::move(gasSweeps);sweeps->solid=std::move(solidSweeps);}
         gasOut = std::move(gas);
         solidOut = std::move(solid);
@@ -2137,40 +1437,40 @@ namespace chmt {
         error.clear();
         return true;
     }
-    bool moveCoupledMeshesConstrained(const HostState& state,const std::vector<FilmAux>& film,const std::vector<Real>& targets,
+    bool moveCoupledMeshesConstrained(const HostState& state,const std::vector<SurfaceFront>& front,const std::vector<Real>& targets,
         std::size_t materialCellCount,Real dt,HostMesh& gas,HostMesh& solid,SurfaceMesh& surface,SweepConstraintReport& report,std::string& error,
-        const SweepConstraintControls& controls,const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps,const std::vector<FilmAux>* previousFilm) {
-        try{return moveCoupledMeshesConstrainedImpl(state,previousFilm?*previousFilm:state.filmAux,film,targets,materialCellCount,dt,gas,solid,surface,report,error,controls,tolerances,numericalFailure,sweeps);}
+        const SweepConstraintControls& controls,const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps,const std::vector<SurfaceFront>* previousFront) {
+        try{return moveCoupledMeshesConstrainedImpl(state,previousFront?*previousFront:state.surfaceFront,front,targets,materialCellCount,dt,gas,solid,surface,report,error,controls,tolerances,numericalFailure,sweeps);}
         catch(const std::bad_alloc&){if(numericalFailure)*numericalFailure=false;throw;}
         catch(const std::length_error&){if(numericalFailure)*numericalFailure=false;throw;}
     }
 
-    bool moveCoupledMeshesConstrained(const HostState& state,const std::vector<FilmAux>& film,const std::vector<Real>& targets,
+    bool moveCoupledMeshesConstrained(const HostState& state,const std::vector<SurfaceFront>& front,const std::vector<Real>& targets,
         Real dt,HostMesh& gas,HostMesh& solid,SurfaceMesh& surface,SweepConstraintReport& report,std::string& error,
         const SweepConstraintControls& controls,const Tolerances& tolerances,bool* numericalFailure,CoupledMeshSweeps* sweeps) {
-        return moveCoupledMeshesConstrained(state,film,targets,state.solid.size(),dt,gas,solid,surface,report,error,
+        return moveCoupledMeshesConstrained(state,front,targets,state.solid.size(),dt,gas,solid,surface,report,error,
             controls,tolerances,numericalFailure,sweeps);
     }
 
-    bool moveCoupledMeshes(const HostState& accepted, const std::vector<FilmAux>& candidateFilm, double dt,
+    bool moveCoupledMeshes(const HostState& accepted, const std::vector<SurfaceFront>& candidateFront, double dt,
         HostMesh& gasOut, HostMesh& solidOut, SurfaceMesh& surfaceOut, std::string& error,
         const Tolerances& tolerances) {
 
 
-        if (candidateFilm.size()!=accepted.surface.solidFace.size()
-            || accepted.filmAux.size()!=candidateFilm.size())
-            return errorAt(error,"coupled surface/film size mismatch",-1);
+        if (candidateFront.size()!=accepted.surface.solidFace.size()
+            || accepted.surfaceFront.size()!=candidateFront.size())
+            return errorAt(error,"coupled surface/front size mismatch",-1);
         HostMesh old=accepted.solidMesh;
         if (!rebuildGeometry(old,error)) return false;
-        std::vector<Real> target(candidateFilm.size());
+        std::vector<Real> target(candidateFront.size());
         for (std::size_t i=0;i<target.size();++i) {
             const int f=accepted.surface.solidFace[i];
             if (f<0 || f>=static_cast<int>(old.owner.size()))
                 return errorAt(error,"invalid coupled physical face",static_cast<int>(i));
-            target[i]=mag(old.areaVectors[f])*(candidateFilm[i].solidFront-accepted.filmAux[i].solidFront);
+            target[i]=mag(old.areaVectors[f])*(candidateFront[i].solidFront-accepted.surfaceFront[i].solidFront);
         }
         SweepConstraintReport report;
-        return moveCoupledMeshesConstrained(accepted,candidateFilm,target,dt,gasOut,solidOut,surfaceOut,
+        return moveCoupledMeshesConstrained(accepted,candidateFront,target,dt,gasOut,solidOut,surfaceOut,
             report,error,SweepConstraintControls{},tolerances);
     }
 

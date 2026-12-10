@@ -19,7 +19,6 @@ struct ColdWallContactCooling
     Real interfaceResistance{};
     Real meltingTemperatureK{};
     Real latentHeatJkg{};
-    Real solidDensityKgM3{};
     bool transientWallResistance{};
 };
 
@@ -86,7 +85,6 @@ struct ColdWallCoolingDrag
     Time impactTemperature;
     Time viscosityActivationK;
     Time inverseLatentHeat;
-    Time densityRatio;
 
     UGKP_RECOIL_HD inline Time multiplier(const Time exposureRoot) const noexcept
     {
@@ -111,8 +109,7 @@ struct ColdWallCoolingDrag
             Time(1), std::fmax(Time(0), energy - sensibleEnergy)*inverseLatentHeat
         );
         const Time liquidMass = Time(1) - solidMass;
-        const Time liquidVolume = liquidMass/(liquidMass + densityRatio*solidMass);
-        const Time resolvedVolume = std::fmax(liquidVolume, Time(FLT_EPSILON));
+        const Time resolvedVolume = std::fmax(liquidMass, Time(FLT_EPSILON));
         // Differential effective viscosity of a dilute suspension, extended to a finite solid volume.
         const Time viscosityRatio = Time(1)/
             (resolvedVolume*resolvedVolume*std::sqrt(resolvedVolume));
@@ -180,7 +177,7 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
     (
         cooling.heatEfficiency > Real(0)
      && cooling.wallTemperatureK < material.temperatureK
-     && cooling.latentHeatJkg > Real(0) && cooling.solidDensityKgM3 > Real(0)
+     && cooling.latentHeatJkg > Real(0) && material.densityKgM3 > Real(0)
      && (!cooling.transientWallResistance || cooling.wallEffusivity > Real(0))
     )
     {
@@ -205,7 +202,7 @@ UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
                 /(density*filmThickness),
             inverseEffusivity + inverseWallEffusivity, Time(cooling.interfaceResistance),
             diffusivity, impactTemperature, Time(viscosityActivationK),
-            Time(1)/Time(cooling.latentHeatJkg), density/Time(cooling.solidDensityKgM3)
+            Time(1)/Time(cooling.latentHeatJkg)
         };
 
         // Mean wet age is the integral of the normalized rounded footprint.

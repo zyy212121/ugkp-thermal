@@ -26,11 +26,12 @@ constexpr int finiteContactDamageTableSize = 65;
 constexpr int finiteContactPeakTableSize = 33;
 constexpr int finiteContactThermalRingCount = 8;
 
-                                                                           
-                                                                              
+
+
 constexpr GpuReal defaultWallDensityKgM3 = GPU_R(1800.0);
 constexpr GpuReal defaultWallSpecificHeatJkgK = GPU_R(710.0);
 constexpr GpuReal defaultWallConductivityWmK = GPU_R(100.0);
+constexpr GpuReal frozenContactReleaseFraction = GPU_R(0.382);
 
 
 
@@ -41,7 +42,7 @@ GPU_FINITE_CONTACT_HD inline ReboundContactRelease reboundContactRelease
 (const GpuReal kinematicArea, const GpuReal frozenArea, const GpuReal damageArea)
 {
     return {!(kinematicArea > GPU_R(0.0))
-        || !(::fmax(kinematicArea,frozenArea)-damageArea > GPU_R(0.0)),
+        || !(std::fmax(kinematicArea,frozenArea)-damageArea > GPU_R(0.0)),
         frozenArea > GPU_R(0.0)};
 }
 
@@ -71,7 +72,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
     if (!(peak > GPU_R(0.0)))
     {
         if (coldWall1D) return coldWallRecoilArea(theta, maximumArea, diameter);
-        const GpuReal cosine = ::cos(GPU_R(0.5)*finiteContactPi*theta);
+        const GpuReal cosine = std::cos(GPU_R(0.5)*finiteContactPi*theta);
         return cosine*cosine;
     }
     if (!(peak < GPU_R(1.0)))
@@ -85,7 +86,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
     }
     const GpuReal y = (theta - peak)/(GPU_R(1.0) - peak);
     if (coldWall1D) return coldWallRecoilArea(y, maximumArea, diameter);
-    const GpuReal cosine = ::cos(GPU_R(0.5)*finiteContactPi*y);
+    const GpuReal cosine = std::cos(GPU_R(0.5)*finiteContactPi*y);
     return cosine*cosine;
 }
 
@@ -145,7 +146,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
             (static_cast<GpuReal>(ring) + GPU_R(0.5))
            /static_cast<GpuReal>(finiteContactThermalRingCount);
         const GpuReal spreadCoordinate =
-            GPU_R(1.0) - ::sqrt(clampFiniteContact(GPU_R(1.0) - radialFraction, GPU_R(0.0), GPU_R(1.0)));
+            GPU_R(1.0) - std::sqrt(clampFiniteContact(GPU_R(1.0) - radialFraction, GPU_R(0.0), GPU_R(1.0)));
         const GpuTime firstWetAgeS =
             contactDurationS*peakTimeFraction*spreadCoordinate;
         const GpuTime localAge0S = profileAge0S > firstWetAgeS
@@ -174,18 +175,19 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
 
 GPU_FINITE_CONTACT_HD inline GpuReal combinedContactEffusivityFromWallEffusivity
 (
+    const ugkwp::ParticleMaterial& properties,
     const GpuReal particleTemperatureK,
     const GpuReal wallEffusivity
 ) noexcept
 {
     const AluminaLiquidProperties material =
-        liquidAluminaProperties(particleTemperatureK);
+        liquidAluminaProperties(properties,particleTemperatureK);
     if (!material.valid || !(wallEffusivity > GPU_R(0.0))
      || !finiteContactValue(wallEffusivity))
     {
         return -GPU_R(1.0);
     }
-    const GpuReal particle = ::sqrt
+    const GpuReal particle = std::sqrt
     (
         material.thermalConductivityWmK*material.densityKgM3
        *material.specificHeatJkgK
@@ -195,13 +197,14 @@ GPU_FINITE_CONTACT_HD inline GpuReal combinedContactEffusivityFromWallEffusivity
 
 GPU_FINITE_CONTACT_HD inline GpuReal combinedContactEffusivity
 (
+    const ugkwp::ParticleMaterial& properties,
     const GpuReal particleTemperatureK,
     const GpuReal wallDensityKgM3 = defaultWallDensityKgM3,
     const GpuReal wallSpecificHeatJkgK = defaultWallSpecificHeatJkgK,
     const GpuReal wallConductivityWmK = defaultWallConductivityWmK
 ) noexcept
 {
-    const GpuReal wall = ::sqrt
+    const GpuReal wall = std::sqrt
     (
         wallConductivityWmK*wallDensityKgM3*wallSpecificHeatJkgK
     );
@@ -217,12 +220,12 @@ GPU_FINITE_CONTACT_HD inline GpuReal combinedContactEffusivity
     }
     return combinedContactEffusivityFromWallEffusivity
     (
-        particleTemperatureK, wall
+        properties, particleTemperatureK, wall
     );
 }
 
-                                                                             
-                                                                          
+
+
 inline GpuReal dimensionlessFiniteContactRate
 (
     const GpuReal normalizedAge,
@@ -240,15 +243,15 @@ inline GpuReal dimensionlessFiniteContactRate
     {
         return GPU_R(0.0);
     }
-    const GpuReal radius = ::sqrt(effectiveArea);
+    const GpuReal radius = std::sqrt(effectiveArea);
     GpuReal integral = GPU_R(0.0);
     if (!(peak > GPU_R(0.0)))
     {
-        integral = GPU_R(0.5)*radius*radius/::sqrt(theta);
+        integral = GPU_R(0.5)*radius*radius/std::sqrt(theta);
     }
     else
     {
-        const GpuReal lowerZ = ::sqrt
+        const GpuReal lowerZ = std::sqrt
         (
             clampFiniteContact(GPU_R(1.0) - radius*radius, GPU_R(0.0), GPU_R(1.0))
         );
@@ -258,18 +261,18 @@ inline GpuReal dimensionlessFiniteContactRate
         (
             offset + peak*lowerZ, GPU_R(0.0), upperQ
         );
-        const GpuReal upperRoot = ::sqrt(upperQ);
-        const GpuReal lowerRoot = ::sqrt(lowerQ);
+        const GpuReal upperRoot = std::sqrt(upperQ);
+        const GpuReal lowerRoot = std::sqrt(lowerQ);
         const GpuReal upperPrimitive =
             ((GPU_R(2.0)/GPU_R(3.0))*upperQ - GPU_R(2.0)*offset)*upperRoot;
         const GpuReal lowerPrimitive =
             ((GPU_R(2.0)/GPU_R(3.0))*lowerQ - GPU_R(2.0)*offset)*lowerRoot;
         integral = (upperPrimitive - lowerPrimitive)/(peak*peak);
     }
-    return GPU_R(2.0)*finiteContactPi/::sqrt(finiteContactPi)*integral;
+    return GPU_R(2.0)*finiteContactPi/std::sqrt(finiteContactPi)*integral;
 }
 
-inline void buildFiniteContactRateTable(double* table) noexcept
+inline void buildFiniteContactRateTable(GpuReal* table) noexcept
 {
     if (table == nullptr)
     {
@@ -293,7 +296,7 @@ inline void buildFiniteContactRateTable(double* table) noexcept
                 const int tableIndex =
                     (peakI*finiteContactDamageTableSize + damageI)
                    *finiteContactTimeTableSize + timeI;
-                table[tableIndex] = static_cast<double>
+                table[tableIndex] = static_cast<GpuReal>
                 (
                     dimensionlessFiniteContactRate(theta, peak, damage)
                 );
@@ -304,7 +307,7 @@ inline void buildFiniteContactRateTable(double* table) noexcept
 
 GPU_FINITE_CONTACT_HD inline GpuReal interpolateFiniteContactRate
 (
-    const double* table,
+    const GpuReal* table,
     const GpuReal normalizedAge,
     const GpuReal peakTimeFraction,
     const GpuReal normalizedDamage
@@ -353,8 +356,8 @@ GPU_FINITE_CONTACT_HD inline GpuReal interpolateFiniteContactRate
     return (GPU_R(1.0) - fp)*p0Value + fp*p1Value;
 }
 
-}                        
-}                  
+}
+}
 
 #undef GPU_FINITE_CONTACT_HD
 

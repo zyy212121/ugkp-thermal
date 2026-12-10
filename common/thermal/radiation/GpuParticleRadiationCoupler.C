@@ -120,12 +120,14 @@ void validateRadiationResult
 
 namespace {
 List<scalarField> mapBoundaryEnergy(const fvMesh& mesh,const std::vector<RadiationReal>& boundary) {
+    if(boundary.size()!=std::size_t(mesh.nFaces()-mesh.nInternalFaces()))
+        materialFailure("radiation boundary energy does not cover the mesh boundary");
     List<scalarField> result(mesh.boundary().size());
-    std::size_t index=0;
     forAll(result,patchI){
         auto& energy=result[patchI];
         energy.setSize(mesh.boundary()[patchI].size());
-        forAll(energy,faceI)energy[faceI]=boundary[index++];
+        const label first=mesh.boundaryMesh()[patchI].start()-mesh.nInternalFaces();
+        forAll(energy,faceI)energy[faceI]=boundary[first+faceI];
     }
     return result;
 }
@@ -243,9 +245,9 @@ static ugkp::gpu::ParticleRadiationMaterialInput materialWindowInput
     input.minimumTemperature=context.particleTemperatureMinK;
     input.maximumTemperature=context.particleTemperatureMaxK;
     input.activeEpsilonMinimum=context.radiationActiveEpsilonMin;
-    forAll(context.mesh.boundary(),patchI){const bool coupled=isCoupledPatch(context.coupledSolidPatchIds,patchI);
-        const vectorField& areas=context.mesh.Sf().boundaryField()[patchI];
-        forAll(areas,faceI){input.boundaryArea.push_back(mag(areas[faceI]));input.coupledBoundary.push_back(coupled);}}
+    forAll(context.mesh.boundaryMesh(),patchI)
+        input.coupledBoundary.insert(input.coupledBoundary.end(),context.mesh.boundaryMesh()[patchI].size(),
+            isCoupledPatch(context.coupledSolidPatchIds,patchI)&&context.mesh.boundary()[patchI].size()>0);
     return input;
 }
 

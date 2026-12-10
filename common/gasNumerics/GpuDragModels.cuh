@@ -1,124 +1,54 @@
-#ifndef UGKP_GPU_DRAG_MODELS_CUH
-#define UGKP_GPU_DRAG_MODELS_CUH
+#include "GpuPrecisionTypes.H"
+#ifndef UGKWP_GPU_DRAG_MODELS_CUH
+#define UGKWP_GPU_DRAG_MODELS_CUH
 
 #include "GpuDragAlgebra.cuh"
 
 namespace ugkwpGpuDrag
 {
 
-                                                                            
-                                                                            
-                                                                         
-struct DragInput
+struct ThermalDragInput
 {
     GpuReal gasDensity;
-    GpuReal gasViscosity;
     GpuReal gasVolumeFraction;
+    GpuReal gasViscosity;
     GpuReal solidDensity;
     GpuReal diameter;
     GpuReal relativeSpeed;
-    GpuReal denominatorRegularization;
-    GpuReal parameter0;
-    GpuReal parameter1;
-    GpuReal parameter2;
-    GpuReal parameter3;
 };
 
-struct SchillerNaumannDeviceDrag
+struct SchillerNaumannDrag
 {
-    __device__ __forceinline__ static GpuReal reynoldsNumber
-    (
-        const DragInput& input
-    )
-    {
-        return ugkwpGpuDragAlgebra::gasUgkpReynolds
-        (
-            input.gasDensity,
-            input.diameter,
-            input.relativeSpeed,
-            input.gasViscosity
-        );
-    }
-
-    __device__ __forceinline__ static GpuReal dragCoefficient
-    (
-        const GpuReal reynolds
-    )
+    __device__ static GpuReal inverseRelaxationTime(const ThermalDragInput& in)
     {
         return
-            ugkwpGpuDragAlgebra::gasUgkpSchillerNaumannCoefficient
+            ugkwpGpuDragAlgebra::fshChtSchillerNaumannInverseRelaxationTime
             (
-                reynolds
-            );
-    }
-
-    __device__ __forceinline__ static GpuReal inverseResponseTime
-    (
-        const DragInput& input
-    )
-    {
-        return
-            ugkwpGpuDragAlgebra::gasUgkpSchillerNaumannInverseResponseTime
-            (
-                input.gasDensity,
-                input.gasViscosity,
-                input.solidDensity,
-                input.diameter,
-                input.relativeSpeed,
-                input.denominatorRegularization
+                in.gasDensity,
+                in.gasViscosity,
+                in.solidDensity,
+                in.diameter,
+                in.relativeSpeed
             );
     }
 };
 
-
-struct GidaspowErgunWenYuDeviceDrag
+struct GidaspowErgunWenYuDrag
 {
-    __device__ __forceinline__ static GpuReal reynoldsNumber
-    (
-        const DragInput& input
-    )
-    {
-        return ugkwpGpuDragAlgebra::gasUgkpReynolds
-        (
-            input.gasDensity,
-            input.diameter,
-            input.relativeSpeed,
-            input.gasViscosity
-        );
-    }
+    GpuReal residualRe;
 
-    __device__ __forceinline__ static GpuReal cdRe
-    (
-        const DragInput& input
-    )
-    {
-        return ugkwpGpuDragAlgebra::gasUgkpGidaspowCdRe
-        (
-            input.gasDensity,
-            input.gasViscosity,
-            input.gasVolumeFraction,
-            input.diameter,
-            input.relativeSpeed,
-            input.parameter0
-        );
-    }
-
-    __device__ __forceinline__ static GpuReal inverseResponseTime
-    (
-        const DragInput& input
-    )
+    __device__ GpuReal inverseRelaxationTime(const ThermalDragInput& in) const
     {
         return
-            ugkwpGpuDragAlgebra::gasUgkpGidaspowInverseResponseTime
+            ugkwpGpuDragAlgebra::fshChtGidaspowInverseRelaxationTime
             (
-                input.gasDensity,
-                input.gasViscosity,
-                input.gasVolumeFraction,
-                input.solidDensity,
-                input.diameter,
-                input.relativeSpeed,
-                input.denominatorRegularization,
-                input.parameter0
+                in.gasDensity,
+                in.gasVolumeFraction,
+                in.gasViscosity,
+                in.solidDensity,
+                in.diameter,
+                in.relativeSpeed,
+                residualRe
             );
     }
 };

@@ -51,6 +51,9 @@ __global__ void evaluateResidentProperties(int cells,int boundary,unsigned field
         if(boundarySources){
             const int source=boundarySources[index];
             if(auto* wall=prescribed.face(source<0?-1-source:(cellsFirst?index:-1))){
+                if(!cellsFirst && source<0 && prescribed.published && wall->temperature.high<0
+                    && (query.fields&ThermalConductivity) && recoverCoolingSurface(tables[2],*wall))
+                    prescribed.published[-1-source]=wall->temperature.high;
                 const auto t=source<0?wall->temperature:CompensatedValue<GpuReal>{
                     temperature[source],cellRemainder?cellRemainder[source]:GpuReal(0)};
                 query.trial=t.high;

@@ -4,6 +4,7 @@
 
 #include "GpuAluminaProperties.H"
 #include "GpuWallInterfaceHeat.H"
+#include "../GpuParticleCaloric.H"
 
 #include <cmath>
 #include <limits>
@@ -19,8 +20,6 @@ namespace Foam
 {
 namespace gpuThermal
 {
-constexpr GpuReal particleWallContactPi =
-    GPU_R(3.141592653589793238462643383279502884);
 constexpr GpuReal particleWallContactNormalSpeedFloorMps = GPU_R(1.0e-12);
 
 struct ParticleWallContactResult
@@ -87,8 +86,9 @@ lumpedParticleWallInterfaceContact
         };
     }
 
+    const ugkwp::ParticleCaloric caloric;
     const GpuReal oldSpecificEnthalpy =
-        aluminaSpecificEnthalpyJkg(particleTemperatureK);
+        GpuReal(caloric.enthalpy(particleTemperatureK));
     GpuReal lower = particleTemperatureK < wallTemperatureK
       ? particleTemperatureK
       : wallTemperatureK;
@@ -100,7 +100,7 @@ lumpedParticleWallInterfaceContact
         const GpuReal middle = GPU_R(0.5)*(lower + upper);
         const GpuReal residual =
             physicalParticleMassKg
-           *(aluminaSpecificEnthalpyJkg(middle) - oldSpecificEnthalpy)
+           *(GpuReal(caloric.enthalpy(middle)) - oldSpecificEnthalpy)
           + conductanceTimeIntegralJK*(middle - wallTemperatureK);
 
         if (residual < GPU_R(0.0))
@@ -117,7 +117,7 @@ lumpedParticleWallInterfaceContact
         physicalParticleMassKg
        *(
             oldSpecificEnthalpy
-          - aluminaSpecificEnthalpyJkg(newTemperatureK)
+          - GpuReal(caloric.enthalpy(newTemperatureK))
         );
     const GpuReal parcelWallEnergyJ =
         physicalWallEnergyJ*parcelMassKg/physicalParticleMassKg;
@@ -151,9 +151,7 @@ GPU_PARTICLE_WALL_CONTACT_HD inline GpuReal representedDepositionContactArea
 ) noexcept
 {
     const GpuReal physicalParticleMassKg =
-        (particleWallContactPi/GPU_R(6.0))*parcelReferenceDensityKgM3
-       *diameterM*diameterM*diameterM;
-
+        ugkwp::ParticleMaterial{parcelReferenceDensityKgM3}.sphereMass(diameterM);
     const GpuReal representedAreaM2 =
         depositionAreaM2*parcelMassKg/physicalParticleMassKg;
     return representedAreaM2;

@@ -89,7 +89,7 @@ __global__ void injectBoundaryParticlesKernel
 
     const GPU_OPERATOR_REAL injectionParcelMass = s.injectionParcelMass;
     GPU_OPERATOR_REAL available =
-        clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*dt;
+        clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*GPU_OPERATOR_REAL(dt);
     if (available < injectionParcelMass)
     {
         s.sourceResidualMass[j] = available;
@@ -102,6 +102,15 @@ __global__ void injectBoundaryParticlesKernel
 
     for (int k = 0; k < nNew; ++k)
     {
+#if GPU_OPERATOR_THERMAL
+        if (s.particleNearWall.dispersion && s.particleEddySerial[j] >= (1ULL<<40)-(1ULL<<31))
+        {
+            using namespace ugkp::diagnostics;
+            recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,39615,39,0,
+                EntityKind::Face,sourceFace,-1,double(s.particleEddySerial[j])));
+            return;
+        }
+#endif
         if (!reservePackingInlet(s,sourceCell,double(injectionParcelMass))) break;
         const int slot = atomicAdd(s.particleCountDevice, 1);
         if (slot >= s.particleCapacity)
@@ -113,17 +122,20 @@ __global__ void injectBoundaryParticlesKernel
 
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
-        unsigned long long rng =
-            mixSeed
-            (
-                s.rngSeed
-              ^ static_cast<unsigned long long>
-                (
-                    0xd1b54a32d192ed03ULL
-                  + (static_cast<unsigned long long>(j) << 32)
-                  + static_cast<unsigned long long>(slot)
-                )
-            );
+        unsigned long long identity =
+            (static_cast<unsigned long long>(j) << 40) ^ static_cast<unsigned long long>(slot);
+        unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
+            + static_cast<unsigned long long>(slot);
+#if GPU_OPERATOR_THERMAL
+        if (s.particleNearWall.dispersion)
+        {
+            const auto serial = (1ULL << 31) + s.particleEddySerial[j]++;
+            identity = (static_cast<unsigned long long>(j) << 40) | serial;
+            sampleKey = identity;
+            s.particleEddyClock[slot] = 0.0;
+        }
+#endif
+        unsigned long long rng = mixSeed(s.rngSeed ^ (0xd1b54a32d192ed03ULL + sampleKey));
         s.px[slot] = finiteOr(s.sourcePx[j], s.Cx[sourceCell]);
         s.py[slot] = finiteOr(s.sourcePy[j], s.Cy[sourceCell]);
         s.pz[slot] = finiteOr(s.sourcePz[j], s.Cz[sourceCell]);
@@ -160,14 +172,14 @@ __global__ void injectBoundaryParticlesKernel
 
         if(s.particleContactHeatEpoch)s.particleContactHeatEpoch[slot]=0;
 #endif
+        ugkp::resetColdWallEnthalpyDatum(s, slot);
         clearColdWallParticleState(s, slot);
         clearColdWall2DParticleState(s, slot);
 #endif
         s.pRng[slot] = rng;
-        s.pOrigId[slot] =
-            (static_cast<unsigned long long>(j) << 40)
-          ^ static_cast<unsigned long long>(slot);
-        consumed += injectionParcelMass;
+        s.pOrigId[slot] = identity;
+
+        consumed += GPU_OPERATOR_REAL(s.pm[slot]);
         ++created;
     }
 

@@ -1,6 +1,6 @@
 #ifndef UGKP_GPU_INTERFACE_GAS_POINT_MOTION_H
 #define UGKP_GPU_INTERFACE_GAS_POINT_MOTION_H
-#include "NormalHeightMotion.H"
+#include "PolyhedralGeometry.H"
 #include "InterfacePointDisplacement.H"
 #include "ExecutionGraph.H"
 namespace ugkp { namespace gpu { namespace geometry {
@@ -9,19 +9,26 @@ struct InterfaceGasMotionStatus {
     int changed=0,index=-1;
     InterfaceGasMotionFailure failure=InterfaceGasMotionFailure::None;
     HarmonicDeviceStatus harmonic;
-    NormalHeightMotionControl constraints;
+    double harmonicTolerance=0;
+};
+struct InterfaceGasMeshDefinition {
+    Topology topology;
+    std::vector<int> offsets,neighbours;
+    std::vector<Point> points;
+    std::vector<unsigned char> fixed;
+    std::vector<PointSlide> slide;
+    double geometricTolerance=0;
+    int harmonicMaximumIterations=20000;
 };
 struct InterfaceGasPointMotionDefinition {
-    NormalHeightPointMotionDefinition gas;
+    InterfaceGasMeshDefinition gas;
     Topology solidTopology;
     std::vector<Point> oldSolid;
     std::vector<int> solidFaces,solidToGas,emptyMate;
-    std::vector<double> pointThickness,previousFilmThickness,filmThickness;
     int emptyAxis=-1;
 };
 struct InterfaceGasPointMotionInput {
     InterfacePointDisplacementInput interface;
-    const Point* gasReference=nullptr;
     double geometricTolerance=0;
 };
 struct InterfaceGasPointMotionView {
@@ -42,7 +49,7 @@ public:
     InterfaceGasPointMotionView view()const;
     ExecutionGraphNode appendTo(ExecutionGraph,ExecutionGraphNode,const InterfaceGasPointMotionInput*);
     void solveDevice(const InterfaceGasPointMotionInput*,void* stream=nullptr);
-    InterfaceGasPointMotionResult solve(const std::vector<Point>& solidEndpoint,const std::vector<Point>& solidArea);
+    InterfaceGasPointMotionResult solve(const std::vector<Point>& solidEndpoint);
 };
 }}}
 #endif

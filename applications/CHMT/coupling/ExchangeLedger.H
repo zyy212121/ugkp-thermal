@@ -3,12 +3,10 @@
 #include "core/Configuration.H"
 #include <string>
 namespace chmt {
-struct PacketDelta { GasQ gas{};SolidQ solid{};FilmQ film{};Real particleMass=0,particleEnergy=0;Vec3 particleMomentum{}; };
+struct PacketDelta { GasQ gas{};SolidQ solid{};Real particleMass=0,particleEnergy=0;Vec3 particleMomentum{}; };
 CHMT_HD inline unsigned requiredConsumers(ExchangeKind kind) {
     switch(kind){
     case ExchangeKind::GasSolid:case ExchangeKind::PoreGas:return ConsumeGas|ConsumeSolid;
-    case ExchangeKind::GasFilm:return ConsumeGas|ConsumeFilm;
-    case ExchangeKind::SolidFilm:return ConsumeSolid|ConsumeFilm;
     case ExchangeKind::ParticleGas:return ConsumeParticle|ConsumeGas;
     case ExchangeKind::ParticleWall:return ConsumeParticle|ConsumeSolid;
     }return 0;
@@ -25,11 +23,6 @@ CHMT_HD inline PacketDelta packetDelta(const ExchangePacket& p) {
         for(int s=0;s<Ns;++s)d.solid.pore[s]=sign*p.pore[s];
         d.solid.energy=sign*p.energy;
     }
-    if(requiredConsumers(p.kind)&ConsumeFilm){
-        const Real sign=p.kind==ExchangeKind::SolidFilm?1:-1;
-        d.film.mass=sign*p.mass;for(int s=0;s<Ns;++s)d.film.species[s]=sign*p.species[s];
-        d.film.enthalpy=sign*p.energy+p.liquidKineticAdvection;
-    }
     if(requiredConsumers(p.kind)&ConsumeParticle){
         d.particleMass=-p.mass;d.particleEnergy=-p.energy;d.particleMomentum=-p.momentum;
     }
@@ -40,24 +33,17 @@ CHMT_HD inline PacketDelta packetDelta(const ExchangePacket& p) {
 CHMT_HD inline bool hasPacketTransfer(const ExchangePacket& p) {
     if(p.mass!=0||p.momentum.x!=0||p.momentum.y!=0||p.momentum.z!=0
         ||p.energy!=0||p.conductive!=0||p.advective!=0||p.pressureWork!=0
-        ||p.viscousWork!=0||p.radiation!=0||p.liquidKineticAdvection!=0)return true;
+        ||p.viscousWork!=0||p.radiation!=0)return true;
     for(int s=0;s<Ns;++s)if(p.species[s]!=0||p.pore[s]!=0||p.poreSweep[s]!=0)return true;
     for(int c=0;c<Nc;++c)if(p.condensed[c]!=0)return true;
     return false;
 }
 
 
-CHMT_HD inline Real filmPressureVolumeDelta(const FilmPressureVolumeUpdate& u) { return u.newPV-u.oldPV; }
 CHMT_HD bool validatePacketMath(const ExchangePacket&,const Tolerances&,DeviceStatus* status=nullptr);
 
 
 
-CHMT_HD bool applyPacketDelta(const ExchangePacket&,unsigned consumerBit,GasQ* gas,SolidQ* solid,FilmQ* film,DeviceStatus* status=nullptr,bool pendingFilmStorage=false,ugkp::diagnostics::DeviceContext* diagnostics=nullptr);
-bool validatePacket(const ExchangePacket&,const PhysicsConfig&,std::string& error);
-bool consumePacket(ExchangePacket&,unsigned consumerBit,GasQ* gas,SolidQ* solid,FilmQ* film,std::string& error,ugkp::diagnostics::DeviceContext* diagnostics=nullptr);
-CHMT_HD bool applyPacketTransaction(ExchangePacket&,GasQ*,SolidQ*,FilmQ*,FilmPressureVolumeUpdate*,const Tolerances&,DeviceStatus* status=nullptr);
-bool consumePacketTransaction(ExchangePacket&,GasQ*,SolidQ*,FilmQ*,FilmPressureVolumeUpdate*,std::string& error,ugkp::diagnostics::DeviceContext* diagnostics=nullptr);
-bool consumeFilmPressureVolume(FilmPressureVolumeUpdate&,FilmQ&,std::string& error,ugkp::diagnostics::DeviceContext* diagnostics=nullptr);
 
 
 

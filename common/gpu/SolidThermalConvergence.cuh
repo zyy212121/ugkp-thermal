@@ -33,7 +33,8 @@ __global__ void thermalConvergenceParts(int cells,int surfaces,int boundary,cons
                 state=&scalarState;
             }
             v.surfaceChange=state->temperatureChange();
-            v.surfaceFluxChange=state->fluxChange(energy[i]/(area[i]*interval));
+            const auto* gradientEnergy=prescribedBoundary.gradientEnergy?prescribedBoundary.gradientEnergy:energy;
+            v.surfaceFluxChange=state->fluxChange(gradientEnergy[i]/(area[i]*interval));
         }
         previous[i]=temperature[i];}
     values[threadIdx.x]=v;__syncthreads();

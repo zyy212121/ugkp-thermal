@@ -193,12 +193,32 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             {
                 asm("trap;");
             }
-            const unsigned char wallInteractionType =
-                particleWallFaceInteraction(s,globalFaceId);
-
-
+            const ugkwp::ParticleMaterial particle{s.rhoSolid};
+            const bool solidImpact = s.pT[i] <= particle.caloric.solidus();
             const GPU_OPERATOR_GEOMETRY un =
                 vxStep*nx + vyStep*ny + vzStep*nz;
+            const GPU_OPERATOR_GEOMETRY eps = GPU_OPERATOR_G(1.0e-9)*clampMin(s.cellLength[c], GPU_OPERATOR_G(1.0e-12));
+            x = ugkp::particleTracking::reflectedCoordinate(xHit, eps, nx);
+            y = ugkp::particleTracking::reflectedCoordinate(yHit, eps, ny);
+            z = ugkp::particleTracking::reflectedCoordinate(zHit, eps, nz);
+            const GPU_OPERATOR_GEOMETRY restitution = s.cellFaceRestitution[plane];
+            const auto normalImpulse = (1 + restitution)*un;
+            s.puxOld[i] = vxStep - normalImpulse*nx;
+            s.puyOld[i] = vyStep - normalImpulse*ny;
+            s.puzOld[i] = vzStep - normalImpulse*nz;
+            const auto resumeReflectedFlight = [&]()
+            {
+                vxStep = s.pux[i] = s.puxOld[i];
+                vyStep = s.puy[i] = s.puyOld[i];
+                vzStep = s.puz[i] = s.puzOld[i];
+            };
+            if (solidImpact)
+            {
+                resumeReflectedFlight();
+                continue;
+            }
+            const unsigned char wallInteractionType =
+                particleWallFaceInteraction(s,globalFaceId);
             const GPU_OPERATOR_GEOMETRY normalSpeed = fabs
             (
                 (vxStep - ugkwp::particleWallVelocityX(s,globalFaceId))*nx
@@ -231,13 +251,13 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     parameters.interfaceResistanceM2KW,
                     parameters.meltingTemperatureK,
                     parameters.latentHeatJkg,
-                    parameters.solidDensityKgM3,
                     parameters.wallTransientResistance != 0
                 };
             }
             const Foam::gpuThermal::FiniteWallContactImpact finiteImpact =
                 Foam::gpuThermal::evaluateFiniteWallContactImpact
                 (
+                    particle,
                     s.pT[i],
                     s.pd[i],
                     normalSpeed,
@@ -245,22 +265,24 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     coldWall1D, cooling
                 );
             const auto contactDuration = GPU_CONTACT_DURATION(finiteImpact.contactDurationS);
-            const double contactMaximumArea = finiteImpact.maximumAreaM2;
+            const double contactMaximumArea = double(finiteImpact.maximumAreaM2);
             const auto contactPeakFraction = GPU_CONTACT_PEAK(finiteImpact.peakTimeFraction);
 
-            const GPU_OPERATOR_GEOMETRY eps = GPU_OPERATOR_G(1.0e-9)*clampMin(s.cellLength[c], GPU_OPERATOR_G(1.0e-12));
-            x = ugkp::particleTracking::reflectedCoordinate(xHit, eps, nx);
-            y = ugkp::particleTracking::reflectedCoordinate(yHit, eps, ny);
-            z = ugkp::particleTracking::reflectedCoordinate(zHit, eps, nz);
-            const GPU_OPERATOR_GEOMETRY restitution = s.cellFaceRestitution[plane];
-#include "wall/ParticleWallImpactVelocity.inl"
+            if (contactMaximumArea == 0)
+            {
+                resumeReflectedFlight();
+                continue;
+            }
+            s.pux[i] = 0;
+            s.puy[i] = 0;
+            s.puz[i] = 0;
             s.pStuck[i] = Foam::gpuThermal::particleWallTransientRebound;
             if constexpr (SommerfeldEnabled)
             {
                 if (wallInteractionType != Foam::gpuThermal::particleWallReboundContact)
                 {
                     const auto impact = Foam::gpuThermal::evaluateSommerfeldImpact
-                        (s.pT[i], normalSpeed, s.pd[i], s.sommerfeldThreshold);
+                        (particle, s.pT[i], normalSpeed, s.pd[i], s.sommerfeldThreshold);
                     if (impact.deposit)
                         s.pStuck[i] = Foam::gpuThermal::particleWallTransientDeposit;
                 }

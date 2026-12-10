@@ -98,6 +98,7 @@ class GpuSolidThermalCandidateSolver
     GpuSolidThermalControls controls_;
     dictionary normalLinearControls_, finalLinearControls_;
     const dictionary& selectedLinearControls() const;
+    void bindParticleContact(ugkp::gpu::ThermalInterfaceStateDeviceView&,const std::vector<int>&)const;
     mutable std::unique_ptr<ugkp::gpu::SparseConjugateGradient> sparse_;
     mutable std::unique_ptr<ugkp::gpu::SolidThermalProperties> deviceProperties_;
     mutable std::unique_ptr<ugkp::gpu::ImplicitDiffusion> residentDiffusion_;
@@ -105,7 +106,7 @@ class GpuSolidThermalCandidateSolver
     mutable bool residentAdvanced_=false;
     GpuSolidThermalCandidate solveCandidate(const volScalarField&,const List<scalarField>&,scalar,
         const ugkp::gpu::ThermalInterfaceEnergyDeviceView&,const ugkp::gpu::ThermalInterfaceEnergyDeviceView&,
-        bool prepareOnly,ugkp::diagnostics::DeviceContext*) const;
+        bool prepareOnly,ugkp::diagnostics::DeviceContext*,const List<scalarField>* = nullptr) const;
 
 public:
     GpuSolidThermalCandidateSolver
@@ -123,7 +124,8 @@ public:
         const List<scalarField>& interfaceEnergyJ,
         scalar deltaTExchange,
         const ugkp::gpu::ThermalInterfaceEnergyDeviceView& residentEnergy = {},
-        const ugkp::gpu::ThermalInterfaceEnergyDeviceView& appendedEnergy = {}
+        const ugkp::gpu::ThermalInterfaceEnergyDeviceView& appendedEnergy = {},
+        const List<scalarField>* gradientEnergy = nullptr
     ) const;
 
     bool prepareResident(const volScalarField&,const ugkp::gpu::ThermalInterfaceEnergyDeviceView&,

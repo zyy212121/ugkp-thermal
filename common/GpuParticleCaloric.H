@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuPrecisionTypes.H"
 #include <cmath>
 #if defined(__CUDACC__)
 #define UGKWP_PARTICLE_CALORIC_HD __host__ __device__
@@ -8,94 +9,110 @@
 namespace ugkwp {
 
 
-struct ParticleCaloric {
- bool phaseChange=false;
- double meltingTemperature=2327.0, mushyRange=20.0, latentHeat=0.0, solidCp=0.0;
- UGKWP_PARTICLE_CALORIC_HD static double liquidCp(double t) {
-  t=t<2327.0?2327.0:(t>4000.0?4000.0:t);
-  return (153.5+0.0031*(t-2327.0))/0.101961276;
- }
- UGKWP_PARTICLE_CALORIC_HD static double liquidH(double t) {
-  const double cp=liquidCp(2327.0), slope=0.0031/0.101961276;
-  if(t<=2327.0)return cp*t;
-  const double d=t<4000.0?t-2327.0:1673.0;
-  return cp*2327.0+cp*d+0.5*slope*d*d+(t>4000.0?liquidCp(4000.0)*(t-4000.0):0.0);
- }
- UGKWP_PARTICLE_CALORIC_HD double solidus()const{return meltingTemperature-0.5*mushyRange;}
- UGKWP_PARTICLE_CALORIC_HD double liquidus()const{return meltingTemperature+0.5*mushyRange;}
- UGKWP_PARTICLE_CALORIC_HD double mushyCp()const{return 0.5*(solidCp+liquidCp(meltingTemperature))+latentHeat/mushyRange;}
- UGKWP_PARTICLE_CALORIC_HD double enthalpy(double t)const {
-  if(!phaseChange)return liquidH(t);
-  const double ts=solidus(),tl=liquidus(),hs=solidCp*ts;
-  if(t<=ts)return solidCp*t;
-  if(t<=tl)return hs+mushyCp()*(t-ts);
+struct ParticleCaloric
+{
+    GpuReal meltingTemperature=GPU_R(2327), mushyRange=GPU_R(20);
+    GpuReal latentHeat=GPU_R(1.16e6), solidCp=GPU_R(1273);
+    static constexpr GpuReal liquidMin=GPU_R(2327), liquidMax=GPU_R(4000);
+    static constexpr GpuReal liquidSlope=GPU_R(0.0031)/GPU_R(0.101961276);
 
-  return hs+mushyCp()*mushyRange+0.5*(liquidCp(tl)+liquidCp(t))*(t-tl);
- }
- UGKWP_PARTICLE_CALORIC_HD double specificHeat(double t)const {
-  if(!phaseChange)return liquidCp(t);
-  return t<=solidus()?solidCp:(t<liquidus()?mushyCp():liquidCp(t));
- }
-
-
-
- UGKWP_PARTICLE_CALORIC_HD double enthalpyDerivative(double t)const {
-  if(!phaseChange)return liquidCp(t);
-  if(t<=solidus())return solidCp;
-  if(t<liquidus())return mushyCp();
-  const double slope=t>=2327.&&t<4000.?0.0031/0.101961276:0.;
-  return .5*(liquidCp(liquidus())+liquidCp(t))+.5*slope*(t-liquidus());
- }
-
-
- UGKWP_PARTICLE_CALORIC_HD double enthalpyIncrement(double t,double deltaT)const {
-  if(deltaT==0.)return 0.;
-  const bool reverse=deltaT<0.;
-  double current=t,remaining=reverse?-deltaT:deltaT,total=0.;
-  const double slope=0.0031/0.101961276;
-  for(int segment=0;segment<8 && remaining>0.;++segment){
-   double width=remaining;
-   const double boundaries[4]={2327.,4000.,phaseChange?solidus():2327.,phaseChange?liquidus():4000.};
-   for(int k=0;k<4;++k){
-    const double distance=reverse?current-boundaries[k]:boundaries[k]-current;
-    if(distance>0.&&distance<width)width=distance;
-   }
-   const double side=reverse?::nextafter(current,-1.7976931348623157e308):current;
-   double derivative=liquidCp(current),curvature=side>=2327.&&side<4000.?slope:0.;
-   if(phaseChange){
-    if(side<solidus()){derivative=solidCp;curvature=0.;}
-    else if(side<liquidus()){derivative=mushyCp();curvature=0.;}
-    else derivative=.5*(liquidCp(liquidus())+liquidCp(current))+.5*curvature*(current-liquidus());
-   }
-   total+=width*(derivative+(reverse?-.5:.5)*curvature*width);
-   current+=reverse?-width:width;remaining-=width;
-  }
-  return reverse?-total:total;
- }
- UGKWP_PARTICLE_CALORIC_HD double temperature(double h)const {
-  const double cp=liquidCp(2327.0),slope=0.0031/0.101961276;
-  if(!phaseChange){
-   const double hlo=cp*2327.0,hhi=liquidH(4000.0);
-   if(h<=hlo)return h/cp;
-   if(h>=hhi)return 4000.0+(h-hhi)/liquidCp(4000.0);
-   const double dh=h-hlo;
-   return 2327.0+2.0*dh/(cp+::sqrt(cp*cp+2.0*slope*dh));
-  }
-  const double ts=solidus(),tl=liquidus(),hs=solidCp*ts,hl=hs+mushyCp()*mushyRange;
-  if(h<=hs)return h/solidCp;
-  if(h<=hl)return ts+(h-hs)/mushyCp();
-
-  double lo=tl;
-  for(int k=0;k<3;++k){
-   const double hi=lo<2327.0?2327.0:(lo<4000.0?4000.0:1.7976931348623157e308);
-   if(hi<1e300 && h>enthalpy(hi)){lo=hi;continue;}
-   const double d=h-enthalpy(lo);
-   const double s=lo>=2327.0&&lo<4000.0?slope:0.0;
-   const double b=0.5*(liquidCp(tl)+liquidCp(lo))+0.5*s*(lo-tl);
-   return lo+(s==0.0?d/b:2.0*d/(b+::sqrt(b*b+2.0*s*d)));
-  }
-  return lo;
- }
+    UGKWP_PARTICLE_CALORIC_HD static GpuReal liquidCp(GpuReal t)
+    {
+        t=t<liquidMin?liquidMin:(t>liquidMax?liquidMax:t);
+        return (GPU_R(153.5)+GPU_R(0.0031)*(t-liquidMin))/GPU_R(0.101961276);
+    }
+    UGKWP_PARTICLE_CALORIC_HD GpuReal solidus()const{return meltingTemperature-GPU_R(0.5)*mushyRange;}
+    UGKWP_PARTICLE_CALORIC_HD GpuReal liquidus()const{return meltingTemperature+GPU_R(0.5)*mushyRange;}
+    UGKWP_PARTICLE_CALORIC_HD GpuReal mushyCp()const
+    {
+        return GPU_R(0.5)*(solidCp+liquidCp(meltingTemperature))+latentHeat/mushyRange;
+    }
+    UGKWP_PARTICLE_CALORIC_HD GpuReal specificHeat(GpuReal t)const
+    {
+        return t<=solidus()?solidCp:(t<liquidus()?mushyCp():liquidCp(t));
+    }
+    UGKWP_PARTICLE_CALORIC_HD GpuReal enthalpyDerivative(GpuReal t)const{return specificHeat(t);}
+    UGKWP_PARTICLE_CALORIC_HD GpuReal enthalpy(GpuReal t)const
+    {
+        const GpuReal ts=solidus(),tl=liquidus();
+        if(t<=ts)return solidCp*t;
+        if(t<=tl)return solidCp*ts+mushyCp()*(t-ts);
+        GpuReal h=solidCp*ts+mushyCp()*mushyRange;
+        GpuReal lo=tl;
+        if(lo<liquidMin)
+        {
+            const GpuReal hi=t<liquidMin?t:liquidMin;
+            h+=liquidCp(liquidMin)*(hi-lo);
+            lo=hi;
+        }
+        if(lo<liquidMax)
+        {
+            const GpuReal hi=t<liquidMax?t:liquidMax;
+            h+=GPU_R(0.5)*(liquidCp(lo)+liquidCp(hi))*(hi-lo);
+            lo=hi;
+        }
+        return h+liquidCp(liquidMax)*(t-lo);
+    }
+    UGKWP_PARTICLE_CALORIC_HD GpuReal enthalpyIncrement(GpuReal t,GpuReal deltaT)const
+    {
+        if(deltaT==0)return 0;
+        const bool reverse=deltaT<0;
+        const GpuReal ts=solidus(),tl=liquidus();
+        const GpuReal cuts[4]={ts,tl,liquidMin,liquidMax};
+        GpuReal remaining=reverse?-deltaT:deltaT,total=0;
+        for(int segment=0;segment<5 && remaining>0;++segment)
+        {
+            GpuReal width=remaining,next=t;
+            for(int k=0;k<4;++k)
+            {
+                const GpuReal distance=reverse?t-cuts[k]:cuts[k]-t;
+                if(distance>0 && distance<=width){width=distance;next=cuts[k];}
+            }
+            GpuReal cp;
+            if(t<ts || (reverse && t==ts))cp=solidCp;
+            else if(t<tl || (reverse && t==tl))cp=mushyCp();
+            else
+            {
+                cp=liquidCp(t);
+                const bool linear=reverse?(t>liquidMin && t<=liquidMax):(t>=liquidMin && t<liquidMax);
+                if(linear)cp+=(reverse?GPU_R(-0.5):GPU_R(0.5))*liquidSlope*width;
+            }
+            total+=width*cp;
+            remaining-=width;
+            if(next!=t)
+            {
+                const GpuReal error=reverse?((t-width)-next):((next-width)-t);
+                remaining-=error;
+            }
+            t=next;
+        }
+        return reverse?-total:total;
+    }
+    UGKWP_PARTICLE_CALORIC_HD GpuReal temperature(GpuReal h)const
+    {
+        const GpuReal ts=solidus(),tl=liquidus(),hs=solidCp*ts,hl=hs+mushyCp()*mushyRange;
+        if(h<=hs)return h/solidCp;
+        if(h<=hl)return ts+(h-hs)/mushyCp();
+        GpuReal lo=tl,base=hl;
+        if(lo<liquidMin)
+        {
+            const GpuReal end=base+liquidCp(liquidMin)*(liquidMin-lo);
+            if(h<=end)return lo+(h-base)/liquidCp(liquidMin);
+            base=end;lo=liquidMin;
+        }
+        if(lo<liquidMax)
+        {
+            const GpuReal cp=liquidCp(lo);
+            const GpuReal end=base+GPU_R(0.5)*(cp+liquidCp(liquidMax))*(liquidMax-lo);
+            if(h<=end)
+            {
+                const GpuReal d=h-base;
+                return lo+GPU_R(2)*d/(cp+std::sqrt(cp*cp+GPU_R(2)*liquidSlope*d));
+            }
+            base=end;lo=liquidMax;
+        }
+        return lo+(h-base)/liquidCp(liquidMax);
+    }
 };
 }
 #undef UGKWP_PARTICLE_CALORIC_HD

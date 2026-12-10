@@ -1,3 +1,4 @@
+#include "GpuParticleCaloric.H"
 #include "../../../common/gpu/ThermalEventGraph.H"
 #include "../../../common/gpu/PhysicalEventClock.H"
 #include "../../../common/thermal/ThermalEventApi.H"
@@ -351,6 +352,11 @@ GpuSolidThermalCandidateSolver::GpuSolidThermalCandidateSolver
     scheme.read("solid.nonlinear","nonlinearInitialRelaxation",controls_.nonlinearInitialRelaxation,"effectiveDefault",mesh_.name());
     scheme.read("solid.nonlinear","nonlinearMinimumRelaxation",controls_.nonlinearMinimumRelaxation,"effectiveDefault",mesh_.name());
     scheme.read("solid.nonlinear","nonlinearMaximumRelaxation",controls_.nonlinearMaximumRelaxation,"effectiveDefault",mesh_.name());
+    bool particleContactPicard=false;
+    scheme.read("thermalCoupling","particleContactPicard",particleContactPicard,"effectiveDefault",mesh_.name());
+    if(particleContactPicard)
+        solidFailure("thermalCoupling/particleContactPicard 1 is retired: the particle-solid contact "
+            "advances explicitly only; the implicit solve is archived in legacy/contact-picard");
     (void)ugkp::solverControls::thermalDiscretization(mesh_);
     normalLinearControls_=startupSolidLinearControls(mesh_,"solid.linear.normal");
     finalLinearControls_=startupSolidLinearControls(mesh_,"solid.linear.final");
@@ -368,9 +374,9 @@ GpuSolidThermalCandidateSolver::GpuSolidThermalCandidateSolver
 
 GpuSolidThermalCandidate GpuSolidThermalCandidateSolver::solveTemporarySolidCandidate
 (const volScalarField& temperature,const List<scalarField>& energy,scalar interval,
- const ugkp::gpu::ThermalInterfaceEnergyDeviceView& resident,const ugkp::gpu::ThermalInterfaceEnergyDeviceView& appended) const
+ const ugkp::gpu::ThermalInterfaceEnergyDeviceView& resident,const ugkp::gpu::ThermalInterfaceEnergyDeviceView& appended,const List<scalarField>* gradientEnergy) const
 {
-    return solveCandidate(temperature,energy,interval,resident,appended,false,nullptr);
+    return solveCandidate(temperature,energy,interval,resident,appended,false,nullptr,gradientEnergy);
 }
 bool GpuSolidThermalCandidateSolver::prepareResident(const volScalarField& temperature,
     const ugkp::gpu::ThermalInterfaceEnergyDeviceView& energy,ugkp::diagnostics::DeviceContext* context,
@@ -390,6 +396,15 @@ ugkp::gpu::SolidThermalIterationGraph& GpuSolidThermalCandidateSolver::prepareRe
     const auto& cells=mesh_.boundary()[patch].faceCells();
     residentGraph_->prepareContactWindow(std::vector<int>(cells.begin(),cells.end()));return *residentGraph_;
 }
+void GpuSolidThermalCandidateSolver::bindParticleContact
+(ugkp::gpu::ThermalInterfaceStateDeviceView& view,const std::vector<int>& faces)const{
+    auto& port=view.particleContact;
+    residentDiffusion_->bindParticleContact(port,faces);
+    port.maximumIterations=controls_.nonlinearMaxIterations;
+    port.temperatureTolerance=controls_.nonlinearRelativeTolerance;
+    port.absoluteEnergyTolerance=controls_.energyAbsoluteTolerance;
+    port.relativeEnergyTolerance=controls_.energyRelativeTolerance;
+}
 ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepareParentInterface
 (const labelList& contactPairIds,label pairs,bool includeEmissivity)const{
     if(!residentGraph_||!residentDiffusion_||!deviceProperties_||!residentDiffusion_->deviceBoundaryTemperature())
@@ -400,7 +415,9 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepa
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
         faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);
     }
-    return deviceProperties_->prepareResidentInterface(faces,contact,includeEmissivity);
+    auto view=deviceProperties_->prepareResidentInterface(faces,contact,includeEmissivity);
+    if(!contactPairIds.empty())bindParticleContact(view,faces);
+    return view;
 }
 void GpuSolidThermalCandidateSolver::enqueueParentInterface(void* stream,ugkp::diagnostics::DeviceContext* diagnostics)const{
     if(!residentDiffusion_||!deviceProperties_)solidFailure("parent solid interface owner is not prepared");
@@ -447,9 +464,13 @@ GpuSolidThermalCandidateSolver::solveCandidate
     const scalar deltaTExchange,
     const ugkp::gpu::ThermalInterfaceEnergyDeviceView& residentEnergy,
     const ugkp::gpu::ThermalInterfaceEnergyDeviceView& appendedEnergy,
-    const bool prepareOnly,ugkp::diagnostics::DeviceContext* context
+    const bool prepareOnly,ugkp::diagnostics::DeviceContext* context,const List<scalarField>* gradientEnergy
 ) const
 {
+    const auto faceHeat=[&](label patch,label face){
+        return gradientEnergy&&patch<gradientEnergy->size()
+            ?(*gradientEnergy)[patch][face]:interfaceEnergyJ[patch][face];
+    };
     if
     (
         interfaceEnergyJ.size() < coupledPatchIds_.size()
@@ -643,7 +664,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
                 const GpuReal area = GpuReal(mesh_.magSf().boundaryField()[patchI][faceI]);
 
                 auto& face=hostWall[residentBoundaryOffset[patchI]+faceI];
-                face.prescribe(GpuReal(interfaceEnergyJ[coupledI][faceI]),area,GpuReal(deltaTExchange));
+                face.prescribe(GpuReal(faceHeat(coupledI,faceI)),area,GpuReal(deltaTExchange));
                 face.temperatureJump=face.gradient.dividedBy({GpuReal(mesh_.boundary()[patchI].deltaCoeffs()[faceI]),0});
                 interfacePatch.gradient()[faceI]=FixedGradientFace::toHost(face.gradient);
             }
@@ -833,7 +854,7 @@ GpuSolidThermalCandidateSolver::solveCandidate
             if(isCoupledPatch(ownerConductivityPatchIds_,p))continue;
             forAll(candidate->boundaryField()[p],f){
                 const auto& face=hostWall[residentBoundaryOffset[p]+f];
-                const GpuReal q=GpuReal(interfaceEnergyJ[i][f])/(GpuReal(mesh_.magSf().boundaryField()[p][f])*GpuReal(deltaTExchange));
+                const GpuReal q=GpuReal(faceHeat(i,f))/(GpuReal(mesh_.magSf().boundaryField()[p][f])*GpuReal(deltaTExchange));
                 finalSurfaceResidual=max(finalSurfaceResidual,face.temperatureChange());
                 finalSurfaceFluxResidual=max(finalSurfaceFluxResidual,face.fluxChange(q));
             }
@@ -942,8 +963,9 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::inter
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
         faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);}
     std::vector<ugkp::gpu::ThermalPropertyResult> status;
-    const auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
+    auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
         residentDiffusion_->deviceValues().readyStream,status,includeEmissivity,context,nullptr,residentDiffusion_->fixedGradientBoundary());
+    if(!contactPairIds.empty())bindParticleContact(view,faces);
     for(std::size_t i=0;i<status.size();++i){const auto& value=status[i].status;
         if(value.error!=ugkp::gpu::ThermalPropertyError::None)FatalErrorInFunction
             << "invalid consumed contact-wall property; region=" << mesh_.name() << "; face=" << i
@@ -1168,6 +1190,7 @@ public:
     autoPtr<MieDoRadiationSolver> radiationSolver;
     autoPtr<GpuParticleRadiationCoupler> particleRadiationCoupler;
     scalar lastRadiationIntervalS=0;
+    bool seedRadiation=false;
     autoPtr<GpuSolidThermalCandidateSolver> solidCandidateSolver;
     bool radiationEnabled;
     GpuReal rhoSolid;
@@ -1183,6 +1206,7 @@ public:
     autoPtr<surfaceScalarField> particleRadiationWallHeatFlux;
     autoPtr<surfaceScalarField> particleStuckWallHeatFlux;
     autoPtr<surfaceScalarField> particleReflectedWallHeatFlux;
+    autoPtr<surfaceScalarField> particleLensWallHeatFlux;
 
     std::shared_ptr<ugkp::gpu::ThermalEventGraph> thermalEvent;
     ugkp::gpu::RadiationMaterialDeviceView parentRadiation;
@@ -1230,7 +1254,8 @@ public:
         gasConvectiveWallHeatFlux(nullptr),
         particleRadiationWallHeatFlux(nullptr),
         particleStuckWallHeatFlux(nullptr),
-        particleReflectedWallHeatFlux(nullptr)
+        particleReflectedWallHeatFlux(nullptr),
+        particleLensWallHeatFlux(nullptr)
     {
         const dictionary& coupling =
             exactSubDictionary(resolvedConfiguration, "solidThermalCoupling");
@@ -1437,8 +1462,7 @@ public:
           ? exactSubDictionary(resolvedConfiguration, "resolvedParticleContract")
           : exactSubDictionary(coupling, "resolvedParticleContract");
         rhoSolid = exactLookup<scalar>(particleContract, "rhoSolid");
-        particleHeatFactor =
-            exactLookup<scalar>(particleContract, "particleHeatFactorJkgK");
+        particleHeatFactor = ugkwp::ParticleCaloric{}.solidCp;
         const scalar TpMin = exactLookup<scalar>(particleContract, "TpMin");
         const scalar TpMax = exactLookup<scalar>(particleContract, "TpMax");
         if (radiationEnabled)
@@ -1517,10 +1541,6 @@ public:
                 fluidMesh.magSf().boundaryField()[mapper->fluidPatchIds()[pairI]];
             forAll(area, faceI) interfaceAreas[interfaceOffset++] = area[faceI];
         }
-        resident.configureInterfaceExchange
-        (
-            interfaceSolidSizes, interfaceDestinations, interfaceAreas
-        );
 
         gasConvectiveWallHeatFlux.reset
         (
@@ -1562,6 +1582,29 @@ public:
                 )
             )
         );
+        scalarField initialRadiationPower;
+        if(radiationEnabled){
+            const bool clean=ugkp::gpu::sameEventTime(restartState.completedSimulationTimeS,
+                restartState.completedRadiationSimulationTimeS);
+            if(!clean)solidFailure("Restart contains an unsettled radiation window. Use a completed output frame.");
+            seedRadiation=restartState.initialState||!isFile(particleRadiationWallHeatFlux->objectPath());
+            if(!seedRadiation){
+                initialRadiationPower.setSize(interfaceAreas.size());
+                label slot=0;
+                forAll(mapper->fluidPatchIds(),pairI){
+                    const auto& flux=particleRadiationWallHeatFlux->boundaryField()[mapper->fluidPatchIds()[pairI]];
+                    forAll(flux,f){
+                        const scalar power=flux[f]*interfaceAreas[slot];
+                        if(!std::isfinite(power))solidFailure("Non-finite radiation predictor in restart field");
+                        initialRadiationPower[slot++]=power;
+                    }
+                }
+            }
+        }
+        resident.configureInterfaceExchange
+        (
+            interfaceSolidSizes, interfaceDestinations, interfaceAreas, initialRadiationPower
+        );
         particleStuckWallHeatFlux.reset
         (
             new surfaceScalarField
@@ -1589,6 +1632,23 @@ public:
                     runTime.timeName(),
                     fluidMesh,
                     IOobject::READ_IF_PRESENT,
+                    IOobject::AUTO_WRITE,
+                    true
+                ),
+                fluidMesh,
+                dimensionedScalar("zero", dimPower/dimArea, scalar(0))
+            )
+        );
+        particleLensWallHeatFlux.reset
+        (
+            new surfaceScalarField
+            (
+                IOobject
+                (
+                    resident.particleLensWallHeatFluxFieldName(),
+                    runTime.timeName(),
+                    fluidMesh,
+                    IOobject::NO_READ,
                     IOobject::AUTO_WRITE,
                     true
                 ),
@@ -1692,7 +1752,9 @@ public:
             (
                 pending.gasConvectiveEnergyJ,
                 pending.particleDepositedEnergyJ,
-                pending.particleReflectedEnergyJ
+                pending.particleReflectedEnergyJ,
+                pending.reboundOutputJ,
+                pending.lensOutputJ
             );
             return;
         }
@@ -1712,6 +1774,7 @@ public:
         scalarField gas(configuredFaces.size());
         scalarField deposited(configuredFaces.size());
         scalarField reflected(configuredFaces.size());
+        scalarField rebound(configuredFaces.size()),lens(configuredFaces.size());
         forAll(configuredFaces, faceI)
         {
             const label row = rowForFace.find(configuredFaces[faceI])->second;
@@ -1722,8 +1785,10 @@ public:
             gas[faceI] = pending.gasConvectiveEnergyJ[row];
             deposited[faceI] = pending.particleDepositedEnergyJ[row];
             reflected[faceI] = pending.particleReflectedEnergyJ[row];
+            rebound[faceI] = pending.reboundOutputJ[row];
+            lens[faceI] = pending.lensOutputJ[row];
         }
-        resident.restorePendingWallEnergyLedgers(gas, deposited, reflected);
+        resident.restorePendingWallEnergyLedgers(gas, deposited, reflected, rebound, lens);
     }
 
     PendingWallEnergyLedgerSnapshot pendingWallEnergySnapshot
@@ -1742,7 +1807,9 @@ public:
         (
             pending.gasConvectiveEnergyJ,
             pending.particleDepositedEnergyJ,
-            pending.particleReflectedEnergyJ
+            pending.particleReflectedEnergyJ,
+            pending.reboundOutputJ,
+            pending.lensOutputJ
         );
         return pending;
     }
@@ -1768,6 +1835,8 @@ public:
             pending.gasConvectiveEnergyJ.size() != pending.faceIds.size()
          || pending.particleDepositedEnergyJ.size() != pending.faceIds.size()
          || pending.particleReflectedEnergyJ.size() != pending.faceIds.size()
+         || pending.reboundOutputJ.size() != pending.faceIds.size()
+         || pending.lensOutputJ.size() != pending.faceIds.size()
         )
         {
             solidFailure("pending wall-energy ledger arrays have inconsistent sizes");
@@ -1785,25 +1854,37 @@ public:
            << "nMeshFaces " << pending.nMeshFaces << ";\n"
            << "nEntries " << pending.faceIds.size() << ";\n\n"
            << "entries\n(\n";
-        GpuReal gasTotal = scalar(0);
-        GpuReal depositedTotal = scalar(0);
-        GpuReal reflectedTotal = scalar(0);
+        double gasTotal = scalar(0);
+        double depositedTotal = scalar(0);
+        double reflectedTotal = scalar(0);
+        double reboundTotal=0,lensTotal=0;
         forAll(pending.faceIds, entryI)
         {
-            const GpuReal gas = pending.gasConvectiveEnergyJ[entryI];
-            const GpuReal deposited = pending.particleDepositedEnergyJ[entryI];
-            const GpuReal reflected = pending.particleReflectedEnergyJ[entryI];
+            const double gas = pending.gasConvectiveEnergyJ[entryI];
+            const double deposited = pending.particleDepositedEnergyJ[entryI];
+            const double reflected = pending.particleReflectedEnergyJ[entryI];
 
             gasTotal += gas;
             depositedTotal += deposited;
             reflectedTotal += reflected;
+            reboundTotal+=pending.reboundOutputJ[entryI];
+            lensTotal+=pending.lensOutputJ[entryI];
             os << "    (" << pending.faceIds[entryI] << " " << gas << " "
                << deposited << " " << reflected << ")\n";
         }
         os << ");\n\n"
            << "gasConvectiveEnergyJ " << gasTotal << ";\n"
            << "particleDepositedEnergyJ " << depositedTotal << ";\n"
-           << "particleReflectedEnergyJ " << reflectedTotal << ";\n";
+           << "particleReflectedAndLensEnergyJ " << reflectedTotal << ";\n"
+           << "particleReflectedEnergyJ " << reboundTotal << ";\n"
+           << "particleLensEnergyJ " << lensTotal << ";\n";
+        const auto writeOutput=[&](const char* name,const scalarField& output){
+            os<<name<<" "<<output.size()<<"(";
+            forAll(output,i)os<<" "<<output[i];
+            os<<" );\n";
+        };
+        writeOutput("particleReboundEnergyByFaceJ",pending.reboundOutputJ);
+        writeOutput("particleLensEnergyByFaceJ",pending.lensOutputJ);
         os.flush();
         os.close();
         if (!os)
@@ -2041,6 +2122,7 @@ bool GpuSolidThermalCoupler::configureDeviceAdvance(volScalarField& Tgas){
     event.completedStep=saved.completedTimeIndex;
     event.clock=d.couplingClock;
     event.radiationEnabled=d.radiationEnabled;
+    event.seedRadiation=d.seedRadiation;
     d.thermalEvent->setEvent(event);
     if(d.radiationEnabled){
         scalarField epsilon,mass,temperature,diameter;
@@ -2072,6 +2154,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::collectDeviceEvents(const ugkp:
     completed.gasWallLedgerConsumed=completed.particleWallLedgerConsumed=completed.particleRadiationApplied=true;
     completed.solidStateUpdated=completed.wallTemperatureUploaded=completed.particleMomentsRebuilt=true;
     d.writeState.commitPreparedExchange(completed);d.lastRadiationIntervalS=state.lastRadiationInterval;
+    if(advance.submissionRadiationEvents)d.seedRadiation=false;
     result.heatEvents=advance.submissionThermalEvents;result.radiationEvents=advance.submissionRadiationEvents;
     result.completedCouplingTimeS=state.completedTime;
     result.coupled=true;result.radiationCoupled=advance.submissionRadiationEvents>0;
@@ -2125,7 +2208,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
       - data_->writeState.committedState()
             .completedRadiationSimulationTimeS;
 
-    const bool radiationDue=ugkp::gpu::outputRelativeRadiationDue(data_->couplingClock,
+    const bool radiationDue=data_->seedRadiation||ugkp::gpu::outputRelativeRadiationDue(data_->couplingClock,
         runTime.beginTime().value(),data_->writeState.committedState().completedRadiationSimulationTimeS,
         runTime.value(),output || finalExchange);
     bool commitPhaseStarted = false;
@@ -2173,20 +2256,23 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
 
 
         scalarField compactRadiationEnergy;
-        List<scalarField> solidEnergy;
+        List<scalarField> solidEnergy,gradientEnergy;
         List<scalarField> gasHeatFlux;
         List<scalarField> depositedHeatFlux;
         List<scalarField> reflectedHeatFlux;
+        List<scalarField> lensHeatFlux;
         ugkp::gpu::ThermalInterfaceEnergyDeviceView residentSolidEnergy;
         const bool residentSolid=data_->solidCandidateSolver->residentPrepared()&&(!data_->threeRegion||bool(data_->solidContactGraph));
         if(residentSolid){
-            data_->resident.prepareInterfaceExchangeDevice(deltaTExchange,radiationDue?&radiation().resident:nullptr);
+            data_->resident.prepareInterfaceExchangeDevice(deltaTExchange,radiationDue?&radiation().resident:nullptr,
+                radiationDue?elapsedSinceRadiation:0);
             residentSolidEnergy=data_->resident.interfaceEnergyDeviceState();
         }else data_->resident.previewInterfaceExchange
         (
             deltaTExchange, compactRadiationEnergy, solidEnergy,
-            gasHeatFlux, depositedHeatFlux, reflectedHeatFlux,
-            radiationDue ? &radiation().resident : nullptr, &residentSolidEnergy
+            gasHeatFlux, depositedHeatFlux, reflectedHeatFlux, lensHeatFlux,
+            radiationDue ? &radiation().resident : nullptr, &residentSolidEnergy,
+            radiationDue?elapsedSinceRadiation:0,&gradientEnergy
         );
         autoPtr<GpuSolidThermalCandidate> solidCandidate;
         autoPtr<GpuSolidThermalCandidate> auxiliaryCandidate;
@@ -2201,7 +2287,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
             GpuSolidThermalCandidate candidate =
                 data_->solidCandidateSolver->solveTemporarySolidCandidate
                 (
-                    data_->Tsolid(), solidEnergy, deltaTExchange, residentSolidEnergy
+                    data_->Tsolid(), solidEnergy, deltaTExchange, residentSolidEnergy,{},&gradientEnergy
                 );
             solidCandidate.reset(new GpuSolidThermalCandidate(candidate));
         }
@@ -2238,7 +2324,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
                 GpuSolidThermalCandidate nextAuxiliary=data_->auxiliaryCandidateSolver->solveTemporarySolidCandidate
                     (data_->TauxiliarySolid(),auxiliaryEnergyList,deltaTExchange,auxiliaryContactEnergy);
                 GpuSolidThermalCandidate nextPrimary=data_->solidCandidateSolver->solveTemporarySolidCandidate
-                    (data_->Tsolid(),primaryEnergy,deltaTExchange,residentSolidEnergy,primaryContactEnergy);
+                    (data_->Tsolid(),primaryEnergy,deltaTExchange,residentSolidEnergy,primaryContactEnergy,&gradientEnergy);
                 primaryState=data_->solidCandidateSolver->contactState(data_->Tsolid(),primaryPatchI,false);
                 auxiliaryState=data_->auxiliaryCandidateSolver->contactState(data_->TauxiliarySolid(),auxiliaryPatchI,false);
                 const auto convergence=data_->solidContact->convergence(primaryState,auxiliaryState);
@@ -2263,6 +2349,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
             data_->resident.applyParticleRadiationDeviceEnergy(radiation().resident);
 
         }
+        if(radiationDue)data_->resident.commitInterfaceRadiation();
         data_->resident.resetGasWallEnergy();
         data_->resident.resetParticleWallHeatLedgers();
         if(!residentSolid){
@@ -2281,11 +2368,14 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
         }
         data_->particleStuckWallHeatFlux->primitiveFieldRef() = scalar(0);
         data_->particleReflectedWallHeatFlux->primitiveFieldRef() = scalar(0);
+        data_->particleLensWallHeatFlux->primitiveFieldRef() = scalar(0);
         forAll(data_->particleStuckWallHeatFlux->boundaryField(), patchI)
         {
             data_->particleStuckWallHeatFlux->boundaryFieldRef()[patchI] =
                 scalar(0);
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[patchI] =
+                scalar(0);
+            data_->particleLensWallHeatFlux->boundaryFieldRef()[patchI] =
                 scalar(0);
         }
         forAll(data_->mapper->fluidPatchIds(), pairI)
@@ -2295,6 +2385,8 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
                 depositedHeatFlux[pairI];
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[patchI] =
                 reflectedHeatFlux[pairI];
+            data_->particleLensWallHeatFlux->boundaryFieldRef()[patchI] =
+                lensHeatFlux[pairI];
         }
         data_->solidCandidateSolver->publishSolidCandidate
         (
@@ -2347,6 +2439,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
         completed.wallTemperatureUploaded = true;
         completed.particleMomentsRebuilt = true;
         data_->writeState.commitPreparedExchange(completed);
+        if(radiationDue)data_->seedRadiation=false;
         result.heatEvents=1;result.radiationEvents=radiationDue?1:0;
         result.completedCouplingTimeS=completed.completedSimulationTimeS;
         result.coupled = true;
@@ -2430,20 +2523,23 @@ label GpuSolidThermalCoupler::persistAtWriteTime
         if(data_->threeRegion&&data_->solidContactGraph)data_->auxiliaryCandidateSolver->publishResident(data_->TauxiliarySolid());
 
 
-        List<scalarField> gas,deposited,reflected;
-        data_->resident.collectInterfaceExchange(gas,deposited,reflected);
+        List<scalarField> gas,deposited,reflected,lens;
+        data_->resident.collectInterfaceExchange(gas,deposited,reflected,lens);
         data_->gasConvectiveWallHeatFlux->primitiveFieldRef()=scalar(0);
         data_->particleStuckWallHeatFlux->primitiveFieldRef()=scalar(0);
         data_->particleReflectedWallHeatFlux->primitiveFieldRef()=scalar(0);
+        data_->particleLensWallHeatFlux->primitiveFieldRef()=scalar(0);
         forAll(data_->gasConvectiveWallHeatFlux->boundaryField(),p){
             data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
             data_->particleStuckWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
+            data_->particleLensWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
         }
         forAll(data_->mapper->fluidPatchIds(),i){const label p=data_->mapper->fluidPatchIds()[i];
             data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[p]=gas[i];
             data_->particleStuckWallHeatFlux->boundaryFieldRef()[p]=deposited[i];
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[p]=reflected[i];
+            data_->particleLensWallHeatFlux->boundaryFieldRef()[p]=lens[i];
         }
     }
     ThermalExchangeRestartState completed =

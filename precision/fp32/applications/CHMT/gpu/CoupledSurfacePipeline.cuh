@@ -137,8 +137,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     if(record.failed)return;
     const int face=faces[slot];const auto& geometry=supplied[slot];const auto w=sampleResidentGasWallFace(wallProgram,count,position,slot);
     const auto& p=*physics;
-    if(firstStage&&v.particleWall.depositedEnergy)
-        record.particleHeatAtBegin=v.particleWall.depositedEnergy[face]+v.particleWall.reflectedEnergy[face];
+    if(firstStage)record.particleHeatAtBegin=v.particleWall.contactHeat(face);
     record.acceptedWall=w;
     record.sample=readCoupledSurfaceSample(v,face,p.singleGasSpecies);
     GasWallInput input;
@@ -220,7 +219,7 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     for(int c=0;c<Nc;++c)record.acceptedWall.condensedRate[c]*=scale;
     const auto& in=supplied[slot];const auto wall=sampleResidentGasWallFace(wallProgram,count,position,slot);
     record.radiationEnergy+=EnergyReal(ledgerDt)*EnergyReal(wall.radiationFlux)*EnergyReal(in.area);
-    record.radiationReceiver=wall.primaryKind==ExchangeKind::GasFilm?ConsumeFilm:ConsumeSolid;
+    record.radiationReceiver=ConsumeSolid;
 }
 }
 #endif

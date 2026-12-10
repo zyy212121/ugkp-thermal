@@ -57,7 +57,7 @@ __global__ void prepare(MaterialEndpointBindings b){
             context.matchingPressure=sample.pressure;context.mechanicalPressure=sample.mechanicalPressure;
             input.bulk.pressure=context.matchingPressure;
         }
-        input.dt=b.dt;input.aux.pressure=input.bulk.pressure;
+        input.dt=b.dt;
     }
 }
 __global__ void inspect(MaterialEndpointBindings b){

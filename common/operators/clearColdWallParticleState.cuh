@@ -11,6 +11,7 @@ __device__ void clearColdWallParticleState
     {
         return;
     }
+    Foam::gpuWall::setColdProfileRemainder(s,particleI,GPU_OPERATOR_REAL(0));
     const int nodeBase = Foam::gpuWall::coldWallSlot(s,particleI)*Foam::gpuThermal::coldWallAxialNodeCount;
     const int ringBase = Foam::gpuWall::coldWallSlot(s,particleI)*Foam::gpuThermal::coldWallRadialRingCount;
     for (int node = 0; node < Foam::gpuThermal::coldWallAxialNodeCount; ++node)
@@ -51,6 +52,7 @@ __device__ void initialiseColdWallParticleState
         temperatureK,
         s.coldWallSolidificationParameters
     );
+    ugkp::beginColdWallEnthalpy(s, particleI, temperatureK, nodeEnthalpy[0]);
     const int nodeBase = Foam::gpuWall::coldWallSlot(s,particleI)*Foam::gpuThermal::coldWallAxialNodeCount;
     const int ringBase = Foam::gpuWall::coldWallSlot(s,particleI)*Foam::gpuThermal::coldWallRadialRingCount;
     for (int node = 0; node < Foam::gpuThermal::coldWallAxialNodeCount; ++node)
@@ -58,10 +60,7 @@ __device__ void initialiseColdWallParticleState
         s.pColdNodeSpecificEnthalpy[nodeBase + node] =
             static_cast<typename std::remove_reference<decltype(s.pColdNodeSpecificEnthalpy[0])>::type>(nodeEnthalpy[node]);
     }
-#ifdef GPU_PAIRED_PARTICLE_HEAT
 
-    s.pThermalEnthalpyResidual[particleI] = 0.0;
-#endif
     for (int ring = 0; ring < Foam::gpuThermal::coldWallRadialRingCount; ++ring)
     {
         s.pColdRingSolidMass[ringBase + ring] = 0.0;

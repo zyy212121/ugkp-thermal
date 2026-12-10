@@ -29,7 +29,7 @@ __global__ void downloadParticleSnapshotKernel(DeviceState* sp,int begin,int cou
 #undef UGKP_PARTICLE_OPTIONAL
 #undef UGKP_PARTICLE_ARRAY
         q.thermal.initialized=true;
-        q.energy=q.thermal.status?q.mass*particleEffectiveSpecificEnthalpyDevice(s,i):0;
+        q.energy=q.thermal.status?q.mass*(particleEffectiveSpecificEnthalpyDevice(s,i)+q.thermal.coldEnthalpyDatum):0;
 
 
         if(q.state && q.face>=0 && q.face<s.nFaces) {
