@@ -15,6 +15,9 @@ struct PackingReception
     int* crossings = nullptr;
     int* bucket = nullptr;
     unsigned long long* credit = nullptr;
+    double* bedMomentum = nullptr;
+    double* bedMass = nullptr;
+    int* bedActive = nullptr;
     int massGridLow = 2048;
     int massGridHigh = -2048;
     bool freeFlightsReady = false;

@@ -1,5 +1,6 @@
 #pragma once
 #include "ParticleResidentInterval.H"
+#include "GpuPackingMassGrid.cuh"
 
 template<bool SommerfeldEnabled,bool Preview>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState&,int,GPU_OPERATOR_TIME);
@@ -27,6 +28,116 @@ __device__ inline bool modifyPackingMass(double* value, double amount, double li
 __device__ inline double packingMassLimit(const DeviceState& s,int c)
 {
     return __dmul_rd(__dmul_rd(double(s.rhoSolid),double(s.packingFraction)),double(s.V[c]));
+}
+
+template<class State,class Real>
+__device__ inline void collidePackingBed(State& s,int i,int receiver,Real nx,Real ny,Real nz)
+{
+    double ub[3]={0,0,0};
+    const double rho=double(s.momRhoP[receiver]);
+    if (rho>0 && isfinite(rho))
+    {
+        ub[0]=double(s.momRhoUPx[receiver])/rho;
+        ub[1]=double(s.momRhoUPy[receiver])/rho;
+        ub[2]=double(s.momRhoUPz[receiver])/rho;
+    }
+    const double n[3]={double(nx),double(ny),double(nz)};
+    const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
+    const double w=(u[0]-ub[0])*n[0]+(u[1]-ub[1])*n[1]+(u[2]-ub[2])*n[2];
+    if (w>0)
+    {
+        s.pux[i]=u[0]-w*n[0]; s.puy[i]=u[1]-w*n[1]; s.puz[i]=u[2]-w*n[2];
+        auto& r=s.reception;
+        if (r.bedMomentum)
+        {
+            const double m=packingMassAsDouble(s.pm[i]);
+            for (int k=0;k<3;++k) atomicAdd(r.bedMomentum+3*size_t(receiver)+k,m*w*n[k]);
+            atomicExch(r.bedActive,1);
+        }
+    }
+    const double uo[3]={double(s.puxOld[i]),double(s.puyOld[i]),double(s.puzOld[i])};
+    const double wo=(uo[0]-ub[0])*n[0]+(uo[1]-ub[1])*n[1]+(uo[2]-ub[2])*n[2];
+    if (wo>0)
+    {
+        s.puxOld[i]=uo[0]-wo*n[0]; s.puyOld[i]=uo[1]-wo*n[1]; s.puzOld[i]=uo[2]-wo*n[2];
+    }
+}
+
+__global__ void measurePackingBedKernel(DeviceState* sp)
+{
+    auto& s=*sp;
+    if (!s.reception.bedActive || !*s.reception.bedActive) return;
+    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
+    {
+        if (s.pStatus[i]!=1) continue;
+#if GPU_OPERATOR_THERMAL
+        if (s.pStuck[i]!=0) continue;
+#endif
+        const int c=s.pCellId[i];
+        if (c<0 || c>=s.nCells) continue;
+        const double* p=s.reception.bedMomentum+3*size_t(c);
+        if (p[0]==0 && p[1]==0 && p[2]==0) continue;
+        atomicAdd(s.reception.bedMass+c,packingMassAsDouble(s.pm[i]));
+    }
+}
+
+__global__ void applyPackingBedKernel(DeviceState* sp)
+{
+    auto& s=*sp;
+    if (!s.reception.bedActive || !*s.reception.bedActive) return;
+    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
+    {
+        if (s.pStatus[i]!=1) continue;
+#if GPU_OPERATOR_THERMAL
+        if (s.pStuck[i]!=0) continue;
+#endif
+        const int c=s.pCellId[i];
+        if (c<0 || c>=s.nCells) continue;
+        const double M=s.reception.bedMass[c];
+        if (!(M>0)) continue;
+        const double* p=s.reception.bedMomentum+3*size_t(c);
+        const double du[3]={p[0]/M,p[1]/M,p[2]/M};
+        s.pux[i]+=du[0]; s.puy[i]+=du[1]; s.puz[i]+=du[2];
+        s.puxOld[i]+=du[0]; s.puyOld[i]+=du[1]; s.puzOld[i]+=du[2];
+    }
+}
+
+__global__ void clearPackingBedKernel(DeviceState* sp)
+{
+    auto& s=*sp;
+    if (!s.reception.bedActive || !*s.reception.bedActive) return;
+    const int c=blockIdx.x*blockDim.x+threadIdx.x;
+    if (c<s.nCells)
+    {
+        s.reception.bedMomentum[3*size_t(c)]=0;
+        s.reception.bedMomentum[3*size_t(c)+1]=0;
+        s.reception.bedMomentum[3*size_t(c)+2]=0;
+        s.reception.bedMass[c]=0;
+    }
+}
+
+__global__ void closePackingBedKernel(DeviceState* sp)
+{
+    if (!blockIdx.x && !threadIdx.x && sp->reception.bedActive) *sp->reception.bedActive=0;
+}
+
+inline cudaError_t settlePackingBed(DeviceState* s,cudaStream_t stream)
+{
+    if (!s->reception.bedActive || s->particleWorkGrid<=0) return cudaSuccess;
+    const int block=s->particleBlockThreads, cellGrid=(s->nCells+block-1)/block;
+    measurePackingBedKernel<<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
+    auto e=cudaGetLastError();
+    if (e!=cudaSuccess) return e;
+    applyPackingBedKernel<<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
+    e=cudaGetLastError();
+    if (e!=cudaSuccess) return e;
+    clearPackingBedKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
+    e=cudaGetLastError();
+    if (e!=cudaSuccess) return e;
+    closePackingBedKernel<<<1,1,0,stream>>>(s->deviceState);
+    return cudaGetLastError();
 }
 
 __device__ inline bool reservePackingInlet(DeviceState& s,int c,double mass)

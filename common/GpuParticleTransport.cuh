@@ -126,6 +126,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                         return c;
                     }
                 }
+                collidePackingBed(s,i,next,s.planeNx[plane],s.planeNy[plane],s.planeNz[plane]);
                 // Each successful branch above checked this exact donor point.
                 endpointInside = true;
                 remainingDt=0;

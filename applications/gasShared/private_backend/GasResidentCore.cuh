@@ -1204,6 +1204,9 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->reception.crossings);
     release(s->reception.bucket);
     release(s->reception.credit);
+    release(s->reception.bedMomentum);
+    release(s->reception.bedMass);
+    release(s->reception.bedActive);
     release(s->mobilePackingPredictedMass);
     release(s->packingCellCount);
     release(s->packingCellBegin);
@@ -1547,6 +1550,16 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
         rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
+        rc |= allocate(s->reception.bedMomentum, 3*nc, "cudaMalloc packed-bed momentum");
+        rc |= allocate(s->reception.bedMass, nc, "cudaMalloc packed-bed mobile mass");
+        rc |= allocate(s->reception.bedActive, 1, "cudaMalloc packed-bed flag");
+        if (!rc && (cudaMemset(s->reception.bedMomentum,0,3*nc*sizeof(double))!=cudaSuccess
+            || cudaMemset(s->reception.bedMass,0,nc*sizeof(double))!=cudaSuccess
+            || cudaMemset(s->reception.bedActive,0,sizeof(int))!=cudaSuccess))
+        {
+            setLastError("cudaMemset packed-bed state",cudaGetLastError());
+            rc |= 1;
+        }
         rc |= allocate(s->mobilePackingPredictedMass, nc, "cudaMalloc predicted packing mass");
         rc |= allocate(s->packingCellCount, nc, "cudaMalloc packing cell counts");
         rc |= allocate(s->packingCellBegin, nc, "cudaMalloc packing cell offsets");
@@ -4672,6 +4685,12 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         if (err != cudaSuccess)
         {
             setLastError("trackParticlesLocalFaceWalkKernel launch", err);
+            return 1;
+        }
+        err = settlePackingBed(s, ugkp::gpu::particleRecordingStream(s));
+        if (err != cudaSuccess)
+        {
+            setLastError("packed-bed momentum settlement launch", err);
             return 1;
         }
     }
