@@ -43,7 +43,7 @@ enum Component : int { Density,Ux,Uy,Uz,Pressure,Temperature,SolidFraction,Compo
 struct Term {
     GpuTime time=0;
     GpuReal coefficient=0,value=0;
-    UGKP_RESIDENT_BOUNDARY_HD Term()=default;
+    Term()=default;
     UGKP_RESIDENT_BOUNDARY_HD static Term table(GpuTime time,GpuReal value) {
         Term t;t.time=time;t.value=value;return t;
     }

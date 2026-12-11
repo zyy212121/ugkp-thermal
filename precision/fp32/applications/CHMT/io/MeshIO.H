@@ -396,27 +396,27 @@ namespace chmt {
                         h.coldEnthalpyDatum=readPhysical(d,"coldEnthalpyDatum",0);
                         h.coldProfileRemainder=readPhysical(d,"coldProfileRemainder",0);
                         h.coldFrozenArea=readPhysical(d,"coldFrozenArea",0);h.coldContactAge=readNumber(d,"coldContactAge",0);
-                        h.cold2DFrozenArea=readPhysical(d,"cold2DFrozenArea",0);
                         if(p.state&&model.particleContact.model==3){
                             const auto nodes=scalars(d,"coldNodeSpecificEnthalpy");
                             require(nodes.size()==8,"coldWall1D history requires 8 node enthalpies");
                             for(int j=0;j<8;++j)h.coldNodeSpecificEnthalpy[j]=float(nodes[j]);
                             array(d,"coldRingSolidMass",h.coldRingSolidMass);
+                            ugkwp::ParticleCaloric contactLaw;
+                            contactLaw.meltingTemperature=model.particleContact.meltingTemperature;
+                            contactLaw.mushyRange=model.particleContact.mushyRange;
+                            contactLaw.latentHeat=model.particleContact.latentHeat;
+                            contactLaw.solidCp=model.particleContact.solidSpecificHeat;
+                            if(policy.found("contactCoeffs")){
+                                const auto& lawInput=policy.subDict("contactCoeffs");
+                                contactLaw.meltingTemperature=readNumber(lawInput,"meltingTemperature",contactLaw.meltingTemperature);
+                                contactLaw.mushyRange=readNumber(lawInput,"mushyRange",contactLaw.mushyRange);
+                                contactLaw.latentHeat=readNumber(lawInput,"latentHeat",contactLaw.latentHeat);
+                                contactLaw.solidCp=readNumber(lawInput,"solidSpecificHeat",contactLaw.solidCp);
+                            }
+                            ugkwp::particleRestart::importParticleThermalHistory(p,originalTemperature,legacyCarry,&contactLaw);
+                        }else{
+                            ugkwp::particleRestart::importParticleThermalHistory(p,originalTemperature,legacyCarry);
                         }
-                        ugkwp::legacyRestart::ParticleCaloric legacyLaw;
-                        legacyLaw.phaseChange=true;
-                        legacyLaw.meltingTemperature=model.particleContact.meltingTemperature;
-                        legacyLaw.mushyRange=model.particleContact.mushyRange;
-                        legacyLaw.latentHeat=model.particleContact.latentHeat;
-                        legacyLaw.solidCp=model.particleContact.solidSpecificHeat;
-                        if(policy.found("contactCoeffs")){
-                            const auto& lawInput=policy.subDict("contactCoeffs");
-                            legacyLaw.meltingTemperature=readNumber(lawInput,"meltingTemperature",legacyLaw.meltingTemperature);
-                            legacyLaw.mushyRange=readNumber(lawInput,"mushyRange",legacyLaw.mushyRange);
-                            legacyLaw.latentHeat=readNumber(lawInput,"latentHeat",legacyLaw.latentHeat);
-                            legacyLaw.solidCp=readNumber(lawInput,"solidSpecificHeat",legacyLaw.solidCp);
-                        }
-                        ugkwp::legacyRestart::importParticleThermalHistory(p,originalTemperature,legacyCarry,model.particleContact.model,legacyLaw);
                         p.energy=ugkp::thermal::particleSnapshotThermalEnergy(p,model.particleContact.model);
                         h.initialized=true;
                     }

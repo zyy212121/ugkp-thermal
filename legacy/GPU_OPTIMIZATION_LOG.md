@@ -3625,3 +3625,341 @@ CHT 启动测试使用 Bent eff0p5 的 constant、system 和 2.1 s 帧副本（c
 正在运行的 Bent 队列使用 prod-20261211b，早于 v6 和本项。Bent 使用 SchillerNaumann，不经过该分支，计算不受影响。
 
 补记：WSL 主树 bin 原为 v6 的服务器构建产物（.build.json 记录的 CUDA_HOME 为服务器路径），沿用同一流程，把服务器 l2u/src 本次构建的 bin 同步到 WSL 主树，原 bin 备份在 /home/lss/tmp-timing-backup/wsl-bin-v6-20261211。两端 bin 下 20 个文件逐一散列相同，八个程序与上表一致，各 .build.json 记录的散列与文件相符。WSL 本机（RTX 4060 Laptop）用同一组副本复测：FP32 的 -1 和 1e-40、FP64 的 -1 均报错，FP64 的 1e-40 通过 residualRe 检查。
+
+#### 四十一、v6 加 residualRe 版本固化和推送（2026-12-11）
+
+服务器 l2u/src 冻结为 claude-chmt-20261208/prod-20261211c，排除 .git、.build、日志和备份，MANIFEST.sha256 共 1147 项。八个程序与第四十节表中的散列相同。Bent 本轮五例按决定继续使用 prod-20261211b 跑完，队列脚本未改；prod-20261211c 尚未用于任何生产。
+
+WSL 主树以 origin/main 398565b2 为基，按 .gitignore 暂存工作树。根目录的 GPU_OPTIMIZATION_LOG.md 原已被跟踪，从索引移除，本地文件保留，日志只随 legacy/GPU_OPTIMIZATION_LOG.md 推送。提交共 1172 个路径，与第三十七节预演的候选数一致：500 个文件有变动，其中新增 42、修改 261、删除 184、重命名 13。不含文档、案例和二进制。提交 368fb539132f1f079ccfa170fbb68d6161b514a1 已推送到 zyy212121/ugkp-thermal 的 main，398565b2..368fb539 为快进。远端另有已合并的 fix/sst-euler-total-inlet-diagnostics 分支，未删除。v6 部分（第三十九节）未经单独审查。
+
+补记：按用户指令删除远端分支 fix/sst-euler-total-inlet-diagnostics。该分支即 PR #43 分支，12 月 6 日已经合并为 398565b2。12 月 9 日在其上又推送了 d2bc114e（统一 fp32 覆盖层、加 B1/B2 边界面接触、去掉 gasCell auto 和 CHMT film/host 几何），未经 PR 合并，内容已由 368fb539 取代。删除前在本地 /home/lss/ugkp-push-20261209 打标签 backup/sst-euler-total-inlet-diagnostics-d2bc114e 保留该提交。删除后远端只剩 main，指向 368fb539。
+
+#### 四十二、eff0p5 首次固体结算后颗粒接触换热中断（2026-12-11）
+
+**影响和取证**
+
+服务器算例 `/home/linux/ugkp-of10/cases/cht-dS130-efficiency-study/eff0p5/case`，使用 `prod-20261211b` 的 FP32 CHT，L2/B2，`coldWall1D`。只读检查 2.11 至 2.24 s 的 14 个非初始写盘点。两个耦合面上的透镜、反弹、沉积原始热流和面积平均值始终为零。按 SCHEMA14 分块读取颗粒重启文件，2.15 s 首次在写盘帧中看到 25 个长期沉积包、2 个有限接触待沉积包。2.24 s 两面各有 147、73 个长期沉积包，接触面积均为正，逐包减去各自面温的最小温差为 576.33 K，冷壁剖面接触龄全部为零。
+
+2.24 s 按固体网格距离、单元温度和界面梯度重建壁温，沿用案例给定的导热系数表，积分得到固体侧功率 910.617267 W。气体对流 493.221164 W 和辐射 417.396105 W 已解释这一数值。结合后述接触龄和连续推进对照，可确认接触换热在物理更新中漏算，单改输出无法恢复。观察到的首个沉积帧不能用作失效开始时间。
+
+**触发路径及分账排查**
+
+- 石墨底面 `graphiteBottom` 是带时间表的 `uniformFixedValue`。在 `common/gpu/FoamImplicitDiffusion.H` 的 `residentPatchesSupported` 中，该类型要求 `fixedWindowTime`。CHT 的 `GpuSolidThermalCoupler.C` 将 `!prepareOnly` 传给方程，启动预备阶段无法构建全程驻留的固体图。本例第一次推进先录制气粒 CUDA 图，首次固体求解结束后才通过 `mapSolidWallTemperatureToFluid`、`bindParticleSolidContact` 绑定接触面。
+- `common/thermal/GpuResidentStrict.cu` 在录图时按主机端 `particleSolidContact.rows`、目录和分组决定是否录入接触目录构建及换热核。无接触行时，透镜和冷壁核直接处理热量。后续 GPU 上已能查到接触行，两个核改走 `stageContactParcel`。原来绑定函数只更新设备结构，未更新 `particleGraphEpoch`。`common/GpuAdvanceSequence.cuh` 复用了缺少队列处理核的旧图。三个热流分项共用这条通路。B1/B2 的待处理条目还可能在一次结算内不断积累，本轮未观察到越界。
+- 在 WSL 隔离副本里，分账前的 FP32 程序和生产原版都在第一个固体周期后停滞。分账前程序使用备份中的旧版物性键和旧格式零余额账本，反弹含透镜。只在对照副本把石墨底面替换为定温后，原程序可持续推进。此前反弹案例采用启动即绑定的路径，单窗口或仅核对分项合计的测试不能覆盖这次切换。未更改正式边界条件。
+
+**修改**
+
+仅修改 `common/wall/GpuParticleSolidContactStorage.cuh` 的 `prepareParticleContactRows`。在成功发布设备工作区后，比较绑定前后的行数、固体分组数、目录类型、是否使用 B2 展开以及展开阶段数。任一项变化才递增 `particleGraphEpoch`，使下一次提交按新布局录图。同布局的温度、物性和能量更新继续复用图。没有增加每步诊断、同步或计算核，没有改传热公式、分桶语义、碰壁判据、时间表或结算频率。有限接触仍归反弹，长期附着归沉积，透镜单列。
+
+**隔离回归**
+
+在本机 RTX 4060 Laptop 上，用 `prod-20261211b` 归档源和本节单文件补丁编译 FP32 CHT。以同一 2.16 s 快照为起点，按颗粒原始标识和面号追踪全部 67 个既有沉积包。原始生产历史有缺失，该快照只用于验证代码。下表为最后一个固体窗口的两面面积积分功率，单位 W，接触龄取已跟踪颗粒累计值。
+
+| 对照 | 连续固体周期 | 接触龄 μs | 透镜 | 反弹 | 沉积 |
+| --- | --- | --- | --- | --- | --- |
+| 分账前 | 8 × 5 μs | 5 | 合入反弹 | 0 | 0 |
+| 生产原版 | 8 × 5 μs | 5 | 0 | 0 | 0 |
+| 修复版 B2 | 8 × 5 μs | 40 | 2.495 | 190.031 | 1182.408 |
+| 生产原版，原固体周期 | 2 × 250 μs | 250 | 0 | 0 | 0 |
+| 修复版 B2，原固体周期 | 2 × 250 μs | 500 | 4.685 | 0 | 522.673 |
+
+- 5 μs 试验将隔离副本写盘间隔设为 20 μs、固体周期比例设为 0.25，跨 8 次固体结算和 2 次辐射结算。B0、B1、B2 中 67 个原有沉积包在两个写盘点均推进到 20、40 μs。B2 末帧五项功率之和为 2164.657285 W，固体梯度反算 2164.657531 W，逐面面积加权相对 L1 差 1.14×10⁻⁷。定温对照在修复前后均能持续推进。
+- 原固体周期试验仅改隔离副本起止时间，结束于 2.1605 s，末步结算辐射。B2 修复后末窗五项功率之和为 1379.545981 W，固体梯度反算 1379.546062 W，逐面面积加权相对 L1 差 5.89×10⁻⁸。此窗反弹为零，有限接触的非零响应由 5 μs 试验覆盖。两组试验的功率均不能替代历史帧的缺失量或用于推算全程偏差。
+- 在隔离进程跟踪主机端的 CUDA 图录制调用。延迟绑定路径共绑定 8 次，原版只建图 1 次，缺少接触目录构建和 B2 换热准备。修复版建图 2 次，第二次紧随首次绑定，后续 7 次相同布局未再次录图。启动即绑定的定温对照只建图 1 次。未进行长程性能测试。
+
+**版本与交付边界**
+
+- 分账前 FP32 CHT SHA-256 为 `5c75b5ad84ee71102a446b151d699376e04f38449671af670db945653ee972bf`。原版为 `eb197483ed774386cea18ec0d7e2fa5e1ca860aece0a820ffacf4df53eb67854`。本机隔离修复版为 `672b83a0df84d2a338feb5f44b3c636067d871909d404637a7b14f59551f1a40`。
+- 共用文件 SHA-256 由 `89840f822caebed0f9a7792b2e94844b86ba3a9142271ab1bef32cfa8c7f80f9` 变为 `405307e80430820ccfce0bf41c5b79c61a6b858916626816eee727a57a091e7d`。已同步 WSL 主树和服务器 `claude-chmt-20261208/l2u/src`，原日志与 `legacy/GPU_OPTIMIZATION_LOG.md` 仍为同一文件。保留并行进行的其他修改。本轮未替换生产程序，未改服务器案例、既有结果或调度。未提交或推送。
+- 旧连续计算缺少颗粒向固体的热量，也缺少对应的冷壁剖面演化，无法靠重分账或从受影响帧续算补回。正式结果应采用包含此修复的构建，从已知干净的 2.10 s 初始状态重算。本轮未对并行修改后的完整主线、其他应用或 FP64 做运行验收。
+
+**合并后的接触换热复核（2026-12-11）**
+
+本节前面的隔离复现使用生产归档源码。后续服务器主线构建同时包含本节的接触修复和用户的全边界后处理适配。保留适配版的接口和存档要求，没有给旧格式增加兼容逻辑。两个精度的 CHT 构建清单中，接触文件及后处理文件（含 FP32 覆盖层）与主线逐项吻合。
+
+- 本机隔离副本采用 eff0p5 的 2.24 s 状态。该帧已完成结算，所有待结算量为零。仅在测试副本中把空账本按当前 1880 个边界面初始化。生产帧未更改。这里只核对接触换热，不能用该副本补回历史热量或证明旧档可续算。
+- FP32 和 FP64 各完成 80 个固体周期，每周期 0.25 μs。FP32 初始 220 个长期沉积包按原始标识和面号逐个匹配，两个写出点全部保留，接触龄分别为 10、20 μs。下表是各写出点对应的末个固体周期，按两耦合面面积积分，非全程平均值。相对 L1 差由五项热流之和与固体梯度反算的导热逐面比较。
+
+| 精度 | 时刻 s | 透镜 W | 反弹 W | 沉积 W | 五项合计 W | 固体导热 W | 相对 L1 差 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| FP32 | 2.24001 | 0.300 | 13.305 | 4112.182 | 4516.116648 | 4516.116748 | 2.36×10⁻⁸ |
+| FP32 | 2.24002 | 0 | 91.513 | 3216.287 | 3842.710174 | 3842.710196 | 1.05×10⁻⁸ |
+| FP64 | 2.24001 | 5.166 | 13.427 | 4112.186 | 4521.610810 | 4521.610802 | 1.77×10⁻⁹ |
+| FP64 | 2.24002 | 4.608 | 91.037 | 3216.301 | 3848.380743 | 3848.380736 | 1.77×10⁻⁹ |
+
+FP32 第二个写出点透镜项为零，同时两个耦合面的沉积项均为正，接触龄持续推进。判断本次故障是否复发应结合持续接触、接触龄变化和热量闭合，不要求每个窗口三个分项均非零。
+
+- 服务器本次主线 CHT 的 SHA-256，FP32 为 `690abc95cc7edaa3f8da018e30a0471b5feb8d3fc5e444107d5f3231b500881a`，FP64 为 `6f901ac8e91ede5420103610dd3a411e09fd209089b89d0d0b87aa416b87484f`。结果仅作为本节修复的短窗回归。生产计算由用户控制。
+
+#### 四十三、FP32 颗粒微小换热保留、重启与 eff0p5 生产续接（2026-12-11）
+
+**原因和改法**
+
+第 42 节的两次写出中，FP32 的透镜功率只有 0.300 W、0 W。相同输入下两种精度每个末端固体结算区间均有 28 个颗粒包、168 次透镜候选。相变带内，约 2327 K 处温度相邻 FP32 表示值相隔 0.00024414 K，对应比焓约 14.5 J/kg。旧版将热量折回温度再按已发布温度反算焓差，小交换量会反复舍掉。同一方向的微小换热可以连续受抑制，仅看一次温度舍入无法给出长期热负荷误差界。
+
+- 公共算子 `common/GpuParticleThermalCarry.H` 把每个自由颗粒包的状态表示为 `h(T) + r`，其中 r 的单位是 J/kg。以原状态含余量的可用焓区间限制本次请求 q 得到 qₐ。更新温度后保留 `r′ = r + qₐ − [h(T′) − h(T)]`，先对较大的项作差再加小量。交换双方按 `[h(T′) − h(T)] + (r′ − r)` 结算。若加完增量后基准焓未变化且温度在界内，直接更新 r，跳过反演和第二次正算。气相可供热量受限时保持原有预算上限。
+- `common/operators/particleGasExchange.cuh`、透镜、有限接触、接触颗粒与气相的成对换热、颗粒辐射的容量与实际发布均接入相应状态。冷壁一维的有限接触和沉积沿用八节点剖面及其均值余量，进入时移交 r 并清零自由态余量，离壁时把剖面均值、余量和按原规则应计的动能合回自由态。相变定律、热流正负号和透镜、反弹、沉积分桶保持不变。保留全边界对流与辐射后处理，并补齐热后端账本读写函数原声明缺少的反弹和透镜参数。
+- FP32 在活动和紧凑数组各增加每槽 4 B，注入归零，随已有分桶和缓冲区交换迁移。使用现有核与已有归约，不加每步诊断、整场遍历、全局原子累加或主机同步。FP64 不分配该余量数组。新旧精度共用物性、相变与交换算子。此处未引入新颗粒间换热模型，也未改动 legacy 冷壁二维模型。
+- CHT FP32 写 `UGKP_CHT_PARTICLES_SCHEMA15_NATIVE32_COLD_PROFILE_HEAT_BIN`，每个分块追加每颗粒 4 B。第 14 版存档可读，自由态初始余量取零，原冷壁剖面余量保留。FP64 读取新单精度档时把自由态余量并入焓后反演。CHMT 使用历史记录中已有的余量槽。气相后端读旧颗粒档，新 FP32 镜像使用 `UGKP_PARTICLES_SCHEMA2_HEAT_BIN`。新版 CHT 存档续算需用支持新格式的程序。切换前已经舍去的微小热量无法从旧档恢复。
+
+**本机隔离验证**
+
+复用第 42 节的 eff0p5 旧帧副本和适配全边界账本的测试输入，在同一起点各跑 20 µs，80 次固体结算、2 次辐射。功率为两次写盘时末个 0.25 µs 结算区间的耦合面面积积分，石墨蓄热量用全部 50 个固体单元的温升、体积和体积热容计算。
+
+| 指标 | 旧 FP32 | 新 FP32 | FP64 对照 |
+|---|---:|---:|---:|
+| 2.24001 s 透镜功率，W | 0.300 | 5.166344 | 5.166332 |
+| 2.24002 s 透镜功率，W | 0 | 4.607565 | 4.607508 |
+| 20 µs 石墨蓄热增量，J | 0.089128290 | 0.089243701 | 0.089243837 |
+| 同 ID 移动颗粒末端温度对 FP64 平均绝对差，K | 0.025437 | 0.000104 | 0 |
+
+- 20 µs 时 525760 个共同移动颗粒，石墨蓄热相对差由约 −0.1295% 降至约 −0.000153%。两个写盘点 FP32 反弹分别为 13.42672、91.03723 W，沉积分别为 4112.18311、3216.28668 W。五项加总与石墨侧传导功率的逐面相对 L1 差为 7.27×10⁻⁸、4.39×10⁻⁸。短窗结果不能外推为全程误差上界。
+- 新 FP32 第一帧 526077 个槽里有 525854 个非零自由态余量。分别用 FP32 和 FP64 接续此帧至 2.24002 s，均完成 40 次固体结算和一次辐射，末端透镜功率 4.607220、4.607205 W。连续算与中途重启的末端总功率存在小差别，分别为 3848.368、3849.751 W（FP32），未要求逐位相同。
+- 主机算子试验覆盖 300 至 4000 K、相变两端、小量持续加热和冷却以及上下限，66 组各 10 万次更新。以双精度累加发布量，与储存的焓差加余量变化比较，最大偏差 8.33×10⁻⁵ J/kg。八节点均匀加热及冷却 10 万次，最大偏差 5.97×10⁻⁶ J/kg。这些是离线试验。
+- 本机 RTX 4060 Laptop 同档按旧、新、新、旧分别续跑，取相同的 3322000 至 3325000 步，外部计时排除初始化及写盘。四次分别为 5.906、5.726、5.971、5.818 ms/步。旧均值 5.862，新均值 5.848 ms/步，耗时差 −0.24%，小于同版重复试验波动。
+
+- 上述两段 10 µs 的帧间对照未观察到从接触态回到自由态的共同 ID。另以本机 GPU 直接调用入壁、离壁两个实际设备函数，4096 组覆盖固态、相变带、液态、冷热非均匀剖面、带和不带静止释放动能的分支，检查自由态余量交出与接回、冷壁余量清零，最大比焓交接误差 1.27×10⁻⁷ J/kg。
+
+**交付与生产切换**
+
+WSL 主线、服务器 `l2u/src` 和 `prod-20261211d-heat` 的 applications、common、precision、gpu、tool 下 1100 个受跟踪文件逐一校验一致。本次改动 27 个文件。CHT、CHMT、gasUGKP 和 gasUGKPSteady 的 FP32、FP64 均已编译，八份可执行文件逐一核对构建清单，并同步至 WSL 及服务器主线的 `bin/.precision/{32,64}/`。运行验证覆盖 CHT 两种精度，其余应用仅作构建验证。
+
+- 旧 FP32 CHT SHA-256 为 `690abc95cc7edaa3f8da018e30a0471b5feb8d3fc5e444107d5f3231b500881a`。
+- 新 FP32 CHT SHA-256 为 `cad3f5ec095aa97baebb36622fac69ed781f528153d4f8ea780f56ed5eba4bf3`。独立 CHT 构建、四应用全量构建、验证副本和生产进程实际二进制一致。FP64 为 `3dd5dbb0f43a9d026b89e50ab593007596f224e4de9bfbd5e9f00c3379eb00e2`。
+- 生产固定程序为 `/home/linux/ugkp-of10/claude-chmt-20261208/prod-20261211d-heat/production-fp32/CHT`。原案例根目录 `/home/linux/ugkp-of10/cases/cht-dS130-efficiency-study`。队列脚本 `run-fp32-bent-eff-heat-20261211d.sh` 沿用原队列锁并在每例前校验程序哈希，顺序为 `eff0p5 → eff1 → eff0p1 → eff0p5-so21 → eff0p5-rebound`。
+- 基线在 `2.2200000000000002` s 的完整第 14 版档续接，时间索引 2807768，颗粒记录 504912。核对场文件、时间索引、热结算状态、1880 项待结算账本、辐射热启动文件、颗粒分块长度与文件写入结束后，停止旧接力脚本、基线进程和已暂停的旧队列。等待旧锁释放，12 月 11 日 05 时 40 分 18 秒（北京时间）启动新队列，距旧帧写完约 10.46 s。原帧全部保留，后四例起点仍为各自 2.1 s。
+- 队列日志 `queue-bent-heat-20261211d-20261210T214018Z.log`。基线续接前后日志分别为 `eff0p5/solver-eff0p5-mainline-l2u-20261210T203449Z.log`、`eff0p5/solver-eff0p5-heat-20261211d-20261210T214018Z.log`。
+
+**服务器效率实测**
+
+原生产日志每 5000 步给出一次整秒累计耗时。重启到首条记录实际只有 2232 步，含加载和初始化共 10 s。下表按等步数窗口计算，未将这 10 s 计入稳定段。日志不具备逐个气相步计时的分辨率。
+
+| 窗口 | 接续前，步号及耗时 | 接续后，步号及耗时 | 每步耗时变化 |
+|---|---|---|---:|
+| 最靠近接点的 5 万步 | 2755000–2805000，94 s | 2810000–2860000，97 s | +3.19% |
+| 再向外的 5 万步 | 2705000–2755000，94 s | 2860000–2910000，98 s | +4.26% |
+| 合计 10 万步 | 188 s，1.880 ms/步 | 195 s，1.950 ms/步 | +3.72% |
+
+旧版 10 万步处理速率 531.91 步/s，新版为 512.82 步/s，下降 3.59%。紧邻切点的两个 5000 步窗口合计由 18 s 变为 19 s，计时只有整秒精度，首选上表的长窗口。再扩大到两侧各 20 万步，耗时 374 s 与 393 s，每步耗时增加 5.08%。
+
+| 生产写盘区间 | 气相步数 | 墙钟时间 | 平均 ms/步 | 颗粒记录数起止 |
+|---|---:|---:|---:|---:|
+| 旧版 2.20 至 2.21 s | 227381 | 418.375 s | 1.8400 | 476973 → 491447 |
+| 旧版 2.21 至 2.22 s | 227095 | 426.198 s | 1.8767 | 491447 → 504912 |
+| 新版 2.22 至 2.23 s | 230258 | 461.399 s | 2.0038 | 504912 → 530763 |
+
+以帧内最后一个文件的修改时间为写盘完成时间。新版第一帧从新队列启动计起，含加载、初始化、辐射和写盘，不含约 10.46 s 交接等待。相邻两帧总耗时增加 35.20 s（8.26%），每步平均耗时增加 6.77%。期间颗粒记录数上升、步长下降、步数增加。两段生产窗口的工作量不同，以上是在线实际代价变化。仅凭这组前后对比无法分离修复本身的开销，笔记本同档对照也不能替代服务器的同档对照。
+
+2.23 s 写出索引 3038026，颗粒文件 335975648 B。已核对第 15 版分块边界与尾部长度，530763 条记录的余量全部有限，530323 条非零，最大绝对值 7.378875 J/kg。热状态、账本和辐射热启动文件齐全。耦合面 `fluid_to_graphite` 的面积平均热流分别为透镜 62891.69、反弹 30346.16、沉积 1936367.81 W/m²。程序完成本段 40 次固体结算及一次辐射，已越过首个新版写盘点继续运行。
+
+
+#### 四十四、第四十三节后的无调用代码清理（2026-12-11）
+
+审查第四十三节改动后，删去不再被调用的旧函数，统一 free 颗粒有限接触换热只走余量算子。数值路径不变。
+
+改动：
+
+| 文件 | 改动 |
+| --- | --- |
+| `common/gpu/ParticleRadiationResponse.H` | 删除 `radiationSpecificCapacity`。辐射响应已改用带余量参数的 `coldProfileCapacityToBound`，FP64 下余量恒为 0，二者等价 |
+| `common/GpuParticleRestartConversion.H` | `importParticleThermalHistory` 的 FP64 分支改回调用 `importMobileTemperature`，删除就地复制的同一公式 |
+| `common/GpuParticleThermalConsumerDevice.cuh` | 删除集总接触的 `long` 重载（候选和提交各一个）。CHT 定义了 `GPU_PAIRED_PARTICLE_HEAT`，始终走余量算子；gasUGKP 的 `GPU_OPERATOR_THERMAL` 为 0，不编译有限接触。去掉标签参数 |
+| `common/operators/FiniteContactRelaxation.inl` | 调用处去掉标签参数 `0` |
+| `common/wall/GpuParticleWallContactHeat.H` | 删除 `lumpedParticleWallInterfaceContact`、`ParticleWallContactResult`、`invalidParticleWallContactResult`、`finiteParticleWallContactValue`、`particleWallContactNormalSpeedFloorMps`，只保留仍被调用的 `representedDepositionContactArea` |
+
+备份：WSL `/home/lss/tmp-timing-backup/deadcode-cleanup-20261211`，服务器 `claude-chmt-20261208/backup-deadcode-cleanup-20261211`。同步前服务器与 WSL 原文件 sha 一致，同步后一致。
+
+编译：服务器 `Allwmake` 返回 0，四个应用 FP32、FP64 共八个程序于 12:46 安装。日志中只有既有的 `#20012-D`、`#177-D` 警告，无新增。生产 `prod-20261211d-heat` 使用独立目录中的程序，未受影响。
+
+2D 冷壁现状：实现 `GpuColdWall2DDevice.cuh`、`GpuColdWall2DSolidification.H` 已在 `legacy/common/wall/`，主线同名文件只是一行转发。主线仍可通过 `coldWall2D`（接触模型 4，64 节点，仅 L0）选中，并在约 36 个文件中保留 2D 节点数组、重启字段和分支。FP32 微小换热余量只覆盖 8 节点剖面，64 节点剖面没有余量。
+
+
+#### 四十五、删除主线 2D 冷壁接入并清理编译警告（2026-12-11）
+
+2D 冷壁（`coldWall2D`，接触模型 4，64 节点）不再使用。实现文件早已在 `legacy/common/wall/`，本节删除主线中对它的全部接入。同时清理编译日志中的既有警告。
+
+一、2D 接入删除
+
+| 位置 | 改动 |
+| --- | --- |
+| `common/wall/GpuColdWall2DDevice.cuh`、`GpuColdWall2DSolidification.H` | 删除主线的一行转发头。legacy 中的实现保留 |
+| `common/wall/ParticleWallState.H` | 删除枚举 `particleWallColdWall2D` |
+| `common/thermal/ParticleState.H`、`ParticleStateFieldsBody.inc` | 删除 `cold2D*` 三个成员和三条字段登记；删除无调用的 `visitParticleThermalHistory` |
+| `common/thermal/GpuResidentStrict.cu` | 删除 `coldWall2DEnabled`、2D 设备数组与 compact 数组的分配/初始化/释放、`relaxColdWall2DParticlesToResidentGasKernel` 启动、重启上传/下载中的 2D 参数与拷贝、64 节点导入分支 |
+| `common/thermal/GpuBackendApi.H`、`applications/CHT/gpu/GpuResidentStrict.H` | 重启上传/下载接口去掉三个 2D 参数；CHT 主机端去掉 2D 列表 |
+| CHT 接触模型选择 | `coldWall2D` 改为直接报错退出（提示用 `coldWall1D`），不静默降级 |
+| `GpuPairedParticleHeat.cuh`、`GpuParticleCaloricDevice.cuh`、`GpuFrozenParticleRelease.cuh`、`ParticleColdProfileNodes.cuh` | 只保留 8 节点路径，删除 `count==64` 分支；`frozenReleaseNodeEnthalpy` 去掉节点数参数，`publishFrozenReleaseEnergy` 去掉恒为真的标志参数 |
+| `GpuThermalParticleFinalization.cuh`、`GpuThermalParticleRelaxation.cuh`、`GpuParticleTransport.cuh`、`FiniteContactRelaxation.inl`、`injectBoundaryParticlesKernel.cuh`、两份 `accumulateParticleWallRepresentedContactAreaKernel.cuh` | 删除 2D 冻结面积分支、2D 早退、2D 状态清零/初始化调用 |
+| `GpuCellLocalThermalFields.cuh` | 删除 2D 字段的交换与复制 |
+| `common/gpu/ParticleRadiationProfile.H`、`GpuParticleRadiationEnergy.cuh` | 删除 `axisymmetricEnthalpy` 及其 2D 分支 |
+| `GpuParticleRestartConversion.H`、`ParticleInitialization.H` | 删除模型 4 的导入 |
+| `GpuSchedulingConfiguration.H` | L0 说明文字去掉 coldWall2D |
+| CHMT `SharedPhasePhysics.H`、两份 `MeshIO.H` | 删除 coldWall2D 专门检查和 `cold2DFrozenArea` 读取 |
+
+二、磁盘格式不变（退役槽位）
+
+为保持现有 CHT 重启文件和 CHMT 检查点可读，磁盘上 2D 的三段数据位置不变：
+
+- `ParticleFieldManifest.json`（两份）中三项改为 `"retired"` 条目，保留宽度和 schema7 序号（24/25/26）。
+- `tool/particle_field_contract.py`：登记表跳过退役项；重启字段表对退役项生成 `retiredRestartSlot<T>()`。重新生成 `GpuParticleRestartFields.inl`，并从 `GpuParticleFields.cuh` 删去 `COLD2D` 两组宏（该文件原有的 `THERMAL_CARRY` 生成差异未动）。
+- `GpuThermalParticleRestartCodec.H`：新增 `RetiredRestartSlot<T>`，写时补零字节，读时按磁盘类型跳过。各旧格式读取器（V5/V6/V7/V8、native32/64）都按原字节数跳过。
+- CHMT `Checkpoint.C`（两份）：写入同类型零值，读取后丢弃；`FieldSchema` 字符串和每颗粒字节数不变。
+
+以后若改版重启格式，可以去掉这三段。
+
+三、编译警告清理
+
+| 警告 | 原数量 | 处理 |
+| --- | --- | --- |
+| nvcc #20011/#20014（HD 函数调用主机函数） | 308/272 | `WallPolygonMath.H`、`WallRayMatching.H` 中以主机 `std::vector` 实例化的 HD 模板前加 `nv_exec_check_disable` |
+| nvcc #20012（默认构造函数上的 HD 标注） | 104 | 去掉 `=default` 构造函数上的 HD 标注（4 处） |
+| nvcc #177（未使用） | 38 | 删除无调用内核 `initializeDispatch`、`vcCacheCommit`、`particlePayloadSmBlocks` 和未用变量；开发探针专用变量放入 `UGKP_DEVELOPMENT_PROBES` |
+| gcc | 少量 | `MixtureThermo.H` 值初始化；`FoamImplicitDiffusion.H` 缩进误导；删未用变量 `lastMeasuredCo`、`relativeTemperatureChange` |
+| ptxas 栈大小无法静态确定 | 2 | `Diagnostics.H` 中 `recordWarning`/`recordFatal` 互相递归，改为各自调用不递归的 `detail::storeWarning`/`storeFatal` |
+
+这些警告都不影响结果。
+
+编译：首次编译 CHT 报错一处（`particleCount()` 调用下载接口时仍传 3 个 2D 空指针），修正后服务器 `Allwmake` 返回 0，FP32、FP64 共八个程序于 13:32 安装。编译日志中 error 与 warning 均为 0。另在 WSL 用 g++ 做重启编解码往返测试（FP32/FP64 各一次），每颗粒字节数与旧格式相同，读回字段一致。
+
+备份：WSL `/home/lss/tmp-timing-backup/coldwall2d-warnings-20261211`，服务器 `claude-chmt-20261208/backup-coldwall2d-warnings-20261211`（54 个文件）。同步前服务器与备份 sha 一致，同步后服务器与 WSL 一致。生产 `prod-20261211d-heat` 使用独立目录中的程序，未受影响。
+
+#### 四十六、审查第 44、45 节清理，统一重启焓换算，移除废弃存档字段（2026-12-11）
+
+用户要求审查第 44、45 节的调用清理，后告知生产已停，旧续算文件不必兼容。纠正恢复函数所用物性是本次调用审查的必要修复。下述存档版本重设计是我自行扩大的范围，并非恢复这个调用的前提。没有重启或改动服务器队列，没有替换生产可执行文件。以下变动在 WSL 主线与服务器 `l2u/src` 源码同步。
+
+**重复函数及可复现的错误**。第 43 节接入新辐射路径后，我漏删了已无调用的 `radiationSpecificCapacity`，第 44 节删去该函数是正确的。第 44 节还合并了一段表面相同的重启公式。旧的 `legacyRestart::importMobileTemperature` 在本命名空间内解析到另一套默认液态物性。CHMT 把 FP32 存档中的移动颗粒余焓并入 FP64 温度时，在 2327 K 下把 7 J/kg 换成了 0.00464970 K，按求解器实际使用的相变焓律计算相当于 276.1421 J/kg。现保留唯一的 `particleRestart::importMobileTemperature`，使用正式库的 `ugkwp::ParticleCaloric`。同一输入的温升为 0.00011786648 K，回算为 7 J/kg。CHT、CHMT 和两个气相应用的公用后端均接到同一实现。FP32 单独保存余焓。删除了影子物性类、没有调用的辐射分支及只转发余量的重载。CHT 已删除的二维冷壁模型没有恢复。
+
+**新存档约定**。生产明确从头计算，不兼容旧粒子存档。上一版 CHT 的已删除二维字段还占用每颗粒 328 个逻辑字节，清理时又曾逐块实体写零。本轮直接移除了这些字段、旧格式识别、文本续算猜测和 `legacyRestartParcelMass` 的读取。贴壁一维焓剖面、焓基准、剖面均值余量和涡时钟仍写出。FP64 还去掉了没有设备状态对应的 8 字节移动余焓占位。可选且确实存在的场仍可在新文件中用稀疏零区表示。单精度和双精度共用一份读写字段顺序。
+
+| 主线程序 | 新格式 | 实测每颗粒字节数 | 说明 |
+| --- | --- | --- | --- |
+| CHT FP32 | schema 16，FP32 标记 | 297，原 625 | 八个节点的焓和移动余焓用 binary32 |
+| CHT FP64 | schema 16，FP64 标记 | 325，原 661 | 八个节点的焓用 binary64，读 FP32 续算时按相变焓律把移动余焓并入温度 |
+| CHMT | checkpoint schema 18 | 随节点精度变化 | 两种精度共用颗粒热历史编解码。文件显式记录节点精度，删除二维历史及已退役过程的占位记录，验证版本、字段布局与校验和 |
+
+CHT 的字节数不包括文件头、分块头和独立涡时钟。两种精度的新档可相互读取。旧格式在入口明确报错。档案目录 `legacy` 中的 FSH 使用自己的历史格式，正式构建不引用它。两个纯气相求解器不使用上述 CHT、CHMT 存档布局。第 45 节的 2D 配置拒绝和诊断递归警告修复保留，未改颗粒换热、碰撞、辐射或壁面分账的演化规则。
+
+**针对性验证**。直接调用 CHMT 正式 checkpoint 读写接口，在 2200、2327、2450 K 以及八节点贴壁剖面上做两种写入精度乘两种读取精度的四组测试，移动颗粒 7 J/kg 和贴壁均值余量 0.125 J/kg 均保留。CHT 正式读写接口也完成这四种组合，检查八节点、颗粒编号、余量、涡时钟和注入序号。每份 262145 个颗粒的样本跨越 262144 分块边界，两端精度读回均通过。两套读入接口均拒绝旧版本。另在两种精度各对照 150 组辐射输入，覆盖冷却、加热、相变区、不同余量和发布比例，清理前后的热量、温度、余量及八个节点写回值逐位相同。粒子字段清单的生成一致性检查在两端主线和本机两种精度构建树均通过。
+
+
+**本机 GPU 检查与交付状态**。在 RTX 4060 Laptop 的隔离小算例中，两种精度分别从零时刻写出新档，再从该档继续。另用新格式初始化两个移动颗粒，各自运行 10 微秒，再换用另一种精度续算 10 微秒，两个方向都到达第二个写盘点，两个颗粒均在。该检查限定于存档路径，没有进行生产预算或生产性能测试。没有用 eff0p5 的历史颗粒存档验收新版，没有改动任何生产算例。
+
+截至本条记录，本机 gasUGKP、gasUGKPSteady、CHT 的 FP32 与 FP64 编译及构建记录已完成。CHMT 的两种精度已通过正式 checkpoint 接口测试，全程序构建当时仍在运行。两端源码按构建清单比对了 1166 个非 Markdown 输入，差异为零。待重算的是服务器算例，服务器原生产二进制并未随源码替换。
+
+**用时说明**。判断焓律差异只需要一个小的跨精度重启回归。此前我在源码未定稿时启动全量编译，构建记录检查检测到输入改变，产生重复工作。旧档逐字节往返、辐射矩阵、格式重设及其分块和 GPU 交叉续算都增加了本次交付用时，不能作为以后清理重复函数的必要步骤。
+
+#### 四十七、取消 CHT 颗粒文件和 CHMT 检查点的版本号（2026-12-11）
+
+用户自行选择续算输入。CHT 颗粒文件头写精度、颗粒数和分块上限，读取时从精度标记选择节点字宽。CHMT 检查点去掉版本号、字段布局指纹以及必读颗粒段的编号。读取此前带编号的文件头时跳过原编号和布局指纹，随后按当前字段顺序读取。文件长度、维度和 CHMT 原有的文件内容校验仍按各自用途处理。版本判定原先在主机读档时执行。
+
+在本机做了一次读写接口检查，CHT 读入带任意标记和改成 999 的文件头。CHMT 写出并读回无版本号的新文件，也读入了版本号改成 999、布局指纹替换为任意字节的上一轮文件。两端源码同步，服务器 eff0p5 的运行时间和调度由用户决定。
+
+#### 四十八、gasUGKP 和 gasUGKPSteady 共用颗粒续算入口清理（2026-12-11）
+
+两个气相应用共用同一份颗粒文件读写代码。文件头依次写 FP32 或 FP64、颗粒数、每块颗粒数上限。只接受这两个精度标记。两种格式都逐颗粒保存包质量 pm，FP32 在各块末尾另外保存颗粒余焓。删除按文件大小扫描并猜测布局、旧文本读入和 legacyRestartParcelMass 读取与参数传递。空块、超限块在读入处报错。气相注入源余量文本表的首项改为源个数，移除原有的 SCHEMA1 字符串。
+
+本机复用已有 CUDA 后端库，重新编译并链接两个应用的 FP32 和 FP64 主程序。用三个颗粒做一步续算，每个应用分别以 FP32 读取 FP64 输入、以 FP64 读取 FP32 输入。四次运行均成功，输出精度、颗粒数及分块字节数符合写出布局。四个修改文件已同步至 WSL 与服务器源码主线。
+
+#### 四十九、取消版本号后的残留清理、CHT 和 CHMT 重新编译、效率 1 案例开算（2026-12-11）
+
+**清理范围**。第四十七节取消了版本判断，但代码中仍保留了只为版本或来源核对服务的部分。本次按以下原则删除：凡不再参与读取判断、也不影响计算的，一律删除。gasUGKP 的颗粒文件由第四十八节单独处理，不在本次范围内。
+
+| 位置 | 删除或改动 | 结果 |
+| --- | --- | --- |
+| CHT 颗粒文件头 | 删去对旧标记 NATIVE32、NATIVE64 的识别，删去"标记不含精度时按本程序精度读取"的兜底 | 文件头只接受 FP32 或 FP64，其余一律报错 |
+| ParticleFieldManifest.json（两份）与 particle_field_contract.py | 删去 `"schema": 2` 及其检查 | 清单只描述字段 |
+| thermalExchangeState | 删去 `formatVersion`，以及网格、配置、壁温的六个 sha 字段 | 文件只记录交换状态 |
+| GpuThermalExchangeState.C/H | 删去：<br>- 三个 canonical sha 函数及其规范化辅助函数、`fileSha1`<br>- `ThermalRestartPreflightExpectations`、`validateRestartDirectory`、`validateStateSemantics`<br>- 两个空检查函数、`validateFiniteRestartFields`<br>- manifest 原子提交 | 源文件由约 970 行减到 460 行 |
+| 辐射完成时间 | 不再按版本号分支 | 缺少时取交换完成时间 |
+| pending ledger | 不再写 `formatVersion`；删去"版本 1 至 3 允许缺少 ledger"的特例 | 只有初始状态可以没有 ledger |
+| 耦合字典 | 不再读 `formatVersion` | 是否三区域只看有无 `solidSolidInterfaces`。队列五个案例写的是 `formatVersion 1`，没有 `solidSolidInterfaces`，仍按两区域计算，与原来一致 |
+| CHMT Checkpoint.C（两份） | 删去 `hasOldHeader` 旧文件头跳读分支；删去 `sourceFingerprint`、`baseCommit` 字段以及警告 36004 | 两个宏也从 build_info.py 中删除。build.json 仍记录源码指纹，用于识别构建 |
+| 工具脚本 | 删去 `tool/CHT/ugkp_particle_restart.py` 和 `tool/CHT/refine_particle_cells.py`，二者写出的是旧 CHT 格式 | `thermal_particle_restart_current.py` 和 `_schema7.py` 仍被 `legacy/tool/FSH` 使用，予以保留，只删去其中的 CHT 标记 |
+
+**检查**。在本机和服务器上：
+- 字段清单检查都通过。
+- FSH 工具和 gasUGKP 细化工具都能正常导入。
+
+同步前后的差异只包括这 17 个改动文件和 2 个删除文件。备份位置：
+- 本机：`/home/lss/tmp-timing-backup/noversion-cleanup-20261211`
+- 服务器：`claude-chmt-20261208/backup-noversion-cleanup-20261211/server-before.tar`
+
+**编译**。在服务器上只编译了 CHT 和 CHMT 的 FP32、FP64 两种精度，没有编译 gasUGKP。结果为 0 错误、0 警告。
+
+| 程序 | sha256 |
+| --- | --- |
+| CHT FP32 | 10edf9d6361638f3a2b4324ed49be24095638633071368a69bc4860a440fdfec |
+| CHT FP64 | 4723a0fea4c01e186dc7a523009046699664e44064f35f95b81bb2a149b209b4 |
+| CHMT FP32 | de93cb5183cfd6bd6c9840de79d0187a97805409aff62a3630dffe3628f713be |
+| CHMT FP64 | e7fa0e9ba76672ffe1f72e19e43bf1951162023a2908549d43d2be6b11b7c023 |
+
+编译脚本事先没有加载 env.sh，因此安装步骤把程序装进了新建的 `~/OpenFOAM/linux-10/platforms/linux64GccDPInt32Opt/bin`，该目录此前不存在，未覆盖任何已有程序。随后已从 `.build/precision/fp*/source/bin` 手动装回 `l2u/src/bin/.precision`。
+
+另外，清理过程中曾误启动一次旧的全量编译脚本，所用源码尚未同步。发现后按进程树结束了 18 个进程，未安装任何程序。
+
+**效率 1 案例**。生产目录冻结为 `claude-chmt-20261208/prod-20261211e`，复制了源码，不含 `.build`。生产程序 `production-fp32/CHT` 即上表中的 CHT FP32。
+- 运行脚本：`cases/cht-dS130-efficiency-study/run-fp32-bent-eff1-20261211e.sh`，只运行 eff1，从 2.1 s 算到 3.0 s。
+- 开算时间：15:28:56。
+- 开算后 1 分钟内的状态：
+  - dt 约为 1.154e-7 s，每秒约 1250 步，GPU 占用约 85%。
+  - 日志中只有两条预期的提示：初始时刻目录没有精度记录，DOM 从冷态开始迭代。
+
+#### 五十、审查第四十八节气相续算入口，补齐气相工具，推送主线（2026-12-11）
+
+**第四十八节审查结论**
+
+求解器侧的改动正确，具体如下：
+- FP32 增加颗粒余焓数组 `pThermalEnthalpyResidual` 及其压缩副本，FP64 不分配。
+- 余焓数组没有单独维护，而是由共享代码负责：
+  - 压缩时复制：`GpuCellLocalPrimary`
+  - 双缓冲交换：`GpuParticleBufferCommit`
+  - 注入时清零：`injectBoundaryParticlesKernel`
+  - 换热时读写：`particleGasExchange`
+
+  这些共享代码在 CHT 中已经使用，因此颗粒重排后余焓不会错位。
+- 读续算文件时，按文件头的精度决定是否读取余焓：
+  - FP32 读 FP64 文件：余焓为零。
+  - FP64 读 FP32 文件：按 `importMobileTemperature` 把余焓并入温度，做法与 CHT 一致。
+- 布局按逐颗粒字段顺序排列：px 至 pd、pm、单元号、状态、随机数、原始编号，FP32 文件最后再加余焓。每颗粒 FP64 为 104 字节，FP32 为 112 字节。
+- 注入源余量文件不再写版本字符串，旧文件读入时直接报错，符合不兼容旧格式的约定。
+
+**发现的残留及处理**
+
+气相离线细化工具仍在写 `UGKP_PARTICLES_SCHEMA1_BIN`，并保留了以下旧逻辑：
+- 文本格式读入
+- 按文件大小猜测是否带 pm
+- `legacy_parcel_mass` 参数
+
+新求解器会拒绝它生成的文件。本次改动如下：
+- 重写 `tool/restart/gas_particle_restart.py`：
+  - 只接受 FP32 或 FP64 文件头。
+  - FP32 带 `pHeatRemainder` 字段。
+  - 写出精度跟随源文件，块大小不得超过文件头声明的上限。
+- `tool/gasUGKP/refine_particle_cells.py`：
+  - 删除 `--legacy-parcel-mass` 参数。
+  - 输出精度取自源文件。
+  - 克隆颗粒继承比余焓。
+- `tool/restart/particle_refinement.py`：随着第四十九节删除 CHT 工具，FSH 守恒量分支已无调用方，因此删除该分支、`legacy_parcel_mass` 和 `source_metadata`。
+
+**检查**
+
+- 用 6 个颗粒、块上限 4，对两种精度分别做写出、单元 1 二倍细化、读回：
+  - 文件头正确，载荷字节数分别为每颗粒 104 和 112 字节。
+  - 守恒检查通过。
+  - FP32 余焓被克隆颗粒正确继承。
+- 旧标记 `UGKP_PARTICLES_SCHEMA1_BIN` 被拒绝。
+- FSH 旧工具仍能导入。
+
+**同步与备份**
+
+- 4 个工具文件已同步到服务器，同步后 WSL 与服务器源码无差异。
+- 备份：
+  - 本机：`/home/lss/tmp-timing-backup/noversion-cleanup-20261211`
+  - 服务器：`backup-noversion-cleanup-20261211/server-gastool-before.tar`
+
+**推送**
+
+本节连同第四十七至四十九节的源码一起提交，推送到唯一分支 main。按推送规则：
+- 根目录日志和其他 md 文件由 `.gitignore` 排除，只推送 `legacy/GPU_OPTIMIZATION_LOG.md`。
+- 不推送案例。

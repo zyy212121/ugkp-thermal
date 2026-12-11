@@ -75,7 +75,7 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     const GpuReal equilibriumHeat = GpuReal(caloric.enthalpyIncrement(particleTemperature, span));
     const GpuReal transfer = -expm1(-conductance*dt*span/(physicalMass*equilibriumHeat));
     using Storage = typename std::decay<decltype(s.pT[i])>::type;
-    ugkwp::ParticleThermalCarry<Storage> state{s.pT[i]};
+    ugkwp::ParticleThermalCarry<Storage> state{s.pT[i],readParticleHeatRemainder(s,i)};
     const auto publication = ugkwp::publishParticleThermalHeat
         (state, equilibriumHeat*transfer, Storage(s.TpMin), Storage(s.TpMax), caloric);
     if (!publication.valid)
@@ -86,6 +86,7 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
         return GpuReal(0);
     }
     s.pT[i] = state.temperature;
+    storeParticleHeatRemainder(s,i,state.specificEnthalpyResidual);
     const GpuReal booked = -GpuReal(s.pm[i])*GpuReal(publication.acceptedSpecificHeat);
     if constexpr (conservativelyAccounted)
     {

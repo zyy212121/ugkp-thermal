@@ -19,7 +19,7 @@ template<class R> UGKWP_GAS_HD inline WallPair<R> wallPairRoot(WallPair<R> x){
 // This adapter reuses their composition, admissibility and Wilke mixing logic.
 template<class R> struct WallTransportValue {
     WallPair<R> value{};
-    UGKWP_GAS_HD WallTransportValue()=default;
+    WallTransportValue()=default;
     UGKWP_GAS_HD WallTransportValue(R x):value{x,R(0)}{}
     UGKWP_GAS_HD explicit WallTransportValue(WallPair<R> x):value(x){}
     UGKWP_GAS_HD WallTransportValue& operator+=(WallTransportValue x){

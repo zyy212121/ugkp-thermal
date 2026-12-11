@@ -12,20 +12,20 @@ __device__ Real frozenReleaseKineticHeat(Real x,Real y,Real z)
     return Real(.5)*(Real(1)-k*k)*(x*x+y*y+z*z);
 }
 template<class State>
-__device__ GpuReal frozenReleaseNodeEnthalpy(const State& s,int i,int nodes)
+__device__ GpuReal frozenReleaseNodeEnthalpy(const State& s,int i)
 {
     GpuReal h=0.f;
-    for(int n=0;n<nodes;++n)
-        h+=(nodes==8?GpuReal(s.pColdNodeSpecificEnthalpy[Foam::gpuWall::coldWallSlot(s,i)*8+n])
-                    :GpuReal(s.pCold2DNodeSpecificEnthalpy[i*64+n]))/nodes;
+    for(int n=0;n<8;++n)
+        h+=GpuReal(s.pColdNodeSpecificEnthalpy[Foam::gpuWall::coldWallSlot(s,i)*8+n])/8;
     return h;
 }
 template<class State>
-__device__ void publishFrozenReleaseEnergy(State& s,int i,GpuReal h,bool cold1D=false)
+__device__ void publishFrozenReleaseEnergy(State& s,int i,GpuReal h)
 {
-    (void)cold1D;
     const ugkwp::ParticleCaloric freeLaw;
     s.pT[i]=freeLaw.temperature(h);
+    if constexpr(sizeof(GpuReal)==sizeof(float))
+        s.pThermalEnthalpyResidual[i]+=h-freeLaw.enthalpy(s.pT[i]);
 }
 
 #include "wall/GpuColdWallEnthalpyDatum.cuh"

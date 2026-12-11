@@ -10,8 +10,7 @@ template<class Vector,class PhysicalVector>
 GpuReal particleSnapshotThermalEnergy(const ParticleState<Vector,PhysicalVector>& p,int contactModel) {
     GpuReal h=ugkwp::ParticleCaloric{}.enthalpy(p.thermal.temperature);
     if(p.state&&contactModel==3){h=p.thermal.coldProfileRemainder;for(GpuReal value:p.thermal.coldNodeSpecificEnthalpy)h+=GpuReal(value)/8;}
-    if(p.state&&contactModel==4){h=0;for(GpuReal value:p.thermal.cold2DNodeSpecificEnthalpy)h+=GpuReal(value)/64;}
-    return p.mass*(h+p.thermal.coldEnthalpyDatum);
+    return p.mass*((h+p.thermal.specificEnthalpyResidual)+p.thermal.coldEnthalpyDatum);
 }
 
 
@@ -23,6 +22,7 @@ bool initializeMobileParticleHistory(ParticleState<Vector,PhysicalVector>& p,con
     const GpuReal h=p.energy/p.mass,T=law.temperature(h);
     if(!std::isfinite(T)||T<config.minimumTemperature||T>config.maximumTemperature)return false;
     p.thermal.temperature=T;
+    if constexpr(sizeof(GpuReal)==sizeof(float))p.thermal.specificEnthalpyResidual=h-law.enthalpy(T);
     p.thermal.savedVelocity[0]=p.velocity.x;p.thermal.savedVelocity[1]=p.velocity.y;p.thermal.savedVelocity[2]=p.velocity.z;
     p.thermal.initialized=true;return true;
 }

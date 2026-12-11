@@ -225,9 +225,8 @@ inline void readGpuWorkDistribution
     {
         WarningInFunction
             << "schedulingProperties: gasCell L0 is the reference path "
-            << "(per-particle atomic scatter). It is kept for comparison "
-            << "and for the legacy coldWall2D contact model; the default "
-            << "is L1." << endl;
+            << "(per-particle atomic scatter). It is kept for comparison; "
+            << "the default is L1." << endl;
     }
     if (boundaryFace == GpuBoundaryFaceLevel::B0)
     {

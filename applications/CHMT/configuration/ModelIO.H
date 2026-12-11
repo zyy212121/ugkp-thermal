@@ -41,8 +41,6 @@ namespace chmt {
             m.modelName = text(d, "modelName");
             m.materialSource = text(d, "materialSource");
             m.mechanismSource = text(d, "mechanismSource");
-            m.sourceFingerprint = CHMT_SOURCE_FINGERPRINT;
-            m.baseCommit = CHMT_UPSTREAM_BASE;
             std::string error;
             const Foam::wordList names(d.lookup("condensedNames"));
 

@@ -53,23 +53,31 @@ __global__ void gatherInterfaceExchangeKernel
     s.interfaceCombinedEnergy[slot]=energy;
     s.interfaceCombinedEnergy[count+slot]=gradient;
     const auto denominator=s.interfaceAreas[slot]*GpuWallEnergy(heatInterval);
-    s.interfacePreview[slot]=gas/denominator;
-    s.interfacePreview[count+slot]=deposited/denominator;
+    s.interfacePreview[slot]=deposited/denominator;
     const auto* output=s.particleContactOutput;
     const auto rebound=output?ugkp::gpu::contactLedgerValue(output,s.nFaces,face).high:reflected;
     const auto lens=output?ugkp::gpu::contactLedgerValue(output+2*size_t(s.nFaces),s.nFaces,face).high:GpuWallEnergy(0);
-    s.interfacePreview[2*count+slot]=rebound/denominator;
-    s.interfacePreview[3*count+slot]=lens/denominator;
+    s.interfacePreview[count+slot]=rebound/denominator;
+    s.interfacePreview[2*count+slot]=lens/denominator;
+}
+
+__global__ void gatherBoundaryGasFluxKernel(const GpuWallEnergyState* state)
+{
+    const auto& s=*state;
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=s.nFaces-s.nInternalFaces)return;
+    s.boundaryGasFlux[i]=s.gasWallEnergy[s.nInternalFaces+i]
+        /(s.boundaryAreas[i]*GpuWallEnergy(s.interfaceInterval[0]));
 }
 
 size_t interfacePreviewCount(const GpuWallEnergyState* s)
 {
-    return 4*size_t(s->nEnabledFaces)+2*size_t(s->nInterfaceSolidFaces);
+    return 3*size_t(s->nEnabledFaces)+2*size_t(s->nInterfaceSolidFaces);
 }
 
 ugkp::gpu::ThermalInterfaceEnergyDeviceView interfaceEnergyView(const GpuWallEnergyState* s)
 {
-    const auto energy=s->interfacePreview?s->interfacePreview+4*size_t(s->nEnabledFaces):nullptr;
+    const auto energy=s->interfacePreview?s->interfacePreview+3*size_t(s->nEnabledFaces):nullptr;
     return {true,s->nInterfaceSolidFaces,energy,nullptr,s->interfaceInterval,
         energy?energy+s->nInterfaceSolidFaces:nullptr,s->interfaceInterval?s->interfaceInterval+1:nullptr};
 }
@@ -97,11 +105,17 @@ int prepareInterfaceExchange(GpuWallEnergyState* s,double h,double r,
     gatherInterfaceExchangeKernel<<<count?(count-1)/width+1:1,width,0,stream>>>(
         s->deviceState,h,r,boundaryRadiation,event);
     auto error=cudaGetLastError();
+    const int boundary=s->nFaces-s->nInternalFaces;
+    if(error==cudaSuccess&&boundary>0&&s->boundaryGasFlux)
+    {
+        gatherBoundaryGasFluxKernel<<<(boundary-1)/width+1,width,0,stream>>>(s->deviceState);
+        error=cudaGetLastError();
+    }
     if(error==cudaSuccess&&rows)
     {
         ugkp::interfaceExchange::sumMappedFaceValues<<<(rows-1)/width+1,width,0,stream>>>(
             rows,s->interfaceRowOffsets,s->interfaceSourceIndices,s->interfaceCombinedEnergy,
-            s->interfacePreview+4*size_t(count),count);
+            s->interfacePreview+3*size_t(count),count);
         error=cudaGetLastError();
     }
     if(error==cudaSuccess)return 0;
@@ -216,7 +230,12 @@ extern "C" int ugkwpGpuResidentStrictBorrowInterfaceExchange(void* handle,ugkp::
 }
 extern "C" int ugkwpGpuResidentStrictCollectInterfaceExchange(void* handle,double* output){
     auto* s=asState(handle);if(validateState(s,"publish interface exchange")!=0)return 1;
-    return copyToHost(s,output,s->interfacePreview,4*size_t(s->nEnabledFaces),"publish interface exchange");
+    return copyToHost(s,output,s->interfacePreview,3*size_t(s->nEnabledFaces),"publish interface exchange");
+}
+extern "C" int ugkwpGpuResidentStrictCollectBoundaryGasFlux(void* handle,double* output){
+    auto* s=asState(handle);if(!output||validateState(s,"publish boundary gas flux")!=0)return 1;
+    if(!s->boundaryGasFlux){setLastErrorText(s,"boundary gas flux is not configured");return 1;}
+    return copyToHost(s,output,s->boundaryGasFlux,size_t(s->nFaces-s->nInternalFaces),"publish boundary gas flux");
 }
 
 extern "C" int ugkwpGpuResidentStrictPreviewInterfaceExchangeDevice

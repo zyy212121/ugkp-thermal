@@ -7,10 +7,7 @@ from thermal_particle_restart_schema7 import field_specs as legacy_specs
 from particle_restart_io import ParticleRestartError, binary_chunks, read_header, validate_particle_mass
 from gas_particle_restart import ALL_FIELDS as REQUIRED_FIELDS
 
-CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE64_COLD_PROFILE_BIN"
-SINGLE_STATE_CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA10_FP32_SINGLE_STATE_BIN"
 FSH_MARKER = "UGKP_FSH_PARTICLES_SCHEMA8_FP64_FIELDS_BIN"
-LEGACY_CHT_MARKER = "UGKP_CHT_PARTICLES_SCHEMA8_THERMAL_CARRY_BIN"
 PROFILES = {"pColdNodeSpecificEnthalpy", "pCold2DNodeSpecificEnthalpy"}
 
 
@@ -84,9 +81,9 @@ def normalize(chunk, marker):
     return result
 
 
-def write_restart(path, chunks, total, chunk_particles, *, cht=False):
+def write_restart(path, chunks, total, chunk_particles):
     import os
-    marker = CHT_MARKER if cht else FSH_MARKER
+    marker = FSH_MARKER
     specs = field_specs(marker)
     if total < 0 or not 0 < chunk_particles <= 0xFFFFFFFF:
         raise ParticleRestartError(f"{path}: invalid output particle count or chunk size")

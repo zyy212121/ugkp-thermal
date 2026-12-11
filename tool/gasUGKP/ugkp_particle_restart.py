@@ -12,6 +12,7 @@ from gas_particle_restart import (
     ParticleRestartError,
     collect_restart,
     iter_restart_chunks,
+    restart_precision,
     sha256,
     write_ugkp_restart,
 )

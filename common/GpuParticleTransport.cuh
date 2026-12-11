@@ -298,24 +298,9 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             s.pContactPeakFraction[i] =
                 contactPeakFraction;
             if (coldWall1D)
-            {
                 initialiseColdWallParticleState(s, i, s.pT[i]);
-                clearColdWall2DParticleState(s, i);
-            }
-            else if
-            (
-                wallInteractionType
-             == Foam::gpuThermal::particleWallColdWall2D
-            )
-            {
-                clearColdWallParticleState(s, i);
-                initialiseColdWall2DParticleState(s, i, s.pT[i]);
-            }
             else
-            {
                 clearColdWallParticleState(s, i);
-                clearColdWall2DParticleState(s, i);
-            }
             remainingDt = GPU_OPERATOR_G(0.0);
             break;
         }

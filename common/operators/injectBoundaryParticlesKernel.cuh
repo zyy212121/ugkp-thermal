@@ -174,7 +174,6 @@ __global__ void injectBoundaryParticlesKernel
 #endif
         ugkp::resetColdWallEnthalpyDatum(s, slot);
         clearColdWallParticleState(s, slot);
-        clearColdWall2DParticleState(s, slot);
 #endif
         s.pRng[slot] = rng;
         s.pOrigId[slot] = identity;

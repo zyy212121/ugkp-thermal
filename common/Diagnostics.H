@@ -132,9 +132,8 @@ UGKP_DIAGNOSTIC_HD inline void beginOperation(DeviceContext& context,
 UGKP_DIAGNOSTIC_HD inline bool hasFatal(const DeviceContext* context) {
     return context && detail::read(&context->fatalClaim) != 0;
 }
-UGKP_DIAGNOSTIC_HD inline void recordFatal(DeviceContext* context, const Record& input);
-UGKP_DIAGNOSTIC_HD inline void recordWarning(DeviceContext* context, const Record& input) {
-    if (!isWarning(input.code)) { recordFatal(context,input); return; }
+namespace detail {
+UGKP_DIAGNOSTIC_HD inline void storeWarning(DeviceContext* context, const Record& input) {
     if (!context) return;
     const std::uint32_t index = static_cast<std::uint32_t>(input.code) - 101u;
     WarningSlot& slot = context->warnings[index];
@@ -149,10 +148,7 @@ UGKP_DIAGNOSTIC_HD inline void recordWarning(DeviceContext* context, const Recor
         slot.sample = record;
     }
 }
-UGKP_DIAGNOSTIC_HD inline void recordFatal(DeviceContext* context, const Record& input) {
-
-
-    if (isWarning(input.code)) { recordWarning(context, input); return; }
+UGKP_DIAGNOSTIC_HD inline void storeFatal(DeviceContext* context, const Record& input) {
     if (!context) {
 #ifdef __CUDA_ARCH__
         asm volatile("trap;");
@@ -170,6 +166,15 @@ UGKP_DIAGNOSTIC_HD inline void recordFatal(DeviceContext* context, const Record&
         }
         context->firstFatal = record;
     }
+}
+}
+UGKP_DIAGNOSTIC_HD inline void recordWarning(DeviceContext* context, const Record& input) {
+    if (isWarning(input.code)) detail::storeWarning(context, input);
+    else detail::storeFatal(context, input);
+}
+UGKP_DIAGNOSTIC_HD inline void recordFatal(DeviceContext* context, const Record& input) {
+    if (isWarning(input.code)) detail::storeWarning(context, input);
+    else detail::storeFatal(context, input);
 }
 #ifdef __CUDACC__
 

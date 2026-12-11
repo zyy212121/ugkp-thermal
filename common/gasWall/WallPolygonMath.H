@@ -5,8 +5,10 @@
 #include <cstddef>
 #ifdef __CUDACC__
 #define UGKP_WALL_GEOMETRY_HD __host__ __device__
+#define UGKP_WALL_CONTAINER_CHECK _Pragma("nv_exec_check_disable")
 #else
 #define UGKP_WALL_GEOMETRY_HD
+#define UGKP_WALL_CONTAINER_CHECK
 #endif
 namespace ugkwp { namespace gaswall { namespace wallGeometryDetail {
 template<class R> using Vec=std::array<R,3>;
@@ -22,6 +24,7 @@ template<class R> UGKP_WALL_GEOMETRY_HD inline R turn(const Vec<R>& a,const Vec<
 
 
 
+UGKP_WALL_CONTAINER_CHECK
 template<class R,class Mesh,class Ring,class Output>
 UGKP_WALL_GEOMETRY_HD bool triangulateWallPolygon(const Mesh& m,Ring& ring,Output& out){
     const Vec<R> anchor=m.points[ring[0]];Vec<R> area{};
@@ -71,3 +74,4 @@ UGKP_WALL_GEOMETRY_HD bool triangulateWallPolygon(const Mesh& m,Ring& ring,Outpu
 }
 }}}
 #undef UGKP_WALL_GEOMETRY_HD
+#undef UGKP_WALL_CONTAINER_CHECK

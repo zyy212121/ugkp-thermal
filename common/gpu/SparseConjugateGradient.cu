@@ -65,7 +65,7 @@ __host__ __device__ inline int sparseThreads(){
 
 template<class T> struct VcPointer {
  T* direct=nullptr;void* const* slot=nullptr;
- __host__ __device__ VcPointer()=default;
+ VcPointer()=default;
  __host__ __device__ VcPointer(T* p):direct(p){}
  __host__ __device__ VcPointer(T* p,void* const* s):direct(p),slot(s){}
  template<class U> __host__ __device__ VcPointer(const VcPointer<U>& p):direct(p.direct),slot(p.slot){}
@@ -205,7 +205,6 @@ struct MatrixOperator {
 };
 
 
-__global__ void initializeDispatch(int* state){if(!threadIdx.x)*state=2;}
 __global__ void classifyCoupling(int n,MatrixOperator matrix,int* state){
  if(matrix.refreshFlags&&(!matrix.refreshFlags[0]||matrix.refreshFlags[19]))return;
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x){
@@ -262,10 +261,6 @@ __global__ void vcCacheObserve(int* flags,const int* valid){
  if(threadIdx.x||(valid&&*valid!=1)||!flags[14]||flags[19])return;
  flags[2]=1;flags[3]|=flags[0];flags[4]|=flags[1];if(flags[0])flags[12]=0;if(flags[1])flags[11]=0;
  flags[6]+=flags[5]!=0;flags[7]+=flags[10]!=0;
-}
-__global__ void vcCacheCommit(int* flags,int* built,const int* valid){
- if(threadIdx.x||*valid!=1||!flags[14])return;
- flags[8]=flags[6];flags[9]=flags[7];flags[3]=0;flags[4]=0;flags[11]=1;flags[12]=1;*built=1;
 }
 __global__ void vcCommitHierarchy(int count,int** allFlags,int** allBuilt,const int* depth,const int* valid){
  int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count||i>*depth||*valid!=1)return;int* flags=allFlags[i];

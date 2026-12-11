@@ -10,6 +10,7 @@
 #define GpuResidentStrict_H
 
 #include "ParticleTrackingFace.H"
+#include "PrecisionBuild.H"
 #include "fvCFD.H"
 #include "FoamAdvanceProgress.H"
 #include "../../../common/FoamSolverScheme.H"
@@ -292,7 +293,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const int* pCellId,
     const int* pStatus,
     const unsigned long long* pRng,
-    const unsigned long long* pOrigId
+    const unsigned long long* pOrigId,
+    const double* pHeatRemainder
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
@@ -313,7 +315,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     int* pCellId,
     int* pStatus,
     unsigned long long* pRng,
-    unsigned long long* pOrigId
+    unsigned long long* pOrigId,
+    double* pHeatRemainder
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadEpsGPrev
@@ -383,7 +386,6 @@ protected:
     label hostMirrorCells_;
     label hostMirrorFaces_;
     const fvMesh* residentMesh_;
-    scalar legacyRestartParcelMass_;
 
 public:
     void configureAdvance(const ugkp::gpu::AdvanceState& state,bool pureGas){
@@ -430,8 +432,7 @@ public:
         handle_(nullptr),
         hostMirrorCells_(0),
         hostMirrorFaces_(0),
-        residentMesh_(nullptr),
-        legacyRestartParcelMass_(0)
+        residentMesh_(nullptr)
     {}
 
     ~GpuResidentStrictBase()
@@ -467,7 +468,6 @@ protected:
         const volScalarField& Tp,
         const volScalarField& dMeanCell,
         const scalar injectionParcelMass,
-        const scalar legacyRestartParcelMass,
         const label particleCapacity,
         const label maxFaceWalkHops,
         const unsigned long long rngSeed,
@@ -522,7 +522,6 @@ protected:
         hostMirrorCells_ = nCells;
         hostMirrorFaces_ = nFaces;
         residentMesh_ = &mesh;
-        legacyRestartParcelMass_ = legacyRestartParcelMass;
 
 
 
@@ -1244,6 +1243,7 @@ public:
                 nullptr,
                 nullptr,
                 nullptr,
+                nullptr,
                 nullptr
             ),
             "query GPU resident particle restart mirror count"
@@ -1263,6 +1263,7 @@ public:
         List<int> pStatus(nParticles);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
+        Field<double> pHeatRemainder(nParticles,0.0);
 
         if (nParticles > 0)
         {
@@ -1286,7 +1287,8 @@ public:
                     pCellId.begin(),
                     pStatus.begin(),
                     pRng.begin(),
-                    pOrigId.begin()
+                    pOrigId.begin(),
+                    pHeatRemainder.begin()
                 ),
                 "download GPU resident particle restart mirror"
             );
@@ -1295,7 +1297,7 @@ public:
         const fileName restartFile = particleRestartFile(runTime);
         const auto writeEps=prepareEpsGPrevRestartMirror(runTime);
         const auto writeSource=prepareSourceResidualRestartMirror(runTime);
-        return [px=std::move(px), py=std::move(py), pz=std::move(pz), pux=std::move(pux), puy=std::move(puy), puz=std::move(puz), pT=std::move(pT), pTheta=std::move(pTheta), pd=std::move(pd), pm=std::move(pm), pCellId=std::move(pCellId), pStatus=std::move(pStatus), pRng=std::move(pRng), pOrigId=std::move(pOrigId), nParticles, restartFile, writeEps, writeSource]() {
+        return [px=std::move(px), py=std::move(py), pz=std::move(pz), pux=std::move(pux), puy=std::move(puy), puz=std::move(puz), pT=std::move(pT), pTheta=std::move(pTheta), pd=std::move(pd), pm=std::move(pm), pCellId=std::move(pCellId), pStatus=std::move(pStatus), pRng=std::move(pRng), pOrigId=std::move(pOrigId), pHeatRemainder=std::move(pHeatRemainder), nParticles, restartFile, writeEps, writeSource]() {
         std::ofstream os
         (
             restartFile.c_str(),
@@ -1309,7 +1311,7 @@ public:
         }
 
         const label binaryChunkParticles = 262144;
-        os << "UGKP_PARTICLES_SCHEMA1_BIN "
+        os << (ugkp::precision::compiledBits==32 ? "FP32 " : "FP64 ")
            << nParticles << ' ' << binaryChunkParticles << '\n';
         for
         (
@@ -1337,6 +1339,8 @@ public:
             writeBinaryParticleBlock(os, pStatus.begin() + offset, count, "pStatus", restartFile);
             writeBinaryParticleBlock(os, pRng.begin() + offset, count, "pRng", restartFile);
             writeBinaryParticleBlock(os, pOrigId.begin() + offset, count, "pOrigId", restartFile);
+            if (ugkp::precision::compiledBits==32)
+                writeBinaryParticleBlock(os, pHeatRemainder.begin() + offset, count, "pHeatRemainder", restartFile);
         }
         os.flush();
         if (!os.good())
@@ -1441,7 +1445,7 @@ public:
         }
         os.setf(std::ios::scientific);
         os.precision(std::numeric_limits<double>::max_digits10);
-        os << "UGKP_SOURCE_RESIDUAL_SCHEMA1 " << nSources << '\n';
+        os << nSources << '\n';
         for (label i = 0; i < nSources; ++i)
         {
             os << sourceFace[i] << ' ' << residualMass[i] << '\n';
@@ -1780,53 +1784,19 @@ protected:
             restartFile.c_str(),
             std::ios::in | std::ios::binary
         );
-        string restartHeader;
+        std::string precision;
         label nParticles = 0;
-        if (!(is >> restartHeader >> nParticles) || nParticles < 0)
-            failParticleRestartInput(restartFile,"missing or invalid particle count");
-
-        const bool binaryRestart = restartHeader.size()>=4 &&
-            restartHeader.compare(restartHeader.size()-4,4,"_BIN")==0;
-        std::string headerSuffix;
-        std::getline(is,headerSuffix);
-        bool weightedBinaryRestart=false;
-        if(binaryRestart)
-        {
-            const auto payload=is.tellg();
-            if(payload<0)
-                failParticleRestartInput(restartFile,"cannot locate the binary particle payload");
-            is.seekg(0,std::ios::end);
-            const std::streamoff bytes=is.tellg()-payload;
-            if(!is || bytes<0)
-                failParticleRestartInput(restartFile,"cannot determine the binary particle payload extent");
-            const auto exactLayout=[&](std::streamoff particleBytes){
-                is.clear();
-                is.seekg(payload);
-                std::streamoff available=bytes;
-                label remaining=nParticles;
-                while(remaining>0)
-                {
-                    unsigned char raw[4];
-                    if(available<4||!is.read(reinterpret_cast<char*>(raw),sizeof(raw)))return false;
-                    available-=sizeof(raw);
-                    const auto count=std::uint32_t(raw[0])|(std::uint32_t(raw[1])<<8)|
-                        (std::uint32_t(raw[2])<<16)|(std::uint32_t(raw[3])<<24);
-                    const auto fields=particleBytes*count;
-                    if(count>static_cast<std::uint32_t>(remaining)||fields>available)return false;
-                    is.seekg(fields,std::ios::cur);
-                    available-=fields;
-                    remaining-=count;
-                }
-                return available==0;
-            };
-            constexpr auto baseBytes=9*sizeof(double)+2*sizeof(std::int32_t)+2*sizeof(std::uint64_t);
-            weightedBinaryRestart=exactLayout(baseBytes+sizeof(double)) ||
-                (!exactLayout(baseBytes) && restartHeader!="UGKP_PARTICLES_SCHEMA5_BIN");
-            is.clear();
-            is.seekg(payload);
-        }
-        if(!weightedBinaryRestart && nParticles && !(std::isfinite(legacyRestartParcelMass_)&&legacyRestartParcelMass_>0))
-            failParticleRestartInput(restartFile,"missing finite positive pm or legacyRestartParcelMass");
+        label chunkLimit = 0;
+        if (!(is >> precision >> nParticles >> chunkLimit) || nParticles < 0 || chunkLimit <= 0)
+            failParticleRestartInput(restartFile,"invalid particle count or chunk limit");
+        if (precision != "FP32" && precision != "FP64")
+            failParticleRestartInput(restartFile,"expected FP32 or FP64 particle header");
+        char separator = 0;
+        is.get(separator);
+        if (separator == '\r') is.get(separator);
+        if (separator != '\n')
+            failParticleRestartInput(restartFile,"invalid particle header terminator");
+        const bool withHeat = precision == "FP32";
         Field<double> px(nParticles);
         Field<double> py(nParticles);
         Field<double> pz(nParticles);
@@ -1836,82 +1806,51 @@ protected:
         Field<double> pT(nParticles);
         Field<double> pTheta(nParticles);
         Field<double> pd(nParticles);
-        Field<double> pm(nParticles, legacyRestartParcelMass_);
+        Field<double> pm(nParticles);
         List<int> pCellId(nParticles);
         List<int> pStatus(nParticles);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
+        Field<double> pHeatRemainder(nParticles,0.0);
 
-        if (!binaryRestart)
+        label offset = 0;
+        while (offset < nParticles)
         {
-            string line;
-            for (label i = 0; i < nParticles; ++i)
+            std::uint32_t chunkCount = 0u;
+            readBinaryParticleBlock
+            (
+                is,
+                &chunkCount,
+                1,
+                "binary restart chunk count",
+                restartFile
+            );
+            const label remaining = nParticles - offset;
+            if
+            (
+                !chunkCount || chunkCount > static_cast<std::uint32_t>(std::min(chunkLimit, remaining))
+            )
             {
-                do
-                {
-                    std::getline(is, line);
-                }
-                while (line.empty() && is.good());
-
-                std::istringstream ls(line);
-                if
-                (
-                    !(
-                        ls  >> px[i] >> py[i] >> pz[i]
-                            >> pux[i] >> puy[i] >> puz[i]
-                            >> pT[i] >> pTheta[i] >> pd[i]
-                            >> pCellId[i] >> pStatus[i]
-                            >> pRng[i] >> pOrigId[i]
-                     )
-                )
-                {
-                    failParticleRestartInput(restartFile,"incomplete text fields at particle "+std::to_string(i));
-                }
+                failParticleRestartInput(restartFile,"invalid chunk count at particle "+std::to_string(offset));
             }
-        }
-        else
-        {
-            label offset = 0;
-            while (offset < nParticles)
-            {
-                std::uint32_t chunkCount = 0u;
-                readBinaryParticleBlock
-                (
-                    is,
-                    &chunkCount,
-                    1,
-                    "binary restart chunk count",
-                    restartFile
-                );
-                const label remaining = nParticles - offset;
-                if
-                (
-                    chunkCount > static_cast<std::uint32_t>(remaining)
-                )
-                {
-                    failParticleRestartInput(restartFile,"invalid chunk count at particle "+std::to_string(offset));
-                }
-                if(chunkCount==0)continue;
-                const label count = static_cast<label>(chunkCount);
-                readBinaryParticleBlock(is, px.begin() + offset, count, "px", restartFile);
-                readBinaryParticleBlock(is, py.begin() + offset, count, "py", restartFile);
-                readBinaryParticleBlock(is, pz.begin() + offset, count, "pz", restartFile);
-                readBinaryParticleBlock(is, pux.begin() + offset, count, "pux", restartFile);
-                readBinaryParticleBlock(is, puy.begin() + offset, count, "puy", restartFile);
-                readBinaryParticleBlock(is, puz.begin() + offset, count, "puz", restartFile);
-                readBinaryParticleBlock(is, pT.begin() + offset, count, "pT", restartFile);
-                readBinaryParticleBlock(is, pTheta.begin() + offset, count, "pTheta", restartFile);
-                readBinaryParticleBlock(is, pd.begin() + offset, count, "pd", restartFile);
-                if (weightedBinaryRestart)
-                {
-                    readBinaryParticleBlock(is, pm.begin() + offset, count, "pm", restartFile);
-                }
-                readBinaryParticleBlock(is, pCellId.begin() + offset, count, "pCellId", restartFile);
-                readBinaryParticleBlock(is, pStatus.begin() + offset, count, "pStatus", restartFile);
-                readBinaryParticleBlock(is, pRng.begin() + offset, count, "pRng", restartFile);
-                readBinaryParticleBlock(is, pOrigId.begin() + offset, count, "pOrigId", restartFile);
-                offset += count;
-            }
+            const label count = static_cast<label>(chunkCount);
+            readBinaryParticleBlock(is, px.begin() + offset, count, "px", restartFile);
+            readBinaryParticleBlock(is, py.begin() + offset, count, "py", restartFile);
+            readBinaryParticleBlock(is, pz.begin() + offset, count, "pz", restartFile);
+            readBinaryParticleBlock(is, pux.begin() + offset, count, "pux", restartFile);
+            readBinaryParticleBlock(is, puy.begin() + offset, count, "puy", restartFile);
+            readBinaryParticleBlock(is, puz.begin() + offset, count, "puz", restartFile);
+            readBinaryParticleBlock(is, pT.begin() + offset, count, "pT", restartFile);
+            readBinaryParticleBlock(is, pTheta.begin() + offset, count, "pTheta", restartFile);
+            readBinaryParticleBlock(is, pd.begin() + offset, count, "pd", restartFile);
+            readBinaryParticleBlock(is, pm.begin() + offset, count, "pm", restartFile);
+            readBinaryParticleBlock(is, pCellId.begin() + offset, count, "pCellId", restartFile);
+            readBinaryParticleBlock(is, pStatus.begin() + offset, count, "pStatus", restartFile);
+            readBinaryParticleBlock(is, pRng.begin() + offset, count, "pRng", restartFile);
+            readBinaryParticleBlock(is, pOrigId.begin() + offset, count, "pOrigId", restartFile);
+            if (withHeat)
+                readBinaryParticleBlock(is, pHeatRemainder.begin() + offset, count, "pHeatRemainder", restartFile);
+            offset += count;
         }
 
         check
@@ -1933,7 +1872,8 @@ protected:
                 pCellId.begin(),
                 pStatus.begin(),
                 pRng.begin(),
-                pOrigId.begin()
+                pOrigId.begin(),
+                pHeatRemainder.begin()
             ),
             "upload GPU resident particle restart mirror"
         );
@@ -2007,11 +1947,10 @@ protected:
         }
 
         std::ifstream is(restartFile.c_str());
-        string version;
         label nSources = 0;
         if
         (
-            !(is >> version >> nSources)
+            !(is >> nSources) || nSources < 0
         )
         {
             FatalErrorInFunction
@@ -2911,7 +2850,6 @@ public:
         const volScalarField& Tp,
         const volScalarField& dMeanCell,
         const scalar injectionParcelMass,
-        const scalar legacyRestartParcelMass,
         const label particleCapacity,
         const label maxFaceWalkHops,
         const unsigned long long rngSeed,
@@ -2972,7 +2910,6 @@ public:
             Tp,
             dMeanCell,
             injectionParcelMass,
-            legacyRestartParcelMass,
             particleCapacity,
             maxFaceWalkHops,
             rngSeed,

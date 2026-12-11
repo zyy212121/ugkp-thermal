@@ -89,20 +89,6 @@ bool finiteScalar(const scalar value)
     return std::isfinite(static_cast<double>(value));
 }
 
-GpuReal relativeTemperatureChange
-(
-    const scalarField& previous,
-    const scalarField& current
-)
-{
-    GpuReal maximum=0;
-    forAll(current,cellI){
-        const GpuReal now=GpuReal(current[cellI]),before=GpuReal(previous[cellI]);
-        maximum=std::max(maximum,std::abs(now-before)/std::max(std::max(std::abs(now),std::abs(before)),GpuReal(1)));
-    }
-    return maximum;
-}
-
 bool isCoupledPatch(const labelList& coupledPatchIds, const label patchI)
 {
     forAll(coupledPatchIds, coupledI)
@@ -1259,22 +1245,7 @@ public:
     {
         const dictionary& coupling =
             exactSubDictionary(resolvedConfiguration, "solidThermalCoupling");
-        const entry* versionEntry =
-            coupling.lookupEntryPtr("formatVersion", false, false);
-        label formatVersion = 0;
-        if (versionEntry && versionEntry->isStream())
-        {
-            const ITstream& version = versionEntry->stream();
-            if (!version.empty() && version[0].isLabel())
-            {
-                formatVersion = version[0].labelToken();
-            }
-        }
-
-
-        threeRegion = formatVersion == 2
-          || (formatVersion != 1
-           && coupling.found("solidSolidInterfaces", false, false));
+        threeRegion = coupling.found("solidSolidInterfaces", false, false);
         radiationEnabled=coupling.lookupOrDefault<bool>("radiationEnabled",true);
         couplingClock=ugkp::thermal::readOutputCouplingClock(runTime,radiationEnabled);
         Info<<"CHT_COUPLING_CLOCK outputPeriod="<<couplingClock.outputPeriod
@@ -1720,12 +1691,7 @@ public:
         );
         if (!Foam::isFile(pendingPath))
         {
-
-
-
-            const bool legacyReset = restartState.formatVersion >= 1
-                                  && restartState.formatVersion <= 3;
-            if (!restartState.initialState && !legacyReset)
+            if (!restartState.initialState)
             {
                 solidFailure("restart is missing its required pending wall-energy ledger");
             }
@@ -1737,11 +1703,10 @@ public:
                 runTime.timePath(),
                 runTime.value(),
                 restartState.completedSimulationTimeS,
-                restartState.fluidMeshTopologySha1,
                 fluidMesh.nFaces()
             );
-        const labelList& configuredFaces =
-            resident.configuredGasWallEnergyFaceIds();
+        const labelList configuredFaces =
+            resident.pendingWallEnergyFaceIds();
         const bool sameOrder = pending.faceIds.size() == configuredFaces.size()
          && (configuredFaces.empty() || std::memcmp
             (pending.faceIds.begin(), configuredFaces.begin(),
@@ -1800,9 +1765,8 @@ public:
         pending.checkpointSimulationTimeS = runTime.value();
         pending.completedExchangeSimulationTimeS =
             state.completedSimulationTimeS;
-        pending.fluidMeshTopologySha1 = state.fluidMeshTopologySha1;
         pending.nMeshFaces = fluidMesh.nFaces();
-        pending.faceIds = resident.configuredGasWallEnergyFaceIds();
+        pending.faceIds = resident.pendingWallEnergyFaceIds();
         resident.peekPendingWallEnergyLedgers
         (
             pending.gasConvectiveEnergyJ,
@@ -1846,7 +1810,6 @@ public:
         os << "FoamFile\n{\nversion 2.0;\nformat ascii;\nclass dictionary;\n"
            << "location \"" << runTime.timeName() << "\";\n"
            << "object gpuPendingWallEnergyLedgers;\n}\n\n"
-           << "formatVersion 1;\n"
            << "checkpointSimulationTimeS "
            << pending.checkpointSimulationTimeS << ";\n"
            << "completedExchangeSimulationTimeS "
@@ -2147,7 +2110,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::collectDeviceEvents(const ugkp:
     if(!state.committed)solidFailure("thermal parent result was not committed");
     d.solidCandidateSolver->acceptResidentContact();if(d.threeRegion)d.auxiliaryCandidateSolver->acceptResidentContact();
     if(advance.submissionRadiationEvents&&d.radiationEnabled)d.particleRadiationCoupler->acceptParentSolve();
-    auto completed=d.writeState.committedState();completed.formatVersion=4;completed.initialState=false;
+    auto completed=d.writeState.committedState();completed.initialState=false;
     completed.exchangeSequence=state.sequence;completed.previousExchangeSimulationTimeS=state.previousTime;
     completed.completedSimulationTimeS=state.completedTime;completed.completedRadiationSimulationTimeS=state.completedRadiationTime;
     completed.completedTimeIndex=state.completedStep;
@@ -2257,7 +2220,6 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
 
         scalarField compactRadiationEnergy;
         List<scalarField> solidEnergy,gradientEnergy;
-        List<scalarField> gasHeatFlux;
         List<scalarField> depositedHeatFlux;
         List<scalarField> reflectedHeatFlux;
         List<scalarField> lensHeatFlux;
@@ -2270,7 +2232,7 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
         }else data_->resident.previewInterfaceExchange
         (
             deltaTExchange, compactRadiationEnergy, solidEnergy,
-            gasHeatFlux, depositedHeatFlux, reflectedHeatFlux, lensHeatFlux,
+            depositedHeatFlux, reflectedHeatFlux, lensHeatFlux,
             radiationDue ? &radiation().resident : nullptr, &residentSolidEnergy,
             radiationDue?elapsedSinceRadiation:0,&gradientEnergy
         );
@@ -2353,18 +2315,13 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
         data_->resident.resetGasWallEnergy();
         data_->resident.resetParticleWallHeatLedgers();
         if(!residentSolid){
+        List<scalarField> gasHeatFlux;
+        data_->resident.collectBoundaryGasFlux(data_->fluidMesh,gasHeatFlux);
         data_->gasConvectiveWallHeatFlux->primitiveFieldRef() = scalar(0);
         forAll(data_->gasConvectiveWallHeatFlux->boundaryField(), patchI)
         {
             data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[patchI] =
-                scalar(0);
-        }
-        forAll(data_->mapper->fluidPatchIds(), pairI)
-        {
-            const label patchI = data_->mapper->fluidPatchIds()[pairI];
-            auto& flux =
-                data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[patchI];
-            flux = gasHeatFlux[pairI];
+                gasHeatFlux[patchI];
         }
         data_->particleStuckWallHeatFlux->primitiveFieldRef() = scalar(0);
         data_->particleReflectedWallHeatFlux->primitiveFieldRef() = scalar(0);
@@ -2420,7 +2377,6 @@ GpuThermalCouplingResult GpuSolidThermalCoupler::exchangeIfDue
         }
         ThermalExchangeRestartState completed =
             data_->writeState.committedState();
-        completed.formatVersion = 4;
         completed.initialState = false;
         completed.exchangeSequence = decision.exchangeSequence;
         completed.previousExchangeSimulationTimeS =
@@ -2524,19 +2480,19 @@ label GpuSolidThermalCoupler::persistAtWriteTime
 
 
         List<scalarField> gas,deposited,reflected,lens;
-        data_->resident.collectInterfaceExchange(gas,deposited,reflected,lens);
+        data_->resident.collectBoundaryGasFlux(data_->fluidMesh,gas);
+        data_->resident.collectInterfaceExchange(deposited,reflected,lens);
         data_->gasConvectiveWallHeatFlux->primitiveFieldRef()=scalar(0);
         data_->particleStuckWallHeatFlux->primitiveFieldRef()=scalar(0);
         data_->particleReflectedWallHeatFlux->primitiveFieldRef()=scalar(0);
         data_->particleLensWallHeatFlux->primitiveFieldRef()=scalar(0);
         forAll(data_->gasConvectiveWallHeatFlux->boundaryField(),p){
-            data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
+            data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[p]=gas[p];
             data_->particleStuckWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
             data_->particleLensWallHeatFlux->boundaryFieldRef()[p]=scalar(0);
         }
         forAll(data_->mapper->fluidPatchIds(),i){const label p=data_->mapper->fluidPatchIds()[i];
-            data_->gasConvectiveWallHeatFlux->boundaryFieldRef()[p]=gas[i];
             data_->particleStuckWallHeatFlux->boundaryFieldRef()[p]=deposited[i];
             data_->particleReflectedWallHeatFlux->boundaryFieldRef()[p]=reflected[i];
             data_->particleLensWallHeatFlux->boundaryFieldRef()[p]=lens[i];
@@ -2544,7 +2500,6 @@ label GpuSolidThermalCoupler::persistAtWriteTime
     }
     ThermalExchangeRestartState completed =
         data_->writeState.committedState();
-    completed.formatVersion = 4;
     const PendingWallEnergyLedgerSnapshot pendingWallEnergy =
         data_->pendingWallEnergySnapshot(completed);
     const std::pair<fileName, fileName> preparedPendingWallEnergy =
@@ -2564,8 +2519,7 @@ label GpuSolidThermalCoupler::persistAtWriteTime
         data_->particleRadiationWallHeatFlux->primitiveFieldRef()=scalar(0);
         forAll(data_->particleRadiationWallHeatFlux->boundaryField(),patchI)
             data_->particleRadiationWallHeatFlux->boundaryFieldRef()[patchI]=scalar(0);
-        forAll(data_->mapper->fluidPatchIds(),pairI){
-            const label patchI=data_->mapper->fluidPatchIds()[pairI];
+        forAll(data_->particleRadiationWallHeatFlux->boundaryField(),patchI){
             auto& flux=data_->particleRadiationWallHeatFlux->boundaryFieldRef()[patchI];
             const auto& energy=radiation[patchI];
             const auto& area=data_->fluidMesh.magSf().boundaryField()[patchI];

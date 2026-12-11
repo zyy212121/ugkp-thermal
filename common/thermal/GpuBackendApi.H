@@ -223,9 +223,6 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
-    const float* pCold2DNodeSpecificEnthalpy,
-    const double* pCold2DRingContactAge,
-    const double* pCold2DFrozenArea,
     const unsigned long long* pRng, const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
 );
@@ -244,9 +241,6 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
-    float* pCold2DNodeSpecificEnthalpy,
-    double* pCold2DRingContactAge,
-    double* pCold2DFrozenArea,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual
@@ -280,14 +274,16 @@ extern "C" int ugkwpGpuResidentStrictPeekWallEnergyLedgerRange
 (
     void* handle, int firstFace, int nFaces, double* gasWallEnergyJ,
     double* particleDepositedWallEnergyJ,
-    double* particleReflectedWallEnergyJ
+    double* particleReflectedWallEnergyJ,
+    double* reboundOutputJ, double* lensOutputJ
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadWallEnergyLedgerRange
 (
     void* handle, int firstFace, int nFaces, const double* gasWallEnergyJ,
     const double* particleDepositedWallEnergyJ,
-    const double* particleReflectedWallEnergyJ
+    const double* particleReflectedWallEnergyJ,
+    const double* reboundOutputJ, const double* lensOutputJ
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleSavedVelocity

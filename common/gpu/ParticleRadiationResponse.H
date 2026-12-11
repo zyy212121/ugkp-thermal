@@ -22,15 +22,12 @@ struct ParticleRadiationResponseView {
     const ParticleRadiationResponseView* deviceView=nullptr;
     ParticleRadiationColdProfiles coldProfiles{};
     const int* preBaseParticleIndex=nullptr;
+    const GpuReal* enthalpyCarry=nullptr;
 };
 UGKP_RAD_RESPONSE_HD inline ParticleRadiationResponseView resolveParticleRadiationResponse(ParticleRadiationResponseView view){
     return view.deviceView?*view.deviceView:view;
 }
 struct CaloricRadiationSample {RadiationReal temperature=0,energy=0,mass=0;};
-UGKP_RAD_RESPONSE_HD inline RadiationReal radiationSpecificCapacity(RadiationReal base,RadiationReal lower,RadiationReal upper,bool heating){
-    return heating?radiationMath::radiationMaximum(RadiationReal(0.),upper-base)
-        :-radiationMath::radiationMaximum(RadiationReal(0.),base-lower);
-}
 
 
 
@@ -45,12 +42,13 @@ struct IndexedParticleRadiationResponse {
             if(!radiationParticleEligible(current.status[i],current.wallState[i]))continue;
             const auto profile=current.coldProfiles.profile(i,current.wallState[i]);
             if(profile.nodes){
-                accumulateColdRadiationResponse(current,i,profile,RadiationReal(0),fraction,heating,result);
+                accumulateColdRadiationResponse(current,i,profile,fraction,heating,result);
                 continue;
             }
             const RadiationReal m=current.mass[i],base=law.enthalpy(RadiationReal(current.temperature[i]));
-            const RadiationReal q=fraction*radiationSpecificCapacity(base,lower,upper,heating);
-            result.mass+=m;result.temperature+=m*law.temperature(base+q);result.energy+=m*q;
+            const RadiationReal carry=current.enthalpyCarry?current.enthalpyCarry[i]:0;
+            const RadiationReal q=fraction*coldProfileCapacityToBound(base,heating?upper:lower,heating,carry);
+            result.mass+=m;result.temperature+=m*law.temperature(base+(q+carry));result.energy+=m*q;
         }
         if(result.mass>0)result.temperature/=result.mass;
         return result;

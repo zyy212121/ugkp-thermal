@@ -26,9 +26,10 @@ def registry(meta):
 
 
 def restart_fields(meta):
-    fields = sorted((f for f in meta['fields'] if f['schema7'] is not None), key=lambda f: f['schema7'])
+    fields = sorted((f for f in meta['fields'] if f['wire_order'] is not None), key=lambda f: f['wire_order'])
     return '\n' + ''.join(
-        f'    fn(v.{f["name"]}, begin*{f["width"]}u, count*{f["width"]}u);\n' for f in fields)
+        f'    {"profile" if f["name"] == "pColdNodeSpecificEnthalpy" else "field"}(v.{f["name"]}, begin*{f["width"]}u, count*{f["width"]}u);\n'
+        for f in fields)
 
 
 def main():
@@ -38,13 +39,11 @@ def main():
     args = ap.parse_args()
     root = args.root.resolve()
     meta = json.loads((root / 'common/ParticleFieldManifest.json').read_text())
-    if meta['schema'] != 1 or meta['disk_schema'] != 7:
-        raise ValueError('unsupported field metadata or disk schema')
-    ordinals = [f['schema7'] for f in meta['fields'] if f['schema7'] is not None]
-    if sorted(ordinals) != list(range(30)):
-        raise ValueError('schema7 must contain each of its 30 wire ordinals exactly once')
+    ordinals = [f['wire_order'] for f in meta['fields'] if f['wire_order'] is not None]
+    if sorted(ordinals) != list(range(27)):
+        raise ValueError('the field list must contain each of its 27 base wire ordinals exactly once')
     for field in meta['fields']:
-        if field['schema7'] is None and 'wire_alias' not in field and 'wire_extension' not in field:
+        if field['wire_order'] is None and 'wire_alias' not in field and 'wire_extension' not in field:
             raise ValueError('persistent field lacks an explicit restart mapping: ' + field['name'])
     generated = {'GpuParticleFields.cuh': registry(meta), 'GpuParticleRestartFields.inl': restart_fields(meta)}
     for name, data in generated.items():

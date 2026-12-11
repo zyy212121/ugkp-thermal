@@ -101,7 +101,7 @@ __global__ void accumulateGasWallEnergy64Kernel
 (
     float* energy,
     const float* flux,
-    const int* faces,
+    const int first,
     const int count,
     const GpuTime weight,
     const ugkwp::GasResidentInterval* interval
@@ -111,7 +111,7 @@ __global__ void accumulateGasWallEnergy64Kernel
     const int index = blockIdx.x*blockDim.x + threadIdx.x;
     if (index < count)
     {
-        const int face = faces[index];
+        const int face = first + index;
         energy[face] += dt*flux[face];
     }
 }
@@ -119,9 +119,10 @@ __global__ void accumulateGasWallEnergy64Kernel
 
 int ugkpAccumulateGasWallEnergy64(GpuWallEnergyState* s, double dt, cudaStream_t stream, const ugkwp::GasResidentInterval* interval)
 {
-    if (s->nEnabledFaces == 0) return 0;
-    accumulateGasWallEnergy64Kernel<<<(s->nEnabledFaces+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads, ugkp::gpu::workPlan().faceBlockThreads, 0, stream>>>
-    (s->gasWallEnergy, s->gasWallFlux, s->enabledFaceIds, s->nEnabledFaces, dt, interval);
+    const int count = s->nFaces - s->nInternalFaces;
+    if (s->gasWallEnergy == nullptr || count <= 0) return 0;
+    accumulateGasWallEnergy64Kernel<<<(count+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads, ugkp::gpu::workPlan().faceBlockThreads, 0, stream>>>
+    (s->gasWallEnergy, s->gasWallFlux, s->nInternalFaces, count, dt, interval);
     const cudaError_t error = cudaGetLastError();
     if (error == cudaSuccess) return 0;
     setLastError(s, "accumulateGasWallEnergy64Kernel launch", error);
@@ -132,8 +133,9 @@ void ugkpReleaseGasWallEnergy64(GpuWallEnergyState* s)
 {
     releaseInterfaceExchange(s);
     release(s->gasWallEnergy);
-    release(s->gasWallEnergyMask);
     release(s->gasWallFlux);
+    release(s->boundaryAreas);
+    release(s->boundaryGasFlux);
     release(s->enabledFaceIds);
     release(s->retiredFaceIds);
     s->enabledFaceCapacity = 0;
@@ -144,7 +146,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
 (
     void* handle,
     int nEnabledFaces,
-    const int* enabledFaceIds
+    const int* enabledFaceIds,
+    const double* boundaryAreas
 )
 {
 
@@ -153,9 +156,14 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
     {
         return 1;
     }
-    if (nEnabledFaces > 0 && enabledFaceIds == nullptr)
+    const size_t boundaryCount = static_cast<size_t>(s->nFaces - s->nInternalFaces);
+    if
+    (
+        (nEnabledFaces > 0 && enabledFaceIds == nullptr)
+     || (boundaryCount > 0 && boundaryAreas == nullptr)
+    )
     {
-        setLastErrorText(s, "missing gas-wall energy ledger face list");
+        setLastErrorText(s, "missing gas-wall energy ledger face list or boundary areas");
         return 1;
     }
     if (nEnabledFaces == 0 && s->gasWallEnergy == nullptr)
@@ -178,17 +186,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
         s->retiredFaceIds = nullptr;
     }
 
-    std::vector<unsigned char> hostMask
-    (
-        static_cast<size_t>(s->nFaces),
-        static_cast<unsigned char>(0)
-    );
-    for (int enabledI = 0; enabledI < nEnabledFaces; ++enabledI)
-    {
-        const int faceI = enabledFaceIds[enabledI];
-        hostMask[static_cast<size_t>(faceI)] = 1;
-    }
-
     if (s->gasWallEnergy != nullptr)
     {
         int* faces = s->enabledFaceIds;
@@ -201,7 +198,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
                 return 1;
         }
         if (copyToDevice(s, faces, enabledFaceIds, count, "cudaMemcpy wall face ids") != 0
-            || copyToDevice(s, s->gasWallEnergyMask, hostMask.data(), hostMask.size(), "cudaMemcpy gas-wall energy mask") != 0)
+            || copyToDevice(s, s->boundaryAreas, boundaryAreas, boundaryCount, "cudaMemcpy boundary areas") != 0)
         {
             if (replaceFaces)
             {
@@ -233,75 +230,52 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
     }
 
     GpuWallEnergy* newEnergy = nullptr;
-    unsigned char* newMask = nullptr;
     GpuWallEnergy* newFlux = nullptr;
     int* newFaces = nullptr;
-    if
-    (
-        allocate(s,
-            newEnergy,
-            static_cast<size_t>(s->nFaces),
-            "cudaMalloc gas-wall energy ledger"
-        ) != 0
-     || allocate(s,
-            newMask,
-            static_cast<size_t>(s->nFaces),
-            "cudaMalloc gas-wall energy mask"
-        ) != 0
-    )
+    GpuReal* newAreas = nullptr;
+    GpuWallEnergy* newBoundaryFlux = nullptr;
+    const auto releaseNew = [&]()
     {
         release(newEnergy);
-        release(newMask);
         release(newFlux);
         release(newFaces);
+        release(newAreas);
+        release(newBoundaryFlux);
+    };
+    if
+    (
+        allocate(s, newEnergy, static_cast<size_t>(s->nFaces), "cudaMalloc gas-wall energy ledger") != 0
+     || allocate(s, newFlux, static_cast<size_t>(s->nFaces), "cudaMalloc wall flux") != 0
+     || allocate(s, newFaces, static_cast<size_t>(nEnabledFaces), "cudaMalloc wall face ids") != 0
+     || allocate(s, newAreas, boundaryCount, "cudaMalloc boundary areas") != 0
+     || allocate(s, newBoundaryFlux, boundaryCount, "cudaMalloc boundary gas flux") != 0
+     || copyToDevice(s, newFaces, enabledFaceIds, static_cast<size_t>(nEnabledFaces), "cudaMemcpy wall face ids") != 0
+     || copyToDevice(s, newAreas, boundaryAreas, boundaryCount, "cudaMemcpy boundary areas") != 0
+    )
+    {
+        releaseNew();
         return 1;
     }
 
-    if (allocate(s, newFlux, static_cast<size_t>(s->nFaces), "cudaMalloc wall flux") != 0
-        || allocate(s, newFaces, static_cast<size_t>(nEnabledFaces), "cudaMalloc wall face ids") != 0
-        || copyToDevice(s, newFaces, enabledFaceIds, static_cast<size_t>(nEnabledFaces), "cudaMemcpy wall face ids") != 0)
+    cudaError_t err = cudaMemset(newEnergy, 0, static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy));
+    if (err == cudaSuccess)
+        err = cudaMemset(newFlux, 0, static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy));
+    if (err == cudaSuccess && boundaryCount > 0)
+        err = cudaMemset(newBoundaryFlux, 0, boundaryCount*sizeof(GpuWallEnergy));
+    if (err != cudaSuccess)
     {
-        release(newEnergy);
-        release(newMask);
-        release(newFlux);
-        release(newFaces);
-        return 1;
-    }
-
-    cudaError_t err = cudaMemset
-    (
-        newEnergy,
-        0,
-        static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy)
-    );
-    if
-    (
-        err != cudaSuccess
-     || copyToDevice(s,
-            newMask,
-            hostMask.data(),
-            hostMask.size(),
-            "cudaMemcpy gas-wall energy mask"
-        ) != 0
-    )
-    {
-        if (err != cudaSuccess)
-        {
-            setLastError(s, "cudaMemset gas-wall energy ledger", err);
-        }
-        release(newEnergy);
-        release(newMask);
-        release(newFlux);
-        release(newFaces);
+        setLastError(s, "cudaMemset gas-wall energy ledger", err);
+        releaseNew();
         return 1;
     }
 
     s->gasWallEnergy = newEnergy;
-    s->gasWallEnergyMask = newMask;
     s->gasWallFlux = newFlux;
     s->enabledFaceIds = newFaces;
     s->enabledFaceCapacity = static_cast<size_t>(nEnabledFaces);
     s->nEnabledFaces = nEnabledFaces;
+    s->boundaryAreas = newAreas;
+    s->boundaryGasFlux = newBoundaryFlux;
     if
     (
         syncGasWallLedgerPointers

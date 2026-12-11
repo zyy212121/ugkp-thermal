@@ -7,62 +7,8 @@
 __device__ ugkp::gpu::ParticleRadiationColdProfiles residentRadiationColdProfiles(const DeviceState& state)
 {
     return {state.nFaces,state.pStuckFaceId,state.particleStuckCandidateMask,state.pColdHandle,
-        state.pColdNodeSpecificEnthalpy,state.pCold2DNodeSpecificEnthalpy,
+        state.pColdNodeSpecificEnthalpy,
         ugkwp::coldWallCarryCaloric(state.coldWallSolidificationParameters),Foam::gpuWall::coldProfileRemainders(state)};
-}
-
-template<class State>
-__device__ auto residentRadiationCarry(const State& state,int particle,int)
-    -> decltype(GpuReal(state.pThermalEnthalpyResidual[particle]))
-{
-    return state.pThermalEnthalpyResidual[particle];
-}
-
-template<class State>
-__device__ GpuReal residentRadiationCarry(const State&,int,long)
-{
-    return GpuReal(0);
-}
-
-template<class State>
-__device__ auto writeResidentRadiationCarry(State& state,int particle,GpuReal carry,int)
-    -> decltype(state.pThermalEnthalpyResidual[particle]=carry,void())
-{
-    state.pThermalEnthalpyResidual[particle]=carry;
-}
-
-template<class State>
-__device__ void writeResidentRadiationCarry(State&,int,GpuReal,long)
-{}
-
-template<class Thermal>
-__device__ auto setRadiationCarry(Thermal& thermal,GpuReal carry,int)
-    -> decltype(thermal.specificEnthalpyResidual=carry,void())
-{
-    thermal.specificEnthalpyResidual=carry;
-}
-
-template<class Thermal>
-__device__ void setRadiationCarry(Thermal&,GpuReal,long)
-{}
-
-template<class Thermal>
-__device__ auto getRadiationCarry(const Thermal& thermal,int)
-    -> decltype(GpuReal(thermal.specificEnthalpyResidual))
-{
-    return thermal.specificEnthalpyResidual;
-}
-
-template<class Thermal>
-__device__ GpuReal getRadiationCarry(const Thermal&,long)
-{
-    return GpuReal(0);
-}
-
-__device__ GpuReal coldRadiationCarry(const DeviceState& state,int particle,ugkp::gpu::ColdRadiationProfile profile)
-{
-    return profile.nodes==Foam::gpuThermal::coldWallAxialNodeCount
-        ? GpuReal(0) : residentRadiationCarry(state,particle,0);
 }
 
 __device__ ugkp::gpu::ColdRadiationSample publishColdRadiationHeat
@@ -72,22 +18,11 @@ __device__ ugkp::gpu::ColdRadiationSample publishColdRadiationHeat
 )
 {
     using namespace ugkp::gpu;
-    ColdRadiationSample sample;
-    if (profile.nodes==Foam::gpuThermal::coldWallAxialNodeCount)
-    {
-        auto* nodes=const_cast<GpuReal*>(static_cast<const GpuReal*>(profile.enthalpy));
-        sample=sampleColdRadiationNodes(nodes,profile.nodes,GpuReal(0),bound,heating,fraction,law,nodes,profile.fixedOffset());
-    }
-    else
-    {
-        auto* nodes=const_cast<float*>(static_cast<const float*>(profile.enthalpy));
-        sample=sampleColdRadiationNodes(nodes,profile.nodes,coldRadiationCarry(state,particle,profile),
-            bound,heating,fraction,law,nodes);
-    }
-    if (sample.valid)
-    {
+    const auto sample=sampleColdRadiationProfile(profile,bound,heating,fraction,law,const_cast<GpuReal*>(profile.enthalpy));
+    if(sample.valid){
         state.pT[particle]=sample.temperature;
-        writeResidentRadiationCarry(state,particle,sample.carry,0);
+        if constexpr(sizeof(GpuReal)==sizeof(float))
+            Foam::gpuWall::setColdProfileRemainder(state,particle,sample.carry);
     }
     return sample;
 }
@@ -131,10 +66,10 @@ __global__ void radiationEnthalpyCapacityKernel
         const bool heating=requests[cell].scale>=0;
         const auto profile=cold.profile(i,wallState);
         const GpuReal capacity=profile.nodes
-            ? coldProfileSpecificCapacity(profile,coldRadiationCarry(state,i,profile),
+            ? coldProfileSpecificCapacity(profile,
                 cold.caloric.enthalpy(heating?state.TpMax:state.TpMin),heating)
             : coldProfileCapacityToBound(liquid.enthalpy(state.pT[i]),
-                liquid.enthalpy(heating?state.TpMax:state.TpMin),heating,residentRadiationCarry(state,i,0));
+                liquid.enthalpy(heating?state.TpMax:state.TpMin),heating,readParticleHeatRemainder(state,i));
         if (!std::isfinite(capacity))
         {
             invalidRadiationProfile(state,i,capacity);
@@ -181,9 +116,8 @@ __global__ void radiationEnthalpyApplyKernel
         }
         else
         {
-            const GpuReal carry=residentRadiationCarry(state,i,0);
-            ugkwp::ParticleThermalCarry<GpuReal> candidate{state.pT[i]};
-            setRadiationCarry(candidate,carry,0);
+            const GpuReal carry=readParticleHeatRemainder(state,i);
+            ugkwp::ParticleThermalCarry<GpuReal> candidate{state.pT[i],carry};
             const GpuReal delta=coldProfileCapacityToBound(liquid.enthalpy(candidate.temperature),
                 liquid.enthalpy(heating?state.TpMax:state.TpMin),heating,carry);
             const auto bounds=radiationPublicationBounds(candidate,state.TpMin,state.TpMax,liquid);
@@ -194,7 +128,7 @@ __global__ void radiationEnthalpyApplyKernel
                 return;
             }
             state.pT[i]=candidate.temperature;
-            writeResidentRadiationCarry(state,i,getRadiationCarry(candidate,0),0);
+            storeParticleHeatRemainder(state,i,candidate.specificEnthalpyResidual);
             accepted=result.acceptedSpecificHeat;
         }
         // Compensate the product and the rounding of the actual, serialized

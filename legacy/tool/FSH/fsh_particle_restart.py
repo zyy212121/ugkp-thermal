@@ -19,7 +19,7 @@ def iter_restart_chunks(path, legacy_parcel_mass=None):
         yield normalize(chunk, FSH_MARKER)
 
 def write_fsh_restart(path, chunks, total_particles, chunk_particles=262144):
-    write_restart(path, chunks, total_particles, chunk_particles, cht=False)
+    write_restart(path, chunks, total_particles, chunk_particles)
 
 def collect_restart(path, legacy_parcel_mass=None):
     pieces = list(iter_restart_chunks(path, legacy_parcel_mass))

@@ -69,7 +69,7 @@
                 particleFiniteContactThermalCandidateDevice
                 (
                     s, i, ugkwp::particleWallTemperature(s,faceI), physicalMass, s.pm[i],
-                    conductanceTimeIntegral, 0
+                    conductanceTimeIntegral
                 );
 
             if(!result.valid){
@@ -78,7 +78,7 @@
                     EntityKind::Particle,i,-1,conductanceTimeIntegral,0,0,Quantity::InternalEnergy));
                 return;
             }
-            commitParticleFiniteContactThermalCandidateDevice(s, i, result, 0);
+            commitParticleFiniteContactThermalCandidateDevice(s, i, result);
             atomicAddParticleWallEnergyByFace
             (
                 s,
@@ -165,7 +165,6 @@
             s.pContactMaximumArea[i] = 0.0;
             s.pContactPeakFraction[i] = 0.0;
             clearColdWallParticleState(s, i);
-            clearColdWall2DParticleState(s, i);
         }
         else if (enterLongDeposit)
         {

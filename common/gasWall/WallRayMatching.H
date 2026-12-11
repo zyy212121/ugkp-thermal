@@ -4,8 +4,10 @@
 #include <limits>
 #ifdef __CUDACC__
 #define UGKP_WALL_RAY_HD __host__ __device__
+#define UGKP_WALL_RAY_CONTAINER_CHECK _Pragma("nv_exec_check_disable")
 #else
 #define UGKP_WALL_RAY_HD
+#define UGKP_WALL_RAY_CONTAINER_CHECK
 #endif
 namespace ugkwp { namespace gaswall { namespace wallGeometryDetail {
 template<class R> UGKP_WALL_RAY_HD bool rayTriangle(const Vec<R>&o,const Vec<R>&n,const Vec<R>&a,const Vec<R>&b,const Vec<R>&c,R&time){
@@ -19,6 +21,7 @@ template<class R> UGKP_WALL_RAY_HD bool rayTriangle(const Vec<R>&o,const Vec<R>&
     time=dot(e2,q)/det;return gasFinite(time);
 }
 
+UGKP_WALL_RAY_CONTAINER_CHECK
 template<class R,class Mesh,class Context,class Descriptor>
 UGKP_WALL_RAY_HD void initializeWallRayOrigin(const Mesh& m,const Context& ctx,int wallFace,Descriptor& d){
     d.origin=ctx.faces[wallFace].centre;d.normal=mul(ctx.faces[wallFace].normal,R(-1));
@@ -40,6 +43,7 @@ UGKP_WALL_RAY_HD void initializeWallRayOrigin(const Mesh& m,const Context& ctx,i
         }
     }
 }
+UGKP_WALL_RAY_CONTAINER_CHECK
 template<class R,class Mesh,class Context,class Descriptor>
 UGKP_WALL_RAY_HD void initializeWallRayFrame(const Mesh& m,const Context& ctx,Descriptor& d){
     for(int f:ctx.cellFaces[d.ownerCell])for(int k=m.faceOffsets[f];k<m.faceOffsets[f+1];++k){
@@ -53,6 +57,7 @@ UGKP_WALL_RAY_HD void initializeWallRayFrame(const Mesh& m,const Context& ctx,De
 
 
 
+UGKP_WALL_RAY_CONTAINER_CHECK
 template<class R,class Mesh,class Context,class Descriptor>
 UGKP_WALL_RAY_HD int locateWallRayDonor(const Mesh& m,const Context& ctx,Descriptor& d,
     bool reconstructMatching,int& failureFace){
@@ -92,6 +97,7 @@ UGKP_WALL_RAY_HD int locateWallRayDonor(const Mesh& m,const Context& ctx,Descrip
 }
 
 
+UGKP_WALL_RAY_CONTAINER_CHECK
 template<class R,class Mesh,class Context>
 UGKP_WALL_RAY_HD void evaluateWallOwnerMoments(const Mesh& m,const Context& ctx,int cell,
     const Vec<R>& seed,R& volume,Vec<R>& moment){
@@ -106,3 +112,4 @@ UGKP_WALL_RAY_HD void evaluateWallOwnerMoments(const Mesh& m,const Context& ctx,
 }
 }}}
 #undef UGKP_WALL_RAY_HD
+#undef UGKP_WALL_RAY_CONTAINER_CHECK

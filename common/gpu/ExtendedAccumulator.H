@@ -39,7 +39,7 @@ struct ExtendedAccumulator {
         return __builtin_clzll(x);
 #endif
     }
-    UGKP_EXT_HD ExtendedAccumulator()=default;
+    ExtendedAccumulator()=default;
     UGKP_EXT_HD explicit ExtendedAccumulator(double x) {
         const auto u=bits(x);negative=(u>>63)!=0;
         const unsigned e=unsigned((u>>52)&2047);

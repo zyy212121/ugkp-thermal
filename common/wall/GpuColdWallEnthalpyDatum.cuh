@@ -16,11 +16,13 @@ __device__ inline void beginColdWallEnthalpy(State& s, int i, Real temperature, 
     {
         auto& datum = s.pColdEnthalpyDatum[Foam::gpuWall::coldWallSlot(s,i)];
         Real residual = Real(0);
-        if constexpr (HasParticleEnthalpyResidual<State>::value)
-            residual = s.pThermalEnthalpyResidual[i];
-        Foam::gpuWall::setColdProfileRemainder(s,i,Real(0));
+        if constexpr (HasParticleEnthalpyResidual<State>::value && sizeof(GpuReal)==sizeof(float)){
+            residual=s.pThermalEnthalpyResidual[i];
+            s.pThermalEnthalpyResidual[i]=0;
+        }
+        Foam::gpuWall::setColdProfileRemainder(s,i,residual);
         datum = transferCaloricDatum(Real(datum), Real(ugkwp::ParticleCaloric{}.enthalpy(temperature)),
-            nodeEnthalpy, residual);
+            nodeEnthalpy, Real(0));
     }
 }
 
@@ -56,17 +58,25 @@ __device__ inline void finishColdWallEnthalpy(State& s, int i, bool atRest, Real
         phase.solidCp=p.solidSpecificHeatJkgK;
         // A frozen parcel can cool below its incident free-enthalpy datum.
         // Invert the phase law in its own coordinates before changing datum.
-        const Real temperature = phase.temperature((h+remainder)+heat);
-        auto& datum = s.pColdEnthalpyDatum[slot];
-        datum = transferCaloricDatum(Real(datum), h, Real(ugkwp::ParticleCaloric{}.enthalpy(temperature)), heat+remainder);
+        Real residual=remainder;
+        if constexpr (HasParticleEnthalpyResidual<State>::value && sizeof(GpuReal)==sizeof(float)){
+            for(int n=0;n<8;++n)residual+=(Real(nodes[n])-h)*Real(.125);
+        }
+        const Real temperature=phase.temperature(h+(heat+residual));
+        const Real freeH=ugkwp::ParticleCaloric{}.enthalpy(temperature);
+        if constexpr (HasParticleEnthalpyResidual<State>::value && sizeof(GpuReal)==sizeof(float)){
+            s.pThermalEnthalpyResidual[i]=((h-freeH)+heat)+residual;
+        }else{
+            auto& datum=s.pColdEnthalpyDatum[slot];
+            datum=transferCaloricDatum(Real(datum),h,freeH,heat+remainder);
+        }
         Foam::gpuWall::setColdProfileRemainder(s,i,Real(0));
-        s.pT[i] = temperature;
-        if constexpr (HasParticleEnthalpyResidual<State>::value) s.pThermalEnthalpyResidual[i]=0;
+        s.pT[i]=temperature;
     }
     else if (atRest)
     {
         // Historical backends with their original particle layout.
-        publishFrozenReleaseEnergy(s,i,frozenReleaseNodeEnthalpy(s,i,8)+extraKineticHeat,true);
+        publishFrozenReleaseEnergy(s,i,frozenReleaseNodeEnthalpy(s,i)+extraKineticHeat);
     }
 }
 }

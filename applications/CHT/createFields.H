@@ -41,17 +41,6 @@ dimensionedScalar dS("dS",dimLength,phaseInput.diameter);
 dimensionedScalar parcelMass("parcelMass",dimMass,phaseInput.parcelMass);
 dimensionedScalar injectionParcelMass("injectionParcelMass",dimMass,phaseInput.injectionMass);
 
-dimensionedScalar legacyRestartParcelMass
-(
-    "legacyRestartParcelMass",
-    dimensionSet(1, 0, 0, 0, 0, 0, 0),
-    ugkwpProps.lookupOrDefault<scalar>
-    (
-        "legacyRestartParcelMass",
-        parcelMass.value()
-    )
-);
-
 volVectorField U
 (
     IOobject("U", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::AUTO_WRITE),

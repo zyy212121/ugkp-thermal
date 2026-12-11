@@ -59,7 +59,6 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 auto& w=m.particleContact;
                 const auto contactProperties=a.subOrEmptyDict("gpuResidentStuckModel");
                 const auto contact=text(contactProperties,"wallInteractionModel","coldWall1D");
-                require(contact!="coldWall2D","wallInteractionModel coldWall2D is a legacy, unmaintained contact model and is not supported by CHMT; use coldWall1D");
                 require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D","unsupported shared particle contactModel");
                 w.model=contact=="reboundContact"?1:3;
                 {

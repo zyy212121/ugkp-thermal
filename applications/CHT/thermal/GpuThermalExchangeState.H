@@ -33,19 +33,12 @@ public:
 
 struct ThermalExchangeRestartState
 {
-    label formatVersion{1};
     bool initialState{true};
     std::uint64_t exchangeSequence{0};
     label completedTimeIndex{0};
     scalar completedSimulationTimeS{0};
     scalar completedRadiationSimulationTimeS{0};
     scalar previousExchangeSimulationTimeS{0};
-    word fluidMeshTopologySha1;
-    word solidMeshTopologySha1;
-    word auxiliarySolidMeshTopologySha1;
-    word couplingConfigurationSha1;
-    word wallTemperatureSha1UsedForCompletedInterval;
-    word newlyUploadedWallTemperatureSha1;
     bool gasWallLedgerConsumed{false};
     bool particleWallLedgerConsumed{false};
     bool particleRadiationApplied{false};
@@ -67,7 +60,6 @@ struct PendingWallEnergyLedgerSnapshot
 {
     scalar checkpointSimulationTimeS{0};
     scalar completedExchangeSimulationTimeS{0};
-    word fluidMeshTopologySha1;
     label nMeshFaces{0};
     labelList faceIds;
     scalarField gasConvectiveEnergyJ;
@@ -108,51 +100,17 @@ public:
     );
 };
 
-struct ThermalRestartPreflightExpectations
-{
-    label completedTimeIndex{0};
-    scalar completedSimulationTimeS{0};
-    word fluidMeshTopologySha1;
-    word solidMeshTopologySha1;
-    word auxiliarySolidMeshTopologySha1;
-    word couplingConfigurationSha1;
-    word fluidRegion{"region0"};
-    word solidRegion{"solid"};
-    word auxiliarySolidRegion;
-    label startTimeIndex{0};
-    scalar startTimeS{0};
-    label fluidCellCount{-1};
-    label fluidFaceCount{-1};
-    label maximumParticleCount{-1};
-    bool allowManifestlessInitialState{false};
-    bool rejectNewerUncommittedTime{true};
-};
-
 class ThermalRestartPreflight
 {
 public:
     static const word& stateObjectName();
 
-    static const word& manifestObjectName();
-
     static const fileName& pendingWallEnergyObjectName();
-
-    static void validateStateSemantics
-    (
-        const ThermalExchangeRestartState& state
-    );
-
-    static ThermalExchangeRestartState validateRestartDirectory
-    (
-        const fileName& timeDirectory,
-        const ThermalRestartPreflightExpectations& expected
-    );
 
     static ThermalExchangeRestartState validateBeforeResidentInitialise
     (
         const Time& runTime,
-        const fvMesh& fluidMesh,
-        const dictionary& couplingDictionary
+        const fvMesh& fluidMesh
     );
 
     static PendingWallEnergyLedgerSnapshot readPendingWallEnergyLedgers
@@ -160,34 +118,8 @@ public:
         const fileName& timeDirectory,
         scalar checkpointSimulationTimeS,
         scalar completedExchangeSimulationTimeS,
-        const word& fluidMeshTopologySha1,
         label nMeshFaces
     );
-
-    static void validateFiniteRestartFields
-    (
-        const fvMesh& fluidMesh,
-        const fvMesh& solidMesh
-    );
-
-    static void requirePurgeWriteZero(const dictionary& controlDictionary);
-
-    static void requireLosslessAsciiRestartPrecision
-    (
-        const dictionary& controlDictionary
-    );
-
-    static word canonicalConfigurationSha1(const dictionary& configuration);
-
-    static word canonicalMeshTopologySha1(const fvMesh& mesh);
-
-    static word canonicalWallTemperatureSha1
-    (
-        const volScalarField& temperature,
-        const labelList& patchIds
-    );
-
-    static word fileSha1(const fileName& path);
 
     static dictionary stateDictionary
     (
@@ -200,11 +132,6 @@ public:
         const fileName& sourceName = fileName("thermalExchangeState")
     );
 
-    static void commitManifestAtomically
-    (
-        const fileName& temporaryManifest,
-        const fileName& finalManifest
-    );
 };
 
 }                        

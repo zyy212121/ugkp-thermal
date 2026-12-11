@@ -7,7 +7,7 @@ namespace ugkp { namespace thermal {
 struct ParticleThermalHistory {
     bool initialized=false;
     int status=1;
-    GpuReal temperature=0,theta=0;
+    GpuReal temperature=0,theta=0,specificEnthalpyResidual=0;
     GpuReal coldEnthalpyDatum=0;
     GpuReal coldProfileRemainder=0;
     GpuReal savedVelocity[3]{};
@@ -15,17 +15,7 @@ struct ParticleThermalHistory {
     GpuReal coldNodeSpecificEnthalpy[8]{};
     GpuReal coldRingSolidMass[8]{},coldFrozenArea=0;
     double coldContactAge=0;
-    float cold2DNodeSpecificEnthalpy[64]{};
-    double cold2DRingContactAge[8]{};
-    GpuReal cold2DFrozenArea=0;
 };
-template<class Archive,class History>
-void visitParticleThermalHistory(Archive& a,History& h) {
-    a(h.initialized);a(h.status);a(h.temperature);a(h.theta);
-    a(h.savedVelocity);a(h.contactMaximumArea);a(h.contactPeakFraction);
-    a(h.coldNodeSpecificEnthalpy);a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);
-    a(h.cold2DNodeSpecificEnthalpy);a(h.cold2DRingContactAge);a(h.cold2DFrozenArea);
-}
 
 struct ParticleVector {GpuGeometry x=0,y=0,z=0;};
 

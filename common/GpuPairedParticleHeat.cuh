@@ -42,15 +42,6 @@ __device__ __forceinline__ PairedParticleHeatCandidate pairedParticleHeatCandida
  }
  const GpuReal rate=conductancePerMass/cp;
  const GpuReal a=-std::expm1(-(rate>0.f?rate:0.f)*GpuReal(dt));
- if(count==64){
-
-
-
-
-
-  const GpuReal upper=conductancePerMass*GpuReal(dt)*(Tg>0.f?Tg:0.f);
-  return {GpuReal(s.pm[i])*cp,GpuReal(s.pm[i])*cp*a,upper};
- }
  GpuReal deltaT=a*(Tg-Ti);
  const GpuReal lowerT=GpuReal(s.TpMin)-Ti;
  const GpuReal upperT=GpuReal(s.TpMax)-Ti;
@@ -117,23 +108,25 @@ __global__ void acceptPairedParticleHeatKernel(DeviceState*sp)
 __device__ __forceinline__ void publishPairedParticleGasHeat(DeviceState&s,int i,GpuTime dt)
 {
  if(s.particleHeatCoefficient==nullptr||s.particleHeatBudget==nullptr)return;
- if(!pairedParticleHeatMember(s,i) || particleColdProfileNodeCountDevice(s,i)==64)return;
+ if(!pairedParticleHeatMember(s,i))return;
  const int c=s.pCellId[i];const GpuReal dh=s.particleHeatCoefficient[c]*s.particleContactHeatCandidate[i];
  if(dh==0.f)return;
  GpuReal accepted=0.f;const int count=particleColdProfileNodeCountDevice(s,i);
  if(count){
-  const auto publish=[&](auto* nodes){return ugkwp::publishColdWallUniformSpecificHeat(nodes,count,dh);};
-  const auto result=count==8
-      ?publish(s.pColdNodeSpecificEnthalpy+Foam::gpuWall::coldWallSlot(s,i)*count)
-      :publish(s.pCold2DNodeSpecificEnthalpy+i*count);
+  GpuReal* remainder=nullptr;
+  if constexpr(sizeof(GpuReal)==sizeof(float))
+   remainder=s.pColdProfileRemainder+Foam::gpuWall::coldWallSlot(s,i);
+  const auto result=ugkwp::publishColdWallUniformSpecificHeat
+      (s.pColdNodeSpecificEnthalpy+Foam::gpuWall::coldWallSlot(s,i)*count,count,dh,remainder);
   if(!result.valid)return;
   accepted=result.acceptedSpecificHeat;
   s.pT[i]=GpuReal(particleEffectiveTemperatureDevice(s,i));
  }else{
-  ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i]};
+  ugkwp::ParticleThermalCarry<GpuReal> state{s.pT[i],readParticleHeatRemainder(s,i)};
   const auto result=ugkwp::publishParticleThermalHeat(state,dh,s.TpMin,s.TpMax,particleCaloricDevice(s,i));
   if(!result.valid)return;
   s.pT[i]=state.temperature;
+  storeParticleHeatRemainder(s,i,state.specificEnthalpyResidual);
   accepted=result.acceptedSpecificHeat;
  }
  atomicAdd(s.particleHeatBudget+c,GpuReal(s.pm[i])*accepted);

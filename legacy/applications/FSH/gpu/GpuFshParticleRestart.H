@@ -2,7 +2,7 @@
 #define GpuFshParticleRestart_H
 
 #include <algorithm>
-#include "../../../../common/GpuThermalParticleRestartCodec.H"
+#include "../../../common/GpuThermalParticleRestartCodec.H"
 #include <cmath>
 #include <cstdint>
 #include <cstring>

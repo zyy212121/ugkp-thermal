@@ -281,7 +281,8 @@ public:
         resident_.snapshotSolution();
         const auto values=resident_.deviceValues();
         const auto result=solveFoamScalarMatrix(equation_.ref(),controls,sparse_,&values,resident_.deviceSolution());
-        if(publish)publishSolution();return result;
+        if(publish)publishSolution();
+        return result;
     }
     bool configureResidentLocalSolve(const Foam::dictionary& dictionary){
         if(!resident_.residentIteration())return false;

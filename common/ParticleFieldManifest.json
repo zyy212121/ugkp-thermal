@@ -1,24 +1,10 @@
 {
-  "schema": 1,
-  "disk_schema": 7,
-  "disk_schema_role": "Historical schema7 ordinal map; current output layouts are owner-specific.",
   "current_disk_layouts": {
     "CHT": {
-      "marker": "UGKP_CHT_PARTICLES_SCHEMA11_NATIVE64_RAW_COLD_BIN",
-      "field_order": "schema7 ordinals followed by pThermalEnthalpyResidual",
-      "scalar_types": "host.CHT; native 8-node cold1D enthalpy double, legacy 64-node cold2D enthalpy float",
-      "bytes_per_particle": 645,
-      "cold1D_extension": {
-        "marker": "UGKP_CHT_PARTICLES_SCHEMA14_NATIVE{32,64}_COLD_PROFILE_BIN",
-        "fields": ["pColdEnthalpyDatum", "pColdProfileRemainder"],
-        "layout": "Two little-endian float64 arrays at the end of each native chunk, one value per particle per field. Schema 13 contains the datum alone. The device uses GpuReal."
-      }
-    },
-    "FSH": {
-      "marker": "UGKP_FSH_PARTICLES_SCHEMA8_FP64_FIELDS_BIN",
-      "field_order": "schema7 ordinals",
-      "scalar_types": "host.FSH; all physical fields are double",
-      "bytes_per_particle": 893
+      "marker": "FP64",
+      "field_order": "27 base arrays, cold enthalpy datum, cold profile remainder",
+      "bytes_per_particle": 325,
+      "scalar_types": "Host field types, with eight FP64 cold-node enthalpies per particle. Datum and cold-profile remainder are binary64."
     }
   },
   "scope": "Resident particle payload and listed per-step scratch fields; cold-wall failure rollback is not modeled.",
@@ -40,7 +26,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 0
+      "wire_order": 0
     },
     {
       "name": "py",
@@ -59,7 +45,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 1
+      "wire_order": 1
     },
     {
       "name": "pz",
@@ -78,7 +64,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 2
+      "wire_order": 2
     },
     {
       "name": "pux",
@@ -97,7 +83,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 3
+      "wire_order": 3
     },
     {
       "name": "puy",
@@ -116,7 +102,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 4
+      "wire_order": 4
     },
     {
       "name": "puz",
@@ -135,7 +121,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 5
+      "wire_order": 5
     },
     {
       "name": "pT",
@@ -154,7 +140,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 6
+      "wire_order": 6
     },
     {
       "name": "pTheta",
@@ -173,7 +159,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 7
+      "wire_order": 7
     },
     {
       "name": "pd",
@@ -192,7 +178,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 8
+      "wire_order": 8
     },
     {
       "name": "pm",
@@ -211,7 +197,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 9
+      "wire_order": 9
     },
     {
       "name": "pCellId",
@@ -230,7 +216,7 @@
         "FSH": "int",
         "CHT": "int"
       },
-      "schema7": 10
+      "wire_order": 10
     },
     {
       "name": "pStatus",
@@ -249,7 +235,7 @@
         "FSH": "int",
         "CHT": "int"
       },
-      "schema7": 11
+      "wire_order": 11
     },
     {
       "name": "pRng",
@@ -268,7 +254,7 @@
         "FSH": "unsigned long long",
         "CHT": "unsigned long long"
       },
-      "schema7": 12
+      "wire_order": 12
     },
     {
       "name": "pOrigId",
@@ -287,7 +273,7 @@
         "FSH": "unsigned long long",
         "CHT": "unsigned long long"
       },
-      "schema7": 13
+      "wire_order": 13
     },
     {
       "name": "puxOld",
@@ -304,7 +290,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 27
+      "wire_order": 24
     },
     {
       "name": "puyOld",
@@ -321,7 +307,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 28
+      "wire_order": 25
     },
     {
       "name": "puzOld",
@@ -338,7 +324,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 29
+      "wire_order": 26
     },
     {
       "name": "pStuck",
@@ -355,7 +341,7 @@
         "FSH": "unsigned char",
         "CHT": "unsigned char"
       },
-      "schema7": 14
+      "wire_order": 14
     },
     {
       "name": "pStuckFaceId",
@@ -372,7 +358,7 @@
         "FSH": "int",
         "CHT": "int"
       },
-      "schema7": 15
+      "wire_order": 15
     },
     {
       "name": "pDepositionArea",
@@ -389,7 +375,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 16
+      "wire_order": 16
     },
     {
       "name": "pContactDuration",
@@ -406,7 +392,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 17
+      "wire_order": 17
     },
     {
       "name": "pContactMaximumArea",
@@ -423,7 +409,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 18
+      "wire_order": 18
     },
     {
       "name": "pContactPeakFraction",
@@ -440,7 +426,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 19
+      "wire_order": 19
     },
     {
       "name": "pColdFrozenArea",
@@ -457,7 +443,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 22
+      "wire_order": 22
     },
     {
       "name": "pColdContactAge",
@@ -474,24 +460,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 23
-    },
-    {
-      "name": "pCold2DFrozenArea",
-      "compact": "compactPCold2DFrozenArea",
-      "group": "COLD2D_SCALAR",
-      "copy_value": "s.pCold2DFrozenArea[i]",
-      "width": 1,
-      "width_symbol": "1",
-      "storage": {
-        "FSH": "double",
-        "CHT": "double"
-      },
-      "host": {
-        "FSH": "double",
-        "CHT": "double"
-      },
-      "schema7": 26
+      "wire_order": 23
     },
     {
       "name": "pColdNodeSpecificEnthalpy",
@@ -508,7 +477,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 20
+      "wire_order": 20
     },
     {
       "name": "pColdRingSolidMass",
@@ -525,41 +494,7 @@
         "FSH": "double",
         "CHT": "double"
       },
-      "schema7": 21
-    },
-    {
-      "name": "pCold2DNodeSpecificEnthalpy",
-      "compact": "compactPCold2DNodeSpecificEnthalpy",
-      "group": "COLD2D_ARRAY",
-      "copy_value": "Foam::gpuThermal::coldWall2DNodeCount",
-      "width": 64,
-      "width_symbol": "Foam::gpuThermal::coldWall2DNodeCount",
-      "storage": {
-        "FSH": "double",
-        "CHT": "float"
-      },
-      "host": {
-        "FSH": "double",
-        "CHT": "float"
-      },
-      "schema7": 24
-    },
-    {
-      "name": "pCold2DRingContactAge",
-      "compact": "compactPCold2DRingContactAge",
-      "group": "COLD2D_ARRAY",
-      "copy_value": "Foam::gpuThermal::coldWall2DRadialNodeCount",
-      "width": 8,
-      "width_symbol": "Foam::gpuThermal::coldWall2DRadialNodeCount",
-      "storage": {
-        "FSH": "double",
-        "CHT": "double"
-      },
-      "host": {
-        "FSH": "double",
-        "CHT": "double"
-      },
-      "schema7": 25
+      "wire_order": 21
     },
     {
       "name": "pContactAge",
@@ -574,32 +509,11 @@
       "host": {
         "CHT": "double"
       },
-      "schema7": null,
       "wire_alias": {
         "field": "pTheta",
-        "condition": "pStuck != 0",
-        "schema": 7
-      }
-    },
-    {
-      "name": "pThermalEnthalpyResidual",
-      "compact": "compactPThermalEnthalpyResidual",
-      "group": "THERMAL_CARRY",
-      "copy_value": "s.pThermalEnthalpyResidual[i]",
-      "width": 1,
-      "width_symbol": "1",
-      "storage": {
-        "CHT": "double"
+        "condition": "pStuck != 0"
       },
-      "host": {
-        "CHT": "double"
-      },
-      "schema7": null,
-      "wire_extension": {
-        "schema": 8,
-        "ordinal": 30,
-        "legacy_default": 0.0
-      }
+      "wire_order": null
     }
   ],
   "scratch_fields": [
@@ -633,5 +547,6 @@
       },
       "reason": "Per-step saved pre-relaxation velocity; recomputed before use, not persistent payload or restart state."
     }
-  ]
+  ],
+  "disk_layout_role": "Current CHT particle checkpoint field order."
 }

@@ -44,8 +44,7 @@ def main():
             'nvcc_append_flags': os.environ.get('NVCC_APPEND_FLAGS', '')}
 
     data['build_id'] = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    macros = {'CHMT_BUILD_ID': data['build_id'], 'CHMT_SOURCE_FINGERPRINT': data['source_fingerprint'],
-              'CHMT_UPSTREAM_BASE': data['upstream_base'], 'CHMT_SOLVER_COMMIT': data['solver_commit'],
+    macros = {'CHMT_BUILD_ID': data['build_id'], 'CHMT_SOLVER_COMMIT': data['solver_commit'],
               'CHMT_CUDA_COMPILER': cuda, 'CHMT_HOST_COMPILER': host, 'CHMT_CUDA_ARCH': arch,
               'CHMT_OPENFOAM_VERSION': data['openfoam_version'],
               'CHMT_BUILD_MANIFEST_JSON': json.dumps(data, sort_keys=True, separators=(',', ':'))}

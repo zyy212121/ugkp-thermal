@@ -18,7 +18,6 @@ from particle_restart_io import sha256
 
 
 INVARIANT_NAMES = ("mass", "mom_x", "mom_y", "mom_z", "energy", "mass_d", "mass_T")
-FSH_INVARIANT_NAMES = INVARIANT_NAMES + ("represented_deposition_area",)
 MASK64 = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
@@ -39,12 +38,11 @@ class SnapshotStats:
     counts: dict[int, int] = field(default_factory=dict)
     moments: dict[int, np.ndarray] = field(default_factory=dict)
     scales: dict[int, np.ndarray] = field(default_factory=dict)
-    invariants: tuple[str, ...] = INVARIANT_NAMES
     global_moments: np.ndarray = field(init=False)
     global_scales: np.ndarray = field(init=False)
 
     def __post_init__(self):
-        self.global_moments = np.zeros(len(self.invariants), dtype=np.longdouble)
+        self.global_moments = np.zeros(len(INVARIANT_NAMES), dtype=np.longdouble)
         self.global_scales = np.zeros_like(self.global_moments)
 
     def add(self, chunk: dict[str, np.ndarray], source: Path) -> None:
@@ -68,10 +66,6 @@ class SnapshotStats:
         terms = [m, m * ux, m * uy, m * uz,
                  m * (np.longdouble(0.5) * (ux * ux + uy * uy + uz * uz) + np.longdouble(1.5) * theta),
                  m * diameter, m * chunk["pT"].astype(np.longdouble)]
-        if self.invariants == FSH_INVARIANT_NAMES:
-            area = m * chunk["pDepositionArea"].astype(np.longdouble)
-            area /= np.maximum(diameter ** 3, np.longdouble(np.finfo(np.float64).tiny))
-            terms.append(np.where(chunk["pStuck"] != 0, area, np.longdouble(0)))
         values = np.column_stack(terms)
         scales = np.abs(values)
         self.global_moments += np.sum(values, axis=0, dtype=np.longdouble)
@@ -99,14 +93,12 @@ class SnapshotStats:
 
 def scan_restart(
     path: Path,
-    legacy_parcel_mass: float | None,
     reader,
-    invariants: tuple[str, ...] = INVARIANT_NAMES,
 ) -> tuple[SnapshotStats, np.ndarray, np.ndarray]:
-    stats = SnapshotStats(invariants=invariants)
+    stats = SnapshotStats()
     ids: list[np.ndarray] = []
     rng: list[np.ndarray] = []
-    for chunk in reader(path, legacy_parcel_mass):
+    for chunk in reader(path):
         stats.add(chunk, path)
         ids.append(chunk["orig_id"].copy())
         rng.append(chunk["rng"].copy())
@@ -141,7 +133,7 @@ def compare_stats(
             raise ValueError(
                 f"cell {cell}: expected {expected_count} parcels, found {after.counts[cell]}"
             )
-        for component, name in enumerate(before.invariants):
+        for component, name in enumerate(INVARIANT_NAMES):
             residual = after.moments[cell][component] - before.moments[cell][component]
             scale = max(before.scales[cell][component], after.scales[cell][component])
             relative = _relative_residual(residual, scale)
@@ -161,7 +153,7 @@ def compare_stats(
                     f"cell {cell} {name} conservation residual {relative:.3e} "
                     f"exceeds {tolerance:.3e}"
                 )
-    for component, name in enumerate(before.invariants):
+    for component, name in enumerate(INVARIANT_NAMES):
         residual = after.global_moments[component] - before.global_moments[component]
         scale = max(before.global_scales[component], after.global_scales[component])
         relative = _relative_residual(residual, scale)
@@ -175,7 +167,6 @@ def compare_stats(
 
 def _refined_chunks(
     source: Path,
-    legacy_parcel_mass: float | None,
     selected: set[int],
     factor: int,
     new_ids: np.ndarray,
@@ -184,7 +175,7 @@ def _refined_chunks(
 ) -> Iterator[dict[str, np.ndarray]]:
     cursor = 0
     exponent = factor.bit_length() - 1
-    for chunk in reader(source, legacy_parcel_mass):
+    for chunk in reader(source):
         selected_parent = np.isin(chunk["cell"], np.asarray(sorted(selected), dtype=np.int32))
         repeats = np.where(selected_parent, factor, 1).astype(np.int64)
         base = np.repeat(np.arange(len(repeats), dtype=np.int64), repeats)
@@ -265,7 +256,6 @@ def refine_restart(
     output: Path,
     cells: set[int],
     factor: int,
-    legacy_parcel_mass: float | None,
     seed: int,
     chunk_particles: int = 262144,
     manifest_path: Path | None = None,
@@ -277,8 +267,6 @@ def refine_restart(
     reader,
     writer,
     output_marker: str,
-    source_metadata: dict | None = None,
-    invariants: tuple[str, ...] = INVARIANT_NAMES,
 ) -> dict[str, object]:
     source = Path(source).resolve()
     output = Path(output).resolve()
@@ -296,7 +284,7 @@ def refine_restart(
         raise FileNotFoundError(source)
 
     source_hash_before = sha256(source)
-    before, source_ids, source_rng = scan_restart(source, legacy_parcel_mass, reader, invariants)
+    before, source_ids, source_rng = scan_restart(source, reader)
     missing = sorted(cells - set(before.counts))
     if missing:
         raise ValueError(f"target cells are empty or absent: {missing}")
@@ -325,7 +313,6 @@ def refine_restart(
             temporary,
             _refined_chunks(
                 source,
-                legacy_parcel_mass,
                 set(cells),
                 factor,
                 new_ids,
@@ -335,7 +322,7 @@ def refine_restart(
             output_particles,
             chunk_particles,
         )
-        after, output_ids, output_rng = scan_restart(temporary, None, reader, invariants)
+        after, output_ids, output_rng = scan_restart(temporary, reader)
         if len(output_ids) != output_particles or len(output_rng) != output_particles:
             raise ValueError("weighted restart reread count mismatch")
         maximum_residual, conservation_rows = compare_stats(
@@ -380,7 +367,6 @@ def refine_restart(
 
     manifest: dict[str, object] = {
         "format": output_marker,
-        **(source_metadata or {}),
         "source": str(source),
         "source_sha256": source_hash_before,
         "output": str(output),

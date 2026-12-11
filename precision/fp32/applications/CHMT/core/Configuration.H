@@ -123,7 +123,7 @@ struct ModelConfig {
     std::array<std::string,Ns> speciesNames{};
     std::array<std::string,Nc> condensedNames{};
     std::array<std::string,Ne> elementNames{};
-    std::string modelName{},materialSource{},mechanismSource{},sourceFingerprint{},baseCommit{};
+    std::string modelName{},materialSource{},mechanismSource{};
     std::string gasMechanismSource{},gasMechanismSourceSha256{},gasPhase{};
     ModelConfig() { for(int s=0;s<Ns;++s)speciesNames[s]="S"+std::to_string(s); }
 };

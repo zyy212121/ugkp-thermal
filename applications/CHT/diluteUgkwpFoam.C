@@ -316,7 +316,6 @@ int main(int argc, char *argv[])
             configureResidentSst(resident);
 
 
-            scalar lastMeasuredCo = scalar(0);
             resident.configureMolecularTransport(molecularTransport.config());
             resident.configureBoundaryLayer(boundaryLayerInput,runTime,mesh,Tgas);
             const auto advanceControls=runTime.advanceControls(gasTimeStepControls);
@@ -325,7 +324,7 @@ int main(int argc, char *argv[])
                 const auto request=runTime.advanceBoundary(advanceControls,progressLogInterval);
                 resident.enqueueAdvance(request);
                 const auto completed=resident.collectAdvance(&runTime);
-                runTime.publishAdvance(completed);lastMeasuredCo=completed.lastCourant;
+                runTime.publishAdvance(completed);
 
                 if
                 (
@@ -451,8 +450,7 @@ int main(int argc, char *argv[])
                     validateBeforeResidentInitialise
                 (
                     runTime,
-                    mesh,
-                    resolvedSolidThermalConfiguration
+                    mesh
                 );
         }
         resident.initialise
@@ -475,7 +473,6 @@ int main(int argc, char *argv[])
             Tp,
             dMeanCell,
             injectionParcelMass.value(),
-            legacyRestartParcelMass.value(),
             gpuResidentParticleCapacity,
             gpuResidentMaxFaceWalkHops,
             gpuResidentSeed,

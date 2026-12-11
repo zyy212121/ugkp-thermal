@@ -37,8 +37,6 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #endif
 
     const int block = s->reductionBlockThreads;
-    const int warpCount = (block + 31)/32;
-    const int grid = (s->nCells + block - 1)/block;
     cudaError_t err = cudaSuccess;
 
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -102,7 +100,9 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 
     UGKP_DEV_PROBE_LEAVE(ProbeGasFlux);
 
+#ifdef UGKP_DEVELOPMENT_PROBES
     const bool skipParticlePath = !s->particlesMayBePresent;
+#endif
     if(advanceResidentThermalParticles(s,dt,simulationTime
 #ifdef UGKP_DEVELOPMENT_PROBES
         ,&developmentAdvanceProbe

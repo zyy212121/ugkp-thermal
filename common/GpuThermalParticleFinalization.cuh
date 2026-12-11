@@ -90,8 +90,6 @@ __device__ void finalizeOneThermalizedStuckParticle
             interactionType
          == Foam::gpuThermal::particleWallSolidifyingDeposition
           ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
-          : interactionType == Foam::gpuThermal::particleWallColdWall2D
-          ? static_cast<GPU_OPERATOR_REAL>(s.pCold2DFrozenArea[i])
           : GPU_OPERATOR_R(0.0);
         const GPU_OPERATOR_REAL remainingArea =
             fmax(kinematicArea, frozenArea) - oldDamage;
@@ -175,14 +173,12 @@ __device__ void finalizeOneThermalizedStuckParticle
         const bool cold1D = model == Foam::gpuThermal::particleWallSolidifyingDeposition;
         GPU_OPERATOR_REAL cancelledPoolHeat = GPU_OPERATOR_REAL(0);
         bool frozenRelease = false;
-        GpuReal frozenEnergy = 0;
         if (s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound)
         {
             const GPU_OPERATOR_REAL frozenArea =
                 model == Foam::gpuThermal::particleWallSolidifyingDeposition
                 ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
-                : model == Foam::gpuThermal::particleWallColdWall2D
-                ? static_cast<GPU_OPERATOR_REAL>(s.pCold2DFrozenArea[i]) : GPU_OPERATOR_R(0.0);
+                : GPU_OPERATOR_R(0.0);
             if (frozenArea > GPU_OPERATOR_R(0.0)) {
                 frozenRelease = true;
 
@@ -193,8 +189,6 @@ __device__ void finalizeOneThermalizedStuckParticle
                 const GpuReal rx = releaseUx, ry = releaseUy, rz = releaseUz;
                 const GpuReal ox = s.puxOld[i], oy = s.puyOld[i], oz = s.puzOld[i];
                 cancelledPoolHeat = 0.5*(ox*ox + oy*oy + oz*oz) + frozenReleaseKineticHeat(rx, ry, rz);
-                if (!cold1D)
-                    frozenEnergy = frozenReleaseNodeEnthalpy(s,i,64) + cancelledPoolHeat;
                 releaseUx *= Foam::gpuThermal::frozenContactReleaseFraction;
                 releaseUy *= Foam::gpuThermal::frozenContactReleaseFraction;
                 releaseUz *= Foam::gpuThermal::frozenContactReleaseFraction;
@@ -218,8 +212,6 @@ __device__ void finalizeOneThermalizedStuckParticle
         s.pContactMaximumArea[i] = 0.0f;
         s.pContactPeakFraction[i] = 0.0f;
         clearColdWallParticleState(s, i);
-        clearColdWall2DParticleState(s, i);
-        if (frozenRelease && !cold1D) publishFrozenReleaseEnergy(s,i,frozenEnergy);
     }
     else
     {

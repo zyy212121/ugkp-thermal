@@ -1,32 +1,23 @@
 #!/usr/bin/env python3
-                                                                           
+
 
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import sys
 import json
 from pathlib import Path
 
 from ugkp_particle_restart import (
-    ALL_FIELDS,
-    FLOAT_FIELDS,
     iter_restart_chunks,
-    sha256,
+    restart_precision,
     write_ugkp_restart,
 )
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "restart"))
-from particle_refinement import (
-    INVARIANT_NAMES,
-    FSH_INVARIANT_NAMES,
-    SnapshotStats,
-    compare_stats,
-    splitmix64,
-    update_capacity,
-    refine_restart as _refine_restart,
-)
+from particle_refinement import refine_restart as _refine_restart
 
 
 def refine_restart(
@@ -34,7 +25,6 @@ def refine_restart(
     output: Path,
     cells: set[int],
     factor: int,
-    legacy_parcel_mass: float | None,
     seed: int,
     chunk_particles: int = 262144,
     manifest_path: Path | None = None,
@@ -43,12 +33,13 @@ def refine_restart(
     capacity_reserve_minimum: int = 100000,
     tolerance: float = 5.0e-13,
 ) -> dict[str, object]:
+    precision = restart_precision(source)
     return _refine_restart(
-        source, output, cells, factor, legacy_parcel_mass, seed,
+        source, output, cells, factor, seed,
         chunk_particles, manifest_path, properties_path,
         capacity_reserve_fraction, capacity_reserve_minimum, tolerance,
-        reader=iter_restart_chunks, writer=write_ugkp_restart,
-        output_marker="UGKP_PARTICLES_SCHEMA1_BIN",
+        reader=iter_restart_chunks, writer=partial(write_ugkp_restart, precision=precision),
+        output_marker=precision,
     )
 
 
@@ -58,7 +49,6 @@ def main() -> None:
     parser.add_argument("output", type=Path)
     parser.add_argument("--cell", type=int, action="append", required=True)
     parser.add_argument("--factor", type=int, required=True)
-    parser.add_argument("--legacy-parcel-mass", type=float)
     parser.add_argument("--seed", type=int, default=30020260811)
     parser.add_argument("--chunk-particles", type=int, default=262144)
     parser.add_argument("--manifest", type=Path)
@@ -72,7 +62,6 @@ def main() -> None:
         args.output,
         set(args.cell),
         args.factor,
-        args.legacy_parcel_mass,
         args.seed,
         args.chunk_particles,
         args.manifest,

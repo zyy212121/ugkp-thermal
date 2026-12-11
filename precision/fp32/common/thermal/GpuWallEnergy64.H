@@ -15,8 +15,9 @@ struct GpuWallEnergyState
     int nEnabledFaces = 0;
     int particleWallHeatTransferEnabled = 0;
     GpuWallEnergy* gasWallEnergy = nullptr;
-    unsigned char* gasWallEnergyMask = nullptr;
     GpuWallEnergy* gasWallFlux = nullptr;
+    GpuReal* boundaryAreas = nullptr;
+    GpuWallEnergy* boundaryGasFlux = nullptr;
     int* enabledFaceIds = nullptr;
     size_t enabledFaceCapacity = 0;
 

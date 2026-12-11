@@ -49,13 +49,13 @@ __global__ void selectResponseIndex(const ParticleRadiationResponseView* respons
         !diagnostics::hasFatal(context)&&response->enabled&&!response->cellOffsets);
 }
 __global__ void publishMaterialBoundary(int count,RadiationReal elapsed,const RadiationReal* area,
-    const RadiationReal* flux,const int* slot,const unsigned char* coupled,RadiationReal* energy,
+    const RadiationReal* flux,const int* slot,RadiationReal* energy,
     const diagnostics::DeviceContext* context,const double* deviceElapsed){
     const int face=blockIdx.x*blockDim.x+threadIdx.x;
     if(face>=count)return;
     if(deviceElapsed)elapsed=RadiationReal(*deviceElapsed);
     const int s=slot[face];
-    energy[face]=s>=0&&coupled[face]&&!diagnostics::hasFatal(context)?elapsed*area[s]*flux[s]:0;
+    energy[face]=s>=0&&!diagnostics::hasFatal(context)?elapsed*area[s]*flux[s]:0;
 }
 __global__ void sumEscapedBoundaryEnergy(int count,RadiationReal elapsed,const RadiationReal* area,
     const RadiationReal* flux,const int* slot,const unsigned char* coupled,RadiationReal* escaped,
@@ -85,7 +85,7 @@ struct ParticleRadiationMaterial::Implementation {
             throw std::invalid_argument("radiation transport boundary numbering does not match the material boundary");
         const int width=workPlan().radiationBlockThreads;
         if(faces)publishMaterialBoundary<<<(faces+width-1)/width,width,0,stream>>>(
-            faces,elapsed,transport.boundaryArea,transport.boundaryFlux,transport.boundarySlot,coupled.ptr,boundary.ptr,diagnostics,elapsedDevice);
+            faces,elapsed,transport.boundaryArea,transport.boundaryFlux,transport.boundarySlot,boundary.ptr,diagnostics,elapsedDevice);
         escapedReady=exportFields;
         if(exportFields){
             escaped.reserve(1);

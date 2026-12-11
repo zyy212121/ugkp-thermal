@@ -27,11 +27,6 @@ struct CellLocalThermalExtraFields
                 GPU_PARTICLE_FIELDS_COLD1D_SCALAR(GPU_SWAP_FIELD)
             }
         }
-        if (s.coldWall2DEnabled != 0)
-        {
-            GPU_PARTICLE_FIELDS_COLD2D_ARRAY(GPU_SWAP_FIELD)
-            GPU_PARTICLE_FIELDS_COLD2D_SCALAR(GPU_SWAP_FIELD)
-        }
 #undef GPU_SWAP_FIELD
     }
     template<int Width, bool Packed, class Scalar>
@@ -82,14 +77,6 @@ struct CellLocalThermalExtraFields
 #undef GPU_COPY_ARRAY
             GPU_PARTICLE_FIELDS_COLD1D_SCALAR(GPU_COPY_SCALAR)
             }
-        }
-        if (s.coldWall2DEnabled != 0)
-        {
-#define GPU_COPY_ARRAY(src, dest, width) \
-            for (int j = 0; j < width; ++j) (InPlace ? s.src : s.dest)[dst*width+j] = s.src[i*width+j];
-            GPU_PARTICLE_FIELDS_COLD2D_ARRAY(GPU_COPY_ARRAY)
-#undef GPU_COPY_ARRAY
-            GPU_PARTICLE_FIELDS_COLD2D_SCALAR(GPU_COPY_SCALAR)
         }
 #undef GPU_COPY_SCALAR
     }

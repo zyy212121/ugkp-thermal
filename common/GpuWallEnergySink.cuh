@@ -29,7 +29,7 @@ __device__ __forceinline__ void publishLimitedGasWallEnergy(State& s, int f, Rea
     if constexpr (HasBoundaryHeatPower<State>::value)
     {
         if (f < s.nInternalFaces) return;
-        const bool ledger = s.wallEnergy.gasWallEnergyMask && s.wallEnergy.gasWallEnergyMask[f];
+        const bool ledger = s.wallEnergy.gasWallFlux != nullptr;
         if (usesExplicitWallHeat(s, f))
         {
             auto& heat = s.boundaryHeatPower[f - s.nInternalFaces];

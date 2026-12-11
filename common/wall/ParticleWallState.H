@@ -8,8 +8,7 @@ enum ParticleWallInteractionModel : unsigned char
 {
     particleWallInteractionNone = 0,
     particleWallReboundContact = 1,
-    particleWallSolidifyingDeposition = 3,
-    particleWallColdWall2D = 4
+    particleWallSolidifyingDeposition = 3
 };
 
 enum ParticleWallState : unsigned char

@@ -7,6 +7,5 @@ __device__ __forceinline__ int particleColdProfileNodeCountDevice(const DeviceSt
  const int f=(CompactParticles?s.compactPStuckFaceId[i]:s.pStuckFaceId[i]);
  if(f<0||f>=s.nFaces)return 0;
  const int type=particleWallFaceInteraction(s,f);
- return type==Foam::gpuThermal::particleWallSolidifyingDeposition?8
-  :(type==Foam::gpuThermal::particleWallColdWall2D?64:0);
+ return type==Foam::gpuThermal::particleWallSolidifyingDeposition?8:0;
 }

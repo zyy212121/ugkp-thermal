@@ -211,19 +211,29 @@ __device__ __forceinline__ void advanceMobileExchange
         const auto law=ugkwp::ParticleMaterial{s.rhoSolid}.caloric;
         const auto q=ugkwp::boundedParticleExchangeHeat(p.temperature,p.seenT+a[3],
             GpuReal(s.TpMin),GpuReal(s.TpMax),p.heat,law);
-        ugkwp::ParticleThermalCarry<GpuReal> state{p.temperature};
+        const GpuReal prior=readParticleHeatRemainder(s,i);
+        ugkwp::ParticleThermalCarry<GpuReal> state{p.temperature,prior};
         const auto result=ugkwp::publishParticleThermalHeat(state,scale*q,s.TpMin,s.TpMax,law);
         if (result.valid)
         {
             GpuReal accepted=result.acceptedSpecificHeat;
             if (scale<1 && q>0 && accepted>scale*q)
             {
-                const GpuReal lowered=std::nextafter(state.temperature,p.temperature);
-                accepted=law.enthalpy(lowered)-law.enthalpy(p.temperature);
-                state.temperature=lowered;
-                if (accepted>scale*q) {state.temperature=p.temperature;accepted=0;}
+                if constexpr(sizeof(GpuReal)==sizeof(float)){
+                    const GpuReal released=law.enthalpy(state.temperature)-law.enthalpy(p.temperature);
+                    const GpuReal budget=scale*q;
+                    const GpuReal next=std::nextafter((budget-released)+prior,-std::numeric_limits<GpuReal>::infinity());
+                    accepted=released+(next-prior);
+                    state.specificEnthalpyResidual=next;
+                }else{
+                    const GpuReal lowered=std::nextafter(state.temperature,p.temperature);
+                    accepted=law.enthalpy(lowered)-law.enthalpy(p.temperature);
+                    state.temperature=lowered;
+                }
+                if (accepted>scale*q || accepted<0) {state={p.temperature,prior};accepted=0;}
             }
             s.pT[i]=state.temperature;
+            storeParticleHeatRemainder(s,i,state.specificEnthalpyResidual);
             energy+=accepted;
         }
     }

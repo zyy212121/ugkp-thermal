@@ -19,15 +19,23 @@ UGKWP_COLD_CARRY_HD inline GpuReal coldWallUniformCoolingBound(const Node* nodes
 }
 template<class Node>
 UGKWP_COLD_CARRY_HD inline ColdWallHeatPublication publishColdWallUniformSpecificHeat
-(Node* nodes,int count,GpuReal specificHeat) {
+(Node* nodes,int count,GpuReal specificHeat,GpuReal* remainder=nullptr) {
  if(!nodes||count<=0||!(std::fabs(specificHeat)<=GPU_REAL_MAX))return {false,0.0f};
  GpuReal accepted=0.0f;
+ const GpuReal prior=remainder?*remainder:GpuReal(0);
+ const GpuReal increment=specificHeat+prior;
  for(int j=0;j<count;++j){
-  const GpuReal target=nodes[j]+specificHeat;
+  const GpuReal target=nodes[j]+increment;
   if(!(std::fabs(GpuReal(nodes[j]))<=GPU_REAL_MAX)||!(std::fabs(target)<=GPU_REAL_MAX))return {false,0.0f};
   accepted+=(target-nodes[j])/GpuReal(count);
  }
- for(int j=0;j<count;++j)nodes[j]+=specificHeat;
+ for(int j=0;j<count;++j)nodes[j]+=increment;
+ if(remainder){
+  const GpuReal next=std::fabs(specificHeat)>=std::fabs(prior)
+      ? (specificHeat-accepted)+prior:(prior-accepted)+specificHeat;
+  *remainder=next;
+  accepted+=next-prior;
+ }
  return {true,accepted};
 }
 UGKWP_COLD_CARRY_HD inline ParticleCaloric coldWallCarryCaloric

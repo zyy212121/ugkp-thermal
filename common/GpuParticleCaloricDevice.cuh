@@ -12,13 +12,16 @@ template<bool CompactParticles=false>
 __device__ __forceinline__ GpuReal particleMaterialEnthalpyBaseDevice(const DeviceState& s,int i)
 {
  const int count=particleColdProfileNodeCountDevice<CompactParticles>(s,i);
- if(!count)return particleCaloricDevice<CompactParticles>(s,i).enthalpy(GpuReal((CompactParticles?s.compactPT[i]:s.pT[i])));
- const int slot=(count==8?Foam::gpuWall::coldWallSlot(s,i,CompactParticles):i)*count;
+ if(!count){
+  const auto h=particleCaloricDevice<CompactParticles>(s,i).enthalpy(GpuReal(CompactParticles?s.compactPT[i]:s.pT[i]));
+  if constexpr(sizeof(GpuReal)==sizeof(float))
+   return h+(CompactParticles?s.compactPThermalEnthalpyResidual[i]:s.pThermalEnthalpyResidual[i]);
+  return h;
+ }
+ const GpuReal* h=s.pColdNodeSpecificEnthalpy+Foam::gpuWall::coldWallSlot(s,i,CompactParticles)*count;
  GpuReal mean=0.f;
- const auto accumulate=[&](const auto* h){for(int n=0;n<count;++n)mean+=GpuReal(h[slot+n])/GpuReal(count);};
- if(count==8)accumulate(s.pColdNodeSpecificEnthalpy);
- else accumulate(CompactParticles?s.compactPCold2DNodeSpecificEnthalpy:s.pCold2DNodeSpecificEnthalpy);
- return mean+(count==8?Foam::gpuWall::coldProfileRemainder<GpuReal>(s,i,CompactParticles):GpuReal(0));
+ for(int n=0;n<count;++n)mean+=GpuReal(h[n])/GpuReal(count);
+ return mean+Foam::gpuWall::coldProfileRemainder<GpuReal>(s,i,CompactParticles);
 }
 template<bool CompactParticles=false>
 __device__ __forceinline__ GpuReal particleEffectiveSpecificEnthalpyDevice(const DeviceState& s,int i)

@@ -18,13 +18,6 @@ template<class Real> struct RadiationEntryParticle {
     bool eligible=false;
     ColdRadiationProfile profile{};
 };
-namespace anchoredRadiationDetail {
-template<class Real,class State>
-UGKP_ANCHORED_RAD_HD auto carry(const State& s,int)->decltype(Real(s.specificEnthalpyResidual)) {return Real(s.specificEnthalpyResidual);}
-template<class Real,class State>
-UGKP_ANCHORED_RAD_HD Real carry(const State&,long) {return Real(0);}
-template<class Real> UGKP_ANCHORED_RAD_HD Real positive(Real x){return x>Real(0)?x:Real(0);}
-}
 template<class Real> struct RadiationEnergyDomain {
     Real lower=0,upper=0,mass=0,entryTemperature=0;
     Real entryTemperatureGridAllowance=0,massLow=0;
@@ -43,13 +36,9 @@ struct AnchoredParticleRadiationResponse {
     Real minimumTemperature=0,maximumTemperature=0;
     Caloric caloric{};
     ugkwp::ParticleCaloric coldCaloric{};
-    UGKP_ANCHORED_RAD_HD Real profileCarry(const RadiationEntryParticle<Real>& p)const {
-        return p.profile.nodes==Foam::gpuThermal::coldWallAxialNodeCount
-            ? Real(0) : anchoredRadiationDetail::carry<Real>(p.thermal,0);
-    }
     UGKP_ANCHORED_RAD_HD ColdRadiationSample profileSample
     (const RadiationEntryParticle<Real>& p,Real fraction,bool heating)const {
-        return sampleColdRadiationProfile(p.profile,profileCarry(p),
+        return sampleColdRadiationProfile(p.profile,
             coldCaloric.enthalpy(heating?maximumTemperature:minimumTemperature),heating,fraction,coldCaloric);
     }
     UGKP_ANCHORED_RAD_HD Real entryTemperature(const RadiationEntryParticle<Real>& p)const {
@@ -62,13 +51,12 @@ struct AnchoredParticleRadiationResponse {
     }
     UGKP_ANCHORED_RAD_HD Real specificCapacity(const RadiationEntryParticle<Real>& p,bool heating)const {
         if(p.profile.nodes)
-            return coldProfileSpecificCapacity(p.profile,profileCarry(p),
+            return coldProfileSpecificCapacity(p.profile,
                 coldCaloric.enthalpy(heating?maximumTemperature:minimumTemperature),heating);
         const Real base=caloric.enthalpy(p.thermal.temperature);
-        const Real carry=anchoredRadiationDetail::carry<Real>(p.thermal,0);
+        const Real carry=Real(p.thermal.specificEnthalpyResidual);
 
-        return heating?anchoredRadiationDetail::positive((caloric.enthalpy(maximumTemperature)-base)-carry)
-                      :-anchoredRadiationDetail::positive((base-caloric.enthalpy(minimumTemperature))+carry);
+        return coldProfileCapacityToBound<Real>(base,caloric.enthalpy(heating?maximumTemperature:minimumTemperature),heating,carry);
     }
     UGKP_ANCHORED_RAD_HD RadiationEnergyDomain<Real> domain()const {
         RadiationEnergyDomain<Real> d;

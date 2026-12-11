@@ -37,16 +37,9 @@
     X(pColdFrozenArea, compactPColdFrozenArea, s.pColdFrozenArea[i]) \
     X(pColdContactAge, compactPColdContactAge, s.pColdContactAge[i])
 
-#define GPU_PARTICLE_FIELDS_COLD2D_SCALAR(X) \
-    X(pCold2DFrozenArea, compactPCold2DFrozenArea, s.pCold2DFrozenArea[i])
-
 #define GPU_PARTICLE_FIELDS_COLD1D_ARRAY(X) \
     X(pColdNodeSpecificEnthalpy, compactPColdNodeSpecificEnthalpy, Foam::gpuThermal::coldWallAxialNodeCount) \
     X(pColdRingSolidMass, compactPColdRingSolidMass, Foam::gpuThermal::coldWallRadialRingCount)
-
-#define GPU_PARTICLE_FIELDS_COLD2D_ARRAY(X) \
-    X(pCold2DNodeSpecificEnthalpy, compactPCold2DNodeSpecificEnthalpy, Foam::gpuThermal::coldWall2DNodeCount) \
-    X(pCold2DRingContactAge, compactPCold2DRingContactAge, Foam::gpuThermal::coldWall2DRadialNodeCount)
 
 #define GPU_PARTICLE_FIELDS_SEPARATE_AGE(X) \
     X(pContactAge, compactPContactAge, s.pContactAge[i])

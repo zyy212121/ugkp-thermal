@@ -52,14 +52,6 @@ __device__ void relaxOneParticleToResidentGas
         wallFaceAtStepStart >= 0 && wallFaceAtStepStart < s.nFaces
       ? particleWallFaceInteraction(s,wallFaceAtStepStart)
       : Foam::gpuThermal::particleWallInteractionNone;
-    if
-    (
-        stuck
-     && wallInteractionType == Foam::gpuThermal::particleWallColdWall2D
-    )
-    {
-        return;
-    }
     const bool coldWallContact =
         wallInteractionType
      == Foam::gpuThermal::particleWallSolidifyingDeposition;

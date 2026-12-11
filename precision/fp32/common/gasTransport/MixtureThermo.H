@@ -230,7 +230,7 @@ UGKWP_GAS_HD inline ThermoStatus evaluateMixtureEnergy
     Real localEnergy=0,localCapacity=0;
     for(int k=0;k<Ns;++k) {
         if(!gasFinite(speciesMass[k]))return gasThermoDetail::failure(view.diagnostics,ThermoStatus::InvalidComposition,ugkp::diagnostics::Code::NonFinite,k,speciesMass[k]);
-        gasThermoDetail::SpeciesValues<Real> values;
+        gasThermoDetail::SpeciesValues<Real> values{};
         const auto status=gasThermoDetail::evaluateSpecies<Real,Ns,TableReal,false,true>(k,temperature,view,values);
         if(status!=ThermoStatus::Success)return status;
         localEnergy+=speciesMass[k]*values.e;localCapacity+=speciesMass[k]*values.cv;

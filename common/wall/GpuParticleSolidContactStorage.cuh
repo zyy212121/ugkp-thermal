@@ -10,6 +10,11 @@ __global__ void mapParticleContactRows(int n,const int* offsets,const int* sourc
 int prepareParticleContactRows(DeviceState* s,int rows,
     const ugkp::gpu::ParticleSolidContactPort* port,const int* faceRows){
     auto& work=s->particleSolidContact;
+    const int previousRows=work.rows;
+    const int previousGroups=work.port.groups;
+    const int previousDirectory=work.directoryLevel;
+    const bool previousFlat=work.explicitFlat;
+    const int previousStages=work.explicitStages;
     auto reserve=[&](auto*& field,int& capacity,int required,const char* what){
         if(field && capacity>=required)return 0;
         using Value=typename std::remove_pointer<typename std::remove_reference<decltype(field)>::type>::type;
@@ -59,6 +64,10 @@ int prepareParticleContactRows(DeviceState* s,int rows,
         reinterpret_cast<unsigned char*>(s->deviceState)+offsetof(DeviceState,particleSolidContact),
         &work,sizeof(work),cudaMemcpyHostToDevice);
     if(error!=cudaSuccess){setLastError("initialize particle and solid contact workspace",error);return 1;}
+    if(previousRows!=work.rows || previousGroups!=work.port.groups
+        || previousDirectory!=work.directoryLevel || previousFlat!=work.explicitFlat
+        || previousStages!=work.explicitStages)
+        ++s->particleGraphEpoch;
     return 0;
 }
 

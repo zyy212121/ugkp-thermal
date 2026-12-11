@@ -186,7 +186,6 @@ auto initialiseGasParticles = [&](GpuParticleResidentSolver& resident)
         Tp,
         dMeanCell,
         injectionParcelMass.value(),
-        legacyRestartParcelMass.value(),
         gpuResidentParticleCapacity,
         gpuResidentMaxFaceWalkHops,
         gpuResidentSeed,

@@ -80,7 +80,9 @@ using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #include "gasNumerics/GpuDragModels.cuh"
 #include "ParticleMaterial.H"
 #include "wall/GpuAluminaProperties.H"
+#include "GpuParticleThermalCarryStorage.cuh"
 #include "GpuParticleThermalCarry.H"
+#include "GpuParticleRestartConversion.H"
 #include "operators/ParticleExchangeHeat.H"
 #include "operators/ParticleExchangeModel.H"
 
@@ -556,6 +558,7 @@ struct DeviceState
     GpuReal* puyOld = nullptr;
     GpuReal* puzOld = nullptr;
     GpuReal* pT = nullptr;
+    GpuReal* pThermalEnthalpyResidual = nullptr;
     GpuReal* pTheta = nullptr;
     GpuReal* pd = nullptr;
     GpuReal* pm = nullptr;
@@ -636,6 +639,7 @@ struct DeviceState
     GpuReal* compactPuy = nullptr;
     GpuReal* compactPuz = nullptr;
     GpuReal* compactPT = nullptr;
+    GpuReal* compactPThermalEnthalpyResidual = nullptr;
     GpuReal* compactPTheta = nullptr;
     GpuReal* compactPd = nullptr;
     GpuReal* compactPm = nullptr;
@@ -1253,6 +1257,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->puyOld);
     release(s->puzOld);
     release(s->pT);
+    release(s->pThermalEnthalpyResidual);
     release(s->pTheta);
     release(s->pd);
     release(s->pm);
@@ -1318,6 +1323,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->compactPuy);
     release(s->compactPuz);
     release(s->compactPT);
+    release(s->compactPThermalEnthalpyResidual);
     release(s->compactPTheta);
     release(s->compactPd);
     release(s->compactPm);
@@ -1613,6 +1619,8 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->puyOld, np, "cudaMalloc strict particle old uy");
     rc |= allocate(s->puzOld, np, "cudaMalloc strict particle old uz");
     rc |= allocate(s->pT, np, "cudaMalloc strict particle T");
+    if constexpr(sizeof(GpuReal)==sizeof(float))
+        rc |= allocate(s->pThermalEnthalpyResidual, np, "allocate particle heat remainder");
     rc |= allocate(s->pTheta, np, "cudaMalloc strict particle theta");
     rc |= allocate(s->pd, np, "cudaMalloc strict particle d");
     rc |= allocate(s->pm, np, "cudaMalloc strict particle m");
@@ -1666,6 +1674,8 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->compactPuy, np, "cudaMalloc strict compact particle uy");
         rc |= allocate(s->compactPuz, np, "cudaMalloc strict compact particle uz");
         rc |= allocate(s->compactPT, np, "cudaMalloc strict compact particle T");
+        if constexpr(sizeof(GpuReal)==sizeof(float))
+            rc |= allocate(s->compactPThermalEnthalpyResidual, np, "allocate compact particle heat remainder");
         rc |= allocate(s->compactPTheta, np, "cudaMalloc strict compact particle theta");
         rc |= allocate(s->compactPd, np, "cudaMalloc strict compact particle d");
         rc |= allocate(s->compactPm, np, "cudaMalloc strict compact particle m");
@@ -4440,7 +4450,6 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #endif
 
     const int block = s->reductionBlockThreads;
-    const int warpCount = (block + 31)/32;
     const int grid = (s->nCells + block - 1)/block;
     cudaError_t err = cudaSuccess;
 
@@ -4543,7 +4552,9 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 
     UGKP_DEV_PROBE_ENTER(ProbeBinPre);
     const int particleGrid = s->particleWorkGrid;
+#ifdef UGKP_DEVELOPMENT_PROBES
     const bool runBinPre = s->csrCellLocalPathEnabled != 0;
+#endif
     if (prepareParticleDirectoryAndSchedule(s, block) != 0)
     {
         return 1;
@@ -5103,7 +5114,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const int* pCellId,
     const int* pStatus,
     const unsigned long long* pRng,
-    const unsigned long long* pOrigId
+    const unsigned long long* pOrigId,
+    const double* pHeatRemainder
 )
 {
     DeviceState* s = asState(handle);
@@ -5126,7 +5138,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
      || pux == nullptr || puy == nullptr || puz == nullptr
      || pT == nullptr || pTheta == nullptr || pd == nullptr || pm == nullptr
      || pCellId == nullptr || pStatus == nullptr
-     || pRng == nullptr || pOrigId == nullptr
+     || pRng == nullptr || pOrigId == nullptr || pHeatRemainder == nullptr
         )
     )
     {
@@ -5163,7 +5175,18 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     rc |= copyToDevice(s->pux, pux, n, "cudaMemcpy strict restart pux");
     rc |= copyToDevice(s->puy, puy, n, "cudaMemcpy strict restart puy");
     rc |= copyToDevice(s->puz, puz, n, "cudaMemcpy strict restart puz");
-    rc |= copyToDevice(s->pT, pT, n, "cudaMemcpy strict restart pT");
+    for(size_t i=0;i<n;++i)
+        if(!std::isfinite(pHeatRemainder[i])||!std::isfinite(GpuReal(pHeatRemainder[i])))
+        {setLastErrorText("invalid particle heat remainder");return 1;}
+    if constexpr(sizeof(GpuReal)==sizeof(float)){
+        rc |= copyToDevice(s->pT,pT,n,"cudaMemcpy strict restart pT");
+        rc |= copyToDevice(s->pThermalEnthalpyResidual,pHeatRemainder,n,"restore particle heat remainder");
+    }else{
+        std::vector<double> restored(n);
+        for(size_t i=0;i<n;++i)
+            restored[i]=ugkwp::particleRestart::importMobileTemperature(pT[i],pHeatRemainder[i]);
+        rc |= copyToDevice(s->pT,restored.data(),n,"cudaMemcpy strict restart pT");
+    }
     rc |= copyToDevice(s->pTheta, pTheta, n, "cudaMemcpy strict restart pTheta");
     rc |= copyToDevice(s->pd, pd, n, "cudaMemcpy strict restart pd");
     rc |= copyToDevice(s->pm, pm, n, "cudaMemcpy strict restart pm");
@@ -5198,7 +5221,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     int* pCellId,
     int* pStatus,
     unsigned long long* pRng,
-    unsigned long long* pOrigId
+    unsigned long long* pOrigId,
+    double* pHeatRemainder
 )
 {
     DeviceState* s = asState(handle);
@@ -5240,7 +5264,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
      || pux == nullptr || puy == nullptr || puz == nullptr
      || pT == nullptr || pTheta == nullptr || pd == nullptr || pm == nullptr
      || pCellId == nullptr || pStatus == nullptr
-     || pRng == nullptr || pOrigId == nullptr
+     || pRng == nullptr || pOrigId == nullptr || pHeatRemainder == nullptr
     )
     {
         setLastErrorText("null particle restart mirror download array");
@@ -5255,6 +5279,9 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     rc |= copyToHost(puy, s->puy, n, "cudaMemcpy strict restart puy");
     rc |= copyToHost(puz, s->puz, n, "cudaMemcpy strict restart puz");
     rc |= copyToHost(pT, s->pT, n, "cudaMemcpy strict restart pT");
+    if constexpr(sizeof(GpuReal)==sizeof(float))
+        rc |= copyToHost(pHeatRemainder,s->pThermalEnthalpyResidual,n,"download particle heat remainder");
+    else std::fill_n(pHeatRemainder,n,0.0);
     rc |= copyToHost(pTheta, s->pTheta, n, "cudaMemcpy strict restart pTheta");
     rc |= copyToHost(pd, s->pd, n, "cudaMemcpy strict restart pd");
     rc |= copyToHost(pm, s->pm, n, "cudaMemcpy strict restart pm");

@@ -183,7 +183,8 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* puz, const double* pT, const double* pTheta,
     const double* pd, const double* pm, const int* pCellId,
     const int* pStatus,
-    const unsigned long long* pRng, const unsigned long long* pOrigId
+    const unsigned long long* pRng, const unsigned long long* pOrigId,
+    const double* pHeatRemainder
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
@@ -192,7 +193,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pz, double* pux, double* puy, double* puz, double* pT,
     double* pTheta, double* pd, double* pm, int* pCellId, int* pStatus,
     unsigned long long* pRng,
-    unsigned long long* pOrigId
+    unsigned long long* pOrigId,
+    double* pHeatRemainder
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadEpsGPrev
