@@ -66,6 +66,17 @@ int main(int argc,char** argv) {
         chmt::setDiagnosticsSink(*backend,ugkp::diagnostics::makeFoamSink());
 
 
+        const auto& erosion=input.model.physics.meshMotion.particleErosion;
+        if(erosion.referenceYield>0){
+            std::cout<<"CHMT_IMPACT_LAW velocityExponent="<<erosion.velocityExponent
+                <<" diameterExponent="<<erosion.diameterExponent;
+            if(erosion.model==ugkp::thermal::ParticleErosionModel::cuttingDeformation)
+                std::cout<<" model=cuttingDeformation cuttingVelocityExponent="<<erosion.cuttingVelocityExponent
+                    <<" yieldRatio30="<<erosion.yieldRatio30;
+            else std::cout<<" model=Oka hardnessGPa="<<erosion.hardnessGPa
+                <<" angleExponent1="<<erosion.angleExponent1<<" angleExponent2="<<erosion.angleExponent2;
+            std::cout<<std::endl;
+        }
         std::cout<<"CHMT_TIME_CONTROL adjustTimeStep="<<options.adjustTimeStep
             <<" deltaT="<<options.fixedDeltaT<<" source=system/controlDict readOnce=1"<<std::endl;
         std::cout<<"CHMT_SOLVER_CONTROLS gasMinDt="<<input.model.physics.minDt

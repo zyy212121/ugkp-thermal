@@ -41,7 +41,36 @@ int main()
         return ugkp::thermal::particleImpactErosionMass(law,mass,diameter,speed*speed,closing);
     };
     check(loss(m,d,10,10),0,"disabled");
-    law={0.02,10,d,2,0.5,2,2,1};
+    law.referenceYield=0.02;
+    law.referenceSpeed=10;
+    law.referenceDiameter=d;
+    const double anchor=m*law.referenceYield;
+    check(loss(m,d,10,10),anchor,"normal reference");
+    check(loss(m,d,10,5),2.5*anchor,"oblique reference");
+    check(loss(m,d,10,0),0,"tangential contact");
+    check(loss(m,d,10,-1),0,"receding");
+    check(loss(m,d,10,10.0000001),anchor,"rounded normal");
+    check(loss(m,2*d,10,5),anchor*2.5*std::pow(2.,0.19),"size correction");
+    check(loss(3*m,d,10,5),anchor*7.5,"oblique multiplicity");
+    for(double p:{1.5,2.0,2.35,3.0})for(double q:{1.7,2.0,2.6}){
+        law.velocityExponent=p;
+        law.cuttingVelocityExponent=q;
+        law.yieldRatio30=2.25;
+        for(double u:{0.4,1.,3.}){
+            const double normal=loss(m,d,10*u,10*u);
+            const double oblique=loss(m,d,10*u,5*u);
+            check(normal,anchor*std::pow(u,p),"deformation exponent");
+            check(oblique/normal,0.25+2*std::pow(u,q-p),"speed-angle coupling");
+            for(double angle:{0.01,0.3,0.7,1.1,1.5}){
+                const double s=std::sin(angle),c=std::cos(angle);
+                const double cut=std::sqrt(2*s)*std::pow(c/std::sqrt(0.75),1.5);
+                check(loss(m,d,10*u,10*u*s),normal*s*s+2*anchor*std::pow(u,q)*cut,"angle curve");
+            }
+        }
+    }
+    law.yieldRatio30=0.25;
+    check(loss(m,d,10,5),anchor/4,"deformation only");
+    law={0.02,10,d,2,0.5,2,2,1,ugkp::thermal::ParticleErosionModel::Oka};
     const double ref=m*law.referenceYield;
     check(loss(m,d,10,10),ref,"normal incidence");
     check(loss(m,d,10,5),0.5*ref,"30 degree incidence");
@@ -51,5 +80,5 @@ int main()
     check(loss(m,d,20,20),4*ref,"speed exponent");
     check(loss(m,4*d,10,10),2*ref,"diameter exponent");
     check(loss(3*m,d,10,10),3*ref,"parcel multiplicity");
-    std::cout<<"PASS phase coverage, bare area and Oka impact mass\n";
+    std::cout<<"PASS phase coverage, bare area, cutting/deformation and Oka impact mass\n";
 }
