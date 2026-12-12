@@ -8,7 +8,7 @@ __device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,in
 }
 
 __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const GasWindowProgress* progress,
-    std::uint64_t acceptedFrame,const int* cells,int cellCount,const int* offsets,const int* faces,bool particles,
+    std::uint64_t acceptedFrame,const int* cells,int cellCount,const int* offsets,const int* faces,bool particles,bool gasLoads,
     MaterialWindowCell* exchange,ImplicitWindowRemovalSum* removed,unsigned* receivers,
     const ImplicitWindowReport* report,DeviceContext* diagnostics,WallHeatIntegral* heat){
     const int row=blockIdx.x*blockDim.x+threadIdx.x;
@@ -26,6 +26,12 @@ __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const Ga
             const int f=faces[entry];
             const auto& raw=history.surface[frame*history.faces+f];
             auto* mass=removed[f].mass;
+            if(gasLoads){
+                auto& impulse=removed[f].impulse;
+                impulse.x+=raw.solidImpulse.x;
+                impulse.y+=raw.solidImpulse.y;
+                impulse.z+=raw.solidImpulse.z;
+            }
             if(addMaterialWindowPacket(sum,mass,raw.primary,cell)
                 ||(hasPacketTransfer(raw.pore)&&addMaterialWindowPacket(sum,mass,raw.pore,cell))
                 ||(particles&&raw.particleWallEnergy!=0&&addMaterialWindowPacket(sum,mass,materialHistoryPacket(raw,2),cell))
@@ -65,7 +71,7 @@ void enqueueExchange(MaterialBackend& b,const ResidentMaterialDriveHistory& hist
     if(history.faces!=s.surfaceFaces.size()||(owners&&!history.surface))
         throw std::logic_error("implicit material exchange history layout mismatch");
     if(owners)accumulateExchange<<<(owners+threads-1)/threads,threads,0,stream>>>(history,progress,acceptedFrame,
-        s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),particles,
+        s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),particles,b.physics.meshMotion.gasLoads,
         s.exchange.data(),s.removed.data(),s.receivers.data(),s.report.data(),b.diagnostics.device(),heat);
     acceptExchangeBatch<<<1,1,0,stream>>>(progress,acceptedFrame,s.report.data(),b.diagnostics.device());
 }
@@ -86,6 +92,7 @@ __global__ void addExternalRadiation(const EnergyReal* radiation,const int* cell
 
 __global__ void publishRemovals(const ImplicitWindowRemovalSum* input,ImplicitWindowRemoval* output,int n){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=n)return;
+    output[f].impulse=input[f].impulse;
     for(int k=0;k<Nc;++k)output[f].mass[k]=input[f].mass[k].value();
 }
 

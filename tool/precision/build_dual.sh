@@ -9,6 +9,9 @@ output_bin="${FOAM_USER_APPBIN:-$source_root/bin}"
 case "$output_bin" in /*) ;; *) output_bin="$PWD/$output_bin";; esac
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}"
 export NVCC="$CUDA_HOME/bin/nvcc"
+if [[ -z ${EIGEN3_INCLUDE_DIR:-} && -f "$source_root/../opt/eigen/usr/include/eigen3/Eigen/Core" ]]; then
+    export EIGEN3_INCLUDE_DIR="$source_root/../opt/eigen/usr/include/eigen3"
+fi
 export WM_NCOMPPROCS="${WM_NCOMPPROCS:-4}"
 precisions=(${UGKP_BUILD_PRECISIONS:-64 32})
 for bits in "${precisions[@]}"; do

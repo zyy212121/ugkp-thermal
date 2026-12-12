@@ -18,7 +18,7 @@ struct CoupledSurfaceDownload;
 struct ResidentMaterialDriveHistory;
 struct GasWindowProgress;
 struct IntervalRadiationDeviceView;
-struct ImplicitWindowRemoval {PhysicalReal mass[Nc]{};};
+struct ImplicitWindowRemoval {Vec3 impulse{};PhysicalReal mass[Nc]{};};
 struct ImplicitWindowReport {
     std::uint64_t frames=0;
     int iterations=0,linearSolves=0,linearIterations=0;

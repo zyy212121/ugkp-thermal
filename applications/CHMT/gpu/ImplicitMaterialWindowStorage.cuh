@@ -22,7 +22,7 @@ struct ImplicitWindowMetrics {
     EnergyReal cellEnergy=0;
     EnergyReal energy=0,boundary=0,linearRelativeTolerance=1;
 };
-struct ImplicitWindowRemovalSum {MaterialWindowSum<PhysicalReal> mass[Nc];};
+struct ImplicitWindowRemovalSum {Vec3 impulse{};MaterialWindowSum<PhysicalReal> mass[Nc];};
 
 struct ImplicitWindowStorage {
     Buffer<ImplicitWindowControls> controls;

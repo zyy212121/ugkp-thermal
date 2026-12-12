@@ -1,6 +1,7 @@
 #include "materials/CpuMaterialDriver.H"
 #include "gpu/MaterialBackend.H"
 #include "gpu/ImplicitMaterialWindow.H"
+#include "mechanics/SolidMechanics.H"
 #include "gpu/ResidentMaterialDrive.H"
 #include "gpu/MaterialThermalBackend.H"
 #include "../../../common/gpu/FoamSparseSolve.H"
@@ -277,6 +278,7 @@ struct CpuMaterialDriver::Implementation {
     std::unique_ptr<ugkp::gpu::SparseConjugateGradient> conduction;
     MaterialConductionWorkspace conductionWorkspace;
     ThermalExpansionConnectivity expansionConnectivity;
+    SolidMechanics mechanics;
     bool parentPrepared=false,parentConduction=false;
     ModelConfig model;Foam::fvMesh* mesh;
     ugkwp::GasMechanismConfiguration mechanism;

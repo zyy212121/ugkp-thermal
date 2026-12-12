@@ -10,6 +10,7 @@
 #include "io/MeshIO.H"
 #include "gpu/StateValidation.H"
 #include "configuration/InputValidation.H"
+#include "configuration/SolidMechanicsIO.H"
 #include "../../../common/gasTransport/GasNumericsIO.H"
 #include "../../../common/FoamGasNumericsControls.H"
 #include "../../../common/gasTransport/GasMechanismIO.H"
@@ -66,6 +67,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
             candidate.gasModel.mode=ugkwp::GasMode::SingleLegacy;
     }
     candidate.model=readModel(d,candidate.gasModel);
+    readSolidMechanics(d,*candidate.solidMesh,candidate.model);
     Foam::uniformDimensionedVectorField gravityField
     (
         Foam::IOobject("g",time.constant(),time,Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE,false),

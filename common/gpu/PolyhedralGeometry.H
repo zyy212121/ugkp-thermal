@@ -249,7 +249,8 @@ class HarmonicPointMotion {
 public:
     HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,
         const std::vector<int>& neighbours,const std::vector<unsigned char>& fixed,
-        double tolerance,int maximumIterations=20000,const std::vector<PointSlide>& slide={});
+        double tolerance,int maximumIterations=20000,const std::vector<PointSlide>& slide={},
+        const std::vector<double>& wallStiffness={});
     ~HarmonicPointMotion();
     HarmonicResult solve(const std::vector<Point>& boundary,bool representedDisplacement=false);
     HarmonicDeviceView deviceView()const;

@@ -18,6 +18,7 @@ struct MeshMotionConfig {
     MeshMotionPolicy policy=MeshMotionPolicy::Static;
     Vec3 amplitude{},spatialWaveNumber{},spatialOrigin{};
     Real angularFrequency=0,timeOrigin=0;
+    bool elastic=false,gasLoads=false;
     Real volumetricExpansionCoefficient=0,referenceTemperature=298.15;
 };
 }

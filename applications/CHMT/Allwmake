@@ -8,33 +8,38 @@ cuda_arch=${CHMT_CUDA_ARCH:-${UGKWP_CUDA_ARCH:-sm_89}}
 if [[ $# != 0 ]]; then echo 'Usage: Allwmake' >&2; exit 2; fi
 build=${CHMT_BUILD:-$app/.build/native}
 mkdir -p "$build/generated"
-flags=(-std=c++17 -O2 -fopenmp -DNoRepository -DWM_DP -DWM_LABEL_SIZE=32 -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$build/generated"
+eigen=${EIGEN3_INCLUDE_DIR:-${CHMT_DEV_ROOT:-$app/../../..}/opt/eigen/usr/include/eigen3}
+if [[ ! -f "$eigen/Eigen/SparseCholesky" && -z ${EIGEN3_INCLUDE_DIR:-} ]]; then eigen=/usr/include/eigen3; fi
+[[ -f "$eigen/Eigen/SparseCholesky" ]] || { echo "CHMT requires Eigen 3 (set EIGEN3_INCLUDE_DIR)" >&2; exit 2; }
+flags=(-isystem "$eigen" -std=c++17 -O2 -fopenmp -DNoRepository -DWM_DP -DWM_LABEL_SIZE=32 -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$build/generated"
  -I"$WM_PROJECT_DIR/src/OpenFOAM/lnInclude" -I"$WM_PROJECT_DIR/src/finiteVolume/lnInclude" -I"$WM_PROJECT_DIR/src/meshTools/lnInclude" -I"$WM_PROJECT_DIR/src/OSspecific/POSIX/lnInclude")
 libs=(-L"$FOAM_LIBBIN" -lfiniteVolume -lmeshTools -lOpenFOAM -L"$FOAM_LIBBIN/$FOAM_MPI" -lPstream)
+UGKP_CUDA_JOBS=${UGKP_CUDA_JOBS:-1}
 source "$app/../../tool/cuda_build_flags.sh"
 ugkp_begin_build_record "$app/../.."
 nvcc=${NVCC:-${CUDA_HOME:-/usr/local/cuda}/bin/nvcc}
 command -v "$nvcc" >/dev/null || { echo 'BLOCKED: native CHMT build requires the CUDA toolkit compiler nvcc.' >&2; exit 2; }
 cuda=${CUDA_HOME:-$(cd "$(dirname "$(command -v "$nvcc")")/.." && pwd)}
 python3 "$app/../../tool/CHMT/build_info.py" --species-count "${UGKWP_GAS_SPECIES:-2}" --arch "$cuda_arch" --nvcc "$nvcc" --output "$build/generated"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr -O2 -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$app/../../common/gasNumerics" -c "$app/gpu/Backend.cu" -o "$build/Backend.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$app/../../common/gasNumerics" -c "$app/gpu/MaterialBackend.cu" -o "$build/MaterialBackend.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr -O2 -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$app/../../common/gasNumerics" -c "$app/gpu/Backend.cu" -o "$build/Backend.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -I"$app/../../common/gasNumerics" -c "$app/gpu/MaterialBackend.cu" -o "$build/MaterialBackend.o"
 
 
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app/../../common" -I"$app/../../common/thermal" -c "$app/../../common/thermal/GpuResidentStrict.cu" -o "$build/ParticleResident.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -I"$app/../../common" -c "$app/../../common/thermal/GpuWallEnergy64.cu" -o "$build/ParticleWallEnergy.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/SparseConjugateGradient.cu" -o "$build/SparseConjugateGradient.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -c "$app/gpu/MaterialThermalBackend.cu" -o "$build/MaterialThermalBackend.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/ImplicitDiffusion.cu" -o "$build/ImplicitDiffusion.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/ThermalFieldOperators.cu" -o "$build/ThermalFieldOperators.o"
-ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/PolyhedralGeometry.cu" -o "$build/PolyhedralGeometry.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app/../../common" -I"$app/../../common/thermal" -c "$app/../../common/thermal/GpuResidentStrict.cu" -o "$build/ParticleResident.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -I"$app/../../common" -c "$app/../../common/thermal/GpuWallEnergy64.cu" -o "$build/ParticleWallEnergy.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/SparseConjugateGradient.cu" -o "$build/SparseConjugateGradient.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false --expt-relaxed-constexpr -arch="$cuda_arch" -DUGKWP_GAS_SPECIES="${UGKWP_GAS_SPECIES:-2}" -I"$app" -I"$app/../../common" -c "$app/gpu/MaterialThermalBackend.cu" -o "$build/MaterialThermalBackend.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/ImplicitDiffusion.cu" -o "$build/ImplicitDiffusion.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/ThermalFieldOperators.cu" -o "$build/ThermalFieldOperators.o"
+ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 --expt-relaxed-constexpr -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/PolyhedralGeometry.cu" -o "$build/PolyhedralGeometry.o"
 for unit in MieOpticalProperties DiscreteOrdinateRadiation ParticleRadiationMaterial; do
- ugkp_nvcc "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/$unit.cu" -o "$build/$unit.o"
+ ugkp_nvcc_unit "$nvcc" "${ugkp_cuda_flags[@]}" -std=c++17 -O2 --fmad=false -arch="$cuda_arch" -c "$app/../../common/gpu/$unit.cu" -o "$build/$unit.o"
 done
+ugkp_nvcc_wait
 for unit in MieTable MieDoRadiationSolver GpuParticleRadiationCoupler; do
  "${CXX:-g++}" "${flags[@]}" -c "$app/../../common/thermal/radiation/$unit.C" -o "$build/$unit.o"
 done
-"${CXX:-g++}" "${flags[@]}" "$app/CHMT.C" "$app/io/MultirateEvolution.C" "$app/io/CoupledRadiation.C" "$app/materials/CpuMaterialDriver.C" "$app/materials/MaterialTransport.C" "$app/mesh/Geometry.C" "$app/restart/Checkpoint.C" "$build/Backend.o" "$build/MaterialBackend.o" "$build/ParticleResident.o" "$build/ParticleWallEnergy.o" "$build/SparseConjugateGradient.o" "$build/MaterialThermalBackend.o" "$build/ImplicitDiffusion.o" "$build/ThermalFieldOperators.o" "$build/PolyhedralGeometry.o" "$build/MieOpticalProperties.o" "$build/DiscreteOrdinateRadiation.o" "$build/ParticleRadiationMaterial.o" "$build/MieTable.o" "$build/MieDoRadiationSolver.o" "$build/GpuParticleRadiationCoupler.o" "${libs[@]}" -L"$cuda/lib64" -Wl,-rpath,"$cuda/lib64" -lcudart -o "$build/CHMT"
+"${CXX:-g++}" "${flags[@]}" "$app/CHMT.C" "$app/io/MultirateEvolution.C" "$app/io/CoupledRadiation.C" "$app/materials/CpuMaterialDriver.C" "$app/materials/MaterialTransport.C" "$app/mesh/Geometry.C" "$app/mechanics/SolidMechanics.C" "$app/restart/Checkpoint.C" "$build/Backend.o" "$build/MaterialBackend.o" "$build/ParticleResident.o" "$build/ParticleWallEnergy.o" "$build/SparseConjugateGradient.o" "$build/MaterialThermalBackend.o" "$build/ImplicitDiffusion.o" "$build/ThermalFieldOperators.o" "$build/PolyhedralGeometry.o" "$build/MieOpticalProperties.o" "$build/DiscreteOrdinateRadiation.o" "$build/ParticleRadiationMaterial.o" "$build/MieTable.o" "$build/MieDoRadiationSolver.o" "$build/GpuParticleRadiationCoupler.o" "${libs[@]}" -L"$cuda/lib64" -Wl,-rpath,"$cuda/lib64" -lcudart -o "$build/CHMT"
 test -x "$build/CHMT"
 python3 "$app/../../tool/precision/build_record.py" --binary "$build/CHMT" \
    --arch "$cuda_arch" --species "${UGKWP_GAS_SPECIES:-2}" --nvcc "$nvcc"

@@ -4,9 +4,10 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <limits>
 
 namespace chmt {
-bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const ModelConfig&,
+bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const ModelConfig& model,
     const CouplingControls& controls,const CpuMaterialControls& materialControls,Real targetTime,
     bool retainStageGeometry,HostState& accepted,WindowEvolutionReport& report,std::string& error,WindowRadiation* radiation,bool publishHostState,
     bool forceFinalOutput,bool windowOutput) {
@@ -72,6 +73,22 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
             materialInParent,candidate,cpu,error))return false;
         if(!base.solid.empty()&&cpu.exchangeFrames!=report.acceptedGasMicrosteps){
             error="implicit material window did not consume all accepted gas frames";return false;
+        }
+        if(model.physics.meshMotion.elastic&&cpu.geometryCorrection){
+            const auto height=[](const HostMesh& mesh,int f){
+                return dot(mesh.faceCentres[f]-mesh.cellCentres[mesh.owner[f]],normalized(mesh.areaVectors[f]));
+            };
+            Real maxLayerChange=0,minVolumeRatio=std::numeric_limits<Real>::max();
+            for(int f:base.surface.gasFace)if(f>=0){
+                const Real h=height(candidate.gasMesh,f),old=height(base.gasMesh,f);
+                if(!(h>0&&old>0)){error="nonpositive gas first-layer distance";return false;}
+                maxLayerChange=std::max(maxLayerChange,absValue(h/old-1));
+            }
+            for(std::size_t c=0;c<base.solidMesh.volumes.size();++c)
+                minVolumeRatio=std::min(minVolumeRatio,candidate.solidMesh.volumes[c]/base.solidMesh.volumes[c]);
+            std::cout<<"CHMT_MECHANICS window="<<interval.identity.sequence
+                <<" maxFirstLayerRelativeChange="<<maxLayerChange
+                <<" minSolidVolumeRatio="<<minVolumeRatio<<std::endl;
         }
         releaseGasWindowHistory(backend);
         if(!acceptCoupledWindow(backend,candidate,cpu.deviceCommit,report.nextGasDt,error)

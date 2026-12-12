@@ -4020,3 +4020,39 @@ Bent eff1（So 7.5）在 2.21 s 之后不再有新颗粒沉积，后段热流跌
 - CHT、CHMT 的 FP32 和 FP64 均编译通过。两种精度各通过 23 项配置和映射检查，覆盖重复面、错误配对、非壁面、旧字段冲突及烧蚀子集。CHMT 使用实际双面网格验证了导入和映射，未运行完整物理算例。
 - CHT 从 2.1 s 的 594 颗预沉积粒子初场起算 4 步，步长 1×10⁻⁸ s。只保留配对列表后，两块面的 FP32 沉积热流分别为 14.459146 和 14.697953 MW/m²，与旧程序显式指定两面的结果一致。把旧黏附名单故意写成入口面，结果仍一致，其他面的沉积热流为零。
 - `sommerfeldThreshold false` 短窗运行通过。`heatTransfer false` 时两面沉积热流均为零。另用零初始固相体积分数关闭气固耦合，确认旧名单不能单独启用黏附。
+
+## 2026-12-13　五十三、CHMT 受约束热膨胀与推移后的应力平衡
+
+在独立开发区的 `constant/chmtProperties` 中，`ThermalExpansion` 和 `CoupledRecessionThermalExpansion` 均可启用 `meshMotion.solidMechanics`。省略该块沿用原膨胀算法。下列参数仅用于短窗验证，未标定石墨材料。
+
+```
+meshMotion
+{
+    policy CoupledRecessionThermalExpansion;
+    volumetricExpansionCoefficient 1.2e-5;
+    referenceTemperature 299;
+    solidMechanics
+    {
+        youngModulus 1e10;
+        poissonRatio 0.2;
+        gasLoads true;
+        patches
+        {
+            outerWall   { type fixed; }
+            solidInlet  { type roller; }
+            solidOutlet { type roller; }
+        }
+    }
+}
+```
+
+- 固体使用均质、各向同性、小应变准静态热弹性。由每个单元的温度求线应变 β(T−Tref)/3，按多面体线性四面体子单元组装刚度。参考几何不变时复用稀疏分解。几何变化但约束图不变时复用符号分析。力学用双精度，依赖 Eigen 3。
+- 固体 patch 可选 fixed、roller、free，附加 pressure 和 traction 均用 Pa，正压向内。普通面默认自由，几何对称面默认法向约束。gasLoads 默认关闭，启用时用窗口内气侧动量交换扣除随质量迁移的动量，施加压力与剪切反力。无约束刚体模态上的不平衡载荷会报错。
+- 退蚀先按受约束后的实际密度换算推移量，保留原退蚀松弛和固体输运。将相对材料的网格运动拉回参考坐标，再解绝对弹性位移。弹性端点不参与二次固体调和光顺。共形气侧按法向位移与首层高度之比加强近壁边权重。输出首层相对变化及最小固体体积比，保留轨迹和几何守恒检查。
+- `mechanics-*.csv` 输出单元顶点平均弹性位移（m）、体积平均应力及其 von Mises 值（Pa）。应力在材料窗口末更新，随后气侧采用修正后的网格。未求解固体惯性、塑性或弹性功与内能的双向耦合。
+- 静网格复用壁层历史时若平衡 ODE 牛顿矩阵奇异，仅该面从当前匹配状态重新求解一次。保留原收敛标准和失败处理。
+
+### 独立区验证
+
+- `tool/CHMT/solid_mechanics_test.C` 覆盖自由膨胀、全固定、单轴压缩、泊松效应、非均匀温升、空边界成对约束、重复求解、退蚀与冷却。
+- 服务器 benchmark 副本分别做两个 1e-8 s 耦合窗口，含带质量移除的组合模式、静网格和全固定工况。全固定算例位移为零，三向等压应力符合解析解。放大至 150 K 温差的 FP64 测试首层法向距离相对变化最大 0.0441%，单元体积比最小 0.9997348。该轮不做性能对比。

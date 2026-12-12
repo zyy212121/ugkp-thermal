@@ -1,6 +1,7 @@
 #ifndef CHMT_CORE_CONFIGURATION_H
 #define CHMT_CORE_CONFIGURATION_H
 #include "core/MeshMotionPolicy.H"
+#include "mechanics/Options.H"
 #include "NumericalControls.H"
 #include "../../../common/gasNumerics/GasScalarSolverControls.H"
 #include "../../../common/thermal/ParticleNumericalControls.H"
@@ -115,6 +116,7 @@ inline bool validateWallModelConfig(const PhysicsConfig& p,std::string& error) {
     error.clear();return true;
 }
 struct ModelConfig {
+    SolidMechanicsOptions solidMechanics{};
     PhysicsConfig physics{};
     ugkp::thermal::ParticlePhaseConfiguration particlePhase{};
     ugkp::thermal::ParticleInletConfiguration particleInlet{};

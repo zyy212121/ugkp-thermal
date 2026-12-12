@@ -104,7 +104,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
                 dryAdapter::condensed(p),material.porosity);
             trial.solidSpeed=geometry.normalInterfaceSpeed;
             if(trial.solidSpeed!=0 && hasThermalExpansion(p.meshMotion.policy)){
-                const Real scale=recessionVolumeScale(p,material);
+                const Real scale=recessionVolumeScale(p,material,in.solid,in.solidVolume);
                 if(!finite(scale)||!(scale>0))return false;
                 trial.solidSpeed=PhysicalReal(geometry.normalInterfaceSpeed*scale);
             }

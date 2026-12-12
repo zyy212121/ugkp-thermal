@@ -212,6 +212,13 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     auto primary=scaledIntervalPacket(record.rates.primary,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);primary.consumerMask=ConsumeGas;
     auto pore=scaledIntervalPacket(record.rates.pore,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);pore.consumerMask=ConsumeGas;
     addIntervalPacket(record.primary,primary);addIntervalPacket(record.pore,pore);
+    if(physics->meshMotion.gasLoads){
+        // Take only the reaction to pressure and shear, without advected mass momentum.
+        const auto v=record.rates.trace.velocity;
+        record.solidImpulse.x+=PhysicalReal(v.x*primary.mass-primary.momentum.x);
+        record.solidImpulse.y+=PhysicalReal(v.y*primary.mass-primary.momentum.y);
+        record.solidImpulse.z+=PhysicalReal(v.z*primary.mass-primary.momentum.z);
+    }
 
 
     for(int s=0;s<Ns;++s){record.acceptedWall.speciesRate[s]*=scale;

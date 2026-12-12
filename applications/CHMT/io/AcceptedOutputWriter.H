@@ -1,4 +1,5 @@
 #pragma once
+#include "mechanics/SolidMechanics.H"
 #include "io/CoupledOutput.H"
 #include "io/CoupledRadiation.H"
 #include "gpu/AcceptedStateSnapshot.H"
@@ -94,6 +95,8 @@ class AcceptedOutputWriter {
         csv(path("gas"),replace,[&](auto& stream,auto& e){return writeAcceptedGasFields(stream,state,model,e);});
         if (model.physics.enableParticles)
             csv(path("particles"),replace,[&](auto& stream,auto& e){return writeAcceptedParticleFields(stream,state,e);});
+        if(model.physics.meshMotion.elastic)
+            csv(path("mechanics"),replace,[&](auto& stream,auto& e){return writeSolidMechanics(stream,state,model,e);});
         csv(path("material"),replace,[&](auto& stream,auto& e){return writeAcceptedMaterialFields(stream,state,model,e);});
     }
 

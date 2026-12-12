@@ -126,8 +126,13 @@ UGKWP_GAS_HD UGKWP_WALL_WORKSPACE_CALL bool evaluateGasBoundaryLayerWorkspace(
                 evaluated=gaswall::evaluateWallReference(input,config,workspace,*scratch,accepted,output,status,*statistics,team);
             else if(config.model==gaswall::BoundaryLayerModel::ReactingSst)
                 evaluated=gaswall::evaluateReactingWallLayerImpl(input,config,workspace,output,status,team,accepted);
-            else if(config.model==gaswall::BoundaryLayerModel::EquilibriumOde)
+            else if(config.model==gaswall::BoundaryLayerModel::EquilibriumOde){
                 evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team,accepted,acceptedStress);
+                // A stationary mesh can reuse a profile that becomes singular at
+                // the next wall state. Retry once from the physical edge data.
+                if(!evaluated&&accepted&&team.broadcast(team.leader()&&status.code==gaswall::WallCode::SingularJacobian))
+                    evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team);
+            }
             else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
         }else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
     }

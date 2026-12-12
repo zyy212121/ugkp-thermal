@@ -10,9 +10,9 @@ inline void readMeshMotion(const Foam::dictionary& d,MeshMotionConfig& motion) {
         require(d.found("volumetricExpansionCoefficient"),"thermal expansion requires volumetricExpansionCoefficient [1/K]");
         motion.volumetricExpansionCoefficient=readNumber(d,"volumetricExpansionCoefficient",0);
         motion.referenceTemperature=readNumber(d,"referenceTemperature",298.15);
-        if(coupled) motion.policy=motion.volumetricExpansionCoefficient==0 ?
+        if(coupled) motion.policy=motion.volumetricExpansionCoefficient==0 && !d.found("solidMechanics") ?
             MeshMotionPolicy::CoupledRecession : MeshMotionPolicy::CoupledRecessionThermalExpansion;
-        else motion.policy=motion.volumetricExpansionCoefficient==0 ?
+        else motion.policy=motion.volumetricExpansionCoefficient==0 && !d.found("solidMechanics") ?
             MeshMotionPolicy::Static : MeshMotionPolicy::ThermalExpansion;
     } else {
         motion.policy=policy=="Static" ? MeshMotionPolicy::Static :

@@ -6,6 +6,7 @@ namespace chmt {
 
 
 struct CoupledSurfaceDownload {
+    PhysicalVec3 solidImpulse{};
     GasPrimitive bulk{};GasGradient gradient{};PhysicalVec3 traction{};
     WallFaceSample acceptedWall{};
     ExchangePacket primary{},pore{};
