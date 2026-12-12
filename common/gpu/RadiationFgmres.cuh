@@ -79,7 +79,7 @@ __global__ void residual(int n,const R* rowScale,const R* defect,R* v,State* s,C
  bool done=reachedTarget(maxr,norm,den,*s,c,first);
  reportResidual(s,maxr,norm,den,done,c);
   s->active=!done&&!s->report.nonFinite&&(first||s->changed)&&canIterate(*s,c);
- s->used=0;cudaGraphSetConditional(loop,s->active);}
+ s->used=0;if(!first)cudaGraphSetConditional(loop,s->active);}
 }
 __global__ void begin(int n,R* v,R* h,R* g,R* cs,R* sn,State* s){
  for(int i=threadIdx.x;i<n;i+=blockDim.x)v[i]=s->beta>0?v[i]/s->beta:R(0);
@@ -203,7 +203,7 @@ __global__ void finishResidual(int blocks,const R* partial,State* s,Controls c,b
  s->target=propagatingMax(c.tolerance*propagatingMax(den,c.small),c.relativeTolerance*s->initialNorm);
  bool done=reachedTarget(maxr,norm,den,*s,c,first);
  reportResidual(s,maxr,norm,den,done,c);
- s->active=!done&&!s->report.nonFinite&&(first||s->changed)&&canIterate(*s,c);s->used=0;cudaGraphSetConditional(loop,s->active);
+ s->active=!done&&!s->report.nonFinite&&(first||s->changed)&&canIterate(*s,c);s->used=0;if(!first)cudaGraphSetConditional(loop,s->active);
 }
 __global__ void parallelBegin(int n,R* v,R* h,R* g,R* cs,R* sn,State* s){
  for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=gridDim.x*blockDim.x)v[i]=s->beta>0?v[i]/s->beta:R(0);
@@ -248,18 +248,30 @@ class RadiationFgmres {
  RadiationFgmres(const RadiationFgmres&)=delete;RadiationFgmres& operator=(const RadiationFgmres&)=delete;
  void configure(int n){if(n==n_&&state_)return;release();n_=n;allocate(v_,size_t(n)*17);allocate(z_,size_t(n)*16);allocate(w_,n);allocate(h_,17*16);allocate(g_,17);allocate(cs_,16);allocate(sn_,16);allocate(state_,1);blocks_=std::min(256,(n+127)/128);allocate(partial_,size_t(blocks_)*16);allocate(dots_,16);allocate(nextNorm_,1);}
  const Report* report()const{return &state_->report;}
- ExecutionGraphNode append(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,CompensatedField<R> x,R* rowScale,Controls controls,const Operation& apply,const Operation& precondition,const ResidualOperation& measure){
+ radiationFgmresDetail::State* state(){return state_;}
+ private:
+ void norm(R* rowScale,Controls controls,bool first,cudaGraphConditionalHandle handle,cudaStream_t st){
+     using namespace radiationFgmresDetail;
+     if(n_<512){residual<<<1,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,state_,controls,first,handle);return;}
+     vectorStats<true><<<blocks_,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,partial_);
+     finishResidual<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,state_,controls,first,handle);
+ }
+ public:
+ ExecutionGraphNode appendInitialResidual(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,
+     CompensatedField<R> x,R* rowScale,Controls controls,const ResidualOperation& measure){
+     using namespace executionGraphDetail;
+     auto st=static_cast<cudaStream_t>(stream);
+     auto node=appendRecorded(graph,dep?std::vector<cudaGraphNode_t>{dep}:std::vector<cudaGraphNode_t>{},st,[&]{
+         radiationFgmresDetail::initialize<<<1,1,0,st>>>(state_,controls);
+     });
+     node=measure(graph,node,x,w_,rowScale);
+     return appendRecorded(graph,{node},st,[&]{norm(rowScale,controls,true,cudaGraphConditionalHandle{},st);});
+ }
+ ExecutionGraphNode appendIterations(ExecutionGraph graph,ExecutionGraphNode dep,void* stream,CompensatedField<R> x,R* rowScale,Controls controls,const Operation& apply,const Operation& precondition,const ResidualOperation& measure){
  using namespace radiationFgmresDetail;using namespace executionGraphDetail;auto st=static_cast<cudaStream_t>(stream);
  auto capture=[&](ExecutionGraph gr,ExecutionGraphNode d,auto fn){return appendCaptured(gr,d?std::vector<cudaGraphNode_t>{d}:std::vector<cudaGraphNode_t>{},st,fn);};
- auto norm=[&](bool first,cudaGraphConditionalHandle handle){
- if(n_<512){residual<<<1,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,state_,controls,first,handle);return;}
- vectorStats<true><<<blocks_,128,128*sizeof(R),st>>>(n_,rowScale,w_,v_,partial_);
- finishResidual<<<1,128,128*sizeof(R),st>>>(blocks_,partial_,state_,controls,first,handle);
- };
  cudaGraphConditionalHandle loop;checked(cudaGraphConditionalHandleCreate(&loop,graph,0,cudaGraphCondAssignDefault));
- auto node=capture(graph,dep,[&]{initialize<<<1,1,0,st>>>(state_,controls);});
- node=measure(graph,node,x,w_,rowScale);
- node=capture(graph,node,[&]{norm(true,loop);});
+ auto node=capture(graph,dep,[&]{gate<<<1,1,0,st>>>(state_,controls,loop);});
  cudaGraph_t body=nullptr;auto finished=addWhile(graph,loop,{node},body);
  auto inner=capture(body,nullptr,[&]{if(n_<512)begin<<<1,128,0,st>>>(n_,v_,h_,g_,cs_,sn_,state_);else parallelBegin<<<blocks_,128,0,st>>>(n_,v_,h_,g_,cs_,sn_,state_);});
  for(int j=0;j<16;++j){
@@ -283,7 +295,7 @@ class RadiationFgmres {
  }
  inner=capture(body,inner,[&]{if(n_<512)update<<<1,128,0,st>>>(n_,x,z_,h_,g_,state_);else{triangular<<<1,1,0,st>>>(h_,g_,state_);parallelUpdate<<<blocks_,128,0,st>>>(n_,x,z_,g_,state_);}});
  inner=measure(body,inner,x,w_,rowScale);
- capture(body,inner,[&]{norm(false,loop);});
+ capture(body,inner,[&]{norm(rowScale,controls,false,loop,st);});
  return finished;
  }
 };

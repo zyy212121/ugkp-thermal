@@ -34,8 +34,10 @@ constexpr RadiationReal fourPi=radiationFourPi<RadiationReal>;
 enum Location {Incident=1,Specular,Diffuse,Scattering,Linear,Moment,Outgoing,Dependency};
 struct Failure {RadiationReal value;int code,iteration,cell,component,face;};
 struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResidual=0,transportRelativeResidual=0,materialResidualTarget=0,transportResidualTarget=0;int iterations=0,preconditionerFallbackBlocks=0;unsigned long long linearSolves=0,totalLinearIterations=0;int lastLinearIterations=0,lastLinearStopReason=0;RadiationReal lastLinearResidual=0;bool lastLinearConverged=false,intensityUnchanged=false,correctPublishedResidual=false,materialUpdated=false,useSolvedGuess=false;
-    unsigned long long matvecs=0,workLimit=0,remainingWork=0;
+    unsigned long long budgetMatvecs=0,sweepIterations=0,workLimit=0,remainingWork=0;
     int sourceStop=0, plateauSamples=0;
+    bool lowReady=false,requireLow=false;
+    int refreshLow=0;
     RadiationReal plateauReference=0;
     double minimumUnconstrainedIntensity=0;
     Failure failure{};};
@@ -127,6 +129,7 @@ struct Fields {
     const RadiationReal* emissivity;
     const RadiationThermalCouplingDeviceView* thermal=nullptr;
     const RadiationReal* sweepDiagonal=nullptr;
+    const MiePhaseScale* phasePairs=nullptr;
 };
 #include "RadiationTransportKernels.cuh"
 __global__ void domLinearWarning(int angles,const RadiationFgmres::Report* report,SourceReport* source,
@@ -137,7 +140,7 @@ __global__ void domLinearWarning(int angles,const RadiationFgmres::Report* repor
     if(angle==0){++source->linearSolves;source->totalLinearIterations+=report->iterations;
         source->minimumUnconstrainedIntensity=fmin(source->minimumUnconstrainedIntensity,
             -__longlong_as_double(static_cast<long long>(report->negativeIntensityBits)));
-        source->matvecs+=2ULL*report->iterations+report->residualChecks;
+        source->budgetMatvecs+=2ULL*report->iterations+report->residualChecks;
         source->lastLinearIterations=report->iterations;source->lastLinearStopReason=int(report->stopReason);
         source->lastLinearResidual=report->finalResidual;source->lastLinearConverged=report->converged;}
     const RadiationReal target=controls.linearTolerance;
@@ -171,9 +174,14 @@ template<class Real> __global__ void importBoundaryState(int faces,RadiationPart
     }
 }
 __global__ void optics(Geometry g,Fields f,const RadiationReal* epsilon,const RadiationReal* temperature,const RadiationReal* diameter,
-    RadiationReal cutoff,RadiationReal* initial,unsigned char* valid){
+    RadiationReal cutoff,RadiationReal* initial,unsigned char* valid,RadiationReal* reusePhase=nullptr){
     const int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;
     if(f.thermal&&f.thermal->trialMeanTemperature)temperature=f.thermal->trialMeanTemperature;
+    if(reusePhase){
+        const auto last=f.query[cell];
+        reusePhase[std::size_t(cell)*g.directions]=f.scattering[cell]>0 &&
+            last.diameter==diameter[cell] && last.temperature==temperature[cell];
+    }
     f.absorption[cell]=f.scattering[cell]=f.extinction[cell]=f.emission[cell]=0;
     f.query[cell]={diameter[cell],temperature[cell],0};initial[cell]=0;valid[cell]=0;
     if(epsilon[cell]<=cutoff)return;
@@ -278,6 +286,7 @@ __global__ void initializeSource(SourceReport* report,RadiationControls controls
 }
 __global__ void beginSourceIteration(SourceReport* report,RadiationControls controls){
     if(threadIdx.x)return;
+    report->refreshLow=!report->lowReady;
     report->useSolvedGuess=report->iterations>0 && report->lastLinearConverged &&
         controls.sourceRelaxation>0 && controls.sourceRelaxation<1 && controls.linearRelativeTolerance==0 &&
         !report->correctPublishedResidual && report->maximumRelativeChange>controls.sourceTolerance &&
@@ -359,7 +368,7 @@ __global__ void finishSourceIteration(SourceReport* report,const RadiationReal* 
     }else ++report->plateauSamples;
 
 
-    const auto spent=report->matvecs+report->totalLinearIterations;
+    const auto spent=report->budgetMatvecs+report->totalLinearIterations;
     report->remainingWork=spent<report->workLimit?report->workLimit-spent:0;
     report->sourceStop=report->failure.code?5:intensityReady&&materialReady&&transportReady?1:
         report->iterations>=controls.sourceIterations?2:report->plateauSamples>=16?3:
@@ -379,11 +388,32 @@ __global__ void resumeSourceLoop(int* stage,SourceReport* report,const diagnosti
     if(report->failure.code)*stage=4;
     cudaGraphSetConditional(handle,*stage==1||*stage==2);
 }
+__global__ void selectSourcePreparation(int* stage,radiationFgmresDetail::State* linear,
+    SourceReport* report,RadiationFgmres::Controls controls,bool afterSweep){
+    using namespace radiationFgmresDetail;
+    if(threadIdx.x)return;
+    if(report->refreshLow)report->lowReady=false;
+    if(afterSweep){
+        report->sweepIterations+=linear->report.iterations;
+        if(!linear->report.converged && !linear->report.nonFinite)
+            linear->active=canIterate(*linear,controls);
+        if(linear->active)report->requireLow=true;
+    }else if(linear->active && !report->requireLow &&
+        controls.maximumIterations>=2*restart && linear->workLimit>=1+8*restart){
+        *stage=5;
+        return;
+    }
+    *stage=linear->active && !report->lowReady?2:3;
+}
 __global__ void sourcePreparationReady(int* stage,const int* pending,cudaGraphConditionalHandle loop,
     SourceReport* source,const ConjugateGradientReport* prepared){
     if(threadIdx.x)return;
     if(pending&&*pending)cudaGraphSetConditional(loop,0);
-    else{*stage=3;source->preconditionerFallbackBlocks=max(source->preconditionerFallbackBlocks,prepared->preconditionerFallbackBlocks);}
+    else{
+        *stage=3;
+        source->lowReady=!prepared->preconditionerFallbackBlocks;
+        source->preconditionerFallbackBlocks=max(source->preconditionerFallbackBlocks,prepared->preconditionerFallbackBlocks);
+    }
 }
 __global__ void moments(Geometry g,Fields f,AngularField field,int iteration,RadiationReal* incident,
     RadiationReal* incidentLow,RadiationReal* power,Errors errors,const SourceReport* progress){
@@ -449,7 +479,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     cudaEvent_t inputReady=nullptr;bool residentMass=false,resultReady=false,sourceInFlight=false,preconditionerWarningPublished=false;
     diagnostics::DeviceContext* diagnostics=nullptr;
     Array<RadiationReal> absorption,scattering,extinction,asymmetry,emission,wallBlack,rowErrorOrSweepDiagonal,columnError,reference;
-    Array<MiePhaseScale> scaling,nextScaling;
+    Array<MiePhaseScale> scaling,nextScaling,phasePairs;
     Array<MieOpticalQuery> queries;Array<MieBracket> phaseBrackets;Array<MiePhaseMetrics> phaseMetrics;
     Array<RadiationReal> intensities,intensityLow,frozen,frozenLow,initial,incidentRadiation,incidentLow,power,wallFlux,directionChange;
 
@@ -473,8 +503,10 @@ struct DiscreteOrdinateRadiation::Implementation {
     RadiationFgmres krylov;
     SparseConjugateGradient lowOrder;
     Array<OrderedUpwindDevice> transportMatrices;
+    Array<DomSweepLevels> sweepLevels;
     Array<int> cellOffsets,cellFaces;
     Array<RadiationReal> transportScale,sweepRhs,sweepCorrection;
+    Array<AngularValue> linearMoment;
     Array<RadiationReal> lowDiagonal,lowUpper,lowLower,lowSource,lowBoundaryDiagonal,lowBoundarySource,lowRhs,lowCorrection;
     std::vector<int> lowBoundaryNeighbour;
     struct DirectionWorkspace {
@@ -490,6 +522,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         Array<RadiationReal> &diagonal,&source,&solved,&previous;
         Array<unsigned long long>& firstError;Array<Failure>& failures;
         OrderedUpwindDevice matrix{};
+        int maximumSweepWidth=0;
         std::unique_ptr<OrderedUpwindGraph> graph;
         cudaStream_t stream=nullptr;cudaEvent_t complete=nullptr;
         explicit Direction(std::shared_ptr<DirectionWorkspace> w):workspace(std::move(w)),
@@ -512,6 +545,20 @@ struct DiscreteOrdinateRadiation::Implementation {
     }
     int concurrentAngles=1;
     std::vector<std::unique_ptr<Direction>> directions;
+    void uploadTransportMatrices(){
+        std::vector<OrderedUpwindDevice> matrices;
+        std::vector<DomSweepLevels> levels;
+        for(auto& q:directions){
+            matrices.push_back(q->matrix);
+            const auto& offsets=q->plan.levelOffsets;
+            q->maximumSweepWidth=0;
+            for(std::size_t i=1;i<offsets.size();++i)
+                q->maximumSweepWidth=std::max(q->maximumSweepWidth,offsets[i]-offsets[i-1]);
+            levels.push_back({q->levelOffsets.ptr,int(offsets.size()-1),q->maximumSweepWidth});
+        }
+        transportMatrices.upload(matrices,transfers);
+        sweepLevels.upload(levels,transfers);
+    }
     Implementation(const RadiationGeometry& input,const MieOpticalTable& table,const RadiationControls& options):geometry(input),controls(options),optical(table){
         if(!controls.controlsAlreadyResolved){
             controls.phaseTolerance=radiationPhaseTolerance(controls.phaseTolerance,input.directions);
@@ -539,7 +586,22 @@ struct DiscreteOrdinateRadiation::Implementation {
         domLowFace<<<(g.faces+width-1)/width,width,0,stream>>>(g,lowUpper.ptr,lowLower.ptr);
         checked(cudaGetLastError());
     }
+    void preparePhasePairs(std::size_t angular,int angles){
+        if(!angular || angles<=0 || !mieDetail::phaseCacheBytes(angles))return;
+        std::size_t available=0,total=0;
+        checked(cudaMemGetInfo(&available,&total));
+        constexpr std::size_t maximumBytes=128u<<20;
+        const std::size_t budget=std::min(maximumBytes,available/16);
+        if(angular>budget/sizeof(MiePhaseScale)/std::size_t(angles))return;
+        const auto entries=angular*angles;
+        const auto error=cudaMalloc(reinterpret_cast<void**>(&phasePairs.ptr),entries*sizeof(MiePhaseScale));
+        if(error==cudaErrorMemoryAllocation){cudaGetLastError();phasePairs.ptr=nullptr;return;}
+        checked(error);
+        phasePairs.size=entries;
+        f.phasePairs=phasePairs.ptr;
+    }
     void initialize(){
+        phasePairs.resize(0);
         radiationGeometryDetail::validate(geometry);
         PinnedTransferQueue::Operation operation(transfers);
         const int cells=geometry.cells,angles=geometry.directions,boundary=geometry.boundaryOwner.size();const std::size_t angular=std::size_t(cells)*angles;
@@ -618,8 +680,7 @@ struct DiscreteOrdinateRadiation::Implementation {
                 {controls.linearTolerance,controls.linearRelativeTolerance,controls.small,controls.linearIterations,controls.controlsAlreadyResolved},d.firstError.ptr,controls.parallelAngles,false));
             directions.push_back(std::move(next));
         }
-        std::vector<OrderedUpwindDevice> matrices;for(const auto& direction:directions)matrices.push_back(direction->matrix);
-        transportMatrices.upload(matrices,transfers);
+        uploadTransportMatrices();
         cellOffsets.upload(geometry.cellOffsets,transfers);cellFaces.upload(geometry.cellFaces,transfers);
         for(auto* field:{&transportScale,&sweepRhs,&sweepCorrection})field->resize(angular);
         for(auto* field:{&lowDiagonal,&lowSource,&lowRhs,&lowCorrection})field->resize(cells);
@@ -634,7 +695,9 @@ struct DiscreteOrdinateRadiation::Implementation {
         SparseDeviceLduValues lowValues{lowDiagonal.ptr,lowUpper.ptr,lowLower.ptr,lowSource.ptr,lowBoundaryDiagonal.ptr,lowBoundarySource.ptr,stream};
         ConjugateGradientControls lowControls;lowControls.maximumIterations=1;lowControls.minimumIterations=1;lowControls.tolerance=0;
         transfers.finish();lowOrder.configureResidentLocalLdu(lowMatrix,lowValues,lowControls);
+        linearMoment.resize(cells);
         krylov.configure(int(angular));
+        preparePhasePairs(angular,angles);
         invalidateSourceGraph();
     }
     ExecutionGraphNode appendTransportApply(ExecutionGraph graph,ExecutionGraphNode dependency,const RadiationReal* input,RadiationReal* output){
@@ -642,6 +705,39 @@ struct DiscreteOrdinateRadiation::Implementation {
             const int width=workPlan().radiationBlockThreads;
             domApply<false><<<std::max(std::size_t(1),(intensities.size+width-1)/width),width,0,stream>>>(g,f,transportMatrices.ptr,input,output);
         });
+    }
+    ExecutionGraphNode appendTransportSweep(ExecutionGraph graph,ExecutionGraphNode node,const RadiationReal* input,RadiationReal* output){
+        using executionGraphDetail::appendRecorded;
+        const int width=workPlan().radiationBlockThreads;
+        const auto deps=node?std::vector<cudaGraphNode_t>{node}:std::vector<cudaGraphNode_t>{};
+        std::vector<cudaGraphNode_t> finished;
+        if(std::any_of(directions.begin(),directions.end(),[&](const auto& q){return q->maximumSweepWidth<=width;})){
+            finished.push_back(appendRecorded(graph,deps,stream,[&]{
+                domSweepNarrowDirections<<<g.directions,width,0,stream>>>(g,f,transportMatrices.ptr,sweepLevels.ptr,input,output);
+            }));
+        }
+        for(int angle=0;angle<g.directions;++angle){auto& q=*directions[angle];
+            if(q.maximumSweepWidth<=width)continue;
+            auto swept=appendRecorded(graph,deps,stream,[&]{
+                for(std::size_t level=0;level+1<q.plan.levelOffsets.size();){
+                    const int begin=q.plan.levelOffsets[level],end=q.plan.levelOffsets[level+1];std::size_t next=level+1;
+                    if(end-begin<=width){
+                        while(next+1<q.plan.levelOffsets.size()&&next-level<std::size_t(32)
+                            &&q.plan.levelOffsets[next+1]-q.plan.levelOffsets[next]<=width)++next;
+                    }
+                    if(next>level+1)domSweepNarrowLevels<<<1,width,0,stream>>>(int(level),int(next),q.levelOffsets.ptr,q.matrix,g,f,angle,
+                        input+std::size_t(angle)*g.cells,output+std::size_t(angle)*g.cells);
+                    else if(end>begin)domSweepLevel<<<(end-begin+width-1)/width,width,0,stream>>>(begin,end,q.matrix,g,f,angle,
+                        input+std::size_t(angle)*g.cells,output+std::size_t(angle)*g.cells);
+                    level=next;
+                }
+            });
+            finished.push_back(swept);
+        }
+        if(finished.size()==1)return finished.front();
+        cudaGraphNode_t complete{};
+        checked(cudaGraphAddEmptyNode(&complete,graph,finished.data(),finished.size()));
+        return complete;
     }
     ExecutionGraphNode appendTransportPreconditioner(ExecutionGraph graph,ExecutionGraphNode dependency,const RadiationReal* input,RadiationReal* output){
         using executionGraphDetail::appendRecorded;const int width=workPlan().radiationBlockThreads;
@@ -654,26 +750,8 @@ struct DiscreteOrdinateRadiation::Implementation {
         node=appendRecorded(graph,{node},stream,[&]{
             domApply<true><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,lowCorrection.ptr,sweepRhs.ptr,input,nextScaling.ptr);
         });
-        std::vector<cudaGraphNode_t> finished;
-        for(int angle=0;angle<g.directions;++angle){auto& q=*directions[angle];
-            auto swept=appendRecorded(graph,{node},stream,[&]{
-                for(std::size_t level=0;level+1<q.plan.levelOffsets.size();){
-                    const int begin=q.plan.levelOffsets[level],end=q.plan.levelOffsets[level+1];std::size_t next=level+1;
-                    if(end-begin<=width){
-                        while(next+1<q.plan.levelOffsets.size()&&next-level<std::size_t(32)
-                            &&q.plan.levelOffsets[next+1]-q.plan.levelOffsets[next]<=width)++next;
-                    }
-                    if(next>level+1)domSweepNarrowLevels<<<1,width,0,stream>>>(int(level),int(next),q.levelOffsets.ptr,q.matrix,g,f,angle,
-                        sweepRhs.ptr+std::size_t(angle)*g.cells,sweepCorrection.ptr+std::size_t(angle)*g.cells);
-                    else if(end>begin)domSweepLevel<<<(end-begin+width-1)/width,width,0,stream>>>(begin,end,q.matrix,g,f,angle,
-                        sweepRhs.ptr+std::size_t(angle)*g.cells,sweepCorrection.ptr+std::size_t(angle)*g.cells);
-                    level=next;
-                }
-            });
-            finished.push_back(swept);
-        }
-        if(finished.empty())finished.push_back(node);
-        return appendRecorded(graph,finished,stream,[&]{
+        node=appendTransportSweep(graph,node,sweepRhs.ptr,sweepCorrection.ptr);
+        return appendRecorded(graph,{node},stream,[&]{
             domAddCorrection<<<angularBlocks,width,0,stream>>>(g,lowCorrection.ptr,sweepCorrection.ptr,output);
         });
     }
@@ -732,8 +810,8 @@ struct DiscreteOrdinateRadiation::Implementation {
     domLowBoundary<<<boundaryBlocks,width,0,d.stream>>>(g,f,d.lowBoundaryDiagonal.ptr);
     wallOptics<<<boundaryBlocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g,f,d.wallTemperature.ptr,d.initial.ptr,d.initialValid.ptr);
     d.maximum(g.cells+g.boundary,d.initial.ptr,d.initialValid.ptr,0,d.reference.ptr);
-    if(g.cells)mieDetail::balancePhase<<<g.cells,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.cells,g.directions,f.table,d.queries.ptr,d.weights.ptr,d.phaseBrackets.ptr,
-        d.controls.phaseTolerance,d.controls.phaseIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowErrorOrSweepDiagonal.ptr,d.columnError.ptr,d.phaseMetrics.ptr,d.scattering.ptr);
+    if(g.cells)mieDetail::balancePhase<true><<<g.cells,ugkp::gpu::workPlan().radiationBlockThreads,mieDetail::phaseCacheBytes(g.directions),d.stream>>>(g.cells,g.directions,f.table,d.queries.ptr,d.weights.ptr,d.phaseBrackets.ptr,
+        d.controls.phaseTolerance,d.controls.phaseIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowErrorOrSweepDiagonal.ptr,d.columnError.ptr,d.phaseMetrics.ptr,d.scattering.ptr,false,d.phasePairs.ptr);
     const auto angularBlocks=std::max(std::size_t(1),(d.intensities.size+width-1)/width);
     if(parent)fillParentInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr,d.parentWarm.ptr);
     else if(!warmStart)fillInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr);
@@ -782,39 +860,59 @@ struct DiscreteOrdinateRadiation::Implementation {
         cudaGraph_t beginBody=nullptr;
         const auto begun=branch(body,nullptr,1,beginBody);
         const AngularField current{intensities.ptr,intensityLow.ptr},anchor{frozen.ptr,frozenLow.ptr};
-        appendRecorded(beginBody,{},stream,[&]{
-            beginSourceIteration<<<1,1,0,stream>>>(sourceReport.ptr,controls);reset();
-            freezePublishedIntensity<<<angularBlocks,width,0,stream>>>(intensities.size,current,anchor,sourceReport.ptr);
-            checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,anchor,errors());
-            rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            domLowRows<<<blocks,width,0,stream>>>(g,f,cellOffsets.ptr,cellFaces.ptr,lowUpper.ptr,lowDiagonal.ptr);
-            prepareDomSweepDiagonal<<<angularBlocks,width,0,stream>>>(g,f,rowErrorOrSweepDiagonal.ptr);
-            setSourceStage<<<1,1,0,stream>>>(sourceStage.ptr,2);
-        });
-        auto prepared=lowOrder.appendResidentLocalPreparation(body,begun);
-        prepared=appendRecorded(body,{prepared},stream,[&]{sourcePreparationReady<<<1,1,0,stream>>>(sourceStage.ptr,lowOrder.capacityPendingDevice(),handle,sourceReport.ptr,lowOrder.deviceReport());});
-        cudaGraph_t solveBody=nullptr;
-        branch(body,prepared,3,solveBody);
-        cudaGraphNode_t tail=nullptr;
-        const PublishedTransportResidual published{sweepRhs.ptr,sweepCorrection.ptr};
+        const PublishedTransportResidual published{linearMoment.ptr,sweepRhs.ptr,sweepCorrection.ptr};
         RadiationFgmres::Controls linearControls;
         linearControls.tolerance=controls.linearTolerance;linearControls.relativeTolerance=controls.linearRelativeTolerance;
         linearControls.small=controls.small;linearControls.maximumIterations=std::max(1,controls.linearIterations);
         linearControls.availableWork=&sourceReport.ptr->remainingWork;
         linearControls.correctPublishedResidual=&sourceReport.ptr->correctPublishedResidual;
-        tail=krylov.append(solveBody,tail,stream,current,transportScale.ptr,linearControls,
+        const auto measureLinearResidual=[&](ExecutionGraph graph,ExecutionGraphNode dep,AngularField values,RadiationReal* residual,RadiationReal* scale){
+            return appendRecorded(graph,{dep},stream,[&]{
+                prepareIncidentMoment<<<blocks,width,0,stream>>>(g,f,values,anchor,sourceReport.ptr,krylov.report(),linearMoment.ptr);
+                transportDefect<false><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,values,0,
+                    int(intensities.size),residual,scale,sourceReport.ptr,published,krylov.report());
+            });
+        };
+        auto starting=appendRecorded(beginBody,{},stream,[&]{
+            beginSourceIteration<<<1,1,0,stream>>>(sourceReport.ptr,controls);reset();
+            freezePublishedIntensity<<<angularBlocks,width,0,stream>>>(intensities.size,current,anchor,sourceReport.ptr);
+            checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,anchor,errors());
+            rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
+            domLowRows<<<blocks,width,0,stream>>>(g,f,cellOffsets.ptr,cellFaces.ptr,lowUpper.ptr,lowDiagonal.ptr,sourceReport.ptr);
+            prepareDomSweepDiagonal<<<angularBlocks,width,0,stream>>>(g,f,rowErrorOrSweepDiagonal.ptr);
+        });
+        starting=krylov.appendInitialResidual(beginBody,starting,stream,current,transportScale.ptr,linearControls,measureLinearResidual);
+        appendRecorded(beginBody,{starting},stream,[&]{
+            selectSourcePreparation<<<1,1,0,stream>>>(sourceStage.ptr,krylov.state(),sourceReport.ptr,linearControls,false);
+        });
+        const auto applyTransport=[&](ExecutionGraph graph,ExecutionGraphNode dep,const RadiationReal* input,RadiationReal* output){
+            return appendTransportApply(graph,dep,input,output);
+        };
+        cudaGraph_t sweepBody=nullptr;
+        const auto swept=branch(body,begun,5,sweepBody);
+        auto sweepControls=linearControls;
+        sweepControls.maximumIterations=radiationFgmresDetail::restart;
+        auto trial=krylov.appendIterations(sweepBody,nullptr,stream,current,transportScale.ptr,sweepControls,applyTransport,
             [&](ExecutionGraph graph,ExecutionGraphNode dep,const RadiationReal* input,RadiationReal* output){
-                return appendTransportApply(graph,dep,input,output);
-            },
+                return appendTransportSweep(graph,dep,input,output);
+            },measureLinearResidual);
+        appendRecorded(sweepBody,{trial},stream,[&]{
+            selectSourcePreparation<<<1,1,0,stream>>>(sourceStage.ptr,krylov.state(),sourceReport.ptr,linearControls,true);
+        });
+        cudaGraph_t prepareBody=nullptr;
+        const auto prepared=branch(body,swept,2,prepareBody);
+        auto lowReady=lowOrder.appendResidentLocalPreparation(prepareBody,nullptr);
+        appendRecorded(prepareBody,{lowReady},stream,[&]{
+            sourcePreparationReady<<<1,1,0,stream>>>(sourceStage.ptr,lowOrder.capacityPendingDevice(),handle,sourceReport.ptr,lowOrder.deviceReport());
+        });
+        cudaGraph_t solveBody=nullptr;
+        branch(body,prepared,3,solveBody);
+        auto tail=krylov.appendIterations(solveBody,nullptr,stream,current,transportScale.ptr,linearControls,
+            applyTransport,
             [&](ExecutionGraph graph,ExecutionGraphNode dep,const RadiationReal* input,RadiationReal* output){
                 return appendTransportPreconditioner(graph,dep,input,output);
             },
-            [&](ExecutionGraph graph,ExecutionGraphNode dep,AngularField values,RadiationReal* residual,RadiationReal* scale){
-                return appendRecorded(graph,{dep},stream,[&]{
-                    transportDefect<false><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,values,0,
-                        int(intensities.size),residual,scale,sourceReport.ptr,anchor,published,krylov.report());
-                });
-            });
+            measureLinearResidual);
         tail=appendRecorded(solveBody,{tail},stream,[&]{
             domLinearWarning<<<std::max(1,(g.directions+width-1)/width),width,0,stream>>>(g.directions,krylov.report(),sourceReport.ptr,warnings.ptr,controls);
             for(int first=0;first<g.directions;first+=changeBatch){
@@ -842,9 +940,9 @@ struct DiscreteOrdinateRadiation::Implementation {
                 epsilon.ptr,mass.ptr,diameter.ptr,thermalCoupling.ptr,incidentLow.ptr};
             tail=thermalIterationHook(solveBody,tail,stream,thermalView);
             tail=appendRecorded(solveBody,{tail},stream,[&]{
-                optics<<<blocks,width,0,stream>>>(g,f,epsilon.ptr,temperature.ptr,diameter.ptr,controls.activeEpsilonMinimum,initial.ptr,initialValid.ptr);
-                if(g.cells)mieDetail::balancePhase<<<g.cells,width,0,stream>>>(g.cells,g.directions,f.table,queries.ptr,weights.ptr,phaseBrackets.ptr,
-                    controls.phaseTolerance,controls.phaseIterations,scaling.ptr,nextScaling.ptr,rowErrorOrSweepDiagonal.ptr,columnError.ptr,phaseMetrics.ptr,scattering.ptr);
+                optics<<<blocks,width,0,stream>>>(g,f,epsilon.ptr,temperature.ptr,diameter.ptr,controls.activeEpsilonMinimum,initial.ptr,initialValid.ptr,columnError.ptr);
+                if(g.cells)mieDetail::balancePhase<true><<<g.cells,width,mieDetail::phaseCacheBytes(g.directions),stream>>>(g.cells,g.directions,f.table,queries.ptr,weights.ptr,phaseBrackets.ptr,
+                    controls.phaseTolerance,controls.phaseIterations,scaling.ptr,nextScaling.ptr,rowErrorOrSweepDiagonal.ptr,columnError.ptr,phaseMetrics.ptr,scattering.ptr,true,phasePairs.ptr);
             });
         }
         tail=appendRecorded(solveBody,{tail},stream,[&]{
@@ -864,7 +962,7 @@ struct DiscreteOrdinateRadiation::Implementation {
                         intensities.ptr+std::size_t(angle)*g.cells,controls.small,laneStream,
                         [&](RadiationReal* residual,RadiationReal* scale){
                             transportDefect<true><<<blocks,width,0,laneStream>>>(g,f,transportMatrices.ptr,current,angle,
-                                g.cells,residual,scale,sourceReport.ptr,anchor,published,nullptr);
+                                g.cells,residual,scale,sourceReport.ptr,published,nullptr);
                         });
                     recordPublishedDirection<<<1,1,0,laneStream>>>(angle,q.graph->report(),controls.linearTolerance,q.errors(),warnings.ptr,publishedDirectionFailures.ptr);
                 }
@@ -965,8 +1063,7 @@ void DiscreteOrdinateRadiation::updateGeometry(const RadiationGeometry& geometry
         }
     }
     if(!rebuild.empty()){
-        std::vector<OrderedUpwindDevice> matrices;for(const auto& direction:d.directions)matrices.push_back(direction->matrix);
-        d.transportMatrices.upload(matrices,d.transfers);
+        d.uploadTransportMatrices();
     }
     d.transfers.finish();
     for(int angle:rebuild){auto& direction=*d.directions[angle];
@@ -1090,7 +1187,7 @@ RadiationResult DiscreteOrdinateRadiation::collect(bool exportFields){
         d.preconditionerWarningPublished=true;
     }
     if(report.failure.code){d.resultReady=false;fail(report.failure);}
-    result.sourceStop=report.sourceStop;result.matvecs=report.matvecs;result.workLimit=report.workLimit;
+    result.sourceStop=report.sourceStop;result.matvecs=report.budgetMatvecs-report.sweepIterations;result.workLimit=report.workLimit;
     result.linearSolves=report.linearSolves;result.totalLinearIterations=report.totalLinearIterations;
     result.lastLinearIterations=report.lastLinearIterations;result.lastLinearStopReason=report.lastLinearStopReason;
     result.lastLinearResidual=report.lastLinearResidual;result.lastLinearConverged=report.lastLinearConverged;

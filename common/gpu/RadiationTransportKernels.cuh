@@ -14,6 +14,12 @@ template<bool coarse> __device__ RadiationReal domHomogeneousIncoming(Geometry g
 template<class Intensity>
 __device__ MiePhaseScale scatteringMean(Geometry g,Fields f,int angle,int cell,const Intensity& intensity){
     MiePhaseScale mean{};
+    if(f.phasePairs){
+        const auto* row=f.phasePairs+std::size_t(angle)*g.directions*g.cells+cell;
+        for(int a=0;a<g.directions;++a)
+            mean.add(row[std::size_t(a)*g.cells].times(intensity(a)));
+        return mean;
+    }
     const auto diameter=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
     const auto temperature=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
     const auto* scaling=f.scaling+std::size_t(cell)*g.directions;
@@ -87,7 +93,20 @@ __device__ AngularValue boundaryEmission(Geometry g,Fields f,int face){
     }
 }
 
+__global__ void prepareIncidentMoment(Geometry g,Fields f,AngularField field,AngularField anchor,
+    const SourceReport* progress,const RadiationFgmres::Report* linear,AngularValue* moment){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if(cell>=g.cells || !f.thermal || !f.thermal->linearizedEmission || !f.thermal->thermalFeedback)return;
+    const bool anchored=progress->materialUpdated || progress->correctPublishedResidual;
+    if(progress->iterations>1 && !progress->useSolvedGuess && !linear->residualChecks &&
+        anchored && std::isfinite(f.thermal->thermalFeedback[cell]))return;
+    auto value=incidentMoment(g,field,cell);
+    if(anchored)value=value.minus(incidentMoment(g,anchor,cell));
+    moment[cell]=value;
+}
+
 struct PublishedTransportResidual {
+    AngularValue* moment;
     RadiationReal* defect;
     RadiationReal* linearScale;
 };
@@ -95,7 +114,7 @@ struct PublishedTransportResidual {
 template<bool Physical>
 __global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* matrices,
     AngularField field,int firstAngle,int rows,RadiationReal* defect,RadiationReal* scale,
-    const SourceReport* progress,AngularField anchor,PublishedTransportResidual published,
+    const SourceReport* progress,PublishedTransportResidual published,
     const RadiationFgmres::Report* linear){
     const int local=blockIdx.x*blockDim.x+threadIdx.x;
     if(local>=rows)return;
@@ -135,10 +154,8 @@ __global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* m
     AngularValue emission{f.emission[cell],0};
     if constexpr(!Physical){
         if(f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback){
-            auto G=incidentMoment(g,field,cell);
-            // Linearize around the last published material state and incident field.
-            if(progress->materialUpdated||progress->correctPublishedResidual)G=G.minus(incidentMoment(g,anchor,cell));
-            else emission={f.thermal->linearizedEmission[cell],0};
+            const auto G=published.moment[cell];
+            if(!progress->materialUpdated && !progress->correctPublishedResidual)emission={f.thermal->linearizedEmission[cell],0};
             const auto feedback=G.times(f.thermal->thermalFeedback[cell]).dividedBy({fourPi,0});
             source.addProduct(g.volume[cell],feedback.times(f.absorption[cell]));
         }
@@ -169,11 +186,15 @@ __global__ void prepareDomSweepDiagonal(Geometry g,Fields f,RadiationReal* diago
     const auto original=g.transportDiagonal[row]+(absorption+scattering)*g.volume[cell];
     auto value=original;
     if(scattering>0){
-        const auto d=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
-        const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
-        const auto* scales=f.scaling+std::size_t(cell)*g.directions;
-        const auto self=mieDetail::phaseProbability(f.table,d,t,g.weights,f.phaseBrackets,
-            scales,g.directions,angle,angle);
+        MiePhaseScale self{};
+        if(f.phasePairs)self=f.phasePairs[(std::size_t(angle)*g.directions+angle)*g.cells+cell];
+        else{
+            const auto d=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
+            const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
+            const auto* scales=f.scaling+std::size_t(cell)*g.directions;
+            self=mieDetail::phaseProbability(f.table,d,t,g.weights,f.phaseBrackets,
+                scales,g.directions,angle,angle);
+        }
         const auto outgoing=MiePhaseScale{1,0}.minus(self).high;
         const auto reduced=g.transportDiagonal[row]+(absorption+scattering*outgoing)*g.volume[cell];
         if(outgoing>=0 && outgoing<=1 && reduced>radiationEpsilon*original && std::isfinite(reduced))value=reduced;
@@ -187,6 +208,26 @@ __device__ void domSweepCell(int cell,OrderedUpwindDevice matrix,Geometry g,Fiel
  const RadiationReal diagonal=f.sweepDiagonal[std::size_t(angle)*g.cells+cell];
  solution[cell]=diagonal!=0?value/diagonal:RadiationReal(0);
 }
+struct DomSweepLevels {
+    const int* offsets;
+    int count,maximumWidth;
+};
+__global__ void domSweepNarrowDirections(Geometry g,Fields f,const OrderedUpwindDevice* matrices,
+    const DomSweepLevels* levels,const RadiationReal* rhs,RadiationReal* solution){
+    const int angle=blockIdx.x;
+    const auto plan=levels[angle];
+    if(plan.maximumWidth>int(blockDim.x))return;
+    const auto matrix=matrices[angle];
+    const auto offset=std::size_t(angle)*g.cells;
+    int start=0;
+    for(int k=0;k<plan.count;++k){
+        const int end=plan.offsets[k+1];
+        if(int(threadIdx.x)<end-start)
+            domSweepCell(matrix.levelCells[start+threadIdx.x],matrix,g,f,angle,rhs+offset,solution+offset);
+        __syncthreads();
+        start=end;
+    }
+}
 __global__ void domSweepLevel(int begin,int end,OrderedUpwindDevice matrix,Geometry g,Fields f,int angle,const RadiationReal* rhs,RadiationReal* solution){
  int row=begin+blockIdx.x*blockDim.x+threadIdx.x;if(row>=end)return;domSweepCell(matrix.levelCells[row],matrix,g,f,angle,rhs,solution);
 }
@@ -199,8 +240,18 @@ __global__ void domSweepNarrowLevels(int firstLevel,int endLevel,const int* leve
 __global__ void domLowFace(Geometry g,RadiationReal* upper,RadiationReal* lower){
  int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.faces)return;RadiationReal sum=0,weight=0;for(int a=0;a<g.directions;++a){sum+=g.weights[a]*fabs(g.internalFlux[a*g.faces+face]);weight+=g.weights[a];}upper[face]=lower[face]=-sum/(2*weight);
 }
-__global__ void domLowRows(Geometry g,Fields f,const int* cellOffsets,const int* cellFaces,const RadiationReal* upper,RadiationReal* diag){
- int cell=blockIdx.x*blockDim.x+threadIdx.x;if(cell>=g.cells)return;RadiationReal feedback=f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback?f.thermal->thermalFeedback[cell]:0;RadiationReal value=f.absorption[cell]*(1-feedback)*g.volume[cell];for(int j=cellOffsets[cell];j<cellOffsets[cell+1];++j){int face=cellFaces[j];if(face>=0&&face<g.faces)value-=upper[face];}diag[cell]=value;
+__global__ void domLowRows(Geometry g,Fields f,const int* cellOffsets,const int* cellFaces,const RadiationReal* upper,RadiationReal* diag,SourceReport* report){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if(cell>=g.cells)return;
+    const auto feedback=f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback?f.thermal->thermalFeedback[cell]:0;
+    RadiationReal value=f.absorption[cell]*(1-feedback)*g.volume[cell];
+    for(int j=cellOffsets[cell];j<cellOffsets[cell+1];++j){
+        const int face=cellFaces[j];
+        if(face>=0&&face<g.faces)value-=upper[face];
+    }
+    if(report->lowReady && (!(value>0) || !std::isfinite(value) || diag[cell]!=value))
+        atomicExch(&report->refreshLow,1);
+    diag[cell]=value;
 }
 __global__ void domLowBoundary(Geometry g,Fields f,RadiationReal* bdiag){
  int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=g.boundary)return;RadiationReal sum=0,weight=0;for(int a=0;a<g.directions;++a){RadiationReal flux=g.boundaryFlux[a*g.boundary+face];if(flux>0)sum+=g.weights[a]*flux;weight+=g.weights[a];}auto type=g.boundaryType[face];RadiationReal factor=type==RadiationBoundary::Specular?0:type==RadiationBoundary::Diffuse?f.emissivity[face]:1;bdiag[face]=factor*sum/weight;
