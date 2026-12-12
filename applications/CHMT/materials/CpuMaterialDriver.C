@@ -270,18 +270,19 @@ bool baseTrace(const HostState& base,const PhysicsConfig& p,std::vector<GasPrimi
     }
     return true;
 }
+#include "ThermalExpansionStage.inl"
 }
 struct CpuMaterialDriver::Implementation {
     std::unique_ptr<ugkp::gpu::SparseConjugateGradient> conduction;
     MaterialConductionWorkspace conductionWorkspace;
-    ThermalExpansionConnectivity expansionConnectivity;
-    SolidMechanics mechanics;
     bool parentPrepared=false,parentConduction=false;
     ModelConfig model;Foam::fvMesh* mesh;
     ugkwp::GasMechanismConfiguration mechanism;
     std::unique_ptr<WallClosureHost> wall;bool terminalWallFailure=false,surfaceNumericalFailure=false;
     std::unique_ptr<MaterialBackend,decltype(&destroyMaterialBackend)> gpu{nullptr,destroyMaterialBackend};
-    Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical):model(m),mesh(region){
+    ThermalExpansionStage expansion;
+    Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical)
+    :model(m),mesh(region),expansion(model){
         if(m.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){wall.reset(new WallClosureHost);if(canonical)mechanism=*canonical;}
     }
     bool begin(const HostState& state,const PhysicsConfig& p,std::string& error){

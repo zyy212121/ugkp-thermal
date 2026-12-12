@@ -1,11 +1,7 @@
 namespace {
-struct WindowRecession {
-    std::vector<Real> faceVolume;
-    std::vector<Real> removedReferenceVolume;
-};
 bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWindowRemoval>& removal,
     const PhysicsConfig& p,Real dt,HostState& next,CoupledMeshSweeps& swept,CpuMaterialReport& report,
-    std::string& error,WindowRecession* coupled,SolidMechanics* elastic){
+    std::string& error,WindowRecession* coupled){
     next.surfaceFront=dryGeometryAux(base);
     const auto& surface=base.surface;
     const auto count=surface.solidFace.size();
@@ -36,10 +32,9 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
             Real reference=0;
             if(addMaterialRecessionTarget(condensed,base.solid[c],base.solidMesh.volumes[c],p,targets[f],&reference)
                 !=MaterialRecessionError::None){error="cannot recover the material recession target";return false;}
-            if(coupled){
+            if(coupled&&coupled->needReferenceVolume){
                 if(coupled->removedReferenceVolume.empty())coupled->removedReferenceVolume.resize(base.solid.size());
                 coupled->removedReferenceVolume[c]+=reference;
-
             }
         }
         const Real previous=remainder.empty()?0:remainder[f];
@@ -56,7 +51,7 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     old.surfaceFront=dryGeometryAux(base);old.solidSweepRemainder=std::move(remainder);
     SweepConstraintReport motion;
     auto controls=materialSweepControls(p.numerics.meshMotion);
-    if(elastic)controls.deviceSweepOutput=elastic->recessionEndpoint(base.solidMesh.points.size());
+    if(coupled)controls.deviceSweepOutput=coupled->deviceOutput;
     if(!moveCoupledMeshesConstrained(old,next.surfaceFront,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
         motion,error,controls,p.tolerances,nullptr,&swept)){
         if(motion.status==SweepConstraintStatus::InvalidTrajectory||motion.status==SweepConstraintStatus::Nonconverged)
@@ -64,6 +59,7 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
         return false;
     }
     if(!updateMaterialSweepRemainder(old,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,error,p.diagnostics))return false;
+    if(coupled)coupled->moved=true;
     ++report.geometrySolves;
     report.geometryCorrection=!identicalPoints(base.gasMesh.points,next.gasMesh.points)
         ||!identicalPoints(base.solidMesh.points,next.solidMesh.points);
@@ -82,97 +78,6 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
         report.recessionVolume+=displacement;
         report.netSweptVolume+=displacement;
     }
-    return true;
-}
-
-bool applyThermalExpansion(const HostState& base,const PhysicsConfig& p,Real dt,
-    ThermalExpansionConnectivity& topology,HostState& next,CpuMaterialReport& report,std::string& error,
-    const WindowRecession& recession,SolidMechanics& mechanics)
-{
-    const bool coupled=hasSurfaceRecession(p.meshMotion.policy);
-    const bool receded=coupled && report.geometrySolves!=0;
-    const auto& carry=coupled?base.thermalSweepRemainder:base.solidSweepRemainder;
-    auto& nextCarry=coupled?next.thermalSweepRemainder:next.solidSweepRemainder;
-    std::vector<Real> targets;
-    const bool elastic=p.meshMotion.elastic;
-    std::vector<Vec3> endpoint,updatedReference;
-    if(elastic){
-        MechanicalReport solved;
-        if(!mechanics.collect(endpoint,receded?&updatedReference:nullptr,solved,error))return false;
-        report.mechanicalIterations=solved.iterations;report.mechanicalResidual=solved.relativeResidual;
-        nextCarry.clear();
-        if(!receded&&identicalPoints(endpoint,base.solidMesh.points))return true;
-        targets.resize(base.surface.solidFace.size());
-        next.surfaceFront=dryGeometryAux(base);
-    }else{
-        if(!thermalExpansionTargets(base,next.solid,p,topology,targets,error,recession.removedReferenceVolume,
-            receded?&next.surface:nullptr))return false;
-        if(!carry.empty()&&carry.size()!=targets.size()){error="thermal carry does not cover the material interface";return false;}
-        bool move=false;
-        for(std::size_t f=0;f<targets.size();++f)
-            move|=targets[f]+(carry.empty()?0:carry[f])!=0;
-        if(!move){nextCarry.clear();return true;}
-    }
-
-    // Dilation follows the retained material, on the interface produced by the
-    // accepted recession. Only the first geometry transports condensed inventory.
-    HostState recoiled;
-    if(coupled&&!elastic){
-        recoiled.gasMesh=std::move(next.gasMesh);recoiled.solidMesh=std::move(next.solidMesh);
-        recoiled.surface=std::move(next.surface);recoiled.surfaceFront=next.surfaceFront;
-        recoiled.solidSweepRemainder=carry;
-    }
-    const auto& geometry=coupled&&!elastic?recoiled:base;
-    const auto& originalFront=coupled&&!elastic?recoiled.surfaceFront:next.surfaceFront;
-    std::vector<SurfaceFront> front;
-    front.reserve(targets.size());
-    for(std::size_t f=0;f<targets.size();++f){
-        front.push_back(materialRecessionFront(originalFront[f],targets[f],geometry.surface.area[f],dt));
-        if(receded)front.back().baseVelocity={}; // the support already moved over this window
-    }
-    auto controls=materialSweepControls(p.numerics.meshMotion);
-    controls.restrictMotionToAblatingFaces=false;
-    if(elastic){
-        controls.solidEndpoint=&endpoint;
-        controls.deviceSolidEndpoint=mechanics.residentEndpoint();
-    }
-    CoupledMeshSweeps swept;SweepConstraintReport motion;
-    if(!moveCoupledMeshesConstrained(geometry,front,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
-        motion,error,controls,p.tolerances,nullptr,&swept,&originalFront))return false;
-
-    // Publish one trajectory, with both old-point histories, mesh velocities and
-    // face integrals measured from the original window, including on curved faces.
-    if(elastic&&receded)next.solidMesh.referencePoints=std::move(updatedReference);
-    if(receded&&!elastic){
-        const auto gasPoints=std::move(next.gasMesh.points),solidPoints=std::move(next.solidMesh.points);
-        if(!makeStageGeometry(base.gasMesh,gasPoints,dt,next.gasMesh,swept.gas,error,p.tolerances)
-            ||!makeStageGeometry(base.solidMesh,solidPoints,dt,next.solidMesh,swept.solid,error,p.tolerances)
-            ||!rebuildTrajectorySurface(base,next.gasMesh,next.solidMesh,dt,next.surface,error,p.tolerances))return false;
-        next.surfaceFront=dryGeometryAux(base);
-    }
-    auto thermalSweeps=swept.solid;
-    report.netSweptVolume=0;
-    for(std::size_t f=0;f<targets.size();++f){
-        const int face=base.surface.solidFace[f];const Real actual=swept.solid[face];
-        if(receded){
-            thermalSweeps[face]-=recession.faceVolume[f];
-            next.surface.baseVelocity[f]=next.surfaceFront[f].baseVelocity;
-        }
-        next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],actual,base.surface.area[f],dt);
-        next.surfaceFront[f].area=next.surface.area[f];
-        next.surfaceFront[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
-            PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
-        report.thermalExpansionVolume+=thermalSweeps[face];
-        report.netSweptVolume+=actual;
-    }
-    if(!elastic&&!updateMaterialSweepRemainder(geometry,targets,thermalSweeps,next.solidMesh,nextCarry,error,p.diagnostics))return false;
-    ++report.geometrySolves;
-    report.geometryCorrection=!identicalPoints(base.gasMesh.points,next.gasMesh.points)
-        ||!identicalPoints(base.solidMesh.points,next.solidMesh.points);
-    report.gclResidual=std::max(maximumGclResidual(base.solidMesh,next.solidMesh,swept.solid),
-        maximumGclResidual(base.gasMesh,next.gasMesh,swept.gas));
-    if(!finite(report.gclResidual)){error="nonfinite thermal expansion geometric conservation residual";return false;}
-    next.budget.gclResidual=std::max(next.budget.gclResidual,report.gclResidual);
     return true;
 }
 
@@ -271,8 +176,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
         const Real dt=window.end-window.begin;
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!prepareWindowRecession(base,removal,physics,dt,next,swept,report,error,
-            hasThermalExpansion(physics.meshMotion.policy)?&recession:nullptr,
-            physics.meshMotion.elastic?&data_->mechanics:nullptr))return false;
+            data_->expansion.recessionOutput(recession,base.solidMesh.points.size())))return false;
         report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;
         if(!inParent){
             if(!data_->conduction)data_->conduction=std::make_unique<ugkp::gpu::SparseConjugateGradient>();
@@ -283,17 +187,13 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
     }))return false;
     ImplicitWindowReport receipt;
     if(!completeImplicitMaterialSolve(device,receipt,error))return false;
-    if(data_->model.physics.meshMotion.elastic){
-        // Run directly on the accepted material stream before the legacy host inventory read.
-        data_->mechanics.enqueue(base,report.geometrySolves!=0,data_->model,
-            mechanicalInput(device),window.end-window.begin);
-    }
+    // Schedule the optional submodel before reading the accepted inventory.
+    data_->expansion.enqueue(base,recession,device,window.end-window.begin);
     if(!collectImplicitInventory(device,next.solid,error))return false;
-    if(hasThermalExpansion(data_->model.physics.meshMotion.policy)){
+    if(data_->expansion.enabled()){
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
-            return applyThermalExpansion(base,physics,window.end-window.begin,data_->expansionConnectivity,next,report,error,
-                recession,data_->mechanics);
+            return data_->expansion.publish(base,physics,window.end-window.begin,next,report,error,recession);
         }))return false;
     }
     next.budget.boundaryEnergy+=receipt.boundaryEnergy;
@@ -312,5 +212,5 @@ bool CpuMaterialDriver::commitImplicitInventory(const HostState& state,std::stri
 }
 
 void CpuMaterialDriver::snapshotMechanics(const HostState& state,std::vector<MechanicalField>& fields){
-    data_->mechanics.snapshot(state,data_->model,fields);
+    data_->expansion.snapshot(state,fields);
 }

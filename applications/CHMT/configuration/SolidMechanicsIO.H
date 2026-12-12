@@ -7,12 +7,13 @@
 
 namespace chmt { namespace io {
 inline void readSolidMechanics(const Foam::dictionary& input,const Foam::fvMesh& solid,ModelConfig& model) {
-    if(!input.found("meshMotion"))return;
+    auto& policy=model.physics.meshMotion;
+    // A dormant expansion submodel must neither read supports nor collect gas loads.
+    policy.elastic=policy.gasLoads=false;
+    if(!hasThermalExpansion(policy.policy))return;
     const auto& motion=input.subDict("meshMotion");
     if(!motion.found("solidMechanics"))return;
     const auto& d=motion.subDict("solidMechanics");
-    auto& policy=model.physics.meshMotion;
-    require(hasThermalExpansion(policy.policy),"solidMechanics requires an expansion policy");
     auto& options=model.solidMechanics;
     options.youngModulus=readNumber(d,"youngModulus");
     options.poissonRatio=readNumber(d,"poissonRatio");
