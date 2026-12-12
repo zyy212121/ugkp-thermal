@@ -101,7 +101,8 @@ public:
             f.normal={s.normal[i].x,s.normal[i].y,s.normal[i].z};
             if(!s.baseVelocity.empty())support[i]={s.baseVelocity[i].x,s.baseVelocity[i].y,s.baseVelocity[i].z};
             auto& id=inputs[i].identity;id.face=s.persistentId[i];id.stage=1;id.gasCell=state.gasMesh.owner[s.gasFace[i]];
-            id.solidCell=s.solidCell[i];}
+            id.solidCell=s.solidCell[i];
+            inputs[i].ablating=s.ablating.empty()||s.ablating[i];}
         if(!acceptedSurface_.resize(faces.size(),fault_)||!support_.resize(support.size(),fault_)
             ||!storage.write(acceptedSurface_.data(),faces)||!storage.write(support_.data(),support)||!storage.write(input,inputs)){
             error=fault_.message.empty()?storage.error():fault_.message;return false;}

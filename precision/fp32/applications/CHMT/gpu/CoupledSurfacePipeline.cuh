@@ -2,6 +2,7 @@
 #ifndef CHMT_COUPLED_SURFACE_PIPELINE_CUH
 #define CHMT_COUPLED_SURFACE_PIPELINE_CUH
 #include "gpu/GasWallMath.H"
+#include "materials/GasShearErosion.H"
 #include "../../../common/gasTransport/WallHeatExposure.H"
 #include "gpu/GasWindowProgram.H"
 #include "gpu/CoupledGasInterval.H"
@@ -13,6 +14,7 @@ namespace chmt {
 
 struct CoupledSurfaceInput {
     SurfacePacketIdentity identity{};
+    bool ablating=false;
     PhysicalReal area=0,gasDistance=0;Real sweptVolume=0;
     PhysicalVec3 normal{},particleMaterialVelocity{};
 };
@@ -212,6 +214,17 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     auto primary=scaledIntervalPacket(record.rates.primary,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);primary.consumerMask=ConsumeGas;
     auto pore=scaledIntervalPacket(record.rates.pore,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);pore.consumerMask=ConsumeGas;
     addIntervalPacket(record.primary,primary);addIntervalPacket(record.pore,pore);
+    const auto& law=physics->meshMotion.gasShear;
+    if(law.rate>0&&supplied[slot].ablating){
+        const int f=faces[slot];
+        const auto& wall=record.acceptedWall;
+        const PhysicalVec3 sf={state->Sfx[f],state->Sfy[f],state->Sfz[f]};
+        // Integrate before averaging. Stage reversal must not cancel erosion.
+        const Real dm=shearStageMass(law,record.rates.traction,sf,state->magSf[f],
+            wall.temperature,wall.temperatureLow,ledgerDt,scale);
+        if(!finite(dm)||dm<0){record.failed=1;return;}
+        record.shearMass+=dm;
+    }
     if(physics->meshMotion.gasLoads){
         // Take only the reaction to pressure and shear, without advected mass momentum.
         const auto v=record.rates.trace.velocity;

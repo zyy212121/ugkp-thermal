@@ -14,6 +14,7 @@
 #include "materials/MaterialDrive.H"
 #include "materials/MaterialSourceAudit.H"
 #include "materials/MaterialRecessionMath.H"
+#include "materials/GasShearRemoval.H"
 #include "materials/ThermalExpansion.H"
 #include "materials/SurfacePacketAddressing.H"
 #include "materials/MaterialStepReuse.H"
@@ -283,6 +284,7 @@ struct CpuMaterialDriver::Implementation {
     ugkwp::GasMechanismConfiguration mechanism;
     std::unique_ptr<WallClosureHost> wall;bool terminalWallFailure=false,surfaceNumericalFailure=false;
     std::unique_ptr<MaterialBackend,decltype(&destroyMaterialBackend)> gpu{nullptr,destroyMaterialBackend};
+    SolidComponents recessionBodies;
     ThermalExpansionStage expansion;
     Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical)
     :model(m),mesh(region),expansion(model){

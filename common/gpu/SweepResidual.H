@@ -40,6 +40,7 @@ struct SweepResidualView {
 
 
 class ResidentSweepResidual {
+    friend class SweepResidualEvaluation;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     ResidentSweepResidual(const Topology&,int points,const std::vector<int>& faces,
@@ -79,6 +80,8 @@ public:
     SweepPlanarityView planarity()const;
     int planeCapacity()const;
     SweepResidualStatus evaluate(const std::vector<Point>&);
+    // Reparameterize a retained normal-motion trajectory before certification.
+    bool balanceVolume(int faceCount,const std::vector<double>& target,const std::vector<int>& pointBody);
 
 
     SweepNewtonReport refine(HarmonicSweepCorrection&,LocalFrameStageGeometry&,InterfaceGasStage*,

@@ -9,7 +9,7 @@ struct WindowRecession {
 
 class ThermalExpansionStage {
     const ModelConfig& model;
-    ThermalExpansionConnectivity topology;
+    SolidComponents topology;
     std::unique_ptr<SolidMechanics> mechanics;
 public:
     explicit ThermalExpansionStage(const ModelConfig& m):model(m){

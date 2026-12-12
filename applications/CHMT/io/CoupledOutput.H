@@ -1,5 +1,6 @@
 #ifndef CHMT_IO_COUPLEDOUTPUT_H
 #define CHMT_IO_COUPLEDOUTPUT_H
+#include "materials/GasShearErosion.H"
 #include "core/WallHeatIntegral.H"
 #include "core/HostState.H"
 #include "io/NumericCsv.H"
@@ -59,7 +60,8 @@ inline bool writeAcceptedParticleFields(std::ostream& stream,const HostState& st
     if(!stream){error="particle field output write failed";return false;}error.clear();return true;
 }
 inline bool writeAcceptedMaterialFields(std::ostream& stream,const HostState& state,
-    const ModelConfig& model,std::string& error){
+    const ModelConfig& model,std::string& error,const std::vector<MaterialInventoryCarry>& carry={}){
+    if(!carry.empty()&&carry.size()!=state.solid.size()){error="material inventory output size mismatch";return false;}
     std::vector<Real> temperature(state.solid.size());
     for(std::size_t c=0;c<state.solid.size();++c)if(!recoverSolid(state.solid[c],model.physics,temperature[c])){error="invalid accepted material output";return false;}
     stream<<std::setprecision(17)<<"cell,volume,total_energy,temperature,porosity";
@@ -67,8 +69,9 @@ inline bool writeAcceptedMaterialFields(std::ostream& stream,const HostState& st
     for(const auto& name:model.speciesNames)stream<<','<<std::quoted("mass_pore_"+name);
     stream<<'\n';
     for(std::size_t c=0;c<state.solid.size();++c){const auto& q=state.solid[c];
-        stream<<c<<','<<state.solidMesh.volumes[c]<<','<<q.energy<<','<<temperature[c]<<','<<q.porosity;
-        for(int s=0;s<Nc;++s)stream<<','<<q.condensed[s];
+        const Real energy=Real(q.energy)+(carry.empty()?0:Real(carry[c].energy));
+        stream<<c<<','<<state.solidMesh.volumes[c]<<','<<energy<<','<<temperature[c]<<','<<q.porosity;
+        for(int s=0;s<Nc;++s)stream<<','<<(Real(q.condensed[s])+(carry.empty()?0:Real(carry[c].low[s])));
         for(int s=0;s<Ns;++s)stream<<','<<q.pore[s];
         stream<<'\n';
     }

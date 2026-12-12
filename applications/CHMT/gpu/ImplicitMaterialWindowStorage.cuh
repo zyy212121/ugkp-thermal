@@ -6,7 +6,7 @@
 #include "gpu/GasWindowControl.H"
 #include "materials/ImplicitMaterialBalance.H"
 #include "materials/MaterialThermalOffset.H"
-#include "materials/MaterialWindowExchange.H"
+#include "materials/GasShearRemoval.H"
 #include "../../../common/gpu/SparseConjugateGradient.H"
 #include "../../../common/thermal/SolidEnergyBalance.H"
 
@@ -31,6 +31,9 @@ struct ImplicitWindowStorage {
     Buffer<MaterialWindowCell> exchange;
     Buffer<ImplicitWindowRemovalSum> removed;
     Buffer<ImplicitWindowRemoval> removals;
+    Buffer<Real> shearDemand;
+    Buffer<PhysicalReal> shearFraction;
+    Buffer<MaterialInventoryCarry> committedCarry,trialCarry;
     Buffer<unsigned> receivers;
     Buffer<int> surfaceOffsets,surfaceFaces,surfaceCells;
     std::vector<int> surfaceOwners;

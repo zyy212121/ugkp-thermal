@@ -712,6 +712,28 @@ namespace chmt {
             if(!publishResidual(solved.retained,metric))
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite retained swept-volume residual");
             residentCertified=solved.certificateCurrent;
+            // With fixed ends the face equations can be dependent. Recover each
+            // body's integral before re-certifying the retained ALE trajectory.
+            if(metric>1&&!controls.bodyVolume.empty()){
+                std::vector<int> pointBody;
+                if(controls.bodyVolume.size()>1){
+                    pointBody.assign(np,-1);
+                    for(std::size_t f=0;f<old.owner.size();++f){
+                        const auto body=controls.cellBody->at(old.owner[f]);
+                        for(int k=old.faceOffsets[f];k<old.faceOffsets[f+1];++k){
+                            int& b=pointBody[old.facePoints[k]];
+                            if(b!=-1&&b!=body)return reject(SweepConstraintStatus::Incompatible,
+                                "independent solids share a point at the recession boundary");
+                            b=body;
+                        }
+                    }
+                    for(int& b:pointBody)if(b<0)b=0;
+                }
+                if(!deviceResidual.balanceVolume(controls.materialFaces,controls.bodyVolume,pointBody))
+                    return reject(SweepConstraintStatus::Incompatible,
+                        "recession volume is incompatible with the movable boundary");
+                residentCertified=false;
+            }
             HostMesh certified;std::vector<Real> measured;bool recoverable=true;
             if(!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)){
                 report.status=SweepConstraintStatus::InvalidTrajectory;return false;

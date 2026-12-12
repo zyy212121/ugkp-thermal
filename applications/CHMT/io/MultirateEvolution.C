@@ -94,6 +94,16 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
         releaseGasWindowHistory(backend);
         if(!acceptCoupledWindow(backend,candidate,cpu.deviceCommit,report.nextGasDt,error)
             ||!material.commitImplicitInventory(candidate,error))return false;
+        if(model.physics.meshMotion.gasShear.rate>0){
+            const auto& removed=cpu.shear;
+            std::cout<<"CHMT_GAS_SHEAR window="<<interval.identity.sequence
+                <<" requestedKg="<<removed.requested<<" debrisKg="<<removed.dryMass()
+                <<" poreKg="<<removed.poreMass()<<" energyJ="<<removed.energy
+                <<" limitedCells="<<removed.limitedCells;
+            for(int k=0;k<Nc;++k)std::cout<<" condensedKg"<<k<<'='<<removed.condensed[k];
+            for(int s=0;s<Ns;++s)std::cout<<" poreKg"<<s<<'='<<removed.pore[s];
+            std::cout<<std::endl;
+        }
         std::cout<<"CHMT_IMPLICIT_WINDOW window="<<interval.identity.sequence
             <<" materialSteps="<<cpu.materialSteps<<" nonlinearIterations="<<cpu.implicitIterations
             <<" converged="<<cpu.implicitConverged<<" geometrySolves="<<cpu.geometrySolves

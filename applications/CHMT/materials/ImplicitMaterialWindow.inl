@@ -1,7 +1,7 @@
 namespace {
 bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWindowRemoval>& removal,
     const PhysicsConfig& p,Real dt,HostState& next,CoupledMeshSweeps& swept,CpuMaterialReport& report,
-    std::string& error,WindowRecession* coupled){
+    std::string& error,WindowRecession* coupled,SolidComponents& bodies){
     next.surfaceFront=dryGeometryAux(base);
     const auto& surface=base.surface;
     const auto count=surface.solidFace.size();
@@ -52,6 +52,18 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     SweepConstraintReport motion;
     auto controls=materialSweepControls(p.numerics.meshMotion);
     if(coupled)controls.deviceSweepOutput=coupled->deviceOutput;
+    if(p.meshMotion.gasShear.rate>0){
+        if(!bodies.update(base.solidMesh,error))return false;
+        controls.cellBody=&bodies.component;
+        controls.materialFaces=int(count);
+        controls.bodyVolume.resize(bodies.bodies);
+        for(std::size_t f=0;f<count;++f){
+            // A prescribed tangential support must retain its exact trajectory.
+            if(mag(old.surfaceFront[f].baseVelocity)>0){controls.bodyVolume.clear();break;}
+            const auto previous=old.solidSweepRemainder.empty()?0:old.solidSweepRemainder[f];
+            controls.bodyVolume[bodies.component[surface.solidCell[f]]]+=targets[f]+previous;
+        }
+    }
     if(!moveCoupledMeshesConstrained(old,next.surfaceFront,targets,base.solid.size(),dt,next.gasMesh,next.solidMesh,next.surface,
         motion,error,controls,p.tolerances,nullptr,&swept)){
         if(motion.status==SweepConstraintStatus::InvalidTrajectory||motion.status==SweepConstraintStatus::Nonconverged)
@@ -176,7 +188,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
         const Real dt=window.end-window.begin;
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!prepareWindowRecession(base,removal,physics,dt,next,swept,report,error,
-            data_->expansion.recessionOutput(recession,base.solidMesh.points.size())))return false;
+            data_->expansion.recessionOutput(recession,base.solidMesh.points.size()),data_->recessionBodies))return false;
         report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;
         if(!inParent){
             if(!data_->conduction)data_->conduction=std::make_unique<ugkp::gpu::SparseConjugateGradient>();
@@ -197,6 +209,10 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
         }))return false;
     }
     next.budget.boundaryEnergy+=receipt.boundaryEnergy;
+    if(data_->model.physics.meshMotion.gasShear.rate>0){
+        report.shear=receipt.shear;
+        debitShearOutflow(next.budget,data_->model.physics,report.shear);
+    }
     report.materialSteps=1;report.implicitIterations=receipt.iterations;report.implicitConverged=receipt.converged;
     report.massResidual=receipt.massResidual;report.thermalResidual=receipt.energyResidual;
     report.cellEnergyResidual=receipt.cellEnergyResidual;report.temperatureResidual=receipt.temperatureResidual;
@@ -209,6 +225,11 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
 
 bool CpuMaterialDriver::commitImplicitInventory(const HostState& state,std::string& error){
     return state.solid.empty()||commitImplicitMaterialInventory(*data_->gpu,state.solid,error);
+}
+
+void CpuMaterialDriver::snapshotMaterialInventoryCarry(std::vector<MaterialInventoryCarry>& output){
+    std::string error;
+    if(data_->gpu&&!chmt::snapshotMaterialInventoryCarry(*data_->gpu,output,error))throw std::runtime_error(error);
 }
 
 void CpuMaterialDriver::snapshotMechanics(const HostState& state,std::vector<MechanicalField>& fields){

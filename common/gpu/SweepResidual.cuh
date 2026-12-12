@@ -159,6 +159,7 @@ SweepResidualEvaluation::~SweepResidualEvaluation()=default;
 SweepPlanarityView SweepResidualEvaluation::planarity()const{const auto& d=*data_;return d.generated?d.generated->view():SweepPlanarityView{d.planar.pointer,d.planeTolerance.pointer,d.planeCount.pointer};}
 int SweepResidualEvaluation::planeCapacity()const{return data_->planeCapacity;}
 SweepResidualView SweepResidualEvaluation::view()const{return data_->owner->view();}
+#include "SweepVolumeBalance.cuh"
 const Point* SweepResidualEvaluation::endpoint()const{return data_->currentEndpoint;}
 SweepResidualStatus SweepResidualEvaluation::evaluate(const std::vector<Point>& endpoint){
     auto& d=*data_;if(endpoint.size()!=std::size_t(d.points))throw std::invalid_argument("sweep residual endpoint shape mismatch");

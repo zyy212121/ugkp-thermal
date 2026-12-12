@@ -1,5 +1,6 @@
 struct CoupledSurfaceRecord {
     PhysicalVec3 solidImpulse{};
+    Real shearMass=0;
     CoupledSurfaceSample sample{};
     GasWallResult rates{};
     WallFaceSample acceptedWall{};
@@ -22,7 +23,7 @@ __device__ inline void packCoupledSurfaceRecord(int slot,const CoupledSurfaceRec
         out.bulk=in.sample.primitive;out.gradient=in.sample.gradient;out.traction=in.rates.traction;
         out.acceptedWall=in.acceptedWall;
     }
-    out.solidImpulse=in.solidImpulse;
+    out.solidImpulse=in.solidImpulse;out.shearMass=in.shearMass;
     out.primary=in.primary;out.pore=in.pore;
     out.radiationEnergy=in.radiationEnergy;out.radiationReceiver=in.radiationReceiver;
     out.failed=in.failed;
