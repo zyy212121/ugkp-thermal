@@ -17,6 +17,9 @@ struct HarmonicSweepDefinition {
     std::vector<double> scales;
     std::vector<PlanarConstraint> planar;
     std::vector<HarmonicBoundaryMode> modes;
+    // The residual owner lends its target array for this geometry solve.
+    std::vector<std::vector<int>> recessionGroups;
+    double* adjustedTargets=nullptr;
     double harmonicTolerance=0;
     int harmonicMaximumIterations=20000;
 };

@@ -16,6 +16,7 @@ struct SweepConstraintControls {
     std::vector<Real> bodyVolume;
     const std::vector<int>* cellBody=nullptr;
     int materialFaces=0;
+    std::vector<std::vector<int>> recessionGroups;
     Real absoluteVolumeTolerance=1e-14, relativeVolumeTolerance=1e-10;
 
     std::vector<Real> faceVolumeTolerance{};
@@ -109,9 +110,15 @@ inline bool compensateMaterialSweepTargets(const HostState& base,const std::vect
     output=std::move(solve);error.clear();return true;
 }
 inline bool updateMaterialSweepRemainder(const HostState& base,const std::vector<Real>& physical,
-    const std::vector<Real>& measured,const HostMesh& endpoint,std::vector<Real>& output,std::string& error,ugkp::diagnostics::DeviceContext* diagnostics=nullptr) {
-    std::vector<Real> solve,limits;
-    if(!compensateMaterialSweepTargets(base,physical,solve,error,diagnostics))return false;
+    const std::vector<Real>& measured,const HostMesh& endpoint,std::vector<Real>& output,std::string& error,
+    ugkp::diagnostics::DeviceContext* diagnostics=nullptr,const std::vector<Real>& projected={}) {
+    std::vector<Real> limits;
+    if(!projected.empty()){
+        if(projected.size()!=physical.size()){error="invalid projected sweep layout";return false;}
+    }else{
+        std::vector<Real> solve;
+        if(!compensateMaterialSweepTargets(base,physical,solve,error,diagnostics))return false;
+    }
     if((measured.size()!=endpoint.owner.size()||endpoint.owner!=base.solidMesh.owner
         ||endpoint.topologyHash!=base.solidMesh.topologyHash
         ||!materialSweepResidualLimits(endpoint,base.surface.solidFace,limits))){
@@ -120,7 +127,10 @@ inline bool updateMaterialSweepRemainder(const HostState& base,const std::vector
     for(std::size_t f=0;f<physical.size();++f){const int face=base.surface.solidFace[f];
         const Real actual=face<0?0:measured[face];
         if(!finite(actual)){error="nonfinite measured material swept volume";return false;}
-        next[f]=static_cast<Real>((base.solidSweepRemainder.empty()?0:static_cast<long double>(base.solidSweepRemainder[f]))
+        // A projected target already includes the previous numerical carry.
+        // Never feed the incompatible shape component back into the solve.
+        next[f]=!projected.empty()?projected[f]-actual:
+            static_cast<Real>((base.solidSweepRemainder.empty()?0:static_cast<long double>(base.solidSweepRemainder[f]))
             +static_cast<long double>(physical[f])-actual);
         if(!finite(next[f])){error="nonfinite updated material swept-volume remainder";return false;}
         if(absValue(next[f])>4*limits[f])geometryWarning(diagnostics,next[f],4*limits[f],f);
@@ -132,6 +142,7 @@ enum class SweepConstraintStatus {
 };
 struct SweepConstraintReport {
     SweepConstraintStatus status=SweepConstraintStatus::InvalidInput;
+    std::vector<Real> projectedTargets;
     int iterations=0, rank=0, constraints=0, degreesOfFreedom=0, lineSearchTrials=0;
     Real maximumSweepResidual=0;
     Real maximumPlanarityResidual=0;

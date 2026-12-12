@@ -12,6 +12,9 @@ __global__ void startSweepNewton(NewtonControl* state,const SweepResidualStatus*
     *state={};state->retained=*initial;
     cudaGraphSetConditional(outer,initial->failure==SweepResidualFailure::None&&initial->metric>1);
 }
+__global__ void refreshSweepMetric(NewtonControl* state,const SweepResidualStatus* status){
+    state->retained=*status;
+}
 __global__ void startNewtonTrials(NewtonControl* state,HarmonicSweepDeviceView correction,
     double tolerance,cudaGraphConditionalHandle trial) {
     const auto solved=*correction.status;
@@ -84,7 +87,7 @@ __global__ void continueSweepNewton(NewtonControl* state,int maximum,cudaGraphCo
 }
 SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmonic,
     LocalFrameStageGeometry& solid,InterfaceGasStage* gas,StageGeometryControls controls,
-    double rankTolerance,double harmonicTolerance,int maximumIterations,int maximumTrials) {
+    double rankTolerance,double harmonicTolerance,int maximumIterations,int maximumTrials,std::vector<double>* projected) {
     auto& d=*data_;
     const auto residual=view();const auto correction=harmonic.view();
     Array<NewtonControl> control;control.reserve(1);
@@ -107,6 +110,11 @@ SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmo
         &state->retained.consistencyTolerance,rankTolerance,planarity());
     const auto trial=condition(step);
     stepNode=appendCaptured(step,{stepNode},d.stream,[&]{
+        if(projected){
+            // Compare both endpoints against the very same feasible target.
+            d.owner->evaluate(d.problem.pointer,d.stream);
+            refreshSweepMetric<<<1,1,0,d.stream>>>(state,residual.status);
+        }
         startNewtonTrials<<<1,1,0,d.stream>>>(state,correction,harmonicTolerance,trial);
         bindSweepLineSearch<<<1,1,0,d.stream>>>(d.problem.pointer,d.endpoint.pointer,correction.correction,
             &state->retained.metric,maximumTrials,d.searchInput.pointer);
@@ -134,6 +142,10 @@ SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmo
     checked(cudaGraphInstantiateWithFlags(&graph.executable,graph.graph,0));
     checked(cudaGraphLaunch(graph.executable,d.stream));d.currentEndpoint=d.endpoint.pointer;
     SweepNewtonReport result{};
+    if(projected){
+        if(projected->size()>d.targets.capacity)throw std::invalid_argument("invalid projection size");
+        d.transfer.download(projected->data(),d.targets.pointer,projected->size()*sizeof(double));
+    }
     d.transfer.download(&result,&state->result,sizeof(result));d.transfer.finish();
     return result;
 }

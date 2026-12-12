@@ -204,6 +204,8 @@ struct MinimumNormDeviceView {
     const double* delta=nullptr;
     const double* rhs=nullptr;
     const MinimumNormDeviceStatus* status=nullptr;
+    const double* basis=nullptr;
+    const int* order=nullptr;
 };
 class ResidentDenseMinimumNorm {
     friend class HarmonicSweepCorrection;
