@@ -579,6 +579,8 @@ int main(int argc, char *argv[])
                 if(writeAtThermalCoupling||request.progressInterval)request.maximumThermalEvents=1;
                 else if(maxThermalEvents)request.maximumThermalEvents=maxThermalEvents-completedThermalEvents;
             }
+            if(solidThermalCoupler.valid()&&!writeAtThermalCoupling)
+                runTime.batchPassiveOutputs(request,progressLogInterval);
             resident.enqueueAdvance(request);
         };
         while (runTime.run()&&(!maxThermalEvents||completedThermalEvents<maxThermalEvents))

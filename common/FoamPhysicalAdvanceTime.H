@@ -65,6 +65,45 @@ public:
         return request;
     }
 
+    void batchPassiveOutputs(AdvanceRequest& request,Foam::label logInterval) const
+    {
+        using Mode=Foam::timeControl::timeControls;
+        if(request.maximumSteps!=1 || request.progressInterval || writeOnce_ || observesExternalWrite()
+            || writeControl_!=writeControl::runTime || !(writeInterval_>0)
+            || controlDict().lookupOrDefault<bool>("runTimeModifiable",false)
+            || Foam::functionObject::postProcess || !functionObjects().size()
+            || timeIndex()<0 || timeIndex()==startTimeIndex() || logInterval<=1
+            || !(request.nextHeat>value()) || !(request.nextWrite>value())
+            || !(nominalDt_>0) || !std::isfinite(nominalDt_))return;
+        const double elapsed=value()-beginTime().value();
+        const double scale=std::max(std::fabs(value()),std::max(std::fabs(beginTime().value()),std::fabs(request.endTime)));
+        if(!(elapsed>=0) || nominalDt_<=32*std::numeric_limits<double>::epsilon()*scale)return;
+        auto limit=std::uint64_t(std::min(Foam::labelMax-timeIndex(),logInterval-timeIndex()%logInterval));
+        if(request.adjustTimeStep){
+            if(stepsSinceCourant_<0 || stepsSinceCourant_>=request.courantInterval)return;
+            limit=std::min(limit,std::uint64_t(request.courantInterval-stepsSinceCourant_));
+        }
+        const auto& objects=functionObjects();
+        for(Foam::label i=0;i<objects.size();++i){
+            const auto* scheduled=dynamic_cast<const Foam::functionObjects::timeControl*>(&objects[i]);
+            if(!scheduled)return;
+            const auto& type=scheduled->filter().type();
+            if(type!="probes" && type!="surfaceFieldValue")return;
+            const auto execute=scheduled->executeControl().control();
+            if(execute!=Mode::none && execute!=Mode::timeStep)return;
+            const auto& output=scheduled->writeControl();
+            if(output.control()!=Mode::runTime || !(output.interval()>0) || output.executionIndex()<0)return;
+            const double next=(double(output.executionIndex())+1)*output.interval();
+            const double safeSteps=std::floor(0.5*(next-elapsed)/nominalDt_);
+            if(!(safeSteps>=2) || !std::isfinite(safeSteps))return;
+            if(safeSteps<double(limit))limit=std::uint64_t(safeSteps);
+        }
+        if(limit>1){
+            request.maximumSteps=limit;
+            request.maximumThermalEvents=1;
+        }
+    }
+
     double initialPhysicalDt(bool adaptive) const
     {
         if (!adaptive) return deltaTValue();

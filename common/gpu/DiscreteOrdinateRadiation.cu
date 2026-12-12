@@ -779,6 +779,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         cudaGraph_t solveBody=nullptr;
         branch(body,prepared,3,solveBody);
         cudaGraphNode_t tail=nullptr;
+        const PublishedTransportResidual published{sweepRhs.ptr,sweepCorrection.ptr};
         RadiationFgmres::Controls linearControls;
         linearControls.tolerance=controls.linearTolerance;linearControls.relativeTolerance=controls.linearRelativeTolerance;
         linearControls.small=controls.small;linearControls.maximumIterations=std::max(1,controls.linearIterations);
@@ -794,7 +795,7 @@ struct DiscreteOrdinateRadiation::Implementation {
             [&](ExecutionGraph graph,ExecutionGraphNode dep,AngularField values,RadiationReal* residual,RadiationReal* scale){
                 return appendRecorded(graph,{dep},stream,[&]{
                     transportDefect<false><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,values,0,
-                        int(intensities.size),residual,scale,sourceReport.ptr,anchor);
+                        int(intensities.size),residual,scale,sourceReport.ptr,anchor,published,krylov.report());
                 });
             });
         tail=appendRecorded(solveBody,{tail},stream,[&]{
@@ -846,7 +847,7 @@ struct DiscreteOrdinateRadiation::Implementation {
                         intensities.ptr+std::size_t(angle)*g.cells,controls.small,laneStream,
                         [&](RadiationReal* residual,RadiationReal* scale){
                             transportDefect<true><<<blocks,width,0,laneStream>>>(g,f,transportMatrices.ptr,current,angle,
-                                g.cells,residual,scale,sourceReport.ptr,anchor);
+                                g.cells,residual,scale,sourceReport.ptr,anchor,published,nullptr);
                         });
                     recordPublishedDirection<<<1,1,0,laneStream>>>(angle,q.graph->report(),controls.linearTolerance,q.errors(),warnings.ptr,publishedDirectionFailures.ptr);
                 }

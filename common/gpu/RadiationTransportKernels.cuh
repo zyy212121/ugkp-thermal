@@ -87,13 +87,30 @@ __device__ AngularValue boundaryEmission(Geometry g,Fields f,int face){
     }
 }
 
+struct PublishedTransportResidual {
+    RadiationReal* defect;
+    RadiationReal* linearScale;
+};
+
 template<bool Physical>
 __global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* matrices,
     AngularField field,int firstAngle,int rows,RadiationReal* defect,RadiationReal* scale,
-    const SourceReport* progress,AngularField anchor){
+    const SourceReport* progress,AngularField anchor,PublishedTransportResidual published,
+    const RadiationFgmres::Report* linear){
     const int local=blockIdx.x*blockDim.x+threadIdx.x;
     if(local>=rows)return;
     const int angle=firstAngle+local/g.cells,cell=local%g.cells,row=angle*g.cells+cell;
+    if constexpr(!Physical){
+        if(progress->iterations>1 && linear->residualChecks==0){
+            const bool feedback=f.thermal && f.thermal->linearizedEmission && f.thermal->thermalFeedback;
+            const bool anchored=progress->materialUpdated || progress->correctPublishedResidual;
+            if(!feedback || (anchored && std::isfinite(f.thermal->thermalFeedback[cell]))){
+                defect[local]=published.defect[row];
+                scale[local]=published.linearScale[row];
+                return;
+            }
+        }
+    }
     const auto matrix=matrices[angle];
     const auto diagonal=g.transportDiagonal[row]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell];
     const auto diagonalTerm=field.get(row).times(diagonal);
@@ -130,8 +147,12 @@ __global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* m
     source.add(imposed);
     const auto residual=source.minus(streamed);
     defect[local]=residual.high;
-    if constexpr(Physical)scale[local]=fmax(fabs(diagonalTerm.high),fabs(source.high));
-    else scale[local]=fmax(fabs(imposed.high),fabs(imposed.minus(residual).high));
+    const auto linearScale=fmax(fabs(imposed.high),fabs(imposed.minus(residual).high));
+    if constexpr(Physical){
+        scale[local]=fmax(fabs(diagonalTerm.high),fabs(source.high));
+        published.defect[row]=residual.high;
+        published.linearScale[row]=linearScale;
+    }else scale[local]=linearScale;
 }
 
 __global__ void domRestrict(Geometry g,const RadiationReal* input,RadiationReal* scalar){
