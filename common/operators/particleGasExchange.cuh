@@ -144,6 +144,33 @@ __device__ __forceinline__ MobileExchangeView mobileExchangeView(const DeviceSta
 }
 #endif
 
+template<class Combine>
+__device__ __forceinline__ bool combineExchangeByCell(int c, Combine combine)
+{
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    if constexpr (sizeof(GpuReal)!=sizeof(float)) return true;
+    constexpr unsigned width=8;
+    const unsigned active=__activemask();
+    const unsigned peers=__match_any_sync(active,c);
+    const unsigned lane=threadIdx.x%warpSize;
+    const unsigned self=1u<<lane;
+    unsigned group=self;
+    #pragma unroll
+    for (unsigned size=2;size<=width;size*=2)
+    {
+        const unsigned tile=((1u<<size)-1u)<<(lane&~(size-1));
+        const unsigned joined=tile&peers;
+        const unsigned other=joined&~group;
+        const unsigned mask=__ballot_sync(active,other!=0);
+        if (other) combine(mask,__ffs(other)-1);
+        group=joined;
+    }
+    return !(group&(self-1));
+#else
+    return true;
+#endif
+}
+
 template<class DragModel,class Seen>
 __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requested,DragModel model)
 {
@@ -164,10 +191,19 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
 #endif
         const GpuReal m=s.pm[i];
         auto* a=s.particleExchange+ugkp::exchange::stride*c;
-        if (gasDragModelActive(s.dragModelId))
+        GpuReal sums[8]={};
+        GpuReal span=0;
+        constexpr bool grouped=sizeof(GpuReal)==sizeof(float);
+        const auto add=[&](int field,GpuReal value)
         {
-            atomicAdd(a,m*p.lambda);
-            atomicAdd(a+1,-m*p.dx); atomicAdd(a+2,-m*p.dy); atomicAdd(a+3,-m*p.dz);
+            if constexpr (grouped) sums[field]=value;
+            else atomicAdd(a+field,value);
+        };
+        const bool drag=gasDragModelActive(s.dragModelId);
+        if (drag)
+        {
+            add(0,m*p.lambda);
+            add(1,-m*p.dx); add(2,-m*p.dy); add(3,-m*p.dz);
             if (mobile && p.decay>0)
             {
                 const GpuReal cx=p.dx+p.drag*(s.pux[i]-s.couplingPrimitive[c].ux+GPU_R(0.5)*p.ex);
@@ -175,23 +211,48 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
                 const GpuReal cz=p.dz+p.drag*(s.puz[i]-s.couplingPrimitive[c].uz+GPU_R(0.5)*p.ez);
                 const GpuReal l=p.drag-p.lambda;
                 const GpuReal work=(m/p.decay)*sqr3(cx,cy,cz);
-                if (work>0) atomicAdd(a+7,work);
+                if (work>0) add(7,work);
                 if (l!=0) atomicAdd(a+8,(m/p.decay)*l*l);
             }
         }
         if (p.heat>0)
         {
             const GpuReal h=m*p.heat, q=h*(p.temperature-p.seenT);
-            atomicAdd(a+4,h); atomicAdd(a+5,q);
+            add(4,h); add(5,q);
             if (q<0)
             {
-                atomicAdd(a+6,-q);
-                const GpuReal span=p.seenT-p.temperature;
-                if constexpr (sizeof(GpuReal)==sizeof(float))
-                    atomicMax(reinterpret_cast<unsigned*>(a+9),__float_as_uint(float(span)));
-                else
+                add(6,-q);
+                span=p.seenT-p.temperature;
+                if constexpr (!grouped)
                     atomicMax(reinterpret_cast<unsigned long long*>(a+9),
                         static_cast<unsigned long long>(__double_as_longlong(double(span))));
+            }
+        }
+        else if (!drag) continue;
+        if constexpr (grouped)
+        {
+            const bool leader=combineExchangeByCell(c,[&](unsigned mask,int other)
+            {
+                #pragma unroll
+                for (int field=0;field<8;++field)
+                    sums[field]+=__shfl_sync(mask,sums[field],other);
+                span=max(span,__shfl_sync(mask,span,other));
+            });
+            if (!leader) continue;
+            if (drag)
+            {
+                atomicAdd(a,sums[0]);
+                atomicAdd(a+1,sums[1]); atomicAdd(a+2,sums[2]); atomicAdd(a+3,sums[3]);
+                if (sums[7]>0) atomicAdd(a+7,sums[7]);
+            }
+            if (sums[4]>0)
+            {
+                atomicAdd(a+4,sums[4]); atomicAdd(a+5,sums[5]);
+                if (sums[6]>0)
+                {
+                    atomicAdd(a+6,sums[6]);
+                    atomicMax(reinterpret_cast<unsigned*>(a+9),__float_as_uint(float(span)));
+                }
             }
         }
     }
@@ -293,7 +354,15 @@ __device__ __forceinline__ void advanceMobileExchange
             energy+=accepted;
         }
     }
-    if (energy!=0) atomicAdd(s.particleExchangeEnergy+c,GpuEnergy(s.pm[i])*energy);
+    if (energy!=0)
+    {
+        GpuEnergy transferred=GpuEnergy(s.pm[i])*energy;
+        const bool leader=combineExchangeByCell(c,[&](unsigned mask,int other)
+        {
+            transferred+=__shfl_sync(mask,transferred,other);
+        });
+        if (leader) atomicAdd(s.particleExchangeEnergy+c,transferred);
+    }
 #if GPU_OPERATOR_THERMAL
     advanceParticleEddyClock(s,i,c,dt);
 #endif

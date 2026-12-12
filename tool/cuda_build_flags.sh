@@ -32,7 +32,11 @@ case "${UGKWP_CUDA_FAST_COMPILE:-min}" in
         ugkp_cuda_flags+=(--Ofast-compile="${UGKWP_CUDA_FAST_COMPILE:-min}")
         echo "[cuda-build] fast-compile=${UGKWP_CUDA_FAST_COMPILE:-min}; optimization level and FP flags preserved"
         ;;
-    *) echo 'ERROR: UGKWP_CUDA_FAST_COMPILE must be 0, min, mid or max' >&2; exit 2 ;;
+    ptxas-min)
+        ugkp_cuda_flags+=(-Xptxas=--Ofast-compile=min)
+        echo "[cuda-build] fast-compile=ptxas-min; optimization level and FP flags preserved"
+        ;;
+    *) echo 'ERROR: UGKWP_CUDA_FAST_COMPILE must be 0, min, mid, max or ptxas-min' >&2; exit 2 ;;
 esac
 
 
