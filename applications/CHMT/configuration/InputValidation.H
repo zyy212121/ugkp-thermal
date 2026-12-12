@@ -75,7 +75,7 @@ inline bool validatePhysicsConfig(const PhysicsConfig& p,std::string& error) {
     const auto& m=p.meshMotion;
     if(hasThermalExpansion(m.policy)){
         if(!finiteValue(m.volumetricExpansionCoefficient)||!positive(m.referenceTemperature)){error="meshMotion thermal expansion requires a finite coefficient and referenceTemperature>0";return false;}
-        if(m.policy==MeshMotionPolicy::ThermalExpansion&&(p.enableReactions||p.material.enableSurfaceReactions||p.material.enablePoreOutflow)){error="meshMotion ThermalExpansion requires a nonreacting condensed inventory; use CoupledRecessionThermalExpansion";return false;}
+        if(m.policy==MeshMotionPolicy::ThermalExpansion&&p.material.enableSurfaceReactions){error="surface reactions with expansion require CoupledRecessionThermalExpansion";return false;}
     }
     if(!finiteVector(m.amplitude)||!finiteVector(m.spatialWaveNumber)||!finiteVector(m.spatialOrigin)||!finiteValue(m.angularFrequency)||!finiteValue(m.timeOrigin)){error="meshMotion parameters must be finite";return false;}
     if(!p.enableGas&&(p.enableSst||p.enableParticles)){error="SST and particles require enableGas";return false;}

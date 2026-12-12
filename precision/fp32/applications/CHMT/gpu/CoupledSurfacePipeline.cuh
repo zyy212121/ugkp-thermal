@@ -233,7 +233,7 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
         if(erode){
             const auto& wall=record.acceptedWall;
             const Real dm=shearMassOnBareArea(motion.gasShear,tau,area,wall.temperature,
-                wall.temperatureLow,ledgerDt,record.bareFraction);
+                wall.temperatureLow,ledgerDt,record.bareFraction,wall.shearStrengthRatio);
             record.shearMass+=dm;
             if(!finite(record.shearMass)||dm<0){record.failed=1;return;}
         }

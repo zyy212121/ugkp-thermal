@@ -17,10 +17,11 @@ __device__ inline void auditRemoval(MechanicalRemoval& total,const MechanicalRem
 
 // Chemistry has already updated exchange. Shear and impact then share the same
 // remaining donor fraction, irrespective of mechanism or face traversal order.
+template<class Publish>
 __global__ void settleMechanicalRemoval(const SolidQ* base,MaterialWindowCell* exchange,
     const int* cells,int count,const int* offsets,const int* faces,
     const Real* shearDemand,const Real* impactDemand,
-    const ImplicitWindowRemovalSum* input,ImplicitWindowRemoval* output,PhysicalReal* fraction,
+    const ImplicitWindowRemovalSum* input,Publish output,PhysicalReal* fraction,
     ImplicitWindowReport* report,DeviceContext* diagnostics){
     const int row=blockIdx.x*blockDim.x+threadIdx.x;
     MechanicalRemoval lost{};
@@ -41,8 +42,10 @@ __global__ void settleMechanicalRemoval(const SolidQ* base,MaterialWindowCell* e
         for(int j=first;j<end;++j){
             const int f=faces[j];
             const Real share=((shearDemand?shearDemand[f]:0)+(impactDemand?impactDemand[f]:0))*inverse;
+            PhysicalReal mass[Nc];
             for(int k=0;k<Nc;++k)
-                output[f].mass[k]=PhysicalReal(Real(input[f].mass[k].value())+share*lost.condensed[k]);
+                mass[k]=PhysicalReal(Real(input[f].mass[k].value())+share*lost.condensed[k]);
+            output(cell,f,mass);
         }
     }
     if(shearDemand)auditRemoval(report->shear,lost,shear);

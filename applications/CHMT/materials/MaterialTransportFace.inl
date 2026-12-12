@@ -28,7 +28,10 @@ CHMT_HD inline MaterialTransportError face(const MaterialMeshView& m,const Solid
                 w.pressureGradient[left],w.pressureGradient[right],normalPressureGradient)){
                 return MaterialTransportError::DarcyFace;}
             PhysicalReal velocity=0;
-            if(p.permeability>0)velocity=dry::darcyVelocity(p.permeability,p.poreViscosity,
+            const PhysicalReal permeability=p.constitutive.variablePermeability()
+                ?facePermeability(m,f,left,right,a.permeability,b.permeability):p.permeability;
+            if(split)split->permeability=permeability;
+            if(permeability>0)velocity=dry::darcyVelocity(permeability,p.poreViscosity,
                 normalPressureGradient,PhysicalReal(.5)*(a.poreDensity+b.poreDensity),dot(p.gravity,normal));
             auto poreLeft=dryAdapter::poreState(q[left],a),poreRight=dryAdapter::poreState(q[right],b);
             dryAdapter::completePorePair(poreLeft,poreRight);

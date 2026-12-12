@@ -4081,3 +4081,13 @@ meshMotion
 - particleProperties 的 gpuResidentStuckModel.shearDetachment 必须显式设置 enabled true，指定 criticalShearStress（Pa）、timeScale（s）及可选 exponent（默认 1）。与气流侵蚀、碰撞弛豫脱附独立。按气相积分阶段累计超临界幂律等效暴露时间，复用附壁目录和已沉积态空闲的 contactAge 秒数，仅长期沉积可剪切释放。达到 timeScale 后还原原颗粒焓和质量，以壁速释放并保留同壁保护。CHMT_SHEAR_DETACHMENT 登记重新移动的颗粒质量，不计外排。
 - 两种机械侵蚀按单元共享化学和孔隙交换后的库存。一次限幅，分机制输出 CHMT_GAS_SHEAR 和 CHMT_PARTICLE_EROSION，复用质量、能量、网格推移和 FP32 舍入补偿。tool/CHMT/particle_erosion_test.C 及 gas_shear_test.cu 覆盖判定、角度规律、载荷分配、脱附时钟和共用供体。
 - 单次局部冲击后，固定端点可能留下正负相抵的逐面扫掠余量。无支承运动时各独立固体只在新增退移时使用余量，间歇窗口不为余量单独推动网格。结算仍用原余量加物理目标减实际扫掠量，膨胀阶段独立执行。
+
+## 2026-12-13　五十七、CHMT 统一材料本构与热解耦合
+
+- 材料控制体保有唯一的凝聚相、反应进度、孔隙气和内能库存。体相热解在设备端逐单元做隐式试算，随材料窗口统一提交。反应通过组分参考能和热容回算温度。体相失重先改变组成和孔隙，只有表面移除登记退移，热解气通过孔隙输运和烧蚀面交换。非烧蚀壁面的限制保持不变。
+- chmtProperties 的 material.constitutive 可选。virgin 和 char 指定两个凝聚相名称，charYield 为单位质量原材的残炭产率，范围 (0,1]。保留材料的等效转化率为 m炭/(m炭+charYield·m原材)，适用于按给定产率生成残炭的两相模型。预炭化初场按同样规则处理。反应仍由顶层 reactions 配置。
+- charPermeabilityRatio、charModulusRatio、charExpansionRatio、charShearStrengthRatio 为炭化终态相对原材倍率，默认 1，按转化率线性混合。内部面按法向距离做串联阻力平均，表面用本地渗透率。modulusTemperatureCoefficient 和 conductivityTemperatureCoefficient 单位 1/K，分别用 exp(-aΔT)、exp(bΔT) 调整弹性模量和凝聚相导热率，默认 0。以 meshMotion.referenceTemperature 为参考，默认 298.15 K。剪切阈值与原有壁温弱化相乘。
+- volumetricShrinkage 为每单位转化的体积收缩应变，biotCoefficient 和 referencePorePressure（Pa）控制孔隙压应力，均默认 0。自由膨胀的各独立固体体积积分、力学的单元本征应变及刚度更新均在 GPU 上完成。泊松比恒定，模量变化只重装配刚度块及预条件器，保持形函数张量缓存。纯膨胀可用体相反应和孔隙排气，表面化学与膨胀并用时仍选组合策略。
+- 启用本构后，写场时采样 conversion、permeability、conductivity、pore_pressure。窗口内传热与反应共同迭代，壁面采用窗初材料状态，窗口末提交力学位移和材料库存。
+- 热解失重只改体相库存，退移仅取已接受的表面化学、气流剪切和颗粒移除量。按供料单元在 GPU 上结算表面目标体积，共享体积基准留在设备端。力学采用当窗传热完成、弹性变形前的孔隙压力，写场的 pore_pressure 则按变形后体积恢复，两者在体变时有分步误差。
+- 服务器独立树 FP32/FP64 的 tool/CHMT/material_response_test.cu 检查封闭单元吸热、产率、质量能量、保留组成、渗流阻力和剪切阈值。benchmark_chmt 短窗关闭新配置时气体、材料及颗粒输出同原版逐字节一致。合成工况的约束收缩和孔压应力分别与解析值一致。上述参数仅用于数值检验。

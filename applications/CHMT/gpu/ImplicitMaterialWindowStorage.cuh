@@ -1,5 +1,6 @@
 #pragma once
 #include "mechanics/Window.H"
+#include "materials/ThermalExpansion.H"
 #include "gpu/GasWindowGraphStorage.H"
 #include "gpu/Buffer.H"
 #include "gpu/ImplicitMaterialWindow.H"
@@ -34,6 +35,12 @@ struct ImplicitWindowStorage {
     Buffer<Real> shearDemand,impactDemand;
     Buffer<PhysicalReal> mechanicalFraction;
     Buffer<MaterialInventoryCarry> committedCarry,trialCarry;
+    Buffer<int> freeOwners,freeBody;
+    Buffer<Real> freeArea,freeTargets,freeRemoval;
+    Buffer<FreeBodyTotals> freeTotals;
+    std::uint64_t freeHash=0;
+    Buffer<Real> fieldVolumes;
+    Buffer<MaterialFields> materialFields;
     Buffer<unsigned> receivers;
     Buffer<int> surfaceOffsets,surfaceFaces,surfaceCells;
     std::vector<int> surfaceOwners;

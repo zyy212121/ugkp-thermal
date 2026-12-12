@@ -1,6 +1,7 @@
 #pragma once
 #include "core/WallHeatIntegral.H"
 #include "core/Types.H"
+#include "core/ConstitutiveLaw.H"
 #include "materials/GasShearErosion.H"
 #include "../../../common/GpuPrecisionTypes.H"
 #include "../../../common/gpu/ExecutionGraph.H"
@@ -19,7 +20,7 @@ struct CoupledSurfaceDownload;
 struct ResidentMaterialDriveHistory;
 struct GasWindowProgress;
 struct IntervalRadiationDeviceView;
-struct ImplicitWindowRemoval {PhysicalReal mass[Nc]{};};
+struct ImplicitWindowRemoval {Real target=0;bool removed=false;};
 struct ImplicitWindowReport {
     MechanicalRemoval shear{},impact{};
     Real strippedMass=0;
@@ -58,6 +59,7 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend&,const
 bool runImplicitMaterialSolve(MaterialBackend&,const IntervalRadiationDeviceView&,std::string&);
 bool completeImplicitMaterialSolve(MaterialBackend&,ImplicitWindowReport&,std::string&);
 bool collectImplicitInventory(MaterialBackend&,std::vector<SolidQ>&,std::string&);
+bool snapshotConstitutive(MaterialBackend&,const HostState&,std::vector<MaterialFields>&,std::string&);
 bool snapshotMaterialInventoryCarry(MaterialBackend&,std::vector<MaterialInventoryCarry>&,std::string&);
 bool commitImplicitMaterialInventory(MaterialBackend&,const std::vector<SolidQ>&,std::string&);
 }

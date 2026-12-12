@@ -122,8 +122,9 @@ CHMT_HD inline MaterialTransportError pressureCell(const MaterialMeshView& m,
             if(other<0||m.boundaryKind[f]==BoundaryKind::Empty||m.boundaryKind[f]==BoundaryKind::Interface)continue;
             w.gradientSensitivity[c]+=darcyGradientSensitivity(matrix,displacement(m,c,f,other),p.numerics.reconstructionMaximumIterations);}
         if(!finite(w.gradientSensitivity[c])){return MaterialTransportError::GradientSensitivity;}
-        if(p.permeability>0&&a.porosity>0){if(!(p.poreViscosity>0)){return MaterialTransportError::DarcyViscosity;}
-            w.poreVelocity[c]=(p.gravity*a.poreDensity-grad)*(p.permeability/(p.poreViscosity*a.porosity));}
+        const auto permeability=p.constitutive.variablePermeability()?a.permeability:p.permeability;
+        if(permeability>0&&a.porosity>0){if(!(p.poreViscosity>0)){return MaterialTransportError::DarcyViscosity;}
+            w.poreVelocity[c]=(p.gravity*a.poreDensity-grad)*(permeability/(p.poreViscosity*a.porosity));}
     return MaterialTransportError::None;
 }
 CHMT_HD inline MaterialTransportError stabilityCell(const MaterialMeshView& m,const SolidQ* q,
@@ -138,8 +139,13 @@ CHMT_HD inline MaterialTransportError stabilityCell(const MaterialMeshView& m,co
             PhysicalReal inverseLength=0;
             if(!darcyPressureStencilInverseLength<false>(displacement(m,c,f,other),normal,
                 w.gradientSensitivity[c],w.gradientSensitivity[other],inverseLength)){return MaterialTransportError::DarcyStencil;}
-            if(storage>0)pressureRate+=darcyPressureRelaxation(storage,p.permeability,p.poreViscosity,
-                maxValue(w.primitive[c].poreDensity,w.primitive[other].poreDensity),area,1/inverseLength);
+            if(storage>0){
+                const auto& a=w.primitive[c];const auto& b=w.primitive[other];
+                const auto permeability=p.constitutive.variablePermeability()
+                    ?facePermeability(m,f,c,other,a.permeability,b.permeability):p.permeability;
+                pressureRate+=darcyPressureRelaxation(storage,permeability,p.poreViscosity,
+                    maxValue(a.poreDensity,b.poreDensity),area,1/inverseLength);
+            }
         }
         w.stabilityRate[c]=pressureRate+sweepRate;
     return MaterialTransportError::None;

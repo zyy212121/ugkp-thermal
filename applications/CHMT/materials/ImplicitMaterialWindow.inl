@@ -20,24 +20,10 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
         const bool mobile=surface.ablating.empty()||surface.ablating[f];
         const int c=surface.solidCell[f];
         if(c<0||std::size_t(c)>=base.solid.size()){error="material recession donor missing";return false;}
-        PhysicalReal condensed[Nc]{};
-        bool removed=false;
-        for(int k=0;k<Nc;++k){
-            condensed[k]=removal[f].mass[k];
-            removed|=condensed[k]!=0;
-        }
         if(!mobile){
-            if(removed){error="accepted surface reaction on a fixed material face";return false;}
+            if(removal[f].removed){error="accepted surface reaction on a fixed material face";return false;}
             if(!remainder.empty())remainder[f]=0;
-        }else if(removed){
-            Real reference=0;
-            if(addMaterialRecessionTarget(condensed,base.solid[c],base.solidMesh.volumes[c],p,targets[f],&reference)
-                !=MaterialRecessionError::None){error="cannot recover the material recession target";return false;}
-            if(coupled&&coupled->needReferenceVolume){
-                if(coupled->removedReferenceVolume.empty())coupled->removedReferenceVolume.resize(base.solid.size());
-                coupled->removedReferenceVolume[c]+=reference;
-            }
-        }
+        }else targets[f]=removal[f].target;
         const Real previous=remainder.empty()?0:remainder[f];
         newTarget|=targets[f]!=0;
         needsMotion|=targets[f]+previous!=0;
@@ -231,7 +217,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
     if(data_->expansion.enabled()){
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
-            return data_->expansion.publish(base,physics,window.end-window.begin,next,report,error,recession);
+            return data_->expansion.publish(device,base,physics,window.end-window.begin,next,report,error,recession);
         }))return false;
     }
     report.strippedMass=receipt.strippedMass;
@@ -253,6 +239,12 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
 
 bool CpuMaterialDriver::commitImplicitInventory(const HostState& state,std::string& error){
     return state.solid.empty()||commitImplicitMaterialInventory(*data_->gpu,state.solid,error);
+}
+
+void CpuMaterialDriver::snapshotConstitutive(const HostState& state,std::vector<MaterialFields>& output){
+    std::string error;
+    if(!data_->gpu&&!data_->begin(state,data_->model.physics,error))throw std::runtime_error(error);
+    if(!chmt::snapshotConstitutive(*data_->gpu,state,output,error))throw std::runtime_error(error);
 }
 
 void CpuMaterialDriver::snapshotMaterialInventoryCarry(std::vector<MaterialInventoryCarry>& output){

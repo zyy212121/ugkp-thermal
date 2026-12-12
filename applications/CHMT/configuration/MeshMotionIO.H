@@ -39,21 +39,22 @@ inline void readParticleErosion(const Foam::dictionary& d,ugkp::thermal::Particl
         "invalid particleErosion Oka law, require positive referenceYield [kg/kg], referenceSpeed [m/s], "
         "referenceDiameter [m], hardnessGPa, velocityExponent, angleExponent1 and nonnegative angleExponent2");
 }
-inline void readMeshMotion(const Foam::dictionary& d,MeshMotionConfig& motion) {
+inline void readMeshMotion(const Foam::dictionary& d,MeshMotionConfig& motion,bool chemicalStrain=false) {
     const auto policy=text(d,"policy");
     const bool coupled=policy=="CoupledRecessionThermalExpansion";
     if(coupled || policy=="ThermalExpansion") {
         require(d.found("volumetricExpansionCoefficient"),"thermal expansion requires volumetricExpansionCoefficient [1/K]");
         motion.volumetricExpansionCoefficient=readNumber(d,"volumetricExpansionCoefficient",0);
         motion.referenceTemperature=readNumber(d,"referenceTemperature",298.15);
-        if(coupled) motion.policy=motion.volumetricExpansionCoefficient==0 && !d.found("solidMechanics") ?
+        if(coupled) motion.policy=motion.volumetricExpansionCoefficient==0 && !chemicalStrain && !d.found("solidMechanics") ?
             MeshMotionPolicy::CoupledRecession : MeshMotionPolicy::CoupledRecessionThermalExpansion;
-        else motion.policy=motion.volumetricExpansionCoefficient==0 && !d.found("solidMechanics") ?
+        else motion.policy=motion.volumetricExpansionCoefficient==0 && !chemicalStrain && !d.found("solidMechanics") ?
             MeshMotionPolicy::Static : MeshMotionPolicy::ThermalExpansion;
     } else {
         motion.policy=policy=="Static" ? MeshMotionPolicy::Static :
             policy=="CoupledRecession" ? MeshMotionPolicy::CoupledRecession : MeshMotionPolicy::PrescribedSinusoidal;
     }
+    if(!hasThermalExpansion(motion.policy))motion.referenceTemperature=readNumber(d,"referenceTemperature",298.15);
     motion.gasShear={};motion.particleErosion={};
     if(hasSurfaceRecession(motion.policy)&&d.found("recession")){
         const auto& recession=d.subDict("recession");

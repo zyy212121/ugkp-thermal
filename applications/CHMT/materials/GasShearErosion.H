@@ -26,10 +26,11 @@ CHMT_HD inline PhysicalVec3 substrateImpulse(PhysicalVec3 full,PhysicalVec3 trac
     return full-tangent*PhysicalReal(Real(1-bare)*area*dt*scale);
 }
 CHMT_HD inline Real shearMassOnBareArea(const GasShearLaw& law,PhysicalReal shear,
-    PhysicalReal area,PhysicalReal temperature,EnergyReal low,Real ledgerDt,PhysicalReal bare){
+    PhysicalReal area,PhysicalReal temperature,EnergyReal low,Real ledgerDt,PhysicalReal bare,
+    PhysicalReal strengthRatio=1){
     if(!finite(shear)||shear<0)return -1;
     if(bare<=0)return 0;
-    PhysicalReal critical=law.criticalStress;
+    PhysicalReal critical=law.criticalStress*strengthRatio;
     if(law.strengthLoss>0){
         const auto theta=((temperature-law.onset)+PhysicalReal(low))*law.inverseSpan;
         critical*=PhysicalReal(1)-law.strengthLoss*minValue(PhysicalReal(1),maxValue(PhysicalReal(0),theta));

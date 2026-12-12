@@ -268,7 +268,8 @@ bool runImplicitMaterialSolve(MaterialBackend& b,const IntervalRadiationDeviceVi
 MechanicalInput mechanicalInput(MaterialBackend& b){
     auto& s=b.implicit;
     return {b.stream.get(),s.conservativeOffset.data(),s.removed.data(),sizeof(ImplicitWindowRemovalSum),
-        s.conservativeOffset.size(),s.removed.size(),double(s.referenceTemperature)};
+        s.conservativeOffset.size(),s.removed.size(),double(s.referenceTemperature),
+        b.next.data(),b.volumes.data(),b.devicePhysics.data()};
 }
 bool completeImplicitMaterialSolve(MaterialBackend& b,ImplicitWindowReport& report,std::string& error){
     auto& s=b.implicit;
@@ -287,6 +288,9 @@ bool collectImplicitInventory(MaterialBackend& b,std::vector<SolidQ>& candidate,
     if(!b.read(b.next,candidate)||!b.transfers.finish())return b.failure(error);
     return true;
 }
+
+#include "gpu/ConstitutiveFields.cuh"
+#include "gpu/FreeExpansion.cuh"
 
 bool snapshotMaterialInventoryCarry(MaterialBackend& b,std::vector<MaterialInventoryCarry>& output,std::string& error){
     if(!b.implicit.committedCarry.data())return true;

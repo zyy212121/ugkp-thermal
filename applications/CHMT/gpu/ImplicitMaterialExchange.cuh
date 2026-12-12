@@ -98,9 +98,32 @@ __global__ void addExternalRadiation(const EnergyReal* radiation,const int* cell
 
 #include "gpu/GasShearRemoval.cuh"
 
-__global__ void publishRemovals(const ImplicitWindowRemovalSum* input,ImplicitWindowRemoval* output,int n){
-    const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=n)return;
-    for(int k=0;k<Nc;++k)output[f].mass[k]=input[f].mass[k].value();
+// The same thread owns every interface of a donor. Keep its reference
+// volume on device for subsequent free dilation. Only ALE targets leave.
+struct PublishRecession {
+    const SolidQ* base;
+    const Real* volumes;
+    const PhysicsConfig* physics;
+    ImplicitWindowRemoval* target;
+    Real* removedReference;
+    DeviceContext* diagnostics;
+    __device__ void operator()(int c,int f,const PhysicalReal* mass)const{
+        ImplicitWindowRemoval value{};
+        for(int k=0;k<Nc;++k)value.removed|=mass[k]!=0;
+        if(value.removed&&addMaterialRecessionTarget(mass,base[c],volumes[c],*physics,value.target,
+            removedReference?removedReference+c:nullptr)!=MaterialRecessionError::None)
+            fail(diagnostics,38534,EntityKind::Face,f);
+        target[f]=value;
+    }
+};
+__global__ void publishRemovals(const ImplicitWindowRemovalSum* input,PublishRecession output,
+    const int* cells,int count,const int* offsets,const int* faces){
+    const int row=blockIdx.x*blockDim.x+threadIdx.x;if(row>=count)return;
+    for(int j=offsets[row];j<offsets[row+1];++j){
+        const int f=faces[j];PhysicalReal mass[Nc];
+        for(int k=0;k<Nc;++k)mass[k]=input[f].mass[k].value();
+        output(cells[row],f,mass);
+    }
 }
 
 inline int blocks(int n,int threads){return (n+threads-1)/threads;}
@@ -218,12 +241,19 @@ bool collectImplicitWindowRemoval(MaterialBackend& b,std::vector<ImplicitWindowR
     auto& s=b.implicit;
     const int n=s.removed.size(),threads=ugkp::gpu::workPlan().materialBlockThreads;
     if(!b.allocate(s.removals,n))return b.failure(error);
-    if(n&&b.physics.meshMotion.hasMechanicalRemoval()){
+    const auto& motion=b.physics.meshMotion;
+    const bool freeDilation=hasThermalExpansion(motion.policy)&&!motion.elastic;
+    if(freeDilation&&(!b.allocate(s.freeRemoval,b.cells)||!s.freeRemoval.zero(b.stream.get())))return b.failure(error);
+    const PublishRecession output{b.initial.data(),b.initialVolumes.data(),b.devicePhysics.data(),s.removals.data(),
+        freeDilation?s.freeRemoval.data():nullptr,b.diagnostics.device()};
+    const int owners=s.surfaceCells.size(),width=std::max(32,(threads/32)*32);
+    if(n&&motion.hasMechanicalRemoval()){
         // This handoff runs once, before geometry and outside all thermal retries.
-        const int owners=s.surfaceCells.size(),width=std::max(32,(threads/32)*32);
         settleMechanicalRemoval<<<blocks(owners,width),width,0,b.stream.get()>>>(b.initial.data(),s.exchange.data(),
             s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),s.shearDemand.data(),s.impactDemand.data(),
-            s.removed.data(),s.removals.data(),s.mechanicalFraction.data(),s.report.data(),b.diagnostics.device());
-    }else if(n)publishRemovals<<<blocks(n,threads),threads,0,b.stream.get()>>>(s.removed.data(),s.removals.data(),n);
+            s.removed.data(),output,s.mechanicalFraction.data(),s.report.data(),b.diagnostics.device());
+    }else if(n)publishRemovals<<<blocks(owners,threads),threads,0,b.stream.get()>>>(s.removed.data(),output,
+        s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data());
+    if(n&&!b.fault.check(cudaGetLastError(),"publish material recession"))return b.failure(error);
     return b.read(s.removals,removed)&&b.finish(error);
 }

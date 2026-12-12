@@ -117,7 +117,8 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         if (!in.useAcceptedFlux && in.hasSolid) {
             PhysicalReal superficial=0;
             if (in.ablating && p.material.enablePoreOutflow && p.permeability>0) {
-                superficial=p.permeability/p.poreViscosity
+                const auto permeability=p.constitutive.variablePermeability()?material.permeability:p.permeability;
+                superficial=permeability/p.poreViscosity
                     *((material.pressure-in.bulk.pressure)/in.solidDistance
                         +material.poreDensity*dot(p.gravity,solidNormal));
             }
@@ -371,6 +372,8 @@ CHMT_HD inline WallFaceSample dryWallFaceSample(const SurfacePhysicsInput& input
     wall.velocity=physics.gasState.velocity-normal*dot(physics.gasState.velocity,normal);
     for(int s=0;s<Ns;++s){wall.speciesRate[s]=physics.gasSpecies[s];wall.poreRate[s]=physics.poreSpecies[s];wall.poreSweepRate[s]=physics.poreSweep[s];}
     for(int c=0;c<Nc;++c)wall.condensedRate[c]=physics.condensed[c];
+    if(input.ablating&&config.meshMotion.gasShear.rate>0)
+        wall.shearStrengthRatio=shearStrengthRatio(config.constitutive,input.solid);
     wall.materialEffusivity=materialThermalEffusivity(input.solid,input.solidVolume,config);
     wall.radiationFlux=physics.radiationFlux;wall.solidNormalVelocity=physics.solidSpeed;wall.normalVelocity=physics.topSpeed;
     return wall;

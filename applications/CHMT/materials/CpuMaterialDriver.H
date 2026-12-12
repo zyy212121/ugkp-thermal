@@ -59,6 +59,7 @@ public:
     CpuMaterialDriver(const ModelConfig&,Foam::fvMesh* actualSolidMesh);
     CpuMaterialDriver(const ModelConfig&,Foam::fvMesh* actualSolidMesh,const ugkwp::GasMechanismConfiguration* mechanism);
     ~CpuMaterialDriver();
+    void snapshotConstitutive(const HostState&,std::vector<MaterialFields>&);
     void snapshotMaterialInventoryCarry(std::vector<MaterialInventoryCarry>&);
     void snapshotMechanics(const HostState&,std::vector<MechanicalField>&);
     CpuMaterialDriver(const CpuMaterialDriver&)=delete;

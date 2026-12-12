@@ -60,19 +60,27 @@ inline bool writeAcceptedParticleFields(std::ostream& stream,const HostState& st
     if(!stream){error="particle field output write failed";return false;}error.clear();return true;
 }
 inline bool writeAcceptedMaterialFields(std::ostream& stream,const HostState& state,
-    const ModelConfig& model,std::string& error,const std::vector<MaterialInventoryCarry>& carry={}){
+    const ModelConfig& model,std::string& error,const std::vector<MaterialInventoryCarry>& carry={},
+    const std::vector<MaterialFields>& properties={}){
+    const bool sampled=!properties.empty();
+    if(sampled&&properties.size()!=state.solid.size()){error="material field output size mismatch";return false;}
     if(!carry.empty()&&carry.size()!=state.solid.size()){error="material inventory output size mismatch";return false;}
-    std::vector<Real> temperature(state.solid.size());
-    for(std::size_t c=0;c<state.solid.size();++c)if(!recoverSolid(state.solid[c],model.physics,temperature[c])){error="invalid accepted material output";return false;}
+    std::vector<Real> temperature(sampled?0:state.solid.size());
+    for(std::size_t c=0;c<temperature.size();++c)if(!recoverSolid(state.solid[c],model.physics,temperature[c])){error="invalid accepted material output";return false;}
     stream<<std::setprecision(17)<<"cell,volume,total_energy,temperature,porosity";
     for(const auto& name:model.condensedNames)stream<<','<<std::quoted("mass_"+name);
     for(const auto& name:model.speciesNames)stream<<','<<std::quoted("mass_pore_"+name);
+    if(sampled)stream<<",conversion,permeability,conductivity,pore_pressure";
     stream<<'\n';
     for(std::size_t c=0;c<state.solid.size();++c){const auto& q=state.solid[c];
         const Real energy=Real(q.energy)+(carry.empty()?0:Real(carry[c].energy));
-        stream<<c<<','<<state.solidMesh.volumes[c]<<','<<energy<<','<<temperature[c]<<','<<q.porosity;
+        stream<<c<<','<<state.solidMesh.volumes[c]<<','<<energy<<','<<(sampled?properties[c].temperature:temperature[c])<<','<<q.porosity;
         for(int s=0;s<Nc;++s)stream<<','<<(Real(q.condensed[s])+(carry.empty()?0:Real(carry[c].low[s])));
         for(int s=0;s<Ns;++s)stream<<','<<q.pore[s];
+        if(sampled){
+            const auto& x=properties[c];
+            stream<<','<<x.conversion<<','<<x.permeability<<','<<x.conductivity<<','<<x.porePressure;
+        }
         stream<<'\n';
     }
     if(!stream){error="material field output write failed";return false;}error.clear();return true;
