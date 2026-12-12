@@ -7,25 +7,20 @@ __device__ auto gasWallExposedAreaFractionImpl
 (
     const State& s,
     const int f, int
-) -> decltype(s.particleWallRepresentedContactArea, s.particleWallContactAreaScale, GPU_R(1.0))
+) -> decltype(s.particleWallOccupiedContactArea, GPU_R(1.0))
 {
     if (!ugkwp::wallUsesContactArea(s, f))
     {
         return GPU_R(1.0);
     }
-    if
-    (
-        s.particleWallRepresentedContactArea == nullptr
-     || s.particleWallContactAreaScale == nullptr
-    )
+    if (!s.particleWallOccupiedContactArea)
     {
         asm("trap;");
         return GPU_R(0.0);
     }
 
     GpuReal exposed=GPU_R(1.0);
-    if(!ugkwp::wallHeatExposedFraction(s.magSf[f],s.particleWallRepresentedContactArea[f],
-        s.particleWallContactAreaScale[f],exposed))
+    if(!ugkwp::wallHeatExposedFraction(s.magSf[f],s.particleWallOccupiedContactArea[f],exposed))
     {
         asm("trap;");
         return GPU_R(0.0);

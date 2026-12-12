@@ -34,12 +34,14 @@ __global__ void applyContactAwarePressureProjectionKernel(DeviceState* sp,Pressu
     if(contact)
         runCellPressureProjection<ConstrainedPressureOperation<FullMoments>,directory,Compact>(sp,dt);
 }
+template<bool SurvivorsOnly>
 __global__ void markPressureContactCellsKernel(DeviceState* sp)
 {
     DeviceState& s=*sp;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
-        if(s.pStatus[i]!=0 && s.pStuck[i]!=0 && s.pCellId[i]>=0 && s.pCellId[i]<s.nCells)
+        if((SurvivorsOnly ? s.pStatus[i]==1 : s.pStatus[i]!=0) && s.pStuck[i]!=0
+            && s.pCellId[i]>=0 && s.pCellId[i]<s.nCells)
             atomicExch(s.pressureCellHasContact+s.pCellId[i],1);
 }
 template<bool FullMoments>

@@ -21,7 +21,7 @@ struct RadiationParticleDeviceView {
     bool enabled=false;
     int cells=0,boundaryOffset=0,boundaryFaces=0;
     const RadiationReal *mass=nullptr,*temperatureMass=nullptr,*diameterMass=nullptr;
-    const RadiationReal *boundaryTemperature=nullptr,*contactArea=nullptr,*contactScale=nullptr;
+    const RadiationReal *boundaryTemperature=nullptr,*contactArea=nullptr;
     RadiationReal materialDensity=0,minimumTemperature=0;
     void* producerStream=nullptr;
     const RadiationReal* boundaryEmissivity=nullptr;

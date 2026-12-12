@@ -605,6 +605,8 @@ bool writeCheckpoint(const std::string& directory,const ModelConfig& config,cons
         ugkp::thermal::visitParticleContactConfiguration(configData,config.particleContact);
         configData.integer(0x314c4157504b4755ULL,8);
         configData(config.physics.wallModel.localStressCorrection);
+        configData(config.particleContact.acceptanceCoverage);
+        configData(config.particleContact.softRejection);
         Encoder header;
         header.integer(0x01020304,4);header.integer(sizeof(Real),4);
         header.integer(Ns,4);header.integer(Nc,4);header.integer(Nr,4);header.integer(Ne,4);
@@ -672,6 +674,12 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
                 if(decoder.integer(8)!=0x314c4157504b4755ULL)
                     throw std::runtime_error("checkpoint wall configuration extension mismatch");
                 decoder(saved.physics.wallModel.localStressCorrection);
+                if (decoder.offset < configEnd) {
+                    decoder(saved.particleContact.acceptanceCoverage);
+                    decoder(saved.particleContact.softRejection);
+                } else {
+                    saved.particleContact.acceptanceCoverage=saved.particleContact.maximumCoverage;
+                }
             }
             if(decoder.offset!=configEnd)throw std::runtime_error("checkpoint configuration length mismatch");
 

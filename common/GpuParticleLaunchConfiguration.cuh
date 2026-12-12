@@ -70,6 +70,8 @@ inline int configureTrackingWorkGrid(DeviceState* s)
 inline cudaError_t launchParticleTracking(DeviceState* s, GPU_OPERATOR_TIME dt)
 {
     const auto stream=ugkp::gpu::particleRecordingStream(s);
+    const auto pressure=settlePackingBed<true>(s,stream);
+    if (pressure!=cudaSuccess) return pressure;
     const auto admission=preparePackingReception<true>(s,dt,stream);
     if (admission!=cudaSuccess) return admission;
     void* args[] = {&s->deviceState, &dt};

@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleWallCoverage.H"
 #include "wall/ParticleWallFaceInteraction.H"
 
 __global__ void rebuildWallBoundParticleDirectoryKernel(DeviceState* sp)
@@ -36,15 +37,11 @@ __global__ void finalizeParticleWallContactAreaScaleKernel(DeviceState* sp)
     GPU_OPERATOR_REAL scale = GPU_OPERATOR_R(1.0);
     if (particleWallFaceInteraction(s,faceI) != 0)
     {
-        const GPU_OPERATOR_REAL representedArea =
-            s.particleWallRepresentedContactArea[faceI];
-        const GPU_OPERATOR_REAL maximumArea =
-            s.particleWallMaximumCoverage*s.magSf[faceI];
-
-        if (representedArea > maximumArea)
-        {
-            scale = maximumArea/representedArea;
-        }
+        scale = ugkp::wallContactAreaScale<GPU_OPERATOR_REAL>
+        (
+            s.particleWallOccupiedContactArea[faceI], s.magSf[faceI],
+            s.particleWallMaximumCoverage
+        );
     }
 
     s.particleWallContactAreaScale[faceI] = scale;

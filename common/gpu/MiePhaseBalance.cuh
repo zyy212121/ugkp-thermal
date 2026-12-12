@@ -61,8 +61,10 @@ static __global__ void balancePhase(int count,int directions,MieOpticalTableView
     for(int iteration=1;iteration<=limit;++iteration){
         for(int row=threadIdx.x;row<directions;row+=blockDim.x){
             MiePhaseScale sum{};
-            for(int column=0;column<directions;++column)
-                sum.add(phaseProbability(table,diameter,temperature,weights,cosines,current,directions,row,column));
+            if(iteration==1 || !std::is_same_v<Scale,MiePhaseScale>){
+                for(int column=0;column<directions;++column)
+                    sum.add(phaseProbability(table,diameter,temperature,weights,cosines,current,directions,row,column));
+            }else sum=phaseScale(next[row]);
             storeScale(next[row],normalizedScale(phaseScale(current[row]),sum));
         }
         __syncthreads();
@@ -74,6 +76,7 @@ static __global__ void balancePhase(int count,int directions,MieOpticalTableView
                 sum.add(phaseProbability(table,diameter,temperature,weights,cosines,current,directions,row,column));
                 weightedColumn.addProduct(weights[column],phaseProbability(table,diameter,temperature,weights,cosines,current,directions,column,row));
             }
+            if constexpr(std::is_same_v<Scale,MiePhaseScale>)next[row]=sum;
             rows[row]=errorMagnitude(sum.shifted(-1));
             columns[row]=errorMagnitude(weightedColumn.shifted(-weights[row]).dividedBy({weights[row],0}));
         }

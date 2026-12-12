@@ -1,5 +1,6 @@
 #include <cstdio>
 #include "WorkPlan.H"
+#include "../ParticleWallCoverage.H"
 #include "DiscreteOrdinateRadiation.H"
 #include "RadiationWarmStart.cuh"
 #include "RadiationGeometryUpdate.H"
@@ -163,14 +164,9 @@ template<class Real> __global__ void importBoundaryState(int faces,RadiationPart
     const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face>=faces)return;const int full=input.boundaryOffset+meshBoundaryFace[face];
     if(useTemperature[face]&&input.boundaryTemperature)temperature[face]=static_cast<const Real*>(input.boundaryTemperature)[full];
     if(contact[face]&&input.boundaryEmissivity)emissivity[face]=input.boundaryEmissivity[full];
-    if(contact[face]&&input.contactArea&&input.contactScale){
-
-
-        const RadiationReal occupied=static_cast<const Real*>(input.contactArea)[full]*static_cast<const Real*>(input.contactScale)[full];
-        const RadiationReal covered=occupied/area[face];
-        const RadiationReal bounded=covered<1?covered:1;const RadiationReal remaining=1-bounded;
-        const RadiationReal exposed=remaining>0?remaining:0;
-        emissivity[face]*=exposed;
+    if(contact[face]&&input.contactArea){
+        const RadiationReal occupied=static_cast<const Real*>(input.contactArea)[full];
+        emissivity[face]*=ugkp::wallBareFraction(occupied,area[face]);
     }
 }
 __global__ void optics(Geometry g,Fields f,const RadiationReal* epsilon,const RadiationReal* temperature,const RadiationReal* diameter,
@@ -639,7 +635,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         });
         node=lowOrder.appendResidentLocalPreconditioner(graph,node,lowRhs.ptr,lowCorrection.ptr);
         node=appendRecorded(graph,{node},stream,[&]{
-            domApply<true><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,lowCorrection.ptr,sweepRhs.ptr,input);
+            domApply<true><<<angularBlocks,width,0,stream>>>(g,f,transportMatrices.ptr,lowCorrection.ptr,sweepRhs.ptr,input,nextScaling.ptr);
         });
         std::vector<cudaGraphNode_t> finished;
         for(int angle=0;angle<g.directions;++angle){auto& q=*directions[angle];

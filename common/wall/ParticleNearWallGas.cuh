@@ -1,8 +1,10 @@
 #pragma once
+#include "ParticleWallPlaneIndices.cuh"
 #include <cstddef>
 #include <type_traits>
 #include "gasWall/WallFamily.H"
 #include "ParticleSeenGas.cuh"
+#include "ParticleEddySample.cuh"
 
 constexpr int particleNearWallFaceValues = 7;
 
@@ -34,18 +36,31 @@ struct ParticleGasVector
 __device__ __forceinline__ ParticleGasWallHit nearestParticleGasWall(const DeviceState& s, const int i, const int c)
 {
     ParticleGasWallHit best{-1, -1, GpuReal(0)};
+    const int wall = s.particleWallPlanes[c].x;
+    if (wall == noParticleWallPlane)
+    {
+        return best;
+    }
     const GPU_OPERATOR_GEOMETRY x = s.px[i];
     const GPU_OPERATOR_GEOMETRY y = s.py[i];
     const GPU_OPERATOR_GEOMETRY z = s.pz[i];
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-    for (int k = 0; k < count; ++k)
+    if (wall >= 0)
     {
-        const int plane = start + k;
-        const int f = s.cellFaceId[plane];
-        if (f < s.nInternalFaces || f >= s.nFaces || s.riemannBoundaryKind[f] != 2) continue;
-        const GpuReal gap = fmax(-GpuReal(facePlaneDistance(s, plane, x, y, z)), GpuReal(0));
-        if (best.face < 0 || gap < best.height) best = {f, plane, gap};
+        const GpuReal gap = fmax(-GpuReal(facePlaneDistance(s, wall, x, y, z)), GpuReal(0));
+        best = {s.cellFaceId[wall], wall, gap};
+    }
+    else
+    {
+        const int start = s.cellPlaneStart[c];
+        const int count = s.cellPlaneCount[c];
+        for (int k = 0; k < count; ++k)
+        {
+            const int plane = start + k;
+            const int f = s.cellFaceId[plane];
+            if (f < s.nInternalFaces || f >= s.nFaces || s.riemannBoundaryKind[f] != 2) continue;
+            const GpuReal gap = fmax(-GpuReal(facePlaneDistance(s, plane, x, y, z)), GpuReal(0));
+            if (best.face < 0 || gap < best.height) best = {f, plane, gap};
+        }
     }
     if (best.face >= 0)
         best.height += GpuReal(0.5)*GpuReal(clampMin(finiteOr(s.pd[i], s.particleDiameterFallback), GPU_R(1e-12f)));
@@ -165,17 +180,15 @@ struct ParticleWallLayerProfileGas
     }
 };
 
-__device__ __forceinline__ unsigned long long particleDispersionMix(unsigned long long z)
+__device__ __forceinline__ void prepareParticleCellEddy
+(const DeviceState& s, int c, GPU_OPERATOR_TIME dt)
 {
-    z += 0x9e3779b97f4a7c15ULL;
-    z = (z ^ (z >> 30))*0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27))*0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-__device__ __forceinline__ double particleDispersionUnit(const unsigned long long z)
-{
-    return (double((z >> 11) + 1ULL))*(1.0/9007199254740993.0);
+    const double k = double(finiteOr(s.k[c], GPU_R(0.0)));
+    const double omega = double(finiteOr(s.omega[c], GPU_R(0.0)));
+    const double intensity = k > 0.0 && omega > 0.0 ? sqrt(2.0*k/3.0) : 0.0;
+    const double step = omega > 0.0 && dt > 0
+        ? double(dt)*0.045*omega/double(s.particleNearWall.dispersionTimeScale) : 0.0;
+    s.particleCellEddy[c] = make_double2(intensity, step);
 }
 
 struct ParticleEddyDispersion
@@ -185,30 +198,24 @@ struct ParticleEddyDispersion
         const DeviceState& s, const int i, const int c, ParticleSeenGas gas, const ParticleGasWallHit& hit
     )
     {
-        const double k = double(finiteOr(s.k[c], GPU_R(0.0)));
-        const double omega = double(finiteOr(s.omega[c], GPU_R(0.0)));
-        if (!(k > 0.0) || !(omega > 0.0)) return gas;
+        const double intensity = s.particleCellEddy[c].x;
+        if (!(intensity > 0.0)) return gas;
         const unsigned long long id = s.pOrigId[i] ^ particleDispersionMix(s.rngSeed);
         const double phase = particleDispersionUnit(particleDispersionMix(id ^ 0x6a09e667f3bcc909ULL));
         const unsigned long long eddy = static_cast<unsigned long long>(floor(s.particleEddyClock[i] + phase));
-        const unsigned long long key = particleDispersionMix(id ^ particleDispersionMix(eddy));
-        const double u1 = particleDispersionUnit(particleDispersionMix(key ^ 0x1ULL));
-        const double u2 = particleDispersionUnit(particleDispersionMix(key ^ 0x2ULL));
-        const double u3 = particleDispersionUnit(particleDispersionMix(key ^ 0x3ULL));
-        const double u4 = particleDispersionUnit(particleDispersionMix(key ^ 0x4ULL));
-        const double r1 = sqrt(-2.0*log(u1)), r2 = sqrt(-2.0*log(u3));
-        const double twoPi = 6.283185307179586;
-        const double sigma = sqrt(2.0*k/3.0)*double(particleNearWallMomentumFraction(s, hit));
-        gas.ux += GpuReal(sigma*r1*cos(twoPi*u2));
-        gas.uy += GpuReal(sigma*r1*sin(twoPi*u2));
-        gas.uz += GpuReal(sigma*r2*cos(twoPi*u4));
+        const auto sample = particleEddySample
+            (s.particleEddySample+i, s.particleCapacity, id ^ particleDispersionMix(eddy));
+        const double sigma = intensity*double(particleNearWallMomentumFraction(s, hit));
+        gas.ux += GpuReal(sigma*sample.radius1*sample.cosine1);
+        gas.uy += GpuReal(sigma*sample.radius1*sample.sine1);
+        gas.uz += GpuReal(sigma*sample.radius2*sample.cosine2);
         return gas;
     }
 };
 
 struct ParticleSaffmanMeiLift
 {
-    __device__ static ParticleGasVector vorticity
+    __device__ static DeviceState::CellSpin vorticity
     (
         const DeviceState& s, const int c, const ParticleGasWallHit& hit
     )
@@ -225,15 +232,11 @@ struct ParticleSaffmanMeiLift
                 const GpuReal dx = cell.ux - face[3], dy = cell.uy - face[4], dz = cell.uz - face[5];
                 const GpuReal dn = dx*nx + dy*ny + dz*nz;
                 const GpuReal sx = face[2]*(dx - dn*nx), sy = face[2]*(dy - dn*ny), sz = face[2]*(dz - dn*nz);
-                return {-(ny*sz - nz*sy), -(nz*sx - nx*sz), -(nx*sy - ny*sx)};
+                const GpuReal x=-(ny*sz - nz*sy), y=-(nz*sx - nx*sz), z=-(nx*sy - ny*sx);
+                return {x,y,z,sqrt(x*x+y*y+z*z)};
             }
         }
-        return
-        {
-            GpuReal(finiteOr(s.gradUzY[c], GPU_R(0.0)) - finiteOr(s.gradUyZ[c], GPU_R(0.0))),
-            GpuReal(finiteOr(s.gradUxZ[c], GPU_R(0.0)) - finiteOr(s.gradUzX[c], GPU_R(0.0))),
-            GpuReal(finiteOr(s.gradUyX[c], GPU_R(0.0)) - finiteOr(s.gradUxY[c], GPU_R(0.0)))
-        };
+        return s.couplingSpin[c];
     }
 
     __device__ static ParticleGasVector acceleration
@@ -243,10 +246,10 @@ struct ParticleSaffmanMeiLift
         const GpuReal diameter, const GpuReal rho, const GpuReal mu
     )
     {
-        const ParticleGasVector w = vorticity(s, c, hit);
+        const auto w = vorticity(s, c, hit);
         const GpuReal rx = gas.ux - ux, ry = gas.uy - uy, rz = gas.uz - uz;
         const GpuReal slip = sqrt(rx*rx + ry*ry + rz*rz);
-        const GpuReal spin = sqrt(w.x*w.x + w.y*w.y + w.z*w.z);
+        const GpuReal spin = w.magnitude;
         if (!(slip > GpuReal(0)) || !(spin > GpuReal(0)) || !(mu > GpuReal(0)) || !(rho > GpuReal(0)))
             return {GpuReal(0), GpuReal(0), GpuReal(0)};
         const GpuReal reP = rho*diameter*slip/mu;
@@ -343,7 +346,6 @@ __device__ __forceinline__ void advanceParticleEddyClock
 (const DeviceState& s, int i, int c, GPU_OPERATOR_TIME dt)
 {
     if (!s.particleNearWall.dispersion || !(dt > 0)) return;
-    const double omega = double(finiteOr(s.omega[c], GPU_R(0.0)));
-    if (omega > 0.0)
-        s.particleEddyClock[i] += double(dt)*0.045*omega/double(s.particleNearWall.dispersionTimeScale);
+    const double step = s.particleCellEddy[c].y;
+    if (step > 0.0) s.particleEddyClock[i] += step;
 }

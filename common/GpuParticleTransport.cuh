@@ -3,6 +3,28 @@
 #include "wall/GpuColdWall1DHandles.cuh"
 #include "GpuParticleFlightBudget.cuh"
 #include "GpuOperatorContract.cuh"
+#if GPU_OPERATOR_THERMAL
+#include "ParticleWallCoverage.H"
+#include "wall/ParticleSpreadEligibility.H"
+
+__device__ __noinline__ int spreadMarkerAtCrossing
+(
+    const DeviceState& s, int i, int c, int marker,
+    GPU_OPERATOR_GEOMETRY x, GPU_OPERATOR_GEOMETRY y, GPU_OPERATOR_GEOMETRY z
+)
+{
+    const GpuReal reach = (GpuReal(ugkp::spreadLensRatio) - GpuReal(1))*GpuReal(0.5)*s.pd[i];
+    const int begin = s.cellPlaneStart[c], end = begin + s.cellPlaneCount[c];
+    for (int p = begin; p < end; ++p)
+    {
+        if (s.cellFaceKind[p] != ParticleFaceKinds::contact) continue;
+        const int face = s.cellFaceId[p];
+        if (-GpuReal(facePlaneDistance(s,p,x,y,z)) < reach && ugkp::sameSpreadWall(s,marker,face))
+            return ugkp::spreadBlockedFace(face);
+    }
+    return ugkp::spreadEligibleFace;
+}
+#endif
 
 template<bool Preview>
 __device__ int leaveParticleDomain(DeviceState& s, const int i)
@@ -45,6 +67,22 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         return c;
     }
 
+    unsigned long long wallRng = 0;
+    bool wallRngLoaded = false;
+    int spreadMarker = 0;
+    const bool softRejection = s.particleWallSoftRejection && s.particleWallOccupiedContactArea;
+    const auto updateSpreadMarker = [&](int marker)
+    {
+        if constexpr (!Preview)
+            if (marker != spreadMarker) s.pStuckFaceId[i] = marker;
+        spreadMarker = marker;
+    };
+    if (!s.particleWallHeatTransferEnabled && softRejection)
+    {
+        spreadMarker = s.pStuckFaceId[i];
+        if (spreadMarker < ugkp::spreadEligibleFace)
+            updateSpreadMarker(spreadMarkerAtCrossing(s,i,c,spreadMarker,s.px[i],s.py[i],s.pz[i]));
+    }
 #endif
     GPU_OPERATOR_GEOMETRY x = s.px[i];
     GPU_OPERATOR_GEOMETRY y = s.py[i];
@@ -107,32 +145,60 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         if constexpr (!Preview)
         {
             if ((kind==0 || kind==ParticleFaceKinds::periodic) && next>=0 && next<s.nCells
-                && s.reception.next && s.reception.next[i]==ugkp::PackingReception::denied)
+                && s.reception.next && s.reception.next[i]==ugkp::PackingReception::denied
+                && !tryPackingTransit(s,i,c,next))
             {
-                if (pointInsideCell(s,c,xHit,yHit,zHit))
+                const auto back=fmax(GPU_OPERATOR_G(0),facePlaneDistance(s,plane,xHit,yHit,zHit))
+                    +GPU_OPERATOR_G(0.25)*cellClassificationTolerance(s,c);
+                const auto bx=xHit-back*s.planeNx[plane];
+                const auto by=yHit-back*s.planeNy[plane];
+                const auto bz=zHit-back*s.planeNz[plane];
+                if (pointInsideCell(s,c,bx,by,bz))
                 {
-                    x=xHit; y=yHit; z=zHit;
+                    x=bx; y=by; z=bz;
                 }
-                else if (!pointInsideCell(s,c,x,y,z))
+                else
                 {
-                    // The legal part of a blocked flight belongs to its donor.
-                    // Preserve the parcel even if the saved point was on an edge.
-                    x=s.Cx[c]; y=s.Cy[c]; z=s.Cz[c];
                     if (!pointInsideCell(s,c,x,y,z))
                     {
-                        using namespace ugkp::diagnostics;
-                        recordFatal(s.diagnostics,makeRecord(Code::TrajectoryStalled,39612,39,0,
-                            EntityKind::Particle,i,c,remainingDt,dt));
-                        return c;
+                        x=s.Cx[c]; y=s.Cy[c]; z=s.Cz[c];
+                        if (!pointInsideCell(s,c,x,y,z))
+                        {
+                            using namespace ugkp::diagnostics;
+                            recordFatal(s.diagnostics,makeRecord(Code::TrajectoryStalled,39612,39,0,
+                                EntityKind::Particle,i,c,remainingDt,dt));
+                            return c;
+                        }
+                    }
+                    const auto dx=xHit-x, dy=yHit-y, dz=zHit-z;
+                    const auto x0=x, y0=y, z0=z;
+                    GPU_OPERATOR_GEOMETRY lo=0,hi=1;
+                    for (int j=0;j<40;++j)
+                    {
+                        const auto t=(lo+hi)*GPU_OPERATOR_G(0.5);
+                        const auto a=x0+t*dx, b=y0+t*dy, d=z0+t*dz;
+                        if (pointInsideCell(s,c,a,b,d))
+                        {
+                            lo=t; x=a; y=b; z=d;
+                        }
+                        else hi=t;
                     }
                 }
-                collidePackingBed(s,i,next,s.planeNx[plane],s.planeNy[plane],s.planeNz[plane]);
+                recordPackingBedHit(s,i,plane,remainingDt);
                 // Each successful branch above checked this exact donor point.
                 endpointInside = true;
                 remainingDt=0;
                 break;
             }
         }
+#if GPU_OPERATOR_THERMAL
+        if (softRejection)
+        {
+            if (spreadMarker == 0) spreadMarker = s.pStuckFaceId[i];
+            if (spreadMarker < ugkp::spreadEligibleFace && kind != ParticleFaceKinds::contact)
+                updateSpreadMarker(spreadMarkerAtCrossing(s,i,c,spreadMarker,xHit,yHit,zHit));
+        }
+#endif
         if (kind == 0 && next >= 0 && next < s.nCells)
         {
             c = next;
@@ -180,8 +246,6 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
 #if GPU_OPERATOR_THERMAL
         else if (kind == ParticleFaceKinds::contact)
         {
-            // Thermal contact terminates this flight in its current cell.
-            if constexpr (Preview) return c;
             const GPU_OPERATOR_GEOMETRY nx = s.planeNx[plane];
             const GPU_OPERATOR_GEOMETRY ny = s.planeNy[plane];
             const GPU_OPERATOR_GEOMETRY nz = s.planeNz[plane];
@@ -204,27 +268,100 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             z = ugkp::particleTracking::reflectedCoordinate(zHit, eps, nz);
             const GPU_OPERATOR_GEOMETRY restitution = s.cellFaceRestitution[plane];
             const auto normalImpulse = (1 + restitution)*un;
-            s.puxOld[i] = vxStep - normalImpulse*nx;
-            s.puyOld[i] = vyStep - normalImpulse*ny;
-            s.puzOld[i] = vzStep - normalImpulse*nz;
             const auto resumeReflectedFlight = [&]()
             {
-                vxStep = s.pux[i] = s.puxOld[i];
-                vyStep = s.puy[i] = s.puyOld[i];
-                vzStep = s.puz[i] = s.puzOld[i];
+                vxStep -= normalImpulse*nx;
+                vyStep -= normalImpulse*ny;
+                vzStep -= normalImpulse*nz;
+                if constexpr (!Preview)
+                {
+                    const auto reflect = [&](auto& ux, auto& uy, auto& uz)
+                    {
+                        const auto impulse = (1 + restitution)*(ux*nx + uy*ny + uz*nz);
+                        ux -= impulse*nx;
+                        uy -= impulse*ny;
+                        uz -= impulse*nz;
+                    };
+                    reflect(s.pux[i], s.puy[i], s.puz[i]);
+                    reflect(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
+                }
             };
             if (solidImpact)
             {
                 resumeReflectedFlight();
                 continue;
             }
+
+            const auto wallUx = ugkwp::particleWallVelocityX(s,globalFaceId);
+            const auto wallUy = ugkwp::particleWallVelocityY(s,globalFaceId);
+            const auto wallUz = ugkwp::particleWallVelocityZ(s,globalFaceId);
+            if (softRejection)
+            {
+                if (spreadMarker < ugkp::spreadEligibleFace && ugkp::sameSpreadWall(s,spreadMarker,globalFaceId))
+                {
+                    const auto wallNormal = wallUx*nx + wallUy*ny + wallUz*nz;
+                    const auto clip = fmax(GPU_OPERATOR_G(0), un - fmin(wallNormal, GPU_OPERATOR_G(0)));
+                    vxStep -= clip*nx;
+                    vyStep -= clip*ny;
+                    vzStep -= clip*nz;
+                    if constexpr (!Preview)
+                    {
+                        const auto slide = [&](auto& ux, auto& uy, auto& uz)
+                        {
+                            const auto inward = fmax(GPU_OPERATOR_G(0),
+                                (ux-wallUx)*nx + (uy-wallUy)*ny + (uz-wallUz)*nz);
+                            ux -= inward*nx;
+                            uy -= inward*ny;
+                            uz -= inward*nz;
+                        };
+                        const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
+                        slide(s.pux[i], s.puy[i], s.puz[i]);
+                        slide(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
+                        ugkp::recordRejectedImpact(s,i,true,ux,uy,uz,wallUx,wallUy,wallUz);
+                    }
+                    updateSpreadMarker(ugkp::spreadBlockedFace(globalFaceId));
+                    continue;
+                }
+                if (spreadMarker < ugkp::spreadEligibleFace)
+                    updateSpreadMarker(ugkp::spreadEligibleFace);
+
+                const GPU_OPERATOR_REAL occupied =
+                    s.particleWallOccupiedContactArea[globalFaceId]/s.magSf[globalFaceId];
+                const GPU_OPERATOR_REAL acceptance =
+                    ugkp::wallContactAcceptance(occupied, s.particleWallAcceptanceCoverage);
+                bool rejected = !(acceptance > GPU_OPERATOR_R(0.0));
+                if (!rejected && acceptance < GPU_OPERATOR_R(1.0))
+                {
+                    if (!wallRngLoaded)
+                    {
+                        wallRng = s.pRng[i];
+                        wallRngLoaded = true;
+                    }
+                    rejected = !(uniform01Device(wallRng) < acceptance);
+                    if constexpr (!Preview) s.pRng[i] = wallRng;
+                }
+                if (rejected)
+                {
+                    remainingDt = GPU_OPERATOR_G(0);
+                    if constexpr (!Preview)
+                    {
+                        const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
+                        s.puxOld[i] = s.pux[i] = wallUx;
+                        s.puyOld[i] = s.puy[i] = wallUy;
+                        s.puzOld[i] = s.puz[i] = wallUz;
+                        s.pStuckFaceId[i] = ugkp::spreadBlockedFace(globalFaceId);
+                        ugkp::recordRejectedImpact(s,i,false,ux,uy,uz,wallUx,wallUy,wallUz);
+                    }
+                    break;
+                }
+            }
             const unsigned char wallInteractionType =
                 particleWallFaceInteraction(s,globalFaceId);
             const GPU_OPERATOR_GEOMETRY normalSpeed = fabs
             (
-                (vxStep - ugkwp::particleWallVelocityX(s,globalFaceId))*nx
-              + (vyStep - ugkwp::particleWallVelocityY(s,globalFaceId))*ny
-              + (vzStep - ugkwp::particleWallVelocityZ(s,globalFaceId))*nz
+                (vxStep - wallUx)*nx
+              + (vyStep - wallUy)*ny
+              + (vzStep - wallUz)*nz
             );
 
             const bool coldWall1D =
@@ -274,6 +411,11 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                 resumeReflectedFlight();
                 continue;
             }
+            remainingDt = GPU_OPERATOR_G(0.0);
+            if constexpr (Preview) break;
+            s.puxOld[i] = vxStep - normalImpulse*nx;
+            s.puyOld[i] = vyStep - normalImpulse*ny;
+            s.puzOld[i] = vzStep - normalImpulse*nz;
             s.pux[i] = 0;
             s.puy[i] = 0;
             s.puz[i] = 0;
@@ -302,7 +444,6 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                 initialiseColdWallParticleState(s, i, s.pT[i]);
             else
                 clearColdWallParticleState(s, i);
-            remainingDt = GPU_OPERATOR_G(0.0);
             break;
         }
 #endif

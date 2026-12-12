@@ -24,15 +24,15 @@ __device__ __forceinline__ PairedParticleHeatCandidate pairedParticleHeatCandida
  if(!(cp>0.f)||!ugkwp::finiteThermalCarry(oldH)||!ugkwp::finiteThermalCarry(Ti))return {0.f,0.f,0.f};
  const bool stuck=s.pStuck[i]!=Foam::gpuThermal::particleWallMobile;
  const GpuReal ux=stuck?0.f:GpuReal(s.pux[i]),uy=stuck?0.f:GpuReal(s.puy[i]),uz=stuck?0.f:GpuReal(s.puz[i]);
- const ParticleSeenGas cell{GpuReal(clampMin(s.couplingTgasOld[c],s.TgasMin)),
-  GpuReal(s.couplingUxOld[c]),GpuReal(s.couplingUyOld[c]),GpuReal(s.couplingUzOld[c])};
+ const ParticleSeenGas cell{GpuReal(clampMin(s.couplingPrimitive[c].temperature,s.TgasMin)),
+  GpuReal(s.couplingPrimitive[c].ux),GpuReal(s.couplingPrimitive[c].uy),GpuReal(s.couplingPrimitive[c].uz)};
  const ParticleSeenGas gas=Seen::template seen<SeenDrag>(s,i,c,cell);
  const GpuReal dx=gas.ux-ux,dy=gas.uy-uy,dz=gas.uz-uz;
  const GpuReal d=GpuReal(clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12f)));
- const GpuReal re=GpuReal(clampMin(s.couplingRhoOld[c],s.rhoMin))*d*std::sqrt(dx*dx+dy*dy+dz*dz)/GpuReal(clampMin(s.couplingGasViscosity[c],GPU_R(1e-30f)));
- const GpuReal nu=2.f+GPU_R(0.6)*std::sqrt(re>0.f?re:0.f)*GpuReal(s.couplingGasPrandtlOneThird[c]);
+ const GpuReal re=GpuReal(clampMin(s.couplingTransport[c].density,s.rhoMin))*d*std::sqrt(dx*dx+dy*dy+dz*dz)/GpuReal(clampMin(s.couplingTransport[c].viscosity,GPU_R(1e-30f)));
+ const GpuReal nu=2.f+GPU_R(0.6)*std::sqrt(re>0.f?re:0.f)*GpuReal(s.couplingTransport[c].prandtlOneThird);
  const GpuReal Tg=clampMin(gas.T,GpuReal(s.TgasMin));
- const GpuReal conductivity=Tg==cell.T?GpuReal(s.couplingGasConductivity[c]):GpuReal(molecularGasConductivity(s,c,Tg));
+ const GpuReal conductivity=Tg==cell.T?GpuReal(s.couplingTransport[c].conductivity):GpuReal(molecularGasConductivity(s,c,Tg));
  const GpuReal conductancePerMass=6.f*nu*conductivity/(GpuReal(s.rhoSolid)*d*d);
  const int count=particleColdProfileNodeCountDevice(s,i);
  const GpuReal equilibriumIncrement=count==8 ? law.enthalpyIncrement(Ti,Tg-Ti) : 0.f;
@@ -80,8 +80,6 @@ __device__ __forceinline__ void accumulatePairedParticleHeatCandidate
 (DeviceState& s,int i,GpuTime dt)
 {
  if(s.particleHeatCoefficient==nullptr||s.particleHeatBudget==nullptr)return;
-
-  s.particleContactHeatEpoch[i]=pairedParticleHeatMember(s,i);
  const auto p=pairedParticleHeatCandidate<Seen,SeenDrag>(s,i,dt);
  s.particleContactHeatCandidate[i]=p.capacity>0.f?p.specificHeat:0.f;
  if(!(p.capacity>0.f))return;

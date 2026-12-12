@@ -1,3 +1,4 @@
+#include "ParticleWallCoverage.H"
 #include "../../../common/gpu/AdvanceApi.H"
 #include "FoamAdvanceProgress.H"
 #include "FoamParticleSolverControls.H"
@@ -171,6 +172,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double sommerfeldThreshold,
     int heatTransferEnabled,
     double maximumCoverage,
+    double acceptanceCoverage,
+    int softRejection,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
     double adhesionEnergyScale,
@@ -3038,13 +3041,13 @@ protected:
         const bool heatTransfer =
             model != nullptr
          && model->lookupOrDefault<bool>("heatTransfer", false);
-        const scalar maximumCoverage =
-            model == nullptr
-          ? scalar(0.63)
-          : model->lookupOrDefault<scalar>
-            (
-                "maximumCoverage", scalar(0.63)
-            );
+        const scalar maximumCoverage = model
+          ? model->lookupOrDefault<scalar>("maximumCoverage", ugkp::defaultWallMaximumCoverage)
+          : ugkp::defaultWallMaximumCoverage;
+        const scalar acceptanceCoverage = model
+          ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
+          : ugkp::defaultWallAcceptanceCoverage;
+        const bool softRejection = !model || model->lookupOrDefault<bool>("softRejection", true);
         const scalar depositionHeatTransferEfficiency =
             model == nullptr
           ? scalar(1)
@@ -3227,6 +3230,8 @@ protected:
                 sommerfeldThreshold,
                 heatTransfer ? 1 : 0,
                 maximumCoverage,
+                acceptanceCoverage,
+                softRejection ? 1 : 0,
                 depositionHeatTransferEfficiency,
                 reflectionHeatTransferEfficiency,
                 adhesionEnergyScale,
@@ -3249,6 +3254,9 @@ protected:
             << " SommerfeldThreshold="
             << (std::isinf(sommerfeldThreshold) ? word("false") : Foam::name(sommerfeldThreshold))
             << " heatTransfer=" << heatTransfer
+            << " maximumCoverage=" << maximumCoverage
+            << " acceptanceCoverage=" << acceptanceCoverage
+            << " softRejection=" << softRejection
             << " aluminaWallProperties=temperatureDependent"
             << " depositionHeatTransferEfficiency="
             << depositionHeatTransferEfficiency

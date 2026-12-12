@@ -3,6 +3,13 @@
 
 namespace ugkp
 {
+struct PackingBedCell
+{
+    double mobile, fixed, incoming;
+    double momentum[3], impulse[3];
+    double predictor[3], trial[3], trialNorm, trialWork;
+};
+
 struct PackingReception
 {
     double* mass = nullptr;
@@ -15,8 +22,9 @@ struct PackingReception
     int* crossings = nullptr;
     int* bucket = nullptr;
     unsigned long long* credit = nullptr;
-    double* bedMomentum = nullptr;
-    double* bedMass = nullptr;
+    PackingBedCell* bed = nullptr;
+    double* bedRemaining = nullptr;
+    double* bedWallImpulse = nullptr;
     int* bedActive = nullptr;
     int massGridLow = 2048;
     int massGridHigh = -2048;

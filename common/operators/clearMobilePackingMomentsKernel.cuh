@@ -28,6 +28,10 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
     if (c == 0)
     {
         s.reception.freeFlightsReady = s.reception.next != nullptr;
+        if constexpr (splitPackingFlightPreview)
+        {
+            if (s.reception.crossings) s.reception.crossings[0] = 0;
+        }
         *s.packingDirectorySize = 0;
         *s.mobilePackingActiveCellCount = 0;
         *s.mobilePackingCorrectionCellCount = 0;

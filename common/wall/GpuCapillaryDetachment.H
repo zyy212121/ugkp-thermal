@@ -32,6 +32,7 @@ struct CapillaryContactDamageResult
     bool valid;
     bool detached;
     GpuReal remainingContactAreaM2;
+    GpuReal consumedContactAreaM2;
     GpuReal residualSpecificEnergyJkg;
 };
 
@@ -101,7 +102,6 @@ applyCapillaryContactDamage
 (
     const CapillaryDetachmentState& capillary,
     const GpuReal currentContactAreaM2,
-    const GpuReal contactAreaScale,
     const GpuReal sampledSpecificEnergyJkg
 ) noexcept
 {
@@ -109,7 +109,7 @@ applyCapillaryContactDamage
         capillary.adhesionSpecificEnergyJkg
        /capillary.equilibriumContactAreaM2;
     const GpuReal remainingAdhesionSpecificEnergy =
-        contactAreaScale*adhesionSpecificEnergyPerArea*currentContactAreaM2;
+        adhesionSpecificEnergyPerArea*currentContactAreaM2;
 
     if (sampledSpecificEnergyJkg >= remainingAdhesionSpecificEnergy)
     {
@@ -120,13 +120,13 @@ applyCapillaryContactDamage
             finiteCapillaryValue(residual),
             true,
             GPU_R(0.0),
+            currentContactAreaM2,
             residual
         };
     }
 
     const GpuReal consumedAreaM2 =
-        sampledSpecificEnergyJkg
-       /(contactAreaScale*adhesionSpecificEnergyPerArea);
+        sampledSpecificEnergyJkg/adhesionSpecificEnergyPerArea;
     const GpuReal remainingAreaM2 =
         currentContactAreaM2 - consumedAreaM2;
     const bool valid =
@@ -137,6 +137,7 @@ applyCapillaryContactDamage
         valid,
         false,
         remainingAreaM2,
+        consumedAreaM2,
         GPU_R(0.0)
     };
 }

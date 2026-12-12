@@ -1,5 +1,6 @@
 #pragma once
 #include "MixtureThermo.H"
+#include "../ParticleWallCoverage.H"
 namespace ugkwp {
 
 
@@ -14,15 +15,11 @@ UGKWP_GAS_HD inline bool wallUsesContactArea(const State& s, int f) noexcept
 
 template<class Real>
 UGKWP_GAS_HD inline bool wallHeatExposedFraction
-(Real faceArea,Real representedContactArea,Real contactAreaScale,Real& exposed) noexcept
+(Real faceArea,Real occupiedArea,Real& exposed) noexcept
 {
-    if(!gasFinite(faceArea)||!gasFinite(representedContactArea)||!gasFinite(contactAreaScale)
-        ||!(faceArea>Real(0))||representedContactArea<Real(0)
-        ||!(contactAreaScale>Real(0))||contactAreaScale>Real(1))return false;
-    const Real occupied=representedContactArea*contactAreaScale;
-    if(!gasFinite(occupied)||occupied<Real(0))return false;
-    const Real fraction=Real(1)-occupied/faceArea;
-    exposed=fraction<Real(0)?Real(0):(fraction>Real(1)?Real(1):fraction);
+    if(!gasFinite(faceArea)||!gasFinite(occupiedArea)
+        ||!(faceArea>Real(0))||occupiedArea<Real(0))return false;
+    exposed=ugkp::wallBareFraction(occupiedArea,faceArea);
     return true;
 }
 }

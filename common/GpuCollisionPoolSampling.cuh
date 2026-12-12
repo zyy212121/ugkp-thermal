@@ -123,7 +123,6 @@ __device__ void sampleOnePoissonPoolParticle
 
     if (!wasStuck)
     {
-        s.pStuckFaceId[i] = -1;
         s.pDepositionArea[i] = 0.0f;
         s.pContactDuration[i] = 0.0f;
         s.pContactMaximumArea[i] = 0.0f;

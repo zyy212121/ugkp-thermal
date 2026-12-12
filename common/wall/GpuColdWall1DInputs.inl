@@ -17,7 +17,7 @@
         GpuReal gasConductanceWK = GPU_R(0.0);
         const GpuReal gasTemperatureK = clampRange
         (
-            finiteOr(s.couplingTgasOld[c], s.TgasMin),
+            finiteOr(s.couplingPrimitive[c].temperature, s.TgasMin),
             s.TgasMin,
             GPU_R(1.0e30)
         );
@@ -31,12 +31,12 @@
         {
             const GpuReal rhoG = clampMin
             (
-                finiteOr(s.couplingRhoOld[c], s.rhoMin),
+                finiteOr(s.couplingTransport[c].density, s.rhoMin),
                 s.rhoMin
             );
-            const GpuReal ugx = finiteOr(s.couplingUxOld[c], GPU_R(0.0));
-            const GpuReal ugy = finiteOr(s.couplingUyOld[c], GPU_R(0.0));
-            const GpuReal ugz = finiteOr(s.couplingUzOld[c], GPU_R(0.0));
+            const GpuReal ugx = finiteOr(s.couplingPrimitive[c].ux, GPU_R(0.0));
+            const GpuReal ugy = finiteOr(s.couplingPrimitive[c].uy, GPU_R(0.0));
+            const GpuReal ugz = finiteOr(s.couplingPrimitive[c].uz, GPU_R(0.0));
             const GpuReal relMag = sqrt(ugx*ugx + ugy*ugy + ugz*ugz);
             const GpuReal re = rhoG*dPart*relMag/clampMin(ugkwp::gasCellMolecularViscosityAt(s,c,gasTemperatureK), GPU_R(1.0e-30));
             const GpuReal nu = GPU_R(2.0)

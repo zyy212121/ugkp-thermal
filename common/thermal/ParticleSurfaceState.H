@@ -23,7 +23,6 @@ struct ParticleWallExchangeView {
     const GpuReal* depositedEnergy=nullptr;
     const GpuReal* reflectedEnergy=nullptr;
     const GpuReal* representedContactArea=nullptr;
-    const GpuReal* contactAreaScale=nullptr;
     int ledgerStride=0;
     UGKP_SURFACE_HD ugkp::gpu::CompensatedValue<GpuReal> contactHeat(int face)const{
         if(!depositedEnergy)return {};

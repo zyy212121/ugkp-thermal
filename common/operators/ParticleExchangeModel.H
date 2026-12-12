@@ -12,6 +12,18 @@ inline int dragModelId(const Word& name)
          : name=="GidaspowErgunWenYu" ? gidaspow : -1;
 }
 
+template<class Real>
+struct alignas(4*sizeof(Real)) PrimitiveSnapshot
+{
+    Real temperature, ux, uy, uz;
+};
+
+template<class Real>
+struct alignas(4*sizeof(Real)) TransportSnapshot
+{
+    Real density, viscosity, conductivity, prandtlOneThird;
+};
+
 struct Kernels
 {
     const void* accumulate = nullptr;

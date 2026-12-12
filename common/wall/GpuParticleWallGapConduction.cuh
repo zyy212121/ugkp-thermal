@@ -1,8 +1,11 @@
 #pragma once
+#include "ParticleWallPlaneIndices.cuh"
 #include "../GpuParticleThermalCarry.H"
 #include "ContactLedger.cuh"
+#include "../ParticleWallCoverage.H"
+#include "ParticleSpreadEligibility.H"
 
-constexpr GpuReal particleWallLensRatio = GpuReal(1.4);
+constexpr GpuReal particleWallLensRatio = GpuReal(ugkp::spreadLensRatio);
 
 __device__ GpuReal particleWallLensConductanceDevice
 (
@@ -27,25 +30,42 @@ struct ParticleWallLensCandidate
     GpuReal gap;
 };
 
-__device__ ParticleWallLensCandidate nearestParticleWallLensDevice(const DeviceState& s, const int i)
+template<bool trackRejection>
+__device__ ParticleWallLensCandidate nearestParticleWallLensDevice(DeviceState& s, const int i)
 {
     ParticleWallLensCandidate best{-1, GpuReal(0)};
     if (s.pStatus[i] == 0 || s.pStuck[i] != Foam::gpuThermal::particleWallMobile) return best;
     const int c = s.pCellId[i];
     if (c < 0 || c >= s.nCells) return best;
+    const int wall = s.particleWallPlanes[c].y;
+    if (wall == noParticleWallPlane)
+    {
+        if constexpr (trackRejection)
+            if (s.pStuckFaceId[i] < ugkp::spreadEligibleFace) s.pStuckFaceId[i] = ugkp::spreadEligibleFace;
+        return best;
+    }
     const GPU_OPERATOR_GEOMETRY x = s.px[i];
     const GPU_OPERATOR_GEOMETRY y = s.py[i];
     const GPU_OPERATOR_GEOMETRY z = s.pz[i];
     const GpuReal reach = (particleWallLensRatio - GpuReal(1))*GpuReal(0.5)*GpuReal(s.pd[i]);
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
+    const int marker = trackRejection ? s.pStuckFaceId[i] : ugkp::spreadEligibleFace;
+    int next = ugkp::spreadEligibleFace;
+    const int start = wall == multipleParticleWallPlanes ? s.cellPlaneStart[c] : wall;
+    const int count = wall == multipleParticleWallPlanes ? s.cellPlaneCount[c] : 1;
     for (int k = 0; k < count; ++k)
     {
         const int plane = start + k;
         if (s.cellFaceKind[plane] != ParticleFaceKinds::contact) continue;
         const GpuReal gap = fmax(-GpuReal(facePlaneDistance(s, plane, x, y, z)), GpuReal(0));
-        if (gap < reach && (best.face < 0 || gap < best.gap)) best = {s.cellFaceId[plane], gap};
+        if (!(gap < reach)) continue;
+        const int face = s.cellFaceId[plane];
+        if (best.face < 0 || gap < best.gap) best = {face, gap};
+        if constexpr (trackRejection)
+            if (marker < ugkp::spreadEligibleFace && ugkp::sameSpreadWall(s, marker, face))
+                next = ugkp::spreadBlockedFace(face);
     }
+    if constexpr (trackRejection)
+        if (marker < ugkp::spreadEligibleFace && next != marker) s.pStuckFaceId[i] = next;
     return best;
 }
 
@@ -62,10 +82,12 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
 {
     const int c = s.pCellId[i];
     const GpuReal radius = GpuReal(0.5)*GpuReal(s.pd[i]);
-    const GpuReal minimumGap = GpuReal(s.couplingGasViscosity[c])
+    const GpuReal minimumGap = GpuReal(s.couplingTransport[c].viscosity)
        *sqrt(GpuReal(OfPi)/(GpuReal(2)*GpuReal(s.p[c])*GpuReal(s.rho[c])));
-    const GpuReal conductance = GpuReal(s.particleWallContactAreaScale[face])
-       *particleWallLensConductanceDevice(radius, gap, minimumGap, GpuReal(s.couplingGasConductivity[c]));
+    const GpuReal scale = ugkp::wallLensAreaScale(
+        s.particleWallOccupiedContactArea[face], s.particleWallLensArea[face], GpuReal(s.magSf[face]));
+    const GpuReal conductance = scale
+       *particleWallLensConductanceDevice(radius, gap, minimumGap, GpuReal(s.couplingTransport[c].conductivity));
     if (!(conductance > GpuReal(0))) return GpuReal(0);
     const GpuReal physicalMass = ugkwp::ParticleMaterial{s.rhoSolid}.sphereMass(s.pd[i]);
     const auto caloric = particleCaloricDevice(s, i);
@@ -104,12 +126,12 @@ __global__ void accumulateParticleWallLensAreaKernel(DeviceState* sp)
     const int n = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
     {
-        const auto lens = nearestParticleWallLensDevice(s, i);
+        const auto lens = nearestParticleWallLensDevice<true>(s, i);
         if (lens.face < 0) continue;
         const GpuReal radius = GpuReal(0.5)*GpuReal(s.pd[i]);
         atomicAdd
         (
-            &s.particleWallRepresentedContactArea[lens.face],
+            &s.particleWallLensArea[lens.face],
             Foam::gpuThermal::representedDepositionContactArea
                 (s.rhoSolid, s.pd[i], GpuReal(OfPi)*radius*radius, s.pm[i])
         );
@@ -123,7 +145,7 @@ __global__ void registerParticleWallLensKernel(DeviceState* sp, const GpuTime re
     const int n = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
     {
-        const auto lens = nearestParticleWallLensDevice(s, i);
+        const auto lens = nearestParticleWallLensDevice<false>(s, i);
         if (lens.face < 0) continue;
         auto& work = s.particleSolidContact;
         const int row = work.rowForFace ? work.rowForFace[lens.face] : -1;

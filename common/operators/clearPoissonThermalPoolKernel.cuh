@@ -21,9 +21,11 @@ __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATO
     // All consumers use the same pre-collision state and time interval.
     s.poissonCellCollisionProbability[c] = poissonCollisionProbabilityForCell(s, c, dt);
 #ifdef GPU_PAIRED_PARTICLE_HEAT
-
-
     clearPairedParticleHeatCell(s, c);
+#endif
+#if GPU_OPERATOR_THERMAL
+    if (s.particleNearWall.dispersion)
+        prepareParticleCellEddy(s, c, ugkwp::particleResidentStepDt(s, dt));
 #endif
     s.poolThermalCount[c] = 0;
     s.poolThermalSumUx[c] = GPU_OPERATOR_R(0.0);

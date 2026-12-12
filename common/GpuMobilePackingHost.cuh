@@ -40,6 +40,15 @@ int applyMobilePackingProjection
         (s->deviceState, dt, s->csrCellLocalPathEnabled ? nullptr : s->packingCellCount)),
         "accumulate mobile packing moments launch"
     );
+    if constexpr (splitPackingFlightPreview)
+    {
+        PACKING_LAUNCH
+        (
+            (resolveMobilePackingFlights<<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
+            (s->deviceState, dt)),
+            "resolve mobile packing flights launch"
+        );
+    }
     PACKING_LAUNCH
     (
         (prepareMobilePackingProjectionKernel<<<cellGrid, block,0,ugkp::gpu::particleRecordingStream(s)>>>

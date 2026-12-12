@@ -686,8 +686,9 @@ template<class R> struct VCycle{
    return result;
   }catch(...){applyGridSelections=previous;throw;}
  }
- template<class Kernel,class Launch> void dispatch(Kernel kernel,int blockThreads,std::size_t shared,long long bound,cudaStream_t stream,const int* count,int divisor,int extra,Launch launch){
+ template<bool UseBound=false,class Kernel,class Launch> void dispatch(Kernel kernel,int blockThreads,std::size_t shared,long long bound,cudaStream_t stream,const int* count,int divisor,int extra,Launch launch){
   KernelGridBuckets buckets;checked(kernelGridBuckets(kernel,blockThreads,shared,bound+extra,divisor,buckets));
+  if constexpr(UseBound){launch(buckets.blocks[buckets.count-1],stream);return;}
   if(buckets.count==1){launch(buckets.blocks[0],stream);return;}
   cudaStreamCaptureStatus state;cudaGraph_t graph=nullptr;const cudaGraphNode_t* dependencies=nullptr;size_t size=0;
   checked(cudaStreamGetCaptureInfo(stream,&state,nullptr,&graph,&dependencies,nullptr,&size));
@@ -846,7 +847,7 @@ vcHashExtent<<<1,1,0,stream>>>(matrix,l.flags.ptr,valid);
    });
   }
  }
- cudaGraphNode_t appendLevel(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,size_t k,MatrixOperator fine,const R* r,R* z,const R* stop,const int* valid,int B){
+ template<bool UseBound> cudaGraphNode_t appendLevel(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,size_t k,MatrixOperator fine,const R* r,R* z,const R* stop,const int* valid,int B){
   cudaStream_t branchStream=borrowCaptureStream();
   using executionGraphDetail::appendCaptured;using executionGraphDetail::addIf;
   auto& l=*levels[k];GridSelectionGuard selectionGuard(*this,valid,l.flags.ptr+14,l.flags.ptr+15);VcPointer<const R> rhs=k?VcPointer<const R>(l.r.ptr):VcPointer<const R>(r);VcPointer<R> result=k?l.z.ptr:VcPointer<R>(z);const auto matrix=at(k,fine);
@@ -861,26 +862,26 @@ vcHashExtent<<<1,1,0,stream>>>(matrix,l.flags.ptr,valid);
   auto third=addIf(graph,terminal,{second},terminalBody);
   if(k+1<levels.size()){
    auto down=sparseGraphDetail::appendCaptured(normalBody,{},branchStream,[&]{
-    dispatch(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,rhs,l.smooth.ptr,stop,valid,false,l.flags.ptr,0);});
-    dispatch(vcDown<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcDown<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,matrix,l.smooth.ptr,rhs,levels[k+1]->r.ptr,stop,valid);});
+    dispatch<UseBound>(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,rhs,l.smooth.ptr,stop,valid,false,l.flags.ptr,0);});
+    dispatch<UseBound>(vcDown<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcDown<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,matrix,l.smooth.ptr,rhs,levels[k+1]->r.ptr,stop,valid);});
    });
-   auto coarse=appendLevel(normalBody,{down},k+1,fine,r,z,stop,valid,B);
+   auto coarse=appendLevel<UseBound>(normalBody,{down},k+1,fine,r,z,stop,valid,B);
    sparseGraphDetail::appendCaptured(normalBody,{coarse},branchStream,[&]{
-    dispatch(vcUp<R>,B,0,l.n,branchStream,matrix.activeRows,B,0,[&](int blocks,cudaStream_t workStream){vcUp<R><<<blocks,B,0,workStream>>>(l.n,l.map.ptr,matrix,l.smooth.ptr,rhs,levels[k+1]->z.ptr,result,l.residual.ptr,stop,valid,k==0);});
-    dispatch(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,l.residual.ptr,result,stop,valid,true,l.flags.ptr,0);});
+    dispatch<UseBound>(vcUp<R>,B,0,l.n,branchStream,matrix.activeRows,B,0,[&](int blocks,cudaStream_t workStream){vcUp<R><<<blocks,B,0,workStream>>>(l.n,l.map.ptr,matrix,l.smooth.ptr,rhs,levels[k+1]->z.ptr,result,l.residual.ptr,stop,valid,k==0);});
+    dispatch<UseBound>(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,l.residual.ptr,result,stop,valid,true,l.flags.ptr,0);});
    });
   }
   appendCaptured(directBody,{},branchStream,[&]{vcLeafSolve<R><<<1,B,0,branchStream>>>(l.n,matrix,l.L.ptr,rhs,result,stop,valid);});
   sparseGraphDetail::appendCaptured(terminalBody,{},branchStream,[&]{
    for(int step=0;step<4;++step){
-    dispatch(vcTerminalResidual<R>,B,0,l.n,branchStream,matrix.activeRows,B,0,[&](int blocks,cudaStream_t workStream){vcTerminalResidual<R><<<blocks,B,0,workStream>>>(matrix,rhs,result,l.residual.ptr,stop,valid,step==0);});
-    dispatch(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,l.residual.ptr,result,stop,valid,true,l.flags.ptr,1);});
+    dispatch<UseBound>(vcTerminalResidual<R>,B,0,l.n,branchStream,matrix.activeRows,B,0,[&](int blocks,cudaStream_t workStream){vcTerminalResidual<R><<<blocks,B,0,workStream>>>(matrix,rhs,result,l.residual.ptr,stop,valid,step==0);});
+    dispatch<UseBound>(vcLineApply<R>,B,0,l.n,branchStream,l.seed.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcLineApply<R><<<blocks,B,0,workStream>>>(l.seed.ptr,l.count.ptr,l.members.ptr,l.memberOffsets.ptr,l.inverseOffsets.ptr,l.inverse.ptr,l.weight.ptr,l.residual.ptr,result,stop,valid,true,l.flags.ptr,1);});
    }
   });
   return third;
  }
- cudaGraphNode_t appendApply(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,MatrixOperator fine,const R* r,R* z,const R* stop,const int* valid,int B){
-  if(!applyGridSelections)return withGridPublication(graph,dependencies,[&](const std::vector<cudaGraphNode_t>& before){return appendApply(graph,before,fine,r,z,stop,valid,B);});
+ template<bool UseBound=false> cudaGraphNode_t appendApply(cudaGraph_t graph,const std::vector<cudaGraphNode_t>& dependencies,MatrixOperator fine,const R* r,R* z,const R* stop,const int* valid,int B){
+  if(!UseBound&&!applyGridSelections)return withGridPublication(graph,dependencies,[&](const std::vector<cudaGraphNode_t>& before){return appendApply(graph,before,fine,r,z,stop,valid,B);});
   cudaStream_t branchStream=borrowCaptureStream();
   using executionGraphDetail::appendCaptured;using executionGraphDetail::addIf;
   cudaGraphConditionalHandle fallback,hierarchy;
@@ -889,8 +890,8 @@ vcHashExtent<<<1,1,0,stream>>>(matrix,l.flags.ptr,valid);
   auto selected=appendCaptured(graph,dependencies,branchStream,[&]{vcSelectApply<R><<<1,1,0,branchStream>>>(stop,valid,fallback,hierarchy);});
   cudaGraph_t fallbackBody=nullptr,hierarchyBody=nullptr;
   auto a=addIf(graph,fallback,{selected},fallbackBody);auto b=addIf(graph,hierarchy,{a},hierarchyBody);
-  sparseGraphDetail::appendCaptured(fallbackBody,{},branchStream,[&]{dispatch(vcApplyFallback<R>,B,0,levels[0]->n,branchStream,levels[0]->rows.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcApplyFallback<R><<<blocks,B,0,workStream>>>(levels[0]->n,fine,r,z,stop,valid);});});
-  appendLevel(hierarchyBody,{},0,fine,r,z,stop,valid,B);return b;
+  sparseGraphDetail::appendCaptured(fallbackBody,{},branchStream,[&]{dispatch<UseBound>(vcApplyFallback<R>,B,0,levels[0]->n,branchStream,levels[0]->rows.ptr,B,0,[&](int blocks,cudaStream_t workStream){vcApplyFallback<R><<<blocks,B,0,workStream>>>(levels[0]->n,fine,r,z,stop,valid);});});
+  appendLevel<UseBound>(hierarchyBody,{},0,fine,r,z,stop,valid,B);return b;
  }
  void apply(MatrixOperator fine,const R* r,R* z,const R* stop,const int* valid,cudaStream_t stream,int B){
   cudaStreamCaptureStatus state;cudaGraph_t graph=nullptr;const cudaGraphNode_t* dependencies=nullptr;size_t count=0;
@@ -1867,22 +1868,12 @@ ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreparation(Execu
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalPreconditioner(ExecutionGraph graph,ExecutionGraphNode dependency,const GpuReal* rhs,GpuReal* result){
     auto& d=*data_;const int n=d.residentRows;
-    using sparseGraphDetail::appendCaptured;using executionGraphDetail::addIf;
-    auto copied=appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
-        if(n)checked(cudaMemcpyAsync(d.r.ptr,rhs,n*sizeof(GpuReal),cudaMemcpyDeviceToDevice,d.stream));
-    });
-    cudaGraphNode_t finished=copied;
+    using sparseGraphDetail::appendCaptured;
+    const auto deps=dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{};
+    cudaGraphNode_t finished=nullptr;
     if(d.usingMultigrid(n)){
-        cudaGraphConditionalHandle diagonal,multigrid;
-        checked(cudaGraphConditionalHandleCreate(&diagonal,graph,0,cudaGraphCondAssignDefault));
-        checked(cudaGraphConditionalHandleCreate(&multigrid,graph,0,cudaGraphCondAssignDefault));
-        auto selected=appendCaptured(graph,{copied},d.stream,[&]{selectDispatch<<<1,1,0,d.stream>>>(d.hierarchyValid.ptr,diagonal,multigrid);});
-        cudaGraph_t diagonalBody=nullptr,multigridBody=nullptr;
-        auto a=addIf(graph,diagonal,{selected},diagonalBody);
-        finished=addIf(graph,multigrid,{a},multigridBody);
-        appendCaptured(diagonalBody,{},d.stream,[&]{precondition<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.r.ptr,d.z.ptr,nullptr);});
-        appendCaptured(multigridBody,{},d.stream,[&]{d.applyVcycle(nullptr);});
-    }else finished=appendCaptured(graph,{copied},d.stream,[&]{if(n)precondition<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.r.ptr,d.z.ptr,nullptr);});
+        finished=d.hierarchy.appendApply<true>(graph,deps,d.matrix(),rhs,d.z.ptr,nullptr,d.hierarchyValid.ptr,threads);
+    }else finished=appendCaptured(graph,deps,d.stream,[&]{if(n)precondition<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),rhs,d.z.ptr,nullptr);});
     return appendCaptured(graph,{finished},d.stream,[&]{if(n)exportPreconditioner<<<(n+threads-1)/threads,threads,0,d.stream>>>(n,d.matrix(),d.z.ptr,result);});
 }
 ExecutionGraphNode SparseConjugateGradient::appendResidentLocalResidual(ExecutionGraph graph,ExecutionGraphNode dependency,GpuReal* solution,GpuReal* residual){

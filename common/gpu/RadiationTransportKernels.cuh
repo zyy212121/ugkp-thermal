@@ -24,7 +24,8 @@ __device__ MiePhaseScale scatteringMean(Geometry g,Fields f,int angle,int cell,c
     }
     return mean;
 }
-template<bool coarse> __global__ void domApply(Geometry g,Fields f,const OrderedUpwindDevice* matrices,const RadiationReal* x,RadiationReal* y,const RadiationReal* input=nullptr){
+template<bool coarse> __global__ void domApply(Geometry g,Fields f,const OrderedUpwindDevice* matrices,const RadiationReal* x,RadiationReal* y,
+    const RadiationReal* input=nullptr,const MiePhaseScale* phaseRowSums=nullptr){
  const std::size_t row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(row>=std::size_t(g.cells)*g.directions)return;
  const int angle=row/g.cells,cell=row%g.cells;const auto m=matrices[angle];const RadiationReal* xa=coarse?x:x+std::size_t(angle)*g.cells;
  RadiationReal value=(g.transportDiagonal[row]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell])*xa[cell];
@@ -33,7 +34,11 @@ template<bool coarse> __global__ void domApply(Geometry g,Fields f,const Ordered
  const auto intensity=[&](int a){return angularValue<coarse>(x,g.cells,a,cell);};
  RadiationReal G=0;
  for(int a=0;a<g.directions;++a)G+=g.weights[a]*intensity(a);
- const auto mean=f.scattering[cell]!=0?scatteringMean(g,f,angle,cell,intensity):MiePhaseScale{};
+ MiePhaseScale mean{};
+ if(f.scattering[cell]!=0){
+    if constexpr(coarse)mean=phaseRowSums[std::size_t(cell)*g.directions+angle].times(x[cell]);
+    else mean=scatteringMean(g,f,angle,cell,intensity);
+ }
  RadiationReal feedback=f.thermal&&f.thermal->linearizedEmission&&f.thermal->thermalFeedback?f.thermal->thermalFeedback[cell]:0;
  const RadiationReal applied=value-g.volume[cell]*(f.scattering[cell]*mean.high+f.absorption[cell]*feedback*G/fourPi);
  y[row]=coarse?input[row]-applied:applied;

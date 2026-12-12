@@ -62,21 +62,18 @@ __device__ void finalizeOneThermalizedStuckParticle
     const GPU_OPERATOR_REAL fluctuationUz = candidateUz - poolMeanUz;
     const GPU_OPERATOR_REAL sampledSpecificEnergy =
         GPU_OPERATOR_R(0.5)*sqr3(fluctuationUx, fluctuationUy, fluctuationUz);
-    const GPU_OPERATOR_REAL contactAreaScale =
-        s.particleWallContactAreaScale[faceI];
     const bool finiteContact =
         s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound
      || s.pStuck[i] == Foam::gpuThermal::particleWallTransientDeposit;
     const GPU_OPERATOR_TIME contactAge = finiteContact ? GPU_CONTACT_AGE(s, i) : GPU_CONTACT_TIME_ZERO;
-    Foam::gpuThermal::CapillaryContactDamageResult damage;
-    GPU_OPERATOR_REAL accumulatedDamageArea = GPU_OPERATOR_R(0.0);
+    const GPU_OPERATOR_REAL storedArea = static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
+    GPU_OPERATOR_REAL intactArea = storedArea;
     if (finiteContact)
     {
         const GPU_OPERATOR_TIME duration = static_cast<GPU_OPERATOR_TIME>(s.pContactDuration[i]);
         const GPU_OPERATOR_REAL maximumArea = static_cast<GPU_OPERATOR_REAL>(s.pContactMaximumArea[i]);
         const GPU_OPERATOR_REAL peakTimeFraction =
             static_cast<GPU_OPERATOR_REAL>(s.pContactPeakFraction[i]);
-        const GPU_OPERATOR_REAL oldDamage = static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
 
         const unsigned char interactionType =
             particleWallFaceInteraction(s,faceI);
@@ -91,47 +88,12 @@ __device__ void finalizeOneThermalizedStuckParticle
          == Foam::gpuThermal::particleWallSolidifyingDeposition
           ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
           : GPU_OPERATOR_R(0.0);
-        const GPU_OPERATOR_REAL remainingArea =
-            fmax(kinematicArea, frozenArea) - oldDamage;
-        const GPU_OPERATOR_REAL adhesionSpecificEnergyPerArea =
-            capillary.adhesionSpecificEnergyJkg
-           /capillary.equilibriumContactAreaM2;
-        const GPU_OPERATOR_REAL requiredEnergy =
-            contactAreaScale*adhesionSpecificEnergyPerArea
-           *clampMin(remainingArea, GPU_OPERATOR_R(0.0));
-
-        if (sampledSpecificEnergy >= requiredEnergy)
-        {
-            const GPU_OPERATOR_REAL residual = sampledSpecificEnergy - requiredEnergy;
-            damage = {Foam::gpuThermal::finiteCapillaryValue(residual), true, GPU_OPERATOR_R(0.0), residual};
-        }
-        else
-        {
-            const GPU_OPERATOR_REAL consumedArea =
-                sampledSpecificEnergy
-               /(contactAreaScale*adhesionSpecificEnergyPerArea);
-            accumulatedDamageArea = oldDamage + consumedArea;
-            damage =
-            {
-                Foam::gpuThermal::finiteCapillaryValue(accumulatedDamageArea),
-                false,
-                remainingArea - consumedArea,
-                GPU_OPERATOR_R(0.0)
-            };
-        }
+        intactArea = clampMin(fmax(kinematicArea, frozenArea) - storedArea, GPU_OPERATOR_R(0.0));
     }
-    else
-    {
-        const GPU_OPERATOR_REAL currentContactAreaM2 =
-            static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
-        damage = Foam::gpuThermal::applyCapillaryContactDamage
-        (
-            capillary,
-            currentContactAreaM2,
-            contactAreaScale,
-            sampledSpecificEnergy
-        );
-    }
+    const auto damage = Foam::gpuThermal::applyCapillaryContactDamage
+    (
+        capillary, intactArea, sampledSpecificEnergy
+    );
 
     GPU_CONTACT_AGE(s, i) = finiteContact ? contactAge : GPU_CONTACT_TIME_ZERO;
 #if GPU_CONTACT_SEPARATE_AGE
@@ -220,8 +182,7 @@ __device__ void finalizeOneThermalizedStuckParticle
         s.puz[i] = GPU_OPERATOR_R(0.0);
         if (finiteContact)
         {
-            s.pDepositionArea[i] =
-                accumulatedDamageArea;
+            s.pDepositionArea[i] = storedArea + damage.consumedContactAreaM2;
         }
         else
         {

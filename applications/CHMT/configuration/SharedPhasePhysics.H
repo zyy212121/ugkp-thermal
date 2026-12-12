@@ -65,6 +65,8 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
                     w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
+                    CHMT_CONTACT_NUMBER(acceptanceCoverage);
+                    w.softRejection=flag(c,"softRejection",w.softRejection);
                     CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
                     w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
                     const ugkwp::ParticleCaloric law;

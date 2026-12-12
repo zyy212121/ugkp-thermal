@@ -101,7 +101,7 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
 
         atomicAdd
         (
-            &s.particleWallRepresentedContactArea[faceI],
+            &s.particleWallOccupiedContactArea[faceI],
             representedArea
         );
     }

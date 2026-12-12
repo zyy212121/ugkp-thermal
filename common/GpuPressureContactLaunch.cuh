@@ -1,5 +1,15 @@
 #pragma once
 #include "GpuParticleExecutionContext.H"
+
+template<bool SurvivorsOnly>
+inline cudaError_t markPressureContactCells(DeviceState* s, cudaStream_t stream)
+{
+    auto err = cudaMemsetAsync(s->pressureCellHasContact, 0, std::size_t(s->nCells)*sizeof(int), stream);
+    if (err != cudaSuccess) return err;
+    markPressureContactCellsKernel<SurvivorsOnly><<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+    return cudaGetLastError();
+}
+
 #include "GpuPressureTileProjection.cuh"
 template<bool FullMoments>
 struct ContactAwarePressureLaunch
@@ -8,10 +18,7 @@ struct ContactAwarePressureLaunch
     {
         auto err=ConstrainedPressureLaunch<FullMoments>::limit(s,dt,grid,block);
         if(err!=cudaSuccess || s->csrCellLocalPathEnabled)return err;
-        err=cudaMemsetAsync(s->pressureCellHasContact,0,s->nCells*sizeof(int),ugkp::gpu::particleRecordingStream(s));
-        if(err!=cudaSuccess)return err;
-        markPressureContactCellsKernel<<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        return cudaGetLastError();
+        return markPressureContactCells<false>(s,ugkp::gpu::particleRecordingStream(s));
     }
     static cudaError_t project(DeviceState* s,PressureTime dt,int grid,int block,int threads,bool split,bool compact)
     {

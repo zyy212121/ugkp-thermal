@@ -60,25 +60,16 @@ __global__ void correctPoissonThermalizedMobileParticlesKernel
 #ifdef GPU_PAIRED_PARTICLE_HEAT
         if constexpr (PairedHeat)
         {
-
-
-            const bool deferredHeatCandidate =
-                s.pStuck[i] != 0 && s.pStatus[i] == 2;
-            if (s.pStuck[i] == 0)
-            {
-                correctOnePoissonThermalizedMobileParticle
-                (
-                    s, i, applyThetaDrag != 0
-                );
-            }
-            if (!deferredHeatCandidate)
+            const bool contact = s.pStuck[i] != 0;
+            s.particleContactHeatEpoch[i] = contact;
+            if (!contact)
+                correctOnePoissonThermalizedMobileParticle(s, i, applyThetaDrag != 0);
+            else if (s.pStatus[i] != 2)
                 accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
         }
         else
 #endif
         {
-
-
             if (s.pStuck[i] != 0)
             {
                 continue;

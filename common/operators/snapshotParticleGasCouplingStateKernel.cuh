@@ -1,4 +1,7 @@
 #pragma once
+#if GPU_OPERATOR_THERMAL
+#include "../wall/ParticleWallPlaneIndices.cuh"
+#endif
 
 __global__ void snapshotParticleGasCouplingStateKernel(DeviceState* sp)
 {
@@ -8,20 +11,39 @@ __global__ void snapshotParticleGasCouplingStateKernel(DeviceState* sp)
     {
         return;
     }
-    s.couplingRhoOld[c] =
-        clampMin(finiteOr(s.rho[c], s.rhoMin), s.rhoMin);
-    s.couplingUxOld[c] = finiteOr(s.Ux[c], GPU_OPERATOR_R(0.0));
-    s.couplingUyOld[c] = finiteOr(s.Uy[c], GPU_OPERATOR_R(0.0));
-    s.couplingUzOld[c] = finiteOr(s.Uz[c], GPU_OPERATOR_R(0.0));
-    s.couplingTgasOld[c] =
-        clampMin(finiteOr(s.Tgas[c], s.TgasMin), s.TgasMin);
-    s.couplingGasViscosity[c] = ugkwp::gasCellMolecularViscosityAt(s,c,s.couplingTgasOld[c]);
-    if (s.solveParticleTemperature && s.particleGasHeatTransferModelId)
+#if GPU_OPERATOR_THERMAL
+    const auto& model = s.particleNearWall;
+    if (model.lift)
     {
-        s.couplingGasConductivity[c] = molecularGasConductivity(s,c,s.couplingTgasOld[c]);
-        s.couplingGasPrandtl[c] = ugkwp::gasCellMolecularPrandtl(s,c);
-        s.couplingGasPrandtlOneThird[c] = ugkwp::gasCellPrandtlOneThird(s,c);
+        const GpuReal x = finiteOr(s.gradUzY[c],GPU_R(0.0)) - finiteOr(s.gradUyZ[c],GPU_R(0.0));
+        const GpuReal y = finiteOr(s.gradUxZ[c],GPU_R(0.0)) - finiteOr(s.gradUzX[c],GPU_R(0.0));
+        const GpuReal z = finiteOr(s.gradUyX[c],GPU_R(0.0)) - finiteOr(s.gradUxY[c],GPU_R(0.0));
+        s.couplingSpin[c] = {x,y,z,sqrt(x*x+y*y+z*z)};
     }
+    const bool gasWall = model.mode || model.dispersion || model.lift;
+    const bool lens = s.particleWallHeatTransferEnabled != 0;
+    if (gasWall || lens)
+        s.particleWallPlanes[c] = particleWallPlaneIndices(s, c, gasWall, lens);
+#endif
+    const GpuReal temperature = clampMin(finiteOr(s.Tgas[c], s.TgasMin), s.TgasMin);
+    s.couplingPrimitive[c] = {
+        temperature,
+        finiteOr(s.Ux[c], GPU_OPERATOR_R(0.0)),
+        finiteOr(s.Uy[c], GPU_OPERATOR_R(0.0)),
+        finiteOr(s.Uz[c], GPU_OPERATOR_R(0.0))
+    };
+    const bool heat = s.solveParticleTemperature && s.particleGasHeatTransferModelId;
+#if GPU_OPERATOR_THERMAL
+    const bool needConductivity = heat || lens;
+#else
+    const bool needConductivity = heat;
+#endif
+    s.couplingTransport[c] = {
+        clampMin(finiteOr(s.rho[c], s.rhoMin), s.rhoMin),
+        ugkwp::gasCellMolecularViscosityAt(s,c,temperature),
+        needConductivity ? molecularGasConductivity(s,c,temperature) : GpuReal(0),
+        heat ? ugkwp::gasCellPrandtlOneThird(s,c) : GpuReal(0)
+    };
 }
 
 __device__ unsigned long long mixSeed(unsigned long long x)

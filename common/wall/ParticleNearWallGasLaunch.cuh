@@ -59,6 +59,11 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
     if (!s->particleNearWallFace && boundaryFaces > 0)
         rc |= allocate(s->particleNearWallFace, std::size_t(boundaryFaces)*particleNearWallFaceValues,
             "cudaMalloc particle near-wall face profile");
+    if (!s->mobileExchangeScratch && s->particleCapacity>0)
+    {
+        const auto slots=MobileExchangeView::fields*std::size_t(s->particleCapacity);
+        rc |= allocate(s->mobileExchangeScratch,slots,"cudaMalloc mobile exchange responses");
+    }
     if (k.dispersion && !s->particleEddyClock && s->particleCapacity > 0)
     {
         if (s->nBoundarySources > (1 << 24) || !std::isfinite(double(k.dispersionTimeScale)))
@@ -81,6 +86,28 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
         }
     }
     if (rc) return 1;
+    if (k.lift && !s->couplingSpin && s->nCells > 0)
+    {
+        if (allocate(s->couplingSpin, std::size_t(s->nCells), "cudaMalloc cell vorticity")) return 1;
+    }
+    if (k.dispersion && !s->particleCellEddy && s->nCells > 0)
+    {
+        if (allocate(s->particleCellEddy, std::size_t(s->nCells), "cudaMalloc cell eddy parameters")) return 1;
+    }
+    if (k.dispersion && !s->particleEddySample && s->particleCapacity > 0)
+    {
+        const auto n = std::size_t(s->particleCapacity);
+        double2* samples = nullptr;
+        if (allocate(samples,3*n,"cudaMalloc particle eddy samples")) return 1;
+        const auto err = cudaMemset(samples,0,n*sizeof(double2));
+        if (err != cudaSuccess)
+        {
+            release(samples);
+            setLastError("clear particle eddy sample tags",err);
+            return 1;
+        }
+        s->particleEddySample = samples;
+    }
     const bool wallFunction = s->turbulenceModel == 3
         && ugkwp::gaswall::usesAlgebraicWallFunction(s->sstWallTreatment);
     const bool layerProfile = s->gasBoundaryLayer.enabled && s->gasBoundaryLayer.faceSlot

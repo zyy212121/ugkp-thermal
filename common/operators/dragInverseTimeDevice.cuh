@@ -16,7 +16,7 @@ __device__ GPU_OPERATOR_REAL dragInverseTimeDevice
     {
         gasDensity,
         gasVolumeFraction,
-        s.couplingGasViscosity[c],
+        s.couplingTransport[c].viscosity,
         s.rhoSolid,
         diameter,
         relativeSpeed

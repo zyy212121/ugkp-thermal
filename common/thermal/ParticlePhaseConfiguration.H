@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleWallCoverage.H"
 #include <cstdint>
 namespace ugkp { namespace thermal {
 
@@ -23,7 +24,9 @@ struct ParticleContactConfiguration {
 
 
     int model=3,heatTransfer=1,wallTransientResistance=1,nonlinearIterations=4;
-    double sommerfeldThreshold=20,maximumCoverage=.63;
+    double sommerfeldThreshold=20,maximumCoverage=ugkp::defaultWallMaximumCoverage;
+    double acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
+    int softRejection=1;
     double depositionHeatTransferEfficiency=1,reflectionHeatTransferEfficiency=1;
     double adhesionEnergyScale=1,contactAngleDegree=145;
     double meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;

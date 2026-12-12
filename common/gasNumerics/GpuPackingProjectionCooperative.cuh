@@ -286,6 +286,33 @@ __device__ void reconstructMobilePackingVelocityCorrectionDevice
 
 #include "GpuPackingFaceResponse.cuh"
 
+__device__ inline void queuePackingPressureImpulse
+(
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, int c, GpuTime dt, GpuReal gain
+)
+{
+    auto& r=s.reception;
+    const int i=kick.particle;
+    if (!(gain>0) || !r.next || r.next[i]<0 || r.next[i]==c) return;
+    const int target=r.next[i];
+    const auto endpoint=packingEndpoint(s,kick,dt,0);
+    int p=-1;
+    GPU_OPERATOR_GEOMETRY hit=1;
+    if (segmentEndpointInside(s,c,s.px[i],s.py[i],s.pz[i],endpoint.x,endpoint.y,endpoint.z,p,hit)
+        || p<0 || s.cellFaceNeighbor[p]!=target || s.cellFaceKind[p]!=0) return;
+    const int f=s.cellFaceId[p];
+    const auto flux=s.faceOwner[f]==c ? s.solidPressurePhiMomX[f] : -s.solidPressurePhiMomX[f];
+    if (!(flux<0)) return;
+    const double limit=-double(gain)*(kick.dx*s.planeNx[p]+kick.dy*s.planeNy[p]+kick.dz*s.planeNz[p]);
+    if (!(limit>0) || !isfinite(limit)) return;
+    const double excess=facePlaneDistance(s,p,endpoint.x,endpoint.y,endpoint.z)-cellClassificationTolerance(s,c);
+    if (!(excess>limit*dt)) return;
+    r.crossings[1+i]=p;
+    r.bedRemaining[i]=limit;
+    r.bucket[1+atomicAdd(r.bedActive,1)]=i;
+    atomicAdd(&r.bed[target].incoming,packingMassAsDouble(s.pm[i]));
+}
+
 __device__ void applyMobilePackingCorrectionToParticleDevice
 (
     DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt
@@ -309,8 +336,13 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
         if ((outwardFlux > 0 && normalKick > 0) || (outwardFlux < 0 && normalKick < 0))
             gain = faceGain;
     }
+    const auto approved = gain;
     gain = packingRealizedParcelGain(s,kick,c,dt,gain);
-    if (!(gain > 0)) return;
+    if (!(gain > 0))
+    {
+        queuePackingPressureImpulse(s,kick,c,dt,approved);
+        return;
+    }
     invalidatePackingPrediction(s,i,c);
     const GpuReal dux = gain*kick.dx;
     const GpuReal duy = gain*kick.dy;
@@ -397,7 +429,9 @@ __device__ __forceinline__ bool packingKick
     if (!mobilePackingParticleEligible(s, i)) return false;
     kick.particle = i;
     mobilePackingParticleVelocityCorrection(s, i, kick.dx, kick.dy, kick.dz);
-    return packingMayChangeCrossing(s, kick, c, dt);
+    if (packingMayChangeCrossing(s, kick, c, dt)) return true;
+    queuePackingPressureImpulse(s,kick,c,dt,GPU_R(1.0));
+    return false;
 }
 
 __device__ __forceinline__ int packingKickRange

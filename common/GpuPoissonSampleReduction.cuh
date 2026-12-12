@@ -11,6 +11,9 @@ __device__ __forceinline__ void publishPoissonSampleMoments
     s.poolThermalSumUz[c]=q[3];s.poolThermalSumU2[c]=q[4];
 }
 struct PoissonSamplePolicy {
+#if GPU_OPERATOR_THERMAL
+    bool skipEmpty = false;
+#endif
     __device__ void visit(DeviceState& s,int,int i,GpuReal (&q)[5]) const {
         sampleOnePoissonPoolParticle<false>(s,i,false,q);
     }
@@ -42,7 +45,14 @@ int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int dire
     }
     return launchCsrConditional(s,8+directory,block,directory,0,[&](cudaStream_t queue,bool heavy){
         cudaError_t error=cudaSuccess;
-        if(heavy) error=launchCollisionMomentTasks(s,block,PoissonSamplePolicy{},queue);
+        if (heavy)
+        {
+            PoissonSamplePolicy policy{};
+#if GPU_OPERATOR_THERMAL
+            policy.skipEmpty = directory==1;
+#endif
+            error=launchCollisionMomentTasks(s,block,policy,queue);
+        }
         else {
 
             samplePoissonPoolCellsCentralKernel<<<s->nCells,block,sharedBytes,queue>>>(s->deviceState,directory,0);

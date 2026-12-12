@@ -26,11 +26,7 @@ struct ParticleCellMeanGas
 
 __device__ __forceinline__ ParticleSeenGas particleCouplingGas(const DeviceState& s, const int c)
 {
-    return
-    {
-        GpuReal(clampRange(finiteOr(s.couplingTgasOld[c], s.TgasMin), s.TgasMin, GPU_R(1e30f))),
-        GpuReal(finiteOr(s.couplingUxOld[c], GPU_OPERATOR_R(0.0))),
-        GpuReal(finiteOr(s.couplingUyOld[c], GPU_OPERATOR_R(0.0))),
-        GpuReal(finiteOr(s.couplingUzOld[c], GPU_OPERATOR_R(0.0)))
-    };
+    const auto cell = s.couplingPrimitive[c];
+    return {clampRange(finiteOr(cell.temperature,s.TgasMin),s.TgasMin,GPU_R(1e30f)),
+            cell.ux,cell.uy,cell.uz};
 }

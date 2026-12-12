@@ -6,13 +6,13 @@ int prepareParticleWallContactAreaScale(DeviceState* s, const int block,cudaStre
     }
     cudaError_t err = cudaMemsetAsync
     (
-        s->particleWallRepresentedContactArea,
+        s->particleWallOccupiedContactArea,
         0,
-        static_cast<size_t>(s->nFaces)*sizeof(*s->particleWallRepresentedContactArea),stream
+        static_cast<size_t>(s->nFaces)*sizeof(*s->particleWallOccupiedContactArea),stream
     );
     if (err != cudaSuccess)
     {
-        setLastError("cudaMemset particle-wall represented contact area", err);
+        setLastError("cudaMemset particle-wall occupied contact area", err);
         return 1;
     }
 
@@ -27,18 +27,6 @@ int prepareParticleWallContactAreaScale(DeviceState* s, const int block,cudaStre
             err
         );
         return 1;
-    }
-
-    if (s->particleWallHeatTransferEnabled != 0)
-    {
-        accumulateParticleWallLensAreaKernel
-            <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("accumulateParticleWallLensAreaKernel launch", err);
-            return 1;
-        }
     }
 
     const int faceGrid = (s->nFaces + block - 1)/block;

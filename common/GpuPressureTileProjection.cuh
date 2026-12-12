@@ -137,10 +137,19 @@ cudaError_t launchPressureProjectionTiles(DeviceState* s, const PressureTime dt,
     const size_t shared = (FullMoments?7u:4u)*static_cast<size_t>((block+31)/32)*sizeof(PressureReal);
     const int cellGrid = (s->nCells + block - 1)/block;
     const int foldGrid = s->multiprocessorCount < s->nCells ? s->multiprocessorCount : s->nCells;
-    cudaError_t err = resetCsrPersistentQueue(s, stream);
-    if (err != cudaSuccess) return err;
-    markPressureContactTilesKernel<Compact><<<s->csrHeavyWorkerGrid,block,0,stream>>>(s->deviceState);
-    foldPressureContactTilesKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
+    cudaError_t err;
+    if constexpr (Compact)
+    {
+        err = resetCsrPersistentQueue(s, stream);
+        if (err != cudaSuccess) return err;
+        markPressureContactTilesKernel<true><<<s->csrHeavyWorkerGrid,block,0,stream>>>(s->deviceState);
+        foldPressureContactTilesKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
+    }
+    else
+    {
+        err = markPressureContactCells<!FullMoments>(s, stream);
+        if (err != cudaSuccess) return err;
+    }
     err = resetCsrPersistentQueue(s, stream);
     if (err != cudaSuccess) return err;
     projectPressureTilesKernel<FullMoments,Split,Compact><<<s->csrHeavyWorkerGrid,block,shared,stream>>>(s->deviceState, dt);

@@ -1,5 +1,11 @@
 #pragma once
 
+#if GPU_OPERATOR_THERMAL
+constexpr bool splitPackingFlightPreview = sizeof(GPU_OPERATOR_REAL) == sizeof(float);
+#else
+constexpr bool splitPackingFlightPreview = false;
+#endif
+
 // A positive finite mass is an integer multiple of 2^low, with highest
 // nonzero bit high. Compare the raw formats so subnormals keep their units.
 template<class Real>

@@ -457,15 +457,8 @@ struct DeviceState
     GpuReal* Uz = nullptr;
     GpuReal* p = nullptr;
     GpuReal* Tgas = nullptr;
-    GpuReal* couplingRhoOld = nullptr;
-    GpuReal* couplingUxOld = nullptr;
-    GpuReal* couplingUyOld = nullptr;
-    GpuReal* couplingUzOld = nullptr;
-    GpuReal* couplingTgasOld = nullptr;
-    GpuReal* couplingGasViscosity = nullptr;
-    GpuReal* couplingGasConductivity = nullptr;
-    GpuReal* couplingGasPrandtl = nullptr;
-    GpuReal* couplingGasPrandtlOneThird = nullptr;
+    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
+    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
 
     GpuReal* epsS = nullptr;
     GpuReal* rhoUsx = nullptr;
@@ -1159,15 +1152,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->Tgas);
     release(s->particleExchange);
     release(s->particleExchangeEnergy);
-    release(s->couplingRhoOld);
-    release(s->couplingUxOld);
-    release(s->couplingUyOld);
-    release(s->couplingUzOld);
-    release(s->couplingTgasOld);
-    release(s->couplingGasViscosity);
-    release(s->couplingGasConductivity);
-    release(s->couplingGasPrandtl);
-    release(s->couplingGasPrandtlOneThird);
+    release(s->couplingPrimitive);
+    release(s->couplingTransport);
 
     release(s->epsS);
     release(s->rhoUsx);
@@ -1204,8 +1190,9 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->reception.crossings);
     release(s->reception.bucket);
     release(s->reception.credit);
-    release(s->reception.bedMomentum);
-    release(s->reception.bedMass);
+    release(s->reception.bed);
+    release(s->reception.bedRemaining);
+    release(s->reception.bedWallImpulse);
     release(s->reception.bedActive);
     release(s->mobilePackingPredictedMass);
     release(s->packingCellCount);
@@ -1504,15 +1491,8 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->particleExchange, ugkp::exchange::stride*nc, "cudaMalloc particle exchange coefficients");
         rc |= allocate(s->particleExchangeEnergy, nc, "cudaMalloc particle exchange energy");
     }
-    rc |= allocate(s->couplingRhoOld, nc, "cudaMalloc strict couplingRhoOld");
-    rc |= allocate(s->couplingUxOld, nc, "cudaMalloc strict couplingUxOld");
-    rc |= allocate(s->couplingUyOld, nc, "cudaMalloc strict couplingUyOld");
-    rc |= allocate(s->couplingUzOld, nc, "cudaMalloc strict couplingUzOld");
-    rc |= allocate(s->couplingTgasOld, nc, "cudaMalloc strict couplingTgasOld");
-    rc |= allocate(s->couplingGasViscosity, nc, "cudaMalloc strict couplingGasViscosity");
-    rc |= allocate(s->couplingGasConductivity, nc, "cudaMalloc strict couplingGasConductivity");
-    rc |= allocate(s->couplingGasPrandtl, nc, "cudaMalloc strict couplingGasPrandtl");
-    rc |= allocate(s->couplingGasPrandtlOneThird, nc, "cudaMalloc strict couplingGasPrandtlOneThird");
+    rc |= allocate(s->couplingPrimitive, nc, "cudaMalloc particle coupling primitives");
+    rc |= allocate(s->couplingTransport, nc, "cudaMalloc particle coupling transport");
 
     rc |= allocate(s->epsS, nc, "cudaMalloc strict epsS");
     rc |= allocate(s->rhoUsx, nc, "cudaMalloc strict rhoUsx");
@@ -1550,15 +1530,20 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
         rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
-        rc |= allocate(s->reception.bedMomentum, 3*nc, "cudaMalloc packed-bed momentum");
-        rc |= allocate(s->reception.bedMass, nc, "cudaMalloc packed-bed mobile mass");
-        rc |= allocate(s->reception.bedActive, 1, "cudaMalloc packed-bed flag");
-        if (!rc && (cudaMemset(s->reception.bedMomentum,0,3*nc*sizeof(double))!=cudaSuccess
-            || cudaMemset(s->reception.bedMass,0,nc*sizeof(double))!=cudaSuccess
-            || cudaMemset(s->reception.bedActive,0,sizeof(int))!=cudaSuccess))
+        rc |= allocate(s->reception.bed, nc, "cudaMalloc packed-bed state");
+        rc |= allocate(s->reception.bedRemaining, np, "cudaMalloc packed-bed remaining time");
+        rc |= allocate(s->reception.bedWallImpulse, 3*nc, "cudaMalloc packed-bed support impulse");
+        rc |= allocate(s->reception.bedActive, 1, "cudaMalloc packed-bed count");
+        if (!rc)
         {
-            setLastError("cudaMemset packed-bed state",cudaGetLastError());
-            rc |= 1;
+            auto error=cudaMemset(s->reception.bed,0,nc*sizeof(ugkp::PackingBedCell));
+            if (error==cudaSuccess) error=cudaMemset(s->reception.bedWallImpulse,0,3*nc*sizeof(double));
+            if (error==cudaSuccess) error=cudaMemset(s->reception.bedActive,0,sizeof(int));
+            if (error!=cudaSuccess)
+            {
+                setLastError("cudaMemset packed-bed state",error);
+                rc |= 1;
+            }
         }
         rc |= allocate(s->mobilePackingPredictedMass, nc, "cudaMalloc predicted packing mass");
         rc |= allocate(s->packingCellCount, nc, "cudaMalloc packing cell counts");
