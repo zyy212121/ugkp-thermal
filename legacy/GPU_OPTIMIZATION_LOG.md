@@ -4087,3 +4087,11 @@ meshMotion
 - 两个求解器在全部颗粒接触面统一执行覆盖概率判定、碰床回到壁速及同壁重复撞击保护。固粒按实际裸露率接受，液滴沿用 acceptanceCoverage。换热面积上限 maximumCoverage 与两相接受规律均不变。
 - 删除两端输入选项、运行时输出字段、主机与 CUDA 配置参数、设备开关及逐颗粒开关判断。接触模块初始化时一并分配拒绝统计。关闭传热仍在追踪时刷新同壁保护，开启传热仍复用透镜邻壁搜索。
 - FP32、FP64 新检查点不再写入此选项，旧记录末尾的历史字段仅跳过。CHMT 的 shearDetachment 仍需手动设置 enabled true，脱附后直接设置同壁保护。剪切屏蔽始终独立于脱附开关。
+
+## 2026-12-13　五十八、CHMT 颗粒冲蚀分开计算法向变形和切向切削
+
+- meshMotion.recession.particleErosion 的默认 model 改为 cuttingDeformation。保留 referenceYield（参考速度下正撞的壁材损失质量与入射颗粒质量之比）、referenceSpeed（m/s）、referenceDiameter（m）和 diameterExponent。旧角度公式可显式选用 model Oka。hardnessGPa 和 angleExponent1/2 仅允许用于 Oka。启动时输出 CHMT_IMPACT_LAW。
+- 采用 US Bureau of Mines RI 9490 式 (4) 的无截距归一化特例，角度从壁面起算。令 u 为速比，s、c 为入射角正弦和余弦。变形项为 s² u^p，切削项为 (R−0.25) u^q √(2s) (c/cos30°)^(3/2)。两项之和乘正撞基准、粒径修正和入射颗粒包质量。p 为 velocityExponent，q 为 cuttingVelocityExponent，R 为参考速度下的 yieldRatio30 即 E30/E90。默认值 2.35、2、2.5 仅作延性材料数值起点。角度幂次为开发选取，需按颗粒与基底组合验证。R=0.25 对应纯变形。两种速度指数允许任意正值，p=q 时角度响应与速度解耦。
+- 仅在真实接收的反弹固粒分支求值。默认切削速度项使用乘法，角度项用法向速度投影和平方根，无反三角函数。沿用原有的 GPU 撞击质量累加、供体限幅和材料推移分账，不重复乘裸露率。覆盖保护、剪切脱附、液滴行为不变。
+- tool/CHMT/fit_impact_erosion.py 从同一粒径、材料组合的 speed_m_s、yield90、yield30 三列数据读取质量比（kg/kg）。用 --diameter 和 --speed 指定参考粒径与速度。先从 30° 实测值扣除四分之一的正撞值，再对两个分量分别作对数回归。单速度只设幅值和比值。标定范围外应重新核对速度响应。
+- GPU 双精度和单精度回归覆盖间歇撞击、壁面事件、组合推移与膨胀、30° 和 60° 斜撞、速度指数反向排序与显式 Oka。两组原始钢材的单正撞锚点对照改善，额外钢材中存在显式 Oka 更准确的组合。模型和系数应使用独立速度与角度数据选择。
