@@ -31,8 +31,8 @@ struct ImplicitWindowStorage {
     Buffer<MaterialWindowCell> exchange;
     Buffer<ImplicitWindowRemovalSum> removed;
     Buffer<ImplicitWindowRemoval> removals;
-    Buffer<Real> shearDemand;
-    Buffer<PhysicalReal> shearFraction;
+    Buffer<Real> shearDemand,impactDemand;
+    Buffer<PhysicalReal> mechanicalFraction;
     Buffer<MaterialInventoryCarry> committedCarry,trialCarry;
     Buffer<unsigned> receivers;
     Buffer<int> surfaceOffsets,surfaceFaces,surfaceCells;

@@ -29,7 +29,9 @@ __device__ void finalizeOneThermalizedStuckParticle
          || s.pStuck[i] == Foam::gpuThermal::particleWallTransientDeposit;
         if (!transientContact)
         {
+#if !GPU_CONTACT_SEPARATE_AGE
             GPU_CONTACT_AGE(s, i) = GPU_CONTACT_TIME_ZERO;
+#endif
             s.puxOld[i] = GPU_OPERATOR_R(0.0);
             s.puyOld[i] = GPU_OPERATOR_R(0.0);
             s.puzOld[i] = GPU_OPERATOR_R(0.0);
@@ -95,7 +97,9 @@ __device__ void finalizeOneThermalizedStuckParticle
         capillary, intactArea, sampledSpecificEnergy
     );
 
+#if !GPU_CONTACT_SEPARATE_AGE
     GPU_CONTACT_AGE(s, i) = finiteContact ? contactAge : GPU_CONTACT_TIME_ZERO;
+#endif
 #if GPU_CONTACT_SEPARATE_AGE
     s.pTheta[i] = GPU_OPERATOR_R(0.0);
 #endif

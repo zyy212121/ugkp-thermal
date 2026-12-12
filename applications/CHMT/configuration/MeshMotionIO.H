@@ -23,6 +23,22 @@ inline void readGasShear(const Foam::dictionary& d,GasShearLaw& law){
     require(finite(law.inverseSpan)&&law.criticalStress*(PhysicalReal(1)-law.strengthLoss)>0,
         "gasShear weakening range is not representable at the selected precision");
 }
+inline void readParticleErosion(const Foam::dictionary& d,ugkp::thermal::ParticleErosionLaw& e){
+    e.referenceYield=readNumber(d,"referenceYield");
+    e.referenceSpeed=readNumber(d,"referenceSpeed");
+    e.referenceDiameter=readNumber(d,"referenceDiameter");
+    e.velocityExponent=readNumber(d,"velocityExponent",e.velocityExponent);
+    e.diameterExponent=readNumber(d,"diameterExponent",e.diameterExponent);
+    e.hardnessGPa=readNumber(d,"hardnessGPa",e.hardnessGPa);
+    e.angleExponent1=readNumber(d,"angleExponent1",e.angleExponent1);
+    e.angleExponent2=readNumber(d,"angleExponent2",e.angleExponent2);
+    require(finite(e.referenceYield)&&e.referenceYield>0&&finite(e.referenceSpeed)&&e.referenceSpeed>0
+        &&finite(e.referenceDiameter)&&e.referenceDiameter>0&&finite(e.hardnessGPa)&&e.hardnessGPa>0
+        &&finite(e.velocityExponent)&&e.velocityExponent>0&&finite(e.diameterExponent)
+        &&finite(e.angleExponent1)&&e.angleExponent1>0&&finite(e.angleExponent2)&&e.angleExponent2>=0,
+        "invalid particleErosion Oka law, require positive referenceYield [kg/kg], referenceSpeed [m/s], "
+        "referenceDiameter [m], hardnessGPa, velocityExponent, angleExponent1 and nonnegative angleExponent2");
+}
 inline void readMeshMotion(const Foam::dictionary& d,MeshMotionConfig& motion) {
     const auto policy=text(d,"policy");
     const bool coupled=policy=="CoupledRecessionThermalExpansion";
@@ -38,9 +54,10 @@ inline void readMeshMotion(const Foam::dictionary& d,MeshMotionConfig& motion) {
         motion.policy=policy=="Static" ? MeshMotionPolicy::Static :
             policy=="CoupledRecession" ? MeshMotionPolicy::CoupledRecession : MeshMotionPolicy::PrescribedSinusoidal;
     }
-    motion.gasShear={};
+    motion.gasShear={};motion.particleErosion={};
     if(hasSurfaceRecession(motion.policy)&&d.found("recession")){
         const auto& recession=d.subDict("recession");
+        if(recession.found("particleErosion"))readParticleErosion(recession.subDict("particleErosion"),motion.particleErosion);
         if(recession.found("gasShear"))readGasShear(recession.subDict("gasShear"),motion.gasShear);
     }
     motion.amplitude=readVector(d,"amplitude");

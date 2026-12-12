@@ -31,7 +31,8 @@ struct CpuMaterialControls {
         energyRelativeTolerance=PhysicalReal(1e-10);
 };
 struct CpuMaterialReport {
-    ShearRemoval shear{};
+    MechanicalRemoval shear{},impact{};
+    Real strippedMass=0;
     MaterialFailureOrigin failureOrigin=MaterialFailureOrigin::None;
     std::uint64_t materialSteps=0,sourceAuditSamples=0,sourceAuditPopulation=0;
     int implicitIterations=0,geometrySolves=0,materialLinearSolves=0,materialLinearIterations=0;

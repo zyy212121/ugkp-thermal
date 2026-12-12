@@ -14,7 +14,8 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     }
     std::vector<Real> targets(count);
     auto remainder=base.solidSweepRemainder;
-    bool needsMotion=false;
+    bool needsMotion=false,newTarget=false;
+    bool balanceMechanical=p.meshMotion.hasMechanicalRemoval();
     for(std::size_t f=0;f<count;++f){
         const bool mobile=surface.ablating.empty()||surface.ablating[f];
         const int c=surface.solidCell[f];
@@ -38,11 +39,23 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
             }
         }
         const Real previous=remainder.empty()?0:remainder[f];
+        newTarget|=targets[f]!=0;
         needsMotion|=targets[f]+previous!=0;
+        // A prescribed support retains its complete trajectory.
+        if(balanceMechanical&&mag(next.surfaceFront[f].baseVelocity)>0)balanceMechanical=false;
         next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],targets[f],surface.area[f],dt);
     }
     if(coupled)coupled->faceVolume.assign(count,0);
-    if(!needsMotion){
+    // An isolated impact may leave opposite face errors with zero net volume.
+    // Carry these until the next physical recession instead of moving a resting body.
+    if(!needsMotion||(balanceMechanical&&!newTarget)){
+        if(newTarget){
+            // Every new target cancels its own carry. Actual sweep is zero.
+            remainder.clear();
+            next.surfaceFront=dryGeometryAux(base);
+            for(std::size_t f=0;f<count;++f)
+                next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],0,surface.area[f],dt);
+        }
         next.solidSweepRemainder=std::move(remainder);
         return true;
     }
@@ -52,15 +65,27 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     SweepConstraintReport motion;
     auto controls=materialSweepControls(p.numerics.meshMotion);
     if(coupled)controls.deviceSweepOutput=coupled->deviceOutput;
-    if(p.meshMotion.gasShear.rate>0){
+    std::vector<Real> savedCarry;
+    if(balanceMechanical){
         if(!bodies.update(base.solidMesh,error))return false;
+        // When only some disconnected solids recede, mask dormant bodies for
+        // the geometry solve alone. The inventory still owns the full carry.
+        auto& carry=old.solidSweepRemainder;
+        if(bodies.bodies>1&&!carry.empty()){
+            std::vector<unsigned char> active(bodies.bodies,0);
+            for(std::size_t f=0;f<count;++f)
+                if(targets[f]!=0)active[bodies.component[surface.solidCell[f]]]=1;
+            for(std::size_t f=0;f<count;++f){
+                if(carry[f]==0||active[bodies.component[surface.solidCell[f]]])continue;
+                if(savedCarry.empty())savedCarry=carry;
+                carry[f]=0;
+            }
+        }
         controls.cellBody=&bodies.component;
         controls.materialFaces=int(count);
         controls.bodyVolume.resize(bodies.bodies);
         for(std::size_t f=0;f<count;++f){
-            // A prescribed tangential support must retain its exact trajectory.
-            if(mag(old.surfaceFront[f].baseVelocity)>0){controls.bodyVolume.clear();break;}
-            const auto previous=old.solidSweepRemainder.empty()?0:old.solidSweepRemainder[f];
+            const auto previous=carry.empty()?0:carry[f];
             controls.bodyVolume[bodies.component[surface.solidCell[f]]]+=targets[f]+previous;
         }
     }
@@ -70,6 +95,7 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
             error+="; the recession step of this coupling window cannot be resolved by the mesh, reduce thermalCoupling.solidContactCouplingInterval";
         return false;
     }
+    if(!savedCarry.empty())old.solidSweepRemainder.swap(savedCarry);
     if(!updateMaterialSweepRemainder(old,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,error,p.diagnostics))return false;
     if(coupled)coupled->moved=true;
     ++report.geometrySolves;
@@ -208,10 +234,12 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
             return data_->expansion.publish(base,physics,window.end-window.begin,next,report,error,recession);
         }))return false;
     }
+    report.strippedMass=receipt.strippedMass;
     next.budget.boundaryEnergy+=receipt.boundaryEnergy;
-    if(data_->model.physics.meshMotion.gasShear.rate>0){
-        report.shear=receipt.shear;
-        debitShearOutflow(next.budget,data_->model.physics,report.shear);
+    if(data_->model.physics.meshMotion.hasMechanicalRemoval()){
+        report.shear=receipt.shear;report.impact=receipt.impact;
+        debitMechanicalOutflow(next.budget,data_->model.physics,report.shear);
+        debitMechanicalOutflow(next.budget,data_->model.physics,report.impact);
     }
     report.materialSteps=1;report.implicitIterations=receipt.iterations;report.implicitConverged=receipt.converged;
     report.massResidual=receipt.massResidual;report.thermalResidual=receipt.energyResidual;

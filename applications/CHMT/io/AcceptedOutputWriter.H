@@ -155,7 +155,7 @@ public:
         if (selected.fields || selected.checkpoint) {
             auto report=withReport(summary,[&](auto&) {
                 copy=std::make_unique<HostState>(state);
-                if(selected.fields&&model_.physics.meshMotion.gasShear.rate>0&&sizeof(PhysicalReal)<sizeof(Real))
+                if(selected.fields&&model_.physics.meshMotion.hasMechanicalRemoval()&&sizeof(PhysicalReal)<sizeof(Real))
                     material.snapshotMaterialInventoryCarry(carry);
                 if(selected.fields&&model_.physics.meshMotion.elastic)material.snapshotMechanics(state,mechanics);
                 fieldTransfer_.freeze(backend,state,captureRadiation,selected.fields&&heatInterval>0);

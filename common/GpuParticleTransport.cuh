@@ -6,6 +6,43 @@
 #if GPU_OPERATOR_THERMAL
 #include "ParticleWallCoverage.H"
 #include "wall/ParticleSpreadEligibility.H"
+#include "wall/ParticleImpactErosion.H"
+
+// Keep the nonlinear law outside the flight walk. A null ledger disables
+// erosion without changing either the phase decision or the random stream.
+template<class State>
+__device__ __noinline__ void addAcceptedSolidImpact
+(
+    const State& s, int i, int face, double ux, double uy, double uz,
+    double nx, double ny, double nz
+)
+{
+    const double dm = ugkp::thermal::particleImpactErosionMass
+    (
+        s.particleSurface.erosion, s.pm[i], s.pd[i],
+        ux*ux + uy*uy + uz*uz, ux*nx + uy*ny + uz*nz
+    );
+    if (dm != 0) atomicAdd(s.particleSurface.impactMass + face, dm);
+}
+
+template<class State>
+__device__ __forceinline__ auto accountSolidImpact
+(
+    const State& s, int i, int face, double ux, double uy, double uz,
+    double nx, double ny, double nz, int
+) -> decltype((void)s.particleSurface.impactMass)
+{
+    if (s.particleSurface.impactMass)
+        addAcceptedSolidImpact(s,i,face,ux,uy,uz,nx,ny,nz);
+}
+
+// Other thermal backends can track wall contacts without an erosion ledger.
+template<class State>
+__device__ __forceinline__ void accountSolidImpact
+(
+    const State&, int, int, double, double, double, double, double, double, long
+) {}
+
 
 __device__ __noinline__ int spreadMarkerAtCrossing
 (
@@ -286,12 +323,6 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     reflect(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
                 }
             };
-            if (solidImpact)
-            {
-                resumeReflectedFlight();
-                continue;
-            }
-
             const auto wallUx = ugkwp::particleWallVelocityX(s,globalFaceId);
             const auto wallUy = ugkwp::particleWallVelocityY(s,globalFaceId);
             const auto wallUz = ugkwp::particleWallVelocityZ(s,globalFaceId);
@@ -328,7 +359,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                 const GPU_OPERATOR_REAL occupied =
                     s.particleWallOccupiedContactArea[globalFaceId]/s.magSf[globalFaceId];
                 const GPU_OPERATOR_REAL acceptance =
-                    ugkp::wallContactAcceptance(occupied, s.particleWallAcceptanceCoverage);
+                    ugkp::wallImpactAcceptance(occupied, s.particleWallAcceptanceCoverage, solidImpact);
                 bool rejected = !(acceptance > GPU_OPERATOR_R(0.0));
                 if (!rejected && acceptance < GPU_OPERATOR_R(1.0))
                 {
@@ -354,6 +385,15 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     }
                     break;
                 }
+            }
+            // Only the accepted solid branch can erode. A blocked liquid
+            // that freezes near this wall is still subject to the lock above.
+            if (solidImpact)
+            {
+                if constexpr (!Preview)
+                    accountSolidImpact(s,i,globalFaceId,vxStep-wallUx,vyStep-wallUy,vzStep-wallUz,nx,ny,nz,0);
+                resumeReflectedFlight();
+                continue;
             }
             const unsigned char wallInteractionType =
                 particleWallFaceInteraction(s,globalFaceId);

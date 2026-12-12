@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.H"
+#include "../../../common/wall/ParticleImpactErosion.H"
 
 namespace chmt {
 // Keep the existing policy values stable in checkpoint identities.
@@ -20,7 +21,17 @@ struct GasShearLaw {
     PhysicalReal onset=0,inverseSpan=0,strengthLoss=0;
 };
 
+// Separate from recession: a bonded particle can be stripped from a fixed wall.
+struct ShearDetachmentLaw {
+    Real criticalStress=0,timeScale=0,exponent=1;
+};
+
 struct MeshMotionConfig {
+    ugkp::thermal::ParticleErosionLaw particleErosion{};
+    ShearDetachmentLaw shearDetachment{};
+    CHMT_HD bool hasMechanicalRemoval()const{
+        return gasShear.rate>0||particleErosion.referenceYield>0;
+    }
     GasShearLaw gasShear{};
     MeshMotionPolicy policy=MeshMotionPolicy::Static;
     Vec3 amplitude{},spatialWaveNumber{},spatialOrigin{};

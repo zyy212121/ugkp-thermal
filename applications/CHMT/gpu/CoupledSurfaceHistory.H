@@ -7,7 +7,7 @@ namespace chmt {
 
 struct CoupledSurfaceDownload {
     PhysicalVec3 solidImpulse{};
-    Real shearMass=0;
+    Real shearMass=0,impactMass=0,strippedMass=0;
     GasPrimitive bulk{};GasGradient gradient{};PhysicalVec3 traction{};
     WallFaceSample acceptedWall{};
     ExchangePacket primary{},pore{};

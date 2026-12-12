@@ -4072,3 +4072,12 @@ meshMotion
 - 均配比移除凝聚物、孔隙气、反应进度和内能，碎屑直接离域，登记质量、组分、元素和能量。无拉格朗日碎屑生成或气相反吹。CHMT_GAS_SHEAR 输出每窗请求量、移除量、能量和限幅单元数。
 - 固定端点造成逐面扫掠约束不相容时，对无额外支承运动的剪切推移按独立固体的扫掠体积三次多项式修正轨迹，再做固体和气体网格认证。逐面残差仍按既有规则保留。FP32 依据最终有向面通量重建凝聚相库存和能量目标，并纳入重力功、壁面交换和导热，跨窗口保存舍入低位，写场合并高低位。未改检查点格式，低位仅在同次运行中延续。
 - tool/CHMT/gas_shear_test.cu 验证切向投影、反向剪切、非线性、热弱化、共用供体限幅和外排守恒。独立 benchmark 副本用于双精度路径及与热化学、膨胀组合的数值验证。
+
+## 2026-12-13　五十六、固液撞壁统一判定、固粒冲蚀和附着颗粒剪切脱附
+
+- 共用热颗粒追踪器先执行同壁保护和一次覆盖判定。softRejection 开启时，固态颗粒按实际裸露率接受，液滴按原 acceptanceCoverage 接受。拒绝的两相均回到壁速并保持可移动。真实反弹之前仅对接受的纯固粒按壁面相对入射速度、入射角、粒径和颗粒包代表质量计算 Oka 冲蚀。预追踪、碰床及锁定期间不登记。所有接触面的运动规则相同，只有允许退移的面向固体提交损失量。
+- chmtProperties 的 meshMotion.recession.particleErosion 只随推移启用。必填 referenceYield（kg/kg）、referenceSpeed（m/s）、referenceDiameter（m）。可指定 velocityExponent、diameterExponent、hardnessGPa、angleExponent1、angleExponent2。默认形状常数取示例值，须按材料标定。冲蚀为单向经验模型，保持原反弹，不增加断裂热或拉格朗日碎屑。
+- 剪切直接退蚀始终只使用裸露面积，阈值使用实际局部切应力。gasLoads 保留法向载荷，去掉覆盖部分的直接切向载荷。气体仍承受完整反力，覆盖部分由附着层承担，不因关闭脱附转给基底。占用含瞬态接触与长期沉积，不含透镜或伪沉积。
+- particleProperties 的 gpuResidentStuckModel.shearDetachment 必须显式设置 enabled true，指定 criticalShearStress（Pa）、timeScale（s）及可选 exponent（默认 1）。与气流侵蚀、碰撞弛豫脱附独立。按气相积分阶段累计超临界幂律等效暴露时间，复用附壁目录和已沉积态空闲的 contactAge 秒数，仅长期沉积可剪切释放。达到 timeScale 后还原原颗粒焓和质量，以壁速释放并保留同壁保护。CHMT_SHEAR_DETACHMENT 登记重新移动的颗粒质量，不计外排。
+- 两种机械侵蚀按单元共享化学和孔隙交换后的库存。一次限幅，分机制输出 CHMT_GAS_SHEAR 和 CHMT_PARTICLE_EROSION，复用质量、能量、网格推移和 FP32 舍入补偿。tool/CHMT/particle_erosion_test.C 及 gas_shear_test.cu 覆盖判定、角度规律、载荷分配、脱附时钟和共用供体。
+- 单次局部冲击后，固定端点可能留下正负相抵的逐面扫掠余量。无支承运动时各独立固体只在新增退移时使用余量，间歇窗口不为余量单独推动网格。结算仍用原余量加物理目标减实际扫掠量，膨胀阶段独立执行。

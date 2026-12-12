@@ -16,6 +16,17 @@ inline Real wallContactAcceptance(Real occupiedFraction, Real threshold)
     return Real(1) - occupiedFraction/threshold;
 }
 
+// A solid impact needs one exposed point. Liquid spreading needs room
+// for a footprint. Both phases make exactly one contact decision.
+template<class Real>
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline Real wallImpactAcceptance(Real occupiedFraction, Real liquidThreshold, bool solidImpact)
+{
+    return wallContactAcceptance(occupiedFraction, solidImpact ? Real(1) : liquidThreshold);
+}
+
 template<class Real>
 #ifdef __CUDACC__
 __host__ __device__

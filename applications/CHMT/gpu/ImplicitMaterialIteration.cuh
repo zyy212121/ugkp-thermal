@@ -12,7 +12,7 @@ struct IterationView {
     const Real* swept;
     const PhysicalReal* nativeVolume;
     const MaterialWindowCell* exchange;
-    const PhysicalReal* shearFraction;
+    const PhysicalReal* mechanicalFraction;
     const MaterialInventoryCarry* committedCarry;
     MaterialInventoryCarry* trialCarry;
     const int* incidentOffsets;
@@ -60,7 +60,7 @@ __global__ void startCells(IterationView v){
         }
         fixed[k]=maxValue(PhysicalReal(0),after);
     }
-    const PhysicalReal retained=v.shearFraction?PhysicalReal(1)-v.shearFraction[c]:PhysicalReal(1);
+    const PhysicalReal retained=v.mechanicalFraction?PhysicalReal(1)-v.mechanicalFraction[c]:PhysicalReal(1);
     for(int r=0;r<Nr;++r)fixed[Nc+Ns+r]=q.progress[r]*retained;
     auto energy=exchange.energy;
     if(v.committedCarry)energy.add(v.committedCarry[c].energy);
@@ -284,7 +284,7 @@ __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
 // The colored updates change a large absolute cell inventory in small increments.
 // Recombine only the accepted face values, then retain the rounding error on device.
 __device__ inline bool carryEnergy(IterationView v,int c){
-    return v.committedCarry&&(v.report->shear.requested>0||v.committedCarry[c].energy!=0);
+    return v.committedCarry&&(v.report->shear.requested>0||v.report->impact.requested>0||v.committedCarry[c].energy!=0);
 }
 __device__ inline EnergyReal energyWithCarry(IterationView v,int c,Real base,Real delta){
     const EnergyReal high=EnergyReal(base+delta);

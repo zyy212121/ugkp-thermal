@@ -139,7 +139,12 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     if(record.failed)return;
     const int face=faces[slot];const auto& geometry=supplied[slot];const auto w=sampleResidentGasWallFace(wallProgram,count,position,slot);
     const auto& p=*physics;
-    if(firstStage)record.particleHeatAtBegin=v.particleWall.contactHeat(face);
+    if(firstStage){
+        record.ablating=geometry.ablating;
+        record.particleHeatAtBegin=v.particleWall.contactHeat(face);
+        if(v.particleWall.impactMass)v.particleWall.impactMass[face]=0;
+        if(v.particleWall.stripping)v.particleWall.stripping[face]={};
+    }
     record.acceptedWall=w;
     record.sample=readCoupledSurfaceSample(v,face,p.singleGasSpecies);
     GasWallInput input;
@@ -150,6 +155,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
         v.particleWall.representedContactArea[face],input.exposedGasHeatFraction)){
         record.failed=1;return;}
 
+    record.bareFraction=input.exposedGasHeatFraction;
     input.primaryKind=w.primaryKind;input.normalSpeed=w.normalVelocity;input.sweptVolume=geometry.sweptVolume;
     PhysicalReal massFlux=0;
     for(int s=0;s<Ns;++s){input.speciesRate[s]=w.speciesRate[s];input.poreRate[s]=w.poreRate[s];input.poreSweepRate[s]=w.poreSweepRate[s];
@@ -214,25 +220,35 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     auto primary=scaledIntervalPacket(record.rates.primary,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);primary.consumerMask=ConsumeGas;
     auto pore=scaledIntervalPacket(record.rates.pore,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);pore.consumerMask=ConsumeGas;
     addIntervalPacket(record.primary,primary);addIntervalPacket(record.pore,pore);
-    const auto& law=physics->meshMotion.gasShear;
-    if(law.rate>0&&supplied[slot].ablating){
-        const int f=faces[slot];
-        const auto& wall=record.acceptedWall;
-        const PhysicalVec3 sf={state->Sfx[f],state->Sfy[f],state->Sfz[f]};
-        // Integrate before averaging. Stage reversal must not cancel erosion.
-        const Real dm=shearStageMass(law,record.rates.traction,sf,state->magSf[f],
-            wall.temperature,wall.temperatureLow,ledgerDt,scale);
-        if(!finite(dm)||dm<0){record.failed=1;return;}
-        record.shearMass+=dm;
+    const auto& motion=physics->meshMotion;
+    const int f=faces[slot];
+    const PhysicalVec3 sf={state->Sfx[f],state->Sfy[f],state->Sfz[f]};
+    const PhysicalReal area=state->magSf[f];
+    const bool erode=motion.gasShear.rate>0&&record.ablating;
+    auto* stripping=state->particleWall.stripping;
+    if(erode||stripping){
+        const auto tau=acceptedShear(record.rates.traction,sf,area,scale);
+        if(!finite(tau)||tau<0){record.failed=1;return;}
+        // Each RK stage contributes at its actual stress and exposed area.
+        if(erode){
+            const auto& wall=record.acceptedWall;
+            const Real dm=shearMassOnBareArea(motion.gasShear,tau,area,wall.temperature,
+                wall.temperatureLow,ledgerDt,record.bareFraction);
+            record.shearMass+=dm;
+            if(!finite(record.shearMass)||dm<0){record.failed=1;return;}
+        }
+        if(stripping){
+            auto& clock=stripping[f].exposureSeconds;
+            clock+=shearExposureTime(tau,motion.shearDetachment,ledgerDt);
+            if(!finite(clock)||clock<0){record.failed=1;return;}
+        }
     }
-    if(physics->meshMotion.gasLoads){
-        // Take only the reaction to pressure and shear, without advected mass momentum.
+    if(motion.gasLoads){
         const auto v=record.rates.trace.velocity;
-        record.solidImpulse.x+=PhysicalReal(v.x*primary.mass-primary.momentum.x);
-        record.solidImpulse.y+=PhysicalReal(v.y*primary.mass-primary.momentum.y);
-        record.solidImpulse.z+=PhysicalReal(v.z*primary.mass-primary.momentum.z);
+        const PhysicalVec3 full={PhysicalReal(v.x*primary.mass-primary.momentum.x),
+            PhysicalReal(v.y*primary.mass-primary.momentum.y),PhysicalReal(v.z*primary.mass-primary.momentum.z)};
+        record.solidImpulse+=substrateImpulse(full,record.rates.traction,sf,area,record.bareFraction,ledgerDt,scale);
     }
-
 
     for(int s=0;s<Ns;++s){record.acceptedWall.speciesRate[s]*=scale;
         record.acceptedWall.poreRate[s]*=scale;record.acceptedWall.poreSweepRate[s]*=scale;}

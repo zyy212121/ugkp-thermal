@@ -43,7 +43,7 @@ bool configureColors(MaterialBackend& b,const HostMesh& m){
 IterationView view(MaterialBackend& b){
     auto& s=b.implicit;auto transport=b.workspace();transport.splitFlux=s.splitFlux.data();
     return {b.mesh(),transport,b.devicePhysics.data(),b.initial.data(),b.next.data(),b.initialVolumes.data(),s.swept.data(),
-        s.nativeVolume.data(),s.exchange.data(),s.shearFraction.data(),s.committedCarry.data(),s.trialCarry.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
+        s.nativeVolume.data(),s.exchange.data(),s.mechanicalFraction.data(),s.committedCarry.data(),s.trialCarry.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
         int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.temperatureOffsetLow.data(),s.solutionLow.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
         s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
@@ -124,7 +124,7 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(b.initial.data());signature.add(b.next.data());signature.add(b.initialVolumes.data());
     signature.add(b.devicePhysics.data());signature.add(s.controls.data());signature.add(s.exchange.data());
     signature.add(s.committedCarry.data());signature.add(s.trialCarry.data());
-    signature.add(s.shearFraction.data());signature.add(s.shearDemand.data());
+    signature.add(s.mechanicalFraction.data());signature.add(s.shearDemand.data());signature.add(s.impactDemand.data());
     signature.add(s.face.data());signature.add(s.face.size());signature.add(s.swept.data());
     signature.add(s.incident.data());signature.add(s.incidentOffsets.data());signature.add(s.orderedFaces.data());
     signature.add(s.conductionFace.data());

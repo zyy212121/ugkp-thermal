@@ -4949,7 +4949,8 @@ int prepareParticleGasInterval(void* handle,cudaStream_t stream) {
 ParticleWallExchangeView particleWallExchange(void* handle) {
     auto* s=asState(handle);
     return s?ParticleWallExchangeView{s->particleWallDepositedEnergy,s->particleWallReflectedEnergy,
-        s->particleWallOccupiedContactArea,s->nFaces}:ParticleWallExchangeView{};
+        s->particleWallOccupiedContactArea,s->nFaces,
+        s->particleSurface.impactMass,s->particleSurface.stripping}:ParticleWallExchangeView{};
 }
 const GpuReal* particleGasVolumeFraction(void* handle) {
     auto* s=asState(handle);return s?s->epsGPrev:nullptr;

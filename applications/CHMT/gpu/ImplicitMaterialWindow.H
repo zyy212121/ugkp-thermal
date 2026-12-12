@@ -21,7 +21,8 @@ struct GasWindowProgress;
 struct IntervalRadiationDeviceView;
 struct ImplicitWindowRemoval {PhysicalReal mass[Nc]{};};
 struct ImplicitWindowReport {
-    ShearRemoval shear{};
+    MechanicalRemoval shear{},impact{};
+    Real strippedMass=0;
     std::uint64_t frames=0;
     int iterations=0,linearSolves=0,linearIterations=0;
     bool initialized=false,linearPrepared=false,requiresLinearSolve=false,complete=false,converged=false,capacity=false;

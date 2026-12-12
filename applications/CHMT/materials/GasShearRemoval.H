@@ -6,8 +6,8 @@
 namespace chmt {
 // Each donor loses a piece of its original material. Accepted chemistry and pore
 // outflow have first claim on that inventory. No new gas species are generated.
-CHMT_HD inline bool detachShearMaterial(const SolidQ& q,MaterialWindowCell& exchange,
-    Real demand,PhysicalReal& fraction,ShearRemoval& removed){
+CHMT_HD inline bool detachMechanicalMaterial(const SolidQ& q,MaterialWindowCell& exchange,
+    Real demand,PhysicalReal& fraction,MechanicalRemoval& removed){
     fraction=0;
     if(demand==0)return true;
     if(!(demand>0)||!finite(demand))return false;
@@ -42,7 +42,7 @@ CHMT_HD inline bool detachShearMaterial(const SolidQ& q,MaterialWindowCell& exch
     return finite(piece.energy);
 }
 
-inline void debitShearOutflow(Budget& budget,const PhysicsConfig& p,const ShearRemoval& lost){
+inline void debitMechanicalOutflow(Budget& budget,const PhysicsConfig& p,const MechanicalRemoval& lost){
     budget.boundaryMass-=lost.dryMass()+lost.poreMass();
     budget.boundaryEnergy-=lost.energy;
     for(int s=0;s<Ns;++s)budget.boundarySpecies[s]-=lost.pore[s];

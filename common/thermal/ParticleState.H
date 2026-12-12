@@ -27,6 +27,8 @@ struct ParticleState {
     std::uint64_t id=0;int cell=-1,face=-1,state=0;
     Vector position{};PhysicalVector velocity{};
     GpuReal mass=0,energy=0,diameter=0,contactArea=0;
+    // Transient: elapsed contact time. Deposited: equivalent above-threshold
+    // shear exposure in seconds, reset at deposition. Mobile: zero.
     GpuTime contactAge=0,contactDuration=0;
     std::uint64_t rng=0;
     ParticleThermalHistory thermal{};
