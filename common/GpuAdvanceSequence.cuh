@@ -3,6 +3,9 @@
 
 
 #include "gpu/AdvanceState.cuh"
+#if GPU_OPERATOR_THERMAL
+#include "thermal/GpuParticleCellLayout.cuh"
+#endif
 
 #ifndef UGKP_ADVANCE_TRIAL_POLICY
 #define UGKP_ADVANCE_TRIAL_POLICY SharedGasTrialPolicy
@@ -105,6 +108,10 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
 #ifdef UGKWP_STEADY_APPLICATION
     appendSteadyAcceptance(state,owner,body,physicalDone,loop);
 #else
+#if GPU_OPERATOR_THERMAL
+    // Reuse existing batch boundaries without interrupting the inner step loop.
+    if(split)physicalDone=appendParticleCellLayout(state,owner,body,physicalDone);
+#endif
     if(owner.extension)physicalDone=owner.extension->appendTo(body,physicalDone,owner.state,owner.request,owner.stream);
     appendRecorded(body,{physicalDone},owner.stream,[&]{
         completeThermalSegment<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,loop,owner.deviceProgress);
