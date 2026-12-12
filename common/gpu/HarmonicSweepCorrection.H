@@ -65,7 +65,8 @@ public:
     ~HarmonicSweepCorrection();
     HarmonicSweepDeviceView view()const;
     ExecutionGraphNode appendTo(ExecutionGraph,ExecutionGraphNode,
-        const HarmonicSweepDeviceProblem* deviceProblem);
+        const HarmonicSweepDeviceProblem* deviceProblem,bool snapshotRequest=true);
+    // A Newton step borrows the request captured before the enclosing loop.
     ExecutionGraphNode appendBorrowed(ExecutionGraph,ExecutionGraphNode,const Point*,const double* rhs,
         const double* consistency,double rankTolerance,SweepPlanarityView);
     void solveDevice(const HarmonicSweepDeviceProblem*,void* stream=nullptr);

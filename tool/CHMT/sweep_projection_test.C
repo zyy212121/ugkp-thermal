@@ -65,6 +65,27 @@ int main(){
                 close(values[i]/scale,want);close(actual/scale,want);
             }
             for(int v:{0,1,6,7,8,9,14,15})close(r.correction[v].z,0);
+            if(scale==1.){
+                // A later Newton step sees a different feasible profile from
+                // an earlier tangent plane. Refit the original request.
+                const double previous[]={-2,-4,0,-.5,-2,-1.5};
+                double nested[]={-2,-2,0,-.5,-2,-1.5,1.e-13};
+                Point* points=nullptr;double* input=nullptr;
+                check(cudaMalloc(&points,d.points.size()*sizeof(Point)));
+                check(cudaMalloc(&input,sizeof(nested)));
+                check(cudaMemcpy(points,d.points.data(),d.points.size()*sizeof(Point),cudaMemcpyHostToDevice));
+                check(cudaMemcpy(input,nested,sizeof(nested),cudaMemcpyHostToDevice));
+                check(cudaMemcpy(d.adjustedTargets,previous,sizeof(previous),cudaMemcpyHostToDevice));
+                cudaGraph_t graph{};cudaGraphExec_t run{};
+                check(cudaGraphCreate(&graph,0));
+                solve.appendBorrowed(graph,nullptr,points,input,input+6,1.e-11,{});
+                check(cudaGraphInstantiateWithFlags(&run,graph,0));
+                check(cudaGraphLaunch(run,nullptr));check(cudaDeviceSynchronize());
+                check(cudaMemcpy(values.data(),d.adjustedTargets,sizeof(previous),cudaMemcpyDeviceToHost));
+                check(cudaGraphExecDestroy(run));check(cudaGraphDestroy(graph));
+                check(cudaFree(input));check(cudaFree(points));
+                for(int i=0;i<6;++i)close(values[i],expected[i]);
+            }
         }
     }
     check(cudaFree(d.adjustedTargets));

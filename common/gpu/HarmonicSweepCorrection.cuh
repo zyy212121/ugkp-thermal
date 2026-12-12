@@ -165,14 +165,14 @@ HarmonicSweepDeviceView HarmonicSweepCorrection::view()const{
     const auto& d=*data_;return {d.sweep->view().correction,d.state.pointer,d.reports.pointer,d.qr->view()};
 }
 ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,
-    const HarmonicSweepDeviceProblem* problem){
+    const HarmonicSweepDeviceProblem* problem,bool snapshotRequest){
     auto& d=*data_;using executionGraphDetail::appendCaptured;using executionGraphDetail::addWhile;
     auto* matrix=d.qr->assemblyMatrix();
     auto* solution=d.projection?d.projection->solution.pointer:d.qr->view().delta;
     auto previous=appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
         // A direct solve is one fit. The nested Newton graph snapshots once
         // outside its loop so all iterations see the same physical request.
-        if(d.projection&&problem!=d.operation.pointer)d.projection->begin(d.stream);
+        if(d.projection&&snapshotRequest)d.projection->begin(d.stream);
         beginHarmonicSweep<<<1,1,0,d.stream>>>(problem,d.operation.pointer,d.points,d.rows,d.columns,d.planarCount,d.state.pointer);
         if(d.points)copyHarmonicSweepCoordinates<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,d.operation.pointer,d.state.pointer,d.old.pointer);
         d.harmonic->prepareDeviceGeometry(d.old.pointer,d.stream);
@@ -241,7 +241,7 @@ ExecutionGraphNode HarmonicSweepCorrection::appendBorrowed(ExecutionGraph graph,
     auto& d=*data_;
     auto bound=executionGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},
         d.stream,[&]{bindBorrowedHarmonicProblem<<<1,1,0,d.stream>>>(d.hostInput,endpoint,rhs,consistency,rankTolerance,layout,d.input.pointer);});
-    return appendTo(graph,bound,d.input.pointer);
+    return appendTo(graph,bound,d.input.pointer,false);
 }
 void HarmonicSweepCorrection::solveDevice(const HarmonicSweepDeviceProblem* problem,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
