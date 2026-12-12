@@ -17,6 +17,13 @@ struct CsrPoolOperation
         *current = s.csrReductionTasks[task];
         if constexpr (PoissonMode)
         {
+#ifdef UGKP_PRESELECT_POISSON_POOL
+            if (!s.poissonPoolSampleTargetCount[current->cell])
+            {
+                if (s.csrCellTaskCount[current->cell] > 1) zeroPoolPartial(s, task);
+                return false;
+            }
+#endif
             *probability = s.poissonCellCollisionProbability[current->cell];
         }
         else *probability = GPU_OPERATOR_R(1.0);

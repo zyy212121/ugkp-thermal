@@ -101,7 +101,7 @@ __global__ void transportDefect(Geometry g,Fields f,const OrderedUpwindDevice* m
     if(local>=rows)return;
     const int angle=firstAngle+local/g.cells,cell=local%g.cells,row=angle*g.cells+cell;
     if constexpr(!Physical){
-        if(progress->iterations>1 && linear->residualChecks==0){
+        if(progress->iterations>1 && !progress->useSolvedGuess && linear->residualChecks==0){
             const bool feedback=f.thermal && f.thermal->linearizedEmission && f.thermal->thermalFeedback;
             const bool anchored=progress->materialUpdated || progress->correctPublishedResidual;
             if(!feedback || (anchored && std::isfinite(f.thermal->thermalFeedback[cell]))){
@@ -161,10 +161,30 @@ __global__ void domRestrict(Geometry g,const RadiationReal* input,RadiationReal*
 __global__ void domAddCorrection(Geometry g,const RadiationReal* scalar,const RadiationReal* sweep,RadiationReal* angular){
  const std::size_t row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;if(row<std::size_t(g.cells)*g.directions)angular[row]=scalar[row%g.cells]+sweep[row];
 }
+__global__ void prepareDomSweepDiagonal(Geometry g,Fields f,RadiationReal* diagonal){
+    const auto row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(row>=std::size_t(g.cells)*g.directions)return;
+    const int cell=int(row%g.cells),angle=int(row/g.cells);
+    const auto scattering=f.scattering[cell],absorption=f.absorption[cell];
+    const auto original=g.transportDiagonal[row]+(absorption+scattering)*g.volume[cell];
+    auto value=original;
+    if(scattering>0){
+        const auto d=mieLogBracket(f.table.diameter,f.table.diameters,f.query[cell].diameter);
+        const auto t=mieLinearBracket(f.table.temperature,f.table.temperatures,f.query[cell].temperature);
+        const auto* scales=f.scaling+std::size_t(cell)*g.directions;
+        const auto self=mieDetail::phaseProbability(f.table,d,t,g.weights,f.phaseBrackets,
+            scales,g.directions,angle,angle);
+        const auto outgoing=MiePhaseScale{1,0}.minus(self).high;
+        const auto reduced=g.transportDiagonal[row]+(absorption+scattering*outgoing)*g.volume[cell];
+        if(outgoing>=0 && outgoing<=1 && reduced>radiationEpsilon*original && std::isfinite(reduced))value=reduced;
+    }
+    diagonal[row]=value;
+}
+
 __device__ void domSweepCell(int cell,OrderedUpwindDevice matrix,Geometry g,Fields f,int angle,const RadiationReal* rhs,RadiationReal* solution){
  RadiationReal value=rhs[cell];
  for(int j=matrix.offsets[cell];j<matrix.offsets[cell+1];++j){int neighbour=matrix.neighbour[j];if(matrix.allUpstreamReady||neighbour<cell){RadiationReal v=matrix.flux[j]*solution[neighbour];if(matrix.subtract[j])value-=v;else value+=v;}}
- const RadiationReal diagonal=g.transportDiagonal[std::size_t(angle)*g.cells+cell]+(f.absorption[cell]+f.scattering[cell])*g.volume[cell];
+ const RadiationReal diagonal=f.sweepDiagonal[std::size_t(angle)*g.cells+cell];
  solution[cell]=diagonal!=0?value/diagonal:RadiationReal(0);
 }
 __global__ void domSweepLevel(int begin,int end,OrderedUpwindDevice matrix,Geometry g,Fields f,int angle,const RadiationReal* rhs,RadiationReal* solution){

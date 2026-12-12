@@ -19,16 +19,15 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     GpuReal& count
 )
 {
-    if
-    (
-        i < 0
-     || i >= s.particleCapacity
-     || s.pStatus[i] == 0
-     || s.pCellId[i] != c
-    )
+    if (i < 0 || i >= s.particleCapacity) return;
+#ifdef UGKP_PRESELECT_POISSON_POOL
+    if constexpr (PoissonMode)
     {
-        return;
+        if (s.compactPStatus[i] != c) return;
     }
+    else
+#endif
+    if (s.pStatus[i] == 0 || s.pCellId[i] != c) return;
 
     GPU_OPERATOR_REAL theta;
 #if !GPU_POOL_THETA_AFTER_REJECTION
@@ -42,6 +41,7 @@ __device__ __forceinline__ void accumulateOnePoolParticle
 
     }
 #endif
+#ifndef UGKP_PRESELECT_POISSON_POOL
     unsigned long long rng;
     if (PoissonMode)
     {
@@ -50,6 +50,7 @@ __device__ __forceinline__ void accumulateOnePoolParticle
             return;
         }
     }
+#endif
 
 
 
@@ -71,6 +72,8 @@ __device__ __forceinline__ void accumulateOnePoolParticle
         particleCollisionCentralMoment(m,ux,uy,uz,theta));
     mass=merged.mass;momX=merged.ux;momY=merged.uy;momZ=merged.uz;energy=merged.q;
     count = collisionCountWord(collisionCountFromWord(count)+1);
+#ifndef UGKP_PRESELECT_POISSON_POOL
     if constexpr (PoissonMode && LateThetaAndRng) s.pRng[i] = rng;
+#endif
     s.pStatus[i] = 2;
 }

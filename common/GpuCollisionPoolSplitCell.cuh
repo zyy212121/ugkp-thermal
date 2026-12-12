@@ -33,6 +33,9 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
 #else
     if (s.csrHeavyReductionEnabled != 0) return;
 #endif
+#ifdef UGKP_PRESELECT_POISSON_POOL
+    if (!s.poissonPoolSampleTargetCount[c]) return;
+#endif
     const GPU_OPERATOR_REAL prob = s.poissonCellCollisionProbability[c];
     if (prob <= GPU_OPERATOR_R(0.0)) return;
     GpuReal sums[6] = {};

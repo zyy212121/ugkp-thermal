@@ -33,7 +33,7 @@ template<class T> struct Array {
 constexpr RadiationReal fourPi=radiationFourPi<RadiationReal>;
 enum Location {Incident=1,Specular,Diffuse,Scattering,Linear,Moment,Outgoing,Dependency};
 struct Failure {RadiationReal value;int code,iteration,cell,component,face;};
-struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResidual=0,transportRelativeResidual=0,materialResidualTarget=0,transportResidualTarget=0;int iterations=0,preconditionerFallbackBlocks=0;unsigned long long linearSolves=0,totalLinearIterations=0;int lastLinearIterations=0,lastLinearStopReason=0;RadiationReal lastLinearResidual=0;bool lastLinearConverged=false,intensityUnchanged=false,correctPublishedResidual=false,materialUpdated=false;
+struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResidual=0,transportRelativeResidual=0,materialResidualTarget=0,transportResidualTarget=0;int iterations=0,preconditionerFallbackBlocks=0;unsigned long long linearSolves=0,totalLinearIterations=0;int lastLinearIterations=0,lastLinearStopReason=0;RadiationReal lastLinearResidual=0;bool lastLinearConverged=false,intensityUnchanged=false,correctPublishedResidual=false,materialUpdated=false,useSolvedGuess=false;
     unsigned long long matvecs=0,workLimit=0,remainingWork=0;
     int sourceStop=0, plateauSamples=0;
     RadiationReal plateauReference=0;
@@ -126,6 +126,7 @@ struct Fields {
     MieOpticalTableView table;const MieBracket* phaseBrackets;
     const RadiationReal* emissivity;
     const RadiationThermalCouplingDeviceView* thermal=nullptr;
+    const RadiationReal* sweepDiagonal=nullptr;
 };
 #include "RadiationTransportKernels.cuh"
 __global__ void domLinearWarning(int angles,const RadiationFgmres::Report* report,SourceReport* source,
@@ -246,6 +247,7 @@ __global__ void relaxDirections(int cells,RadiationReal relaxation,AngularField 
         if(relaxation!=1){
             change=change.times(relaxation);
             after=before;after.add(change);
+            old.set(index,solved);
         }
         intensities.set(index,after);
         value={maximumSegment(RadiationReal(fabs(after.minus(before).high))),maximumSegment(RadiationReal(fabs(after.high)))};
@@ -274,7 +276,21 @@ __global__ void initializeSource(SourceReport* report,RadiationControls controls
     report->workLimit=maximumSolve*static_cast<unsigned long long>(ceil(sqrt(double(max(1,controls.sourceIterations)))));
     report->remainingWork=report->workLimit;
 }
-__global__ void beginSourceIteration(SourceReport* report){if(!threadIdx.x)++report->iterations;}
+__global__ void beginSourceIteration(SourceReport* report,RadiationControls controls){
+    if(threadIdx.x)return;
+    report->useSolvedGuess=report->iterations>0 && report->lastLinearConverged &&
+        controls.sourceRelaxation>0 && controls.sourceRelaxation<1 && controls.linearRelativeTolerance==0 &&
+        !report->correctPublishedResidual && report->maximumRelativeChange>controls.sourceTolerance &&
+        report->materialRelativeResidual<=report->materialResidualTarget;
+    ++report->iterations;
+}
+__global__ void freezePublishedIntensity(std::size_t count,AngularField current,AngularField anchor,const SourceReport* report){
+    const auto row=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;
+    if(row>=count)return;
+    const auto published=current.get(int(row));
+    if(report->useSolvedGuess)current.set(int(row),anchor.get(int(row)));
+    anchor.set(int(row),published);
+}
 __global__ void rememberFailure(SourceReport* report,Errors errors){
     if(!threadIdx.x&&!report->failure.code&&*errors.first!=ULLONG_MAX)
         report->failure=errors.records[unsigned(*errors.first)];
@@ -432,7 +448,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     Array<unsigned char> residentWallTemperature,contactEmissivity;
     cudaEvent_t inputReady=nullptr;bool residentMass=false,resultReady=false,sourceInFlight=false,preconditionerWarningPublished=false;
     diagnostics::DeviceContext* diagnostics=nullptr;
-    Array<RadiationReal> absorption,scattering,extinction,asymmetry,emission,wallBlack,rowError,columnError,reference;
+    Array<RadiationReal> absorption,scattering,extinction,asymmetry,emission,wallBlack,rowErrorOrSweepDiagonal,columnError,reference;
     Array<MiePhaseScale> scaling,nextScaling;
     Array<MieOpticalQuery> queries;Array<MieBracket> phaseBrackets;Array<MiePhaseMetrics> phaseMetrics;
     Array<RadiationReal> intensities,intensityLow,frozen,frozenLow,initial,incidentRadiation,incidentLow,power,wallFlux,directionChange;
@@ -541,7 +557,7 @@ struct DiscreteOrdinateRadiation::Implementation {
         for(auto* field:{&absorption,&scattering,&extinction,&asymmetry,&emission,&incidentRadiation,&incidentLow,&power})field->resize(cells);
         wallBlack.resize(boundary);wallFlux.resize(boundary);reference.resize(1);queries.resize(cells);phaseMetrics.resize(cells);phaseBrackets.resize(std::size_t(angles)*angles);
         scaling.resize(angular);nextScaling.resize(angular);
-        for(auto* field:{&rowError,&columnError,&intensities,&intensityLow,&frozen,&frozenLow})field->resize(angular);
+        for(auto* field:{&rowErrorOrSweepDiagonal,&columnError,&intensities,&intensityLow,&frozen,&frozenLow})field->resize(angular);
         initial.resize(cells+boundary);initialValid.resize(cells+boundary);directionChange.resize(angles);intensityChanged.resize(angles);
         reductionA.resize(1);firstError.resize(1);failures.resize(std::max({1,cells,boundary}));
         partialA.resize(std::max(1,(std::max(cells+boundary,angles)+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads));partialB.resize(partialA.size);
@@ -571,6 +587,7 @@ struct DiscreteOrdinateRadiation::Implementation {
             reflected.ptr,boundaryOffsets.ptr,boundaryCells.ptr,reflectionOffsets.ptr,reflectionDonors.ptr,reflectionWeights.ptr,boundaryType.ptr,volume.ptr,weights.ptr,internalFlux.ptr,transportDiagonal.ptr,
             boundaryFlux.ptr,cosines.ptr,area.ptr,denominator.ptr,fixed.ptr};
         f={absorption.ptr,scattering.ptr,extinction.ptr,emission.ptr,wallBlack.ptr,scaling.ptr,reference.ptr,queries.ptr,optical.deviceTable(),phaseBrackets.ptr,emissivity.ptr};
+        f.sweepDiagonal=rowErrorOrSweepDiagonal.ptr;
         mieDetail::phaseBrackets<<<std::max(1,(angles*angles+ugkp::gpu::workPlan().radiationBlockThreads-1)/ugkp::gpu::workPlan().radiationBlockThreads),ugkp::gpu::workPlan().radiationBlockThreads,0,stream>>>(angles*angles,f.table,directionCosines.ptr,phaseBrackets.ptr);
         transfers.finish();
         concurrentAngles=controls.parallelAngles?std::max(1,std::min(angles,controls.maximumConcurrentAngles>0?controls.maximumConcurrentAngles:angles)):1;
@@ -716,7 +733,7 @@ struct DiscreteOrdinateRadiation::Implementation {
     wallOptics<<<boundaryBlocks,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g,f,d.wallTemperature.ptr,d.initial.ptr,d.initialValid.ptr);
     d.maximum(g.cells+g.boundary,d.initial.ptr,d.initialValid.ptr,0,d.reference.ptr);
     if(g.cells)mieDetail::balancePhase<<<g.cells,ugkp::gpu::workPlan().radiationBlockThreads,0,d.stream>>>(g.cells,g.directions,f.table,d.queries.ptr,d.weights.ptr,d.phaseBrackets.ptr,
-        d.controls.phaseTolerance,d.controls.phaseIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowError.ptr,d.columnError.ptr,d.phaseMetrics.ptr,d.scattering.ptr);
+        d.controls.phaseTolerance,d.controls.phaseIterations,d.scaling.ptr,d.nextScaling.ptr,d.rowErrorOrSweepDiagonal.ptr,d.columnError.ptr,d.phaseMetrics.ptr,d.scattering.ptr);
     const auto angularBlocks=std::max(std::size_t(1),(d.intensities.size+width-1)/width);
     if(parent)fillParentInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr,d.parentWarm.ptr);
     else if(!warmStart)fillInitial<<<angularBlocks,width,0,d.stream>>>(d.intensities.size,{d.intensities.ptr,d.intensityLow.ptr},d.reference.ptr);
@@ -766,12 +783,12 @@ struct DiscreteOrdinateRadiation::Implementation {
         const auto begun=branch(body,nullptr,1,beginBody);
         const AngularField current{intensities.ptr,intensityLow.ptr},anchor{frozen.ptr,frozenLow.ptr};
         appendRecorded(beginBody,{},stream,[&]{
-            beginSourceIteration<<<1,1,0,stream>>>(sourceReport.ptr);reset();
-            if(intensities.size)checked(cudaMemcpyAsync(frozen.ptr,intensities.ptr,intensities.size*sizeof(RadiationReal),cudaMemcpyDeviceToDevice,stream));
-            checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,current,errors());
+            beginSourceIteration<<<1,1,0,stream>>>(sourceReport.ptr,controls);reset();
+            freezePublishedIntensity<<<angularBlocks,width,0,stream>>>(intensities.size,current,anchor,sourceReport.ptr);
+            checkBoundaryIntensities<<<boundaryBlocks,width,0,stream>>>(g,anchor,errors());
             rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
-            if(frozenLow.size)checked(cudaMemcpyAsync(frozenLow.ptr,intensityLow.ptr,frozenLow.size*sizeof(RadiationReal),cudaMemcpyDeviceToDevice,stream));
             domLowRows<<<blocks,width,0,stream>>>(g,f,cellOffsets.ptr,cellFaces.ptr,lowUpper.ptr,lowDiagonal.ptr);
+            prepareDomSweepDiagonal<<<angularBlocks,width,0,stream>>>(g,f,rowErrorOrSweepDiagonal.ptr);
             setSourceStage<<<1,1,0,stream>>>(sourceStage.ptr,2);
         });
         auto prepared=lowOrder.appendResidentLocalPreparation(body,begun);
@@ -827,7 +844,7 @@ struct DiscreteOrdinateRadiation::Implementation {
             tail=appendRecorded(solveBody,{tail},stream,[&]{
                 optics<<<blocks,width,0,stream>>>(g,f,epsilon.ptr,temperature.ptr,diameter.ptr,controls.activeEpsilonMinimum,initial.ptr,initialValid.ptr);
                 if(g.cells)mieDetail::balancePhase<<<g.cells,width,0,stream>>>(g.cells,g.directions,f.table,queries.ptr,weights.ptr,phaseBrackets.ptr,
-                    controls.phaseTolerance,controls.phaseIterations,scaling.ptr,nextScaling.ptr,rowError.ptr,columnError.ptr,phaseMetrics.ptr,scattering.ptr);
+                    controls.phaseTolerance,controls.phaseIterations,scaling.ptr,nextScaling.ptr,rowErrorOrSweepDiagonal.ptr,columnError.ptr,phaseMetrics.ptr,scattering.ptr);
             });
         }
         tail=appendRecorded(solveBody,{tail},stream,[&]{

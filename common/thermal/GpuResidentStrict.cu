@@ -2540,7 +2540,30 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
     }
 }
 
+#define UGKP_PRESELECT_POISSON_POOL 1
 #include "operators/accumulatePoissonPoolParticlesByCellKernel.cuh"
+
+__global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
+{
+    DeviceState& s = *sp;
+    const int count = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
+    for (unsigned int i = blockIdx.x*blockDim.x + threadIdx.x; i < static_cast<unsigned>(count); i += blockDim.x*gridDim.x)
+    {
+        const int c = s.pCellId[i];
+        int selected = -1;
+        if (s.pStatus[i] != 0 && c >= 0 && c < s.nCells)
+        {
+            const GpuReal probability = s.poissonCellCollisionProbability[c];
+            unsigned long long rng;
+            if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, probability, rng))
+            {
+                selected = c;
+                atomicExch(s.poissonPoolSampleTargetCount + c, 1);
+            }
+        }
+        s.compactPStatus[i] = selected;
+    }
+}
 
 #include "operators/accumulateCsrSplitLogicalPoolTask.cuh"
 
@@ -2548,6 +2571,7 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
 
 
 #include "../../gpu/thermal/CsrSegmentedPoolWorkers.cuh"
+#undef UGKP_PRESELECT_POISSON_POOL
 
 int launchCsrHeavyPoolReduction
 (
@@ -4475,6 +4499,9 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         if(s->csrCellLocalPathEnabled!=0) {
             const int directory=s->splitPreDirectoryActive?1:0;
             const GpuTime poolInterval=dt;
+            selectResidentPoissonPoolKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+            err=cudaGetLastError();
+            if(err!=cudaSuccess){setLastError("select resident Poisson pool",err);return 1;}
             if(launchCsrConditional(s,5+directory,block,directory,s->nBoundarySources>0,[&](cudaStream_t stream,bool heavy){
                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
                 if(s->splitPreDirectoryActive) {
