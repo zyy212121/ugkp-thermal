@@ -4081,3 +4081,9 @@ meshMotion
 - particleProperties 的 gpuResidentStuckModel.shearDetachment 必须显式设置 enabled true，指定 criticalShearStress（Pa）、timeScale（s）及可选 exponent（默认 1）。与气流侵蚀、碰撞弛豫脱附独立。按气相积分阶段累计超临界幂律等效暴露时间，复用附壁目录和已沉积态空闲的 contactAge 秒数，仅长期沉积可剪切释放。达到 timeScale 后还原原颗粒焓和质量，以壁速释放并保留同壁保护。CHMT_SHEAR_DETACHMENT 登记重新移动的颗粒质量，不计外排。
 - 两种机械侵蚀按单元共享化学和孔隙交换后的库存。一次限幅，分机制输出 CHMT_GAS_SHEAR 和 CHMT_PARTICLE_EROSION，复用质量、能量、网格推移和 FP32 舍入补偿。tool/CHMT/particle_erosion_test.C 及 gas_shear_test.cu 覆盖判定、角度规律、载荷分配、脱附时钟和共用供体。
 - 单次局部冲击后，固定端点可能留下正负相抵的逐面扫掠余量。无支承运动时各独立固体只在新增退移时使用余量，间歇窗口不为余量单独推动网格。结算仍用原余量加物理目标减实际扫掠量，膨胀阶段独立执行。
+
+## 2026-12-13　五十七、CHT 和 CHMT 固定执行撞壁软拒绝
+
+- 两个求解器在全部颗粒接触面统一执行覆盖概率判定、碰床回到壁速及同壁重复撞击保护。固粒按实际裸露率接受，液滴沿用 acceptanceCoverage。换热面积上限 maximumCoverage 与两相接受规律均不变。
+- 删除两端输入选项、运行时输出字段、主机与 CUDA 配置参数、设备开关及逐颗粒开关判断。接触模块初始化时一并分配拒绝统计。关闭传热仍在追踪时刷新同壁保护，开启传热仍复用透镜邻壁搜索。
+- FP32、FP64 新检查点不再写入此选项，旧记录末尾的历史字段仅跳过。CHMT 的 shearDetachment 仍需手动设置 enabled true，脱附后直接设置同壁保护。剪切屏蔽始终独立于脱附开关。

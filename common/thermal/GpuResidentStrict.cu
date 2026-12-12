@@ -411,7 +411,6 @@ struct DeviceState
     GpuReal sommerfeldThreshold = GPU_R(20.0);
     GpuReal particleWallMaximumCoverage = GPU_R(ugkp::defaultWallMaximumCoverage);
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
-    int particleWallSoftRejection = 1;
     GpuReal particleWallDepositionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallAdhesionEnergyScale = GPU_R(1.0);
@@ -4930,7 +4929,7 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
     }
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
         gas.nFaces,contactModels.data(),wall.sommerfeldThreshold,wall.heatTransfer,wall.maximumCoverage,
-        wall.acceptanceCoverage,wall.softRejection,
+        wall.acceptanceCoverage,
         wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyScale,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
         wall.solidThermalConductivity,wall.pinningThicknessFraction,wall.interfaceResistance))) {
@@ -5657,7 +5656,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int heatTransferEnabled,
     double maximumCoverageWire,
     double acceptanceCoverageWire,
-    int softRejection,
     double depositionHeatTransferEfficiencyWire,
     double reflectionHeatTransferEfficiencyWire,
     double adhesionEnergyScaleWire,
@@ -5804,7 +5802,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         acquire(candidateMask, static_cast<size_t>(nFaces), "cudaMalloc particle stuck candidate mask", 0) != 0
      || acquire(representedArea, static_cast<size_t>(nFaces), "cudaMalloc particle wall represented contact area", representedAreaInit) != 0
      || (heatTransferEnabled && acquire(s->particleWallLensArea, static_cast<size_t>(nFaces), "cudaMalloc particle lens area", 0) != 0)
-     || (softRejection && acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0)
+     || acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
      || initialise(s->rejectedImpactTotals,7*sizeof(double),rejectedImpactInit) != cudaSuccess
      || acquire(areaScale, static_cast<size_t>(nFaces), "cudaMalloc particle wall contact area scale", areaScaleInit) != 0
      || (
@@ -5977,7 +5975,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     if (configureTrackingWorkGrid(s) != 0) return 1;
     s->particleWallMaximumCoverage = maximumCoverage;
     s->particleWallAcceptanceCoverage = acceptanceCoverage;
-    s->particleWallSoftRejection = softRejection;
     s->particleWallDepositionHeatTransferEfficiency =
         depositionHeatTransferEfficiency;
     s->particleWallReflectionHeatTransferEfficiency =

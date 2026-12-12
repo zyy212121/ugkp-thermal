@@ -27,7 +27,6 @@ struct ParticleContactConfiguration {
     int model=3,heatTransfer=1,wallTransientResistance=1,nonlinearIterations=4;
     GpuReal sommerfeldThreshold=20,maximumCoverage=ugkp::defaultWallMaximumCoverage;
     GpuReal acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
-    int softRejection=1;
     GpuReal depositionHeatTransferEfficiency=1,reflectionHeatTransferEfficiency=1;
     GpuReal adhesionEnergyScale=1,contactAngleDegree=145;
     GpuReal meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;

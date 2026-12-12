@@ -173,7 +173,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int heatTransferEnabled,
     double maximumCoverage,
     double acceptanceCoverage,
-    int softRejection,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
     double adhesionEnergyScale,
@@ -3020,7 +3019,6 @@ protected:
         const scalar acceptanceCoverage = model
           ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
           : ugkp::defaultWallAcceptanceCoverage;
-        const bool softRejection = !model || model->lookupOrDefault<bool>("softRejection", true);
         const scalar depositionHeatTransferEfficiency =
             model == nullptr
           ? scalar(1)
@@ -3128,7 +3126,6 @@ protected:
                 heatTransfer ? 1 : 0,
                 maximumCoverage,
                 acceptanceCoverage,
-                softRejection ? 1 : 0,
                 depositionHeatTransferEfficiency,
                 reflectionHeatTransferEfficiency,
                 adhesionEnergyScale,
@@ -3148,7 +3145,6 @@ protected:
             << " heatTransfer=" << heatTransfer
             << " maximumCoverage=" << maximumCoverage
             << " acceptanceCoverage=" << acceptanceCoverage
-            << " softRejection=" << softRejection
             << " aluminaWallProperties=temperatureDependent"
             << " depositionHeatTransferEfficiency="
             << depositionHeatTransferEfficiency

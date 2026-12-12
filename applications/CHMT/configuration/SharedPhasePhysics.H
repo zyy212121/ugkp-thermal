@@ -64,7 +64,6 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
                     w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(acceptanceCoverage);
-                    w.softRejection=flag(c,"softRejection",w.softRejection);
                     // Enabling either the erosion model or collision damage never enables stripping.
                     const auto strip=c.subOrEmptyDict("shearDetachment");
                     if(flag(strip,"enabled",false)){

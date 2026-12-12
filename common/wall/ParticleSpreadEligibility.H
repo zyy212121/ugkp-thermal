@@ -40,7 +40,6 @@ __device__ __noinline__ void recordRejectedImpact
 )
 {
     auto* totals = s.rejectedImpactTotals;
-    if (!totals) return;
     const double m = s.pm[i];
     const double ix = m*(ux-s.pux[i]);
     const double iy = m*(uy-s.puy[i]);

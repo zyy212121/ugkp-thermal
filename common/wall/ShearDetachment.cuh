@@ -8,8 +8,7 @@ __device__ __noinline__ void releaseShearedDeposit(DeviceState& s,int i,int face
     s.puyOld[i]=s.puy[i]=ugkwp::particleWallVelocityY(s,face);
     s.puzOld[i]=s.puz[i]=ugkwp::particleWallVelocityZ(s,face);
     s.pStuck[i]=Foam::gpuThermal::particleWallMobile;
-    s.pStuckFaceId[i]=s.particleWallSoftRejection
-        ?ugkp::spreadBlockedFace(face):ugkp::spreadEligibleFace;
+    s.pStuckFaceId[i]=ugkp::spreadBlockedFace(face);
     s.pTheta[i]=0;
     s.pContactAge[i]=0;
     s.pDepositionArea[i]=0;
