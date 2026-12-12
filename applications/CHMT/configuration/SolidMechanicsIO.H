@@ -25,9 +25,10 @@ inline void readSolidMechanics(const Foam::dictionary& input,const Foam::fvMesh&
     options.boundaries.resize(patches.size());
     using Support=MechanicalBoundary::Support;
     for(const auto& patch:patches){
-        if(Foam::isA<Foam::wedgePolyPatch>(patch)||Foam::isA<Foam::symmetryPolyPatch>(patch)
-            ||Foam::isA<Foam::symmetryPlanePolyPatch>(patch)||Foam::isA<Foam::emptyPolyPatch>(patch))
-            options.boundaries[patch.index()].support=Support::Roller;
+        auto& bc=options.boundaries[patch.index()];
+        bc.geometricSymmetry=Foam::isA<Foam::wedgePolyPatch>(patch)||Foam::isA<Foam::symmetryPolyPatch>(patch)
+            ||Foam::isA<Foam::symmetryPlanePolyPatch>(patch);
+        if(bc.geometricSymmetry||Foam::isA<Foam::emptyPolyPatch>(patch))bc.support=Support::Roller;
     }
     if(!d.found("patches"))return;
     const auto& rules=d.subDict("patches");

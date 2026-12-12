@@ -100,6 +100,16 @@ int main(){
     for(auto& bc:o.boundaries)bc.support=Support::Fixed;
     reset();solve(0.01);
     for(int i=0;i<8;++i)check(mag(next[i]-reference[i]),0);
+    // A symmetry plane removes pullback leakage normal to that plane.
+    // An elastic clamp alone must not remove tangential reference motion.
+    o.boundaries[0].geometricSymmetry=true;
+    o.boundaries[2].geometricSymmetry=true;
+    m.points=m.referencePoints;reset();solve(0);
+    for(auto& v:next){v.x-=0.01;v.y+=1e-6;v.z-=2e-6;}
+    if(!attempt({0},0,&reference))throw std::runtime_error(error);
+    check(reference[0].x,-0.01);check(reference[0].y,0);check(reference[0].z,0);
+    check(reference[6].y,1.+1e-6);check(reference[6].z,1.-2e-6);
+    o.boundaries[0].geometricSymmetry=o.boundaries[2].geometricSymmetry=false;
     // Two cells, different eigenstrains, confined transversely. Each axial
     // strain must be (1+nu)/(1-nu) times its local eigenstrain at zero axial load.
     m.points=m.referencePoints={{0,0,0},{1,0,0},{1,1,0},{0,1,0},{0,0,1},{1,0,1},{1,1,1},{0,1,1},

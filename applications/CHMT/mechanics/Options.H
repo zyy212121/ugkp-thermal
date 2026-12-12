@@ -6,6 +6,7 @@ namespace chmt {
 struct MechanicalBoundary {
     enum class Support { Free, Fixed, Roller };
     Support support=Support::Free;
+    bool geometricSymmetry=false;
     Vec3 traction{};
     Real pressure=0;
 };

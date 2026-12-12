@@ -41,6 +41,7 @@ struct Shape { V grad[4];double scale; };
 struct Mode {double q[6][6];int fixed;};
 struct Mesh {
     int nv,nc,nf,nt,np,nr,nnz,nb,axis;
+    bool hasSymmetry;
     Cell* cell;Tet* tet;Pair* pair;unsigned char* role;
     int *point,*cellAt,*faceStart,*facePoint,*row,*rep,*cornerStart,*incStart,*inc;
     int *rows,*columns,*blockStart,*terms,*members;
@@ -177,7 +178,22 @@ __global__ void shiftReference(Mesh m,V* updated,const Point* receded){
     }
     if(!(weight>0)){fail(m.report,3);return;}
     V v=sum/weight;
-    if(m.axis>=0){V n=axis(m.axis);v-=n*dot(n,v);}
+    // The cell-averaged pullback need not preserve a tangent displacement.
+    // Only geometric planes constrain the reference shift. Elastic supports
+    // and rigid-body gauges act on u and must not pin an eroding boundary.
+    if(m.hasSymmetry&&m.cornerStart[i]!=m.cornerStart[i+1]){
+        M tangent=diag(1);
+        if(m.axis>=0)blockDirection(tangent,axis(m.axis));
+        V normal{};int patch=-1;
+        for(int k=m.cornerStart[i];k<m.cornerStart[i+1];++k){
+            const int face=m.corners[k].face,id=m.faces[face].patch;
+            if(!m.bc[id].geometricSymmetry)continue;
+            if(id!=patch){blockDirection(tangent,normal);normal={};patch=id;}
+            normal+=m.area[face];
+        }
+        blockDirection(tangent,normal);
+        v=tangent*v;
+    }else if(m.axis>=0){V n=axis(m.axis);v-=n*dot(n,v);}
     updated[i]=v;
 }
 __global__ void applyReference(Mesh m,const V* delta){
@@ -372,6 +388,8 @@ struct SolidMechanics::Implementation {
         m.nv=x.size();m.nc=graph.cells.size();m.nf=graph.faces.size();m.nt=graph.tets.size();
         m.np=graph.pairs.size();m.nr=graph.representative.size();m.nnz=graph.columns.size();
         m.nb=graph.bodies.size();m.axis=graph.emptyAxis;entries=graph.points.size();
+        m.hasSymmetry=std::any_of(o.boundaries.begin(),o.boundaries.end(),
+            [](const MechanicalBoundary& bc){return bc.geometricSymmetry;});
         m.cell=upload(graph.cells);m.tet=upload(graph.tets);m.pair=upload(graph.pairs);m.role=upload(graph.role);
         m.point=upload(graph.points);m.cellAt=upload(graph.cellAt);
         m.faceStart=upload(mesh.faceOffsets);m.facePoint=upload(mesh.facePoints);
