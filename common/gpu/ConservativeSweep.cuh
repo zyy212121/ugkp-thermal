@@ -4,6 +4,7 @@ struct RecessionFit {
     int faces,bodies;
     const int *ids,*offset;
     double *target,*rows,*rhs,*solution,*hardRhs;
+    const double* original;
     MinimumNormDeviceProblem* transpose;
 };
 
@@ -13,22 +14,27 @@ struct RecessionFit {
 __global__ void splitRecessionRows(RecessionFit fit,const HarmonicSweepDeviceProblem* input,
     const HarmonicSweepStatus* state,double* matrix){
     if(state->error)return;
-    const int j=blockIdx.x*blockDim.x+threadIdx.x,b=blockIdx.y;
+    const int j=blockIdx.x*blockDim.x+threadIdx.x;
     const int n=input->columns;
     if(j>n)return;
-    const int start=fit.offset[b],end=fit.offset[b+1];
     const auto layout=qrLayout<true>(state->rows,n);
-    double total=0,scale=0;
-    for(int i=start;i<end;++i){
-        const int f=fit.ids[i];
-        double& value=j==n?fit.hardRhs[f]:matrix[layout.index(f,j)];
-        if(j==n)fit.rhs[i]=value;
-        else fit.rows[std::size_t(i)*n+j]=value;
-        total+=input->scales[f]*value;
-        scale+=input->scales[f];value=0;
+    for(int b=blockIdx.y;b<fit.bodies;b+=gridDim.y){
+        const int start=fit.offset[b],end=fit.offset[b+1];
+        double total=0,scale=0;
+        for(int i=start;i<end;++i){
+            const int f=fit.ids[i];
+            double& value=j==n?fit.hardRhs[f]:matrix[layout.index(f,j)];
+            if(j==n){
+                // Re-linearize the original request, not the previous projection.
+                value+=(fit.original[f]-fit.target[f])/input->scales[f];
+                fit.rhs[i]=value;
+            }else fit.rows[std::size_t(i)*n+j]=value;
+            total+=input->scales[f]*value;
+            scale+=input->scales[f];value=0;
+        }
+        const int f=fit.ids[start];
+        (j==n?fit.hardRhs[f]:matrix[layout.index(f,j)])=total/scale;
     }
-    const int f=fit.ids[start];
-    (j==n?fit.hardRhs[f]:matrix[layout.index(f,j)])=total/scale;
 }
 
 __device__ inline double sweepWarpSum(double v){
@@ -59,7 +65,7 @@ __global__ void projectRecessionRows(RecessionFit fit,const HarmonicSweepDeviceP
     }
     double left=0;
     for(int j=lane;j<n;j+=32)left+=row[j]*row[j];
-    const double eps=input->rankTolerance;
+    const double eps=fmax(input->rankTolerance,64*std::numeric_limits<double>::epsilon());
     const double gain=sweepWarpSum(left)>norm*eps*eps?weight:0;
     for(int j=lane;j<n;j+=32){
         const double x=gain*row[j];
@@ -135,16 +141,19 @@ __global__ void publishRecessionFit(RecessionFit fit,const HarmonicSweepDevicePr
     total=sweepBlockSum(total);area=sweepBlockSum(area);
     for(int i=first+t;i<end;i+=blockDim.x){
         const int f=fit.ids[i];const double s=input->scales[f];
-        fit.target[f]-=fit.rhs[i]*::sqrt(s)-s*(total/area);
+        fit.target[f]=fit.original[f]-(fit.rhs[i]*::sqrt(s)-s*(total/area));
     }
 }
 
 struct RecessionWorkspace {
     Array<int> ids,offset;
-    Array<double> rows,rhs,solution;
+    Array<double> rows,rhs,solution,original;
     Array<MinimumNormDeviceProblem> input;
     std::unique_ptr<ResidentDenseMinimumNorm> dual;
     RecessionFit fit{};
+    void begin(cudaStream_t stream){
+        checked(cudaMemcpyAsync(original.pointer,fit.target,original.capacity*sizeof(double),cudaMemcpyDeviceToDevice,stream));
+    }
     RecessionWorkspace(const HarmonicSweepDefinition& d,int columns,double* hardRhs,PinnedTransferQueue& transfer){
         std::vector<int> active,starts{0};
         for(const auto& group:d.recessionGroups)if(!group.empty()){
@@ -155,9 +164,10 @@ struct RecessionWorkspace {
         for(int f:active)if(f<0||std::size_t(f)>=seen.size()||seen[f]++||!(d.scales[f]>0)||!isfinite(d.scales[f]))
             throw std::invalid_argument("invalid recession fit row");
         dual.reset(new ResidentDenseMinimumNorm(columns,int(active.size())));
+        original.reserve(d.faces.size());
         rows.reserve(active.size()*columns);rhs.reserve(active.size());solution.reserve(columns);input.reserve(1);
         ids.upload(active,transfer);offset.upload(starts,transfer);
         fit={int(active.size()),int(starts.size())-1,ids.pointer,offset.pointer,d.adjustedTargets,
-            rows.pointer,rhs.pointer,solution.pointer,hardRhs,input.pointer};
+            rows.pointer,rhs.pointer,solution.pointer,hardRhs,original.pointer,input.pointer};
     }
 };

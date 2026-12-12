@@ -57,6 +57,7 @@ struct HarmonicSweepResult {
 
 
 class HarmonicSweepCorrection {
+    friend class SweepResidualEvaluation;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     explicit HarmonicSweepCorrection(const HarmonicSweepDefinition&);

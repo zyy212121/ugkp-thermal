@@ -170,6 +170,9 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
     auto* matrix=d.qr->assemblyMatrix();
     auto* solution=d.projection?d.projection->solution.pointer:d.qr->view().delta;
     auto previous=appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
+        // A direct solve is one fit. The nested Newton graph snapshots once
+        // outside its loop so all iterations see the same physical request.
+        if(d.projection&&problem!=d.operation.pointer)d.projection->begin(d.stream);
         beginHarmonicSweep<<<1,1,0,d.stream>>>(problem,d.operation.pointer,d.points,d.rows,d.columns,d.planarCount,d.state.pointer);
         if(d.points)copyHarmonicSweepCoordinates<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,d.operation.pointer,d.state.pointer,d.old.pointer);
         d.harmonic->prepareDeviceGeometry(d.old.pointer,d.stream);
@@ -183,7 +186,7 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
                 bindHarmonicQr<<<fit?(d.rows+width-1)/width:1,fit?width:1,0,d.stream>>>(
                     d.rows,d.operation.pointer,d.state.pointer,matrix,d.qrInput.pointer,fit?fit->fit.hardRhs:nullptr);
                 if(fit){
-                    const dim3 shape((d.columns+width)/width,fit->fit.bodies);
+                    const dim3 shape(d.columns/width+1,std::min(65535,fit->fit.bodies));
                     splitRecessionRows<<<shape,width,0,d.stream>>>(fit->fit,d.operation.pointer,d.state.pointer,matrix);
                 }
                 d.qr->solve(d.qrInput.pointer,d.stream);

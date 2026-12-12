@@ -140,6 +140,7 @@ SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmo
     appendCaptured(trials,{validated},d.stream,[&]{continueNewtonTrial<<<1,1,0,d.stream>>>(state,d.search->view().status,trial);});
     appendCaptured(step,{searched},d.stream,[&]{continueSweepNewton<<<1,1,0,d.stream>>>(state,maximumIterations,outer);});
     checked(cudaGraphInstantiateWithFlags(&graph.executable,graph.graph,0));
+    if(harmonic.data_->projection)harmonic.data_->projection->begin(d.stream);
     checked(cudaGraphLaunch(graph.executable,d.stream));d.currentEndpoint=d.endpoint.pointer;
     SweepNewtonReport result{};
     if(projected){
