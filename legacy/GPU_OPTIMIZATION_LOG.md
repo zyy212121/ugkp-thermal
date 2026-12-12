@@ -3999,3 +3999,24 @@ Bent eff1（So 7.5）在 2.21 s 之后不再有新颗粒沉积，后段热流跌
 - 停止旧 so21 生产（PID 2199867）、运行脚本，以及排在其后的 eff1-rebound 队列（PID 2232254、2232257）。
 - 旧结果整体改名为 `eff1-so21-archive-hardveto-20261212`。新建 `eff1-so21`，从 2.1 s 初场开始，冻结目录为 `claude-chmt-20261208/prod-20261212a`，运行脚本为 `run-fp32-bent-eff1-so21-20261212a.sh`，校验 sha `5f7d05f8…`，03:14 启动。
 - 测试算例与对比结果在 `claude-chmt-20261208/test-bed-20261212`（`cmp-result.txt`）。源码改动前的服务器备份为 `backup-bedcollision-20261212/server-before.tar`。
+
+## 2026-12-13　五十二、CHMT 与 CHT 统一气固耦合面和颗粒接触面
+
+本机 CHMT 专用工作区 `chmt/dev`，基线 `30c807d9`，源码提交 `52c9da0`。本轮只修改本机开发分支，未同步服务器、切换生产队列或推送远端。
+
+### 配置与行为
+
+- 常规气固耦合只在 `constant/solidRegionProperties` 的 `solidThermalCoupling.coupledInterfaces` 中声明。每一对都要写 `fluidPatch` 和 `solidPatch`，单对也使用列表。CHT 三域模式保留 `fluidSolidInterfaces` 的非共形映射，`solidSolidInterfaces` 不参与颗粒接触。
+- 删除 `solidThermalCoupling` 顶层的 `fluidPatch`、`solidPatch`，以及 `chmtProperties.surface` 的 `patch`、`patches`、`gasPatch`、`gasPatches` 和 `particleProperties` 的 `gpuResidentStuckWallPatches`。这些旧字段仍在时，程序提示并忽略。缺少必需的配对列表会报错。`surface.ablatingPatches` 仍可选择耦合固体面的子集。
+- 颗粒模块启用时，全部气固耦合面的流体侧都进入颗粒接触模型。关闭气固耦合时不启用黏附。保留全局 `wallInteractionModel`、`sommerfeldThreshold` 和 `heatTransfer`，颗粒是否实际沉积仍由模型决定。逐面覆盖 `wallInteractionModels` 和未知模型名会报错。
+
+### 实现
+
+- 两个求解器共用 `common/FoamCoupledInterfaces.H` 读取配对、解析面编号。CHT 的输运、黏附和壁面换热复用同一组编号，去掉重复读取、长期保存的主机面掩码和二次扫描求交集。未增加逐颗粒判断，未增加续算校验。
+- CHMT 两种精度共用 `io/CoupledSurface.H`。全局几何匹配后逐面核对声明配对，避免两对流体面互换仍通过。CHT 共形映射同时检查局部面序、面心和相反的面积向量。删除未使用的表面包围盒和顶点副本，烧蚀子集改按 patch 编号标记。
+
+### 本机验证
+
+- CHT、CHMT 的 FP32 和 FP64 均编译通过。两种精度各通过 23 项配置和映射检查，覆盖重复面、错误配对、非壁面、旧字段冲突及烧蚀子集。CHMT 使用实际双面网格验证了导入和映射，未运行完整物理算例。
+- CHT 从 2.1 s 的 594 颗预沉积粒子初场起算 4 步，步长 1×10⁻⁸ s。只保留配对列表后，两块面的 FP32 沉积热流分别为 14.459146 和 14.697953 MW/m²，与旧程序显式指定两面的结果一致。把旧黏附名单故意写成入口面，结果仍一致，其他面的沉积热流为零。
+- `sommerfeldThreshold false` 短窗运行通过。`heatTransfer false` 时两面沉积热流均为零。另用零初始固相体积分数关闭气固耦合，确认旧名单不能单独启用黏附。
