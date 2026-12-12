@@ -26,6 +26,7 @@ namespace gpuThermal
 {
 
 struct ThermalExchangeRestartState;
+struct CoupledInterfaces;
 
 class GpuSolidThermalSolveError
 :
@@ -136,13 +137,13 @@ public:
     bool residentAdvanced() const { return residentAdvanced_; }
     ugkp::gpu::SolidThermalIterationGraph* residentIteration()const { return residentGraph_.get(); }
     ugkp::gpu::ThermalInterfaceStateDeviceView prepareParentInterface
-    (const labelList& contactPairIds,label pairs,bool includeEmissivity) const;
+    (bool particleContact,label pairs,bool includeEmissivity) const;
     void enqueueParentInterface(void* stream,ugkp::diagnostics::DeviceContext*)const;
     void advanceResident(void* producerStream) const;
     void publishResident(volScalarField&) const;
 
     ugkp::gpu::ThermalSolidContactDeviceView contactState(const volScalarField&,label patch,bool initialise) const;
-    ugkp::gpu::ThermalInterfaceStateDeviceView interfaceState(const labelList& contactPairIds,label pairs,bool includeEmissivity=false,ugkp::diagnostics::DeviceContext* context=nullptr) const;
+    ugkp::gpu::ThermalInterfaceStateDeviceView interfaceState(bool particleContact,label pairs,bool includeEmissivity=false,ugkp::diagnostics::DeviceContext* context=nullptr) const;
 
     void publishSolidCandidate
     (
@@ -176,6 +177,7 @@ public:
         fvMesh& fluidMesh,
         GpuParticleResidentSolver& resident,
         const dictionary& couplingDictionary,
+        const CoupledInterfaces& interfaces,
         const ThermalExchangeRestartState& validatedRestartState
     );
 

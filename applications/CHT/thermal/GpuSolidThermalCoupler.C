@@ -392,17 +392,17 @@ void GpuSolidThermalCandidateSolver::bindParticleContact
     port.relativeEnergyTolerance=controls_.energyRelativeTolerance;
 }
 ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::prepareParentInterface
-(const labelList& contactPairIds,label pairs,bool includeEmissivity)const{
+(const bool particleContact,label pairs,bool includeEmissivity)const{
     if(!residentGraph_||!residentDiffusion_||!deviceProperties_||!residentDiffusion_->deviceBoundaryTemperature())
         solidFailure("parent solid interface owner is not prepared");
     labelList offsets(mesh_.boundary().size());label count=0;
     forAll(mesh_.boundary(),p){offsets[p]=count;count+=mesh_.boundary()[p].size();}
     std::vector<int> faces,contact;
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
-        faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);
+        faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(particleContact ? 1 : 0);
     }
     auto view=deviceProperties_->prepareResidentInterface(faces,contact,includeEmissivity);
-    if(!contactPairIds.empty())bindParticleContact(view,faces);
+    if(particleContact)bindParticleContact(view,faces);
     return view;
 }
 void GpuSolidThermalCandidateSolver::enqueueParentInterface(void* stream,ugkp::diagnostics::DeviceContext* diagnostics)const{
@@ -938,7 +938,7 @@ ugkp::gpu::ThermalSolidContactDeviceView GpuSolidThermalCandidateSolver::contact
 
 ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::interfaceState
 (
-    const labelList& contactPairIds,const label pairs,const bool includeEmissivity,ugkp::diagnostics::DeviceContext* context
+    const bool particleContact,const label pairs,const bool includeEmissivity,ugkp::diagnostics::DeviceContext* context
 ) const
 {
     if(!residentDiffusion_||!deviceProperties_||!residentDiffusion_->deviceBoundaryTemperature())return {};
@@ -947,11 +947,11 @@ ugkp::gpu::ThermalInterfaceStateDeviceView GpuSolidThermalCandidateSolver::inter
     forAll(mesh_.boundary(),p){offsets[p]=count;count+=mesh_.boundary()[p].size();}
     std::vector<int> faces,contact;
     for(label i=0;i<pairs;++i)forAll(mesh_.boundary()[coupledPatchIds_[i]],f){
-        faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(isCoupledPatch(contactPairIds,i)?1:0);}
+        faces.push_back(offsets[coupledPatchIds_[i]]+f);contact.push_back(particleContact ? 1 : 0);}
     std::vector<ugkp::gpu::ThermalPropertyResult> status;
     auto view=deviceProperties_->interfaceState(faces,contact,residentDiffusion_->deviceBoundaryTemperature(),
         residentDiffusion_->deviceValues().readyStream,status,includeEmissivity,context,nullptr,residentDiffusion_->fixedGradientBoundary());
-    if(!contactPairIds.empty())bindParticleContact(view,faces);
+    if(particleContact)bindParticleContact(view,faces);
     for(std::size_t i=0;i<status.size();++i){const auto& value=status[i].status;
         if(value.error!=ugkp::gpu::ThermalPropertyError::None)FatalErrorInFunction
             << "invalid consumed contact-wall property; region=" << mesh_.name() << "; face=" << i
@@ -1045,66 +1045,6 @@ Value exactLookup(const dictionary& dict, const word& name)
     return dict.lookup<Value>(name, false, false);
 }
 
-List<SolidPatchPair> readPatchPairs(const dictionary& coupling)
-{
-    if (!coupling.found("coupledInterfaces", false, false))
-    {
-        solidFailure("missing required coupledInterfaces list");
-    }
-    PtrList<dictionary> pairDictionaries
-    (
-        coupling.lookup("coupledInterfaces", false, false)
-    );
-    if (pairDictionaries.empty())
-    {
-        solidFailure("coupledInterfaces must contain at least one pair");
-    }
-    List<SolidPatchPair> result(pairDictionaries.size());
-    forAll(pairDictionaries, pairI)
-    {
-        result[pairI].fluidPatch =
-            exactLookup<word>(pairDictionaries[pairI], "fluidPatch");
-        result[pairI].solidPatch =
-            exactLookup<word>(pairDictionaries[pairI], "solidPatch");
-    }
-    return result;
-}
-
-List<SolidPatchPair> readFluidSolidPatchPairs
-(
-    const dictionary& coupling,
-    const word& primarySolidRegion
-)
-{
-    PtrList<dictionary> entries
-    (
-        coupling.lookup("fluidSolidInterfaces", false, false)
-    );
-    if (entries.empty())
-    {
-        solidFailure("fluidSolidInterfaces must contain at least one pair");
-    }
-    List<SolidPatchPair> result(entries.size());
-    forAll(entries, pairI)
-    {
-        if
-        (
-            exactLookup<word>(entries[pairI], "solidRegion")
-         != primarySolidRegion
-         || exactLookup<word>(entries[pairI], "mapping")
-         != "conservativeNonConformal"
-        )
-        {
-            solidFailure("fluid-solid interface must target the primary solid with conservativeNonConformal mapping");
-        }
-        result[pairI].fluidPatch =
-            exactLookup<word>(entries[pairI], "fluidPatch");
-        result[pairI].solidPatch =
-            exactLookup<word>(entries[pairI], "solidPatch");
-    }
-    return result;
-}
-
 SolidPatchPair readSolidSolidPatchPair
 (
     const dictionary& coupling,
@@ -1186,8 +1126,6 @@ public:
     GpuReal solidInterfaceTemperatureTolerance;
     GpuReal solidInterfaceEnergyTolerance;
     bool wallInitialised;
-    labelList particleContactPairIds;
-    labelList particleContactFluidPatchIds;
     autoPtr<surfaceScalarField> gasConvectiveWallHeatFlux;
     autoPtr<surfaceScalarField> particleRadiationWallHeatFlux;
     autoPtr<surfaceScalarField> particleStuckWallHeatFlux;
@@ -1204,6 +1142,7 @@ public:
         fvMesh& fluidMeshValue,
         GpuParticleResidentSolver& residentValue,
         const dictionary& configuration,
+        const CoupledInterfaces& interfaces,
         const ThermalExchangeRestartState& restartState
     )
     :
@@ -1235,8 +1174,6 @@ public:
         solidInterfaceTemperatureTolerance(0),
         solidInterfaceEnergyTolerance(0),
         wallInitialised(false),
-        particleContactPairIds(),
-        particleContactFluidPatchIds(),
         gasConvectiveWallHeatFlux(nullptr),
         particleRadiationWallHeatFlux(nullptr),
         particleStuckWallHeatFlux(nullptr),
@@ -1358,27 +1295,25 @@ public:
                     )
                 )
             );
-            const List<SolidPatchPair> pairs
-            (
-                readFluidSolidPatchPairs(coupling, solidRegion)
-            );
             mapper.reset
             (
                 new ConservativeNearestSolidPatchMapper
                 (
-                    fluidMesh, solidMesh(), pairs
+                    fluidMesh, solidMesh(), interfaces
                 )
             );
-            List<SolidPatchPair> solidPairs(1);
-            solidPairs[0] = readSolidSolidPatchPair
+            CoupledInterfaces solidPairs;
+            solidPairs.pairs.setSize(1);
+            solidPairs.pairs[0] = readSolidSolidPatchPair
             (
                 coupling, auxiliarySolidRegion, solidRegion
             );
+            solidPairs.fluidPatchIds = solidPairs.patchIds(auxiliarySolidMesh(), CoupledInterfaces::Side::auxiliarySolid);
             solidInterfaceMapper.reset
             (
                 new OneToOneConformalSolidPatchMapper
                 (
-                    auxiliarySolidMesh(), solidMesh(), solidPairs, true
+                    auxiliarySolidMesh(), solidMesh(), solidPairs
                 )
             );
         }
@@ -1391,12 +1326,11 @@ public:
                     exactSubDictionary(coupling, "properties")
                 )
             );
-            const List<SolidPatchPair> pairs(readPatchPairs(coupling));
             mapper.reset
             (
                 new OneToOneConformalSolidPatchMapper
                 (
-                    fluidMesh, solidMesh(), pairs
+                    fluidMesh, solidMesh(), interfaces
                 )
             );
         }
@@ -1472,6 +1406,8 @@ public:
         if (threeRegion)
         {
             const label oldSize = primaryCoupledPatchIds.size();
+            if (isCoupledPatch(primaryCoupledPatchIds, solidInterfaceMapper->solidPatchIds()[0]))
+                solidFailure("A primary solid patch cannot serve both gas-solid and solid-solid interfaces");
             primaryCoupledPatchIds.setSize(oldSize + 1);
             primaryCoupledPatchIds[oldSize] =
                 solidInterfaceMapper->solidPatchIds()[0];
@@ -1627,55 +1563,6 @@ public:
                 dimensionedScalar("zero", dimPower/dimArea, scalar(0))
             )
         );
-        if (resident.particleWallHeatTransferEnabled())
-        {
-            particleContactPairIds.setSize(mapper->size());
-            particleContactFluidPatchIds.setSize(mapper->size());
-            label nContactPairs = 0;
-            forAll(mapper->fluidPatchIds(), pairI)
-            {
-                const label fluidPatchI = mapper->fluidPatchIds()[pairI];
-                if
-                (
-                    resident.particleWallContactEnabledOnPatch
-                    (
-                        fluidMesh, fluidPatchI
-                    )
-                )
-                {
-                    particleContactPairIds[nContactPairs] = pairI;
-                    particleContactFluidPatchIds[nContactPairs] = fluidPatchI;
-                    ++nContactPairs;
-                }
-            }
-            particleContactPairIds.setSize(nContactPairs);
-            particleContactFluidPatchIds.setSize(nContactPairs);
-
-            forAll(fluidMesh.boundary(), patchI)
-            {
-                if
-                (
-                    resident.particleWallContactEnabledOnPatch(fluidMesh, patchI)
-                 && !isCoupledPatch(mapper->fluidPatchIds(), patchI)
-                )
-                {
-                    solidFailure
-                    (
-                        "Every heat-transferring stuck wall patch must belong "
-                        "to a CHT coupled solid interface"
-                    );
-                }
-            }
-            if (particleContactPairIds.empty())
-            {
-                solidFailure
-                (
-                    "Particle-wall heat transfer is enabled but the "
-                    "intersection of CHT coupled patches and stuck wall "
-                    "patches is empty"
-                );
-            }
-        }
         restorePendingWallEnergyLedgers(restartState);
     }
 
@@ -1859,14 +1746,15 @@ public:
 
     void mapSolidWallTemperatureToFluid(volScalarField& Tgas,bool publishOnly=false)
     {
+        const bool particleContact = resident.particleWallHeatTransferEnabled();
         const auto deviceInterface=publishOnly?ugkp::gpu::ThermalInterfaceStateDeviceView{}:
-            solidCandidateSolver->interfaceState(particleContactPairIds,mapper->size(),radiationEnabled,resident.deviceDiagnostics());
+            solidCandidateSolver->interfaceState(particleContact,mapper->size(),radiationEnabled,resident.deviceDiagnostics());
         if(deviceInterface.enabled){
             resident.updateSolidInterfaceState(deviceInterface);
             if(!fluidMesh.time().writeTime())return;
         }
-        List<scalarField> contactWallTemperature(particleContactPairIds.size());
-        label nextContactI = 0;
+        const bool uploadContact = particleContact && !publishOnly && !deviceInterface.enabled;
+        List<scalarField> mappedWallEffusivity(uploadContact ? fluidMesh.boundary().size() : 0);
         forAll(mapper->fluidPatchIds(), pairI)
         {
             const label fluidPatchI = mapper->fluidPatchIds()[pairI];
@@ -1884,38 +1772,8 @@ public:
                 pairI, solidWallTemperature
             );
             Tgas.boundaryFieldRef()[fluidPatchI] == mapped;
+            if (!uploadContact) continue;
 
-
-            if
-            (
-                nextContactI < particleContactPairIds.size()
-             && particleContactPairIds[nextContactI] == pairI
-            )
-            {
-                contactWallTemperature[nextContactI].transfer
-                (
-                    solidWallTemperature
-                );
-                ++nextContactI;
-            }
-        }
-        if(publishOnly||deviceInterface.enabled)return;
-        resident.updateSolidWallTemperatures
-        (
-            fluidMesh, Tgas, mapper->fluidPatchIds()
-        );
-        if (particleContactPairIds.empty())
-        {
-            return;
-        }
-
-        List<scalarField> mappedWallEffusivity(fluidMesh.boundary().size());
-        forAll(particleContactPairIds, contactI)
-        {
-            const label pairI = particleContactPairIds[contactI];
-            const label fluidPatchI = mapper->fluidPatchIds()[pairI];
-            const scalarField& solidWallTemperature =
-                contactWallTemperature[contactI];
             scalarField solidWallEffusivity(solidWallTemperature.size());
             forAll(solidWallEffusivity, faceI)
             {
@@ -1930,10 +1788,10 @@ public:
             mappedWallEffusivity[fluidPatchI] =
                 mapper->mapSolidScalarToFluid(pairI, solidWallEffusivity);
         }
-        resident.updateParticleWallEffusivities
-        (
-            fluidMesh, mappedWallEffusivity, particleContactFluidPatchIds
-        );
+        if (publishOnly || deviceInterface.enabled) return;
+        resident.updateSolidWallTemperatures(fluidMesh, Tgas, mapper->fluidPatchIds());
+        if (uploadContact)
+            resident.updateParticleWallEffusivities(fluidMesh, mappedWallEffusivity, mapper->fluidPatchIds());
     }
 
     List<scalarField> fluidWallEmissivity() const
@@ -1975,6 +1833,7 @@ GpuSolidThermalCoupler::GpuSolidThermalCoupler
     fvMesh& fluidMesh,
     GpuParticleResidentSolver& resident,
     const dictionary& couplingDictionary,
+    const CoupledInterfaces& interfaces,
     const ThermalExchangeRestartState& validatedRestartState
 )
 :
@@ -1982,7 +1841,7 @@ GpuSolidThermalCoupler::GpuSolidThermalCoupler
     (
         new GpuSolidThermalCouplerData
         (
-            runTime, fluidMesh, resident, couplingDictionary,
+            runTime, fluidMesh, resident, couplingDictionary, interfaces,
             validatedRestartState
         )
     )
@@ -2045,7 +1904,7 @@ bool GpuSolidThermalCoupler::configureDeviceAdvance(volScalarField& Tgas){
     if(!d.thermalEvent){
         auto* handle=d.resident.thermalOwnerHandle();
         const auto checked=[](int code){if(code)solidFailure(ugkwpGpuResidentStrictLastError());};
-        d.parentWall=d.solidCandidateSolver->prepareParentInterface(d.particleContactPairIds,d.mapper->size(),d.radiationEnabled);
+        d.parentWall=d.solidCandidateSolver->prepareParentInterface(d.resident.particleWallHeatTransferEnabled(),d.mapper->size(),d.radiationEnabled);
         d.solidCandidateSolver->enqueueParentInterface(d.parentWall.producerStream,d.resident.deviceDiagnostics());
         checked(ugkp::thermal::prepareThermalEvent(handle,d.parentWall));
         ugkp::gpu::ThermalEventBindings bindings;

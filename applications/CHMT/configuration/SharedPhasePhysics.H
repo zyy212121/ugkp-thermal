@@ -58,9 +58,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 t.heatTransferModel=phase.heatId;
                 auto& w=m.particleContact;
                 const auto contactProperties=a.subOrEmptyDict("gpuResidentStuckModel");
-                const auto contact=text(contactProperties,"wallInteractionModel","coldWall1D");
-                require(contact=="reboundContact"||contact=="solidifyingDeposition"||contact=="coldWall1D","unsupported shared particle contactModel");
-                w.model=contact=="reboundContact"?1:3;
+                w.model=Foam::readWallInteractionModel(a,contactProperties);
                 {
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)

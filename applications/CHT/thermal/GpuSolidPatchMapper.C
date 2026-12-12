@@ -1,10 +1,6 @@
 #include "GpuSolidPatchMapper.H"
 
 #include "Pstream.H"
-#include "cyclicAMIPolyPatch.H"
-#include "cyclicPolyPatch.H"
-#include "mappedWallPolyPatch.H"
-#include "wallPolyPatch.H"
 
 #include <cmath>
 #include <algorithm>
@@ -52,6 +48,20 @@ void requireLocalCorrespondence
         mappingFailure(pair, min(fluidPatch.size(), solidPatch.size()),
             "local-index map is missing a corresponding face");
     }
+    const vectorField& fluidCentres = fluidPatch.Cf();
+    const vectorField& solidCentres = solidPatch.Cf();
+    const vectorField& fluidAreas = fluidPatch.Sf();
+    const vectorField& solidAreas = solidPatch.Sf();
+    constexpr scalar matchTolerance = 1e-4;
+    forAll(fluidCentres, i)
+    {
+        const scalar area = mag(fluidAreas[i]);
+        if (!(area > 0 && magSqr(fluidCentres[i] - solidCentres[i]) <= sqr(matchTolerance)*area
+              && mag(fluidAreas[i] + solidAreas[i]) <= matchTolerance*area))
+        {
+            mappingFailure(pair, i, "face centres or opposite area vectors do not match in local order");
+        }
+    }
 }
 
 void validateSourceSize
@@ -81,46 +91,20 @@ OneToOneConformalSolidPatchMapper::OneToOneConformalSolidPatchMapper
 (
     const fvMesh& fluidMesh,
     const fvMesh& solidMesh,
-    const List<SolidPatchPair>& patchPairs,
-    const bool allowMappedWall
+    const CoupledInterfaces& interfaces
 )
 :
     fluidMesh_(fluidMesh),
     solidMesh_(solidMesh),
-    patchPairs_(patchPairs),
-    fluidPatchIds_(patchPairs.size(), -1),
-    solidPatchIds_(patchPairs.size(), -1)
+    patchPairs_(interfaces.pairs),
+    fluidPatchIds_(interfaces.fluidPatchIds),
+    solidPatchIds_(interfaces.patchIds(solidMesh, CoupledInterfaces::Side::solid))
 {
-    (void)allowMappedWall;
     forAll(patchPairs_, pairI)
     {
         const SolidPatchPair& pair = patchPairs_[pairI];
-        const label fluidPatchId =
-            fluidMesh_.boundary().findPatchID(pair.fluidPatch);
-        const label solidPatchId =
-            solidMesh_.boundary().findPatchID(pair.solidPatch);
-        if (fluidPatchId < 0 || solidPatchId < 0)
-        {
-            std::string reason;
-            if (fluidPatchId < 0 && solidPatchId < 0)
-            {
-                reason = "fluid and solid patches do not exist";
-            }
-            else if (fluidPatchId < 0)
-            {
-                reason = "fluid patch does not exist";
-            }
-            else
-            {
-                reason = "solid patch does not exist";
-            }
-            mappingFailure(pair, -1, reason);
-        }
-
-        fluidPatchIds_[pairI] = fluidPatchId;
-        solidPatchIds_[pairI] = solidPatchId;
-        const fvPatch& fluidPatch = fluidMesh_.boundary()[fluidPatchId];
-        const fvPatch& solidPatch = solidMesh_.boundary()[solidPatchId];
+        const fvPatch& fluidPatch = fluidMesh_.boundary()[fluidPatchIds_[pairI]];
+        const fvPatch& solidPatch = solidMesh_.boundary()[solidPatchIds_[pairI]];
         requireLocalCorrespondence(fluidPatch, solidPatch, pair);
     }
 }
@@ -220,31 +204,21 @@ ConservativeNearestSolidPatchMapper::ConservativeNearestSolidPatchMapper
 (
     const fvMesh& fluidMesh,
     const fvMesh& solidMesh,
-    const List<SolidPatchPair>& patchPairs
+    const CoupledInterfaces& interfaces
 )
 :
     fluidMesh_(fluidMesh),
     solidMesh_(solidMesh),
-    patchPairs_(patchPairs),
-    fluidPatchIds_(patchPairs.size(), -1),
-    solidPatchIds_(patchPairs.size(), -1),
-    nearestSolidFaceForFluidFace_(patchPairs.size())
+    patchPairs_(interfaces.pairs),
+    fluidPatchIds_(interfaces.fluidPatchIds),
+    solidPatchIds_(interfaces.patchIds(solidMesh, CoupledInterfaces::Side::solid)),
+    nearestSolidFaceForFluidFace_(patchPairs_.size())
 {
     forAll(patchPairs_, pairI)
     {
         const SolidPatchPair& pair = patchPairs_[pairI];
-        const label fluidPatchI =
-            fluidMesh_.boundary().findPatchID(pair.fluidPatch);
-        const label solidPatchI =
-            solidMesh_.boundary().findPatchID(pair.solidPatch);
-        if (fluidPatchI < 0 || solidPatchI < 0)
-        {
-            mappingFailure(pair, -1, "nonconformal patch does not exist");
-        }
-        const fvPatch& fluidPatch = fluidMesh_.boundary()[fluidPatchI];
-        const fvPatch& solidPatch = solidMesh_.boundary()[solidPatchI];
-        fluidPatchIds_[pairI] = fluidPatchI;
-        solidPatchIds_[pairI] = solidPatchI;
+        const fvPatch& fluidPatch = fluidMesh_.boundary()[fluidPatchIds_[pairI]];
+        const fvPatch& solidPatch = solidMesh_.boundary()[solidPatchIds_[pairI]];
         labelList& nearest = nearestSolidFaceForFluidFace_[pairI];
         nearest.setSize(fluidPatch.size(), -1);
         const vectorField& fluidCentres = fluidPatch.Cf();

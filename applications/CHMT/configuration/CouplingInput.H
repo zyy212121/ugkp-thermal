@@ -38,13 +38,17 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     Foam::IOdictionary solidProperties(Foam::IOobject("solidRegionProperties",time.constant(),time,
         Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE,false));
     const auto& sharedCoupling=solidProperties.subDict("solidThermalCoupling");
+    require(!sharedCoupling.found("solidSolidInterfaces",false,false)
+        && text(sharedCoupling,"mapping","oneToOneConformal")=="oneToOneConformal",
+        "CHMT requires oneToOneConformal gas-solid coupledInterfaces");
     const Foam::word gasRegion(text(sharedCoupling,"gasRegion",text(d,"gasRegion",Foam::polyMesh::defaultRegion)));
     const Foam::word solidRegion(sharedCoupling.found("solidRegion")?text(sharedCoupling,"solidRegion"):text(d,"solidRegion"));
-    const Foam::dictionary surface=coupledSurfaceInput(d,sharedCoupling);
+
     candidate.gasMesh.reset(new Foam::fvMesh(Foam::IOobject(gasRegion,time.timeName(),time,Foam::IOobject::MUST_READ)));
     candidate.solidMesh.reset(new Foam::fvMesh(Foam::IOobject(solidRegion,time.timeName(),time,Foam::IOobject::MUST_READ)));
-    Foam::dictionary interfaceInput(d);
-    interfaceInput.set("surface",surface);
+    const auto interfaces=Foam::gpuThermal::readCoupledInterfaces(sharedCoupling,*candidate.gasMesh);
+    const auto solidPatchIds=interfaces.patchIds(*candidate.solidMesh,Foam::gpuThermal::CoupledInterfaces::Side::solid);
+    const auto& surface=d.found("surface",false,false)?d.subDict("surface"):Foam::dictionary::null;
     ugkp::solverControls::applyGasSolverControlOverrides(gasProperties,time,gasRegion);
     Foam::OStringStream expanded;expanded.precision(std::numeric_limits<double>::max_digits10);
     gasProperties.Foam::dictionary::write(expanded,false);
@@ -137,16 +141,17 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     }
     candidate.gasNumerics=Foam::readGasNumericsConfiguration(ugkp::solverControls::readGasNumericsDictionary(time,gasRegion));
     auto& state=candidate.state;state.time=time.value();state.radiationTime=state.time;
-    state.gasMesh=importMesh(*candidate.gasMesh,solidProperties);
-    state.solidMesh=importMesh(*candidate.solidMesh,solidProperties.found("solidBoundaries")?solidProperties.subDict("solidBoundaries"):solidProperties);
+    state.gasMesh=importMesh(*candidate.gasMesh,solidProperties,interfaces.fluidPatchIds);
+    state.solidMesh=importMesh(*candidate.solidMesh,
+        solidProperties.found("solidBoundaries")?solidProperties.subDict("solidBoundaries"):solidProperties,solidPatchIds);
     Foam::volScalarField inletSolidFraction(Foam::IOobject("epsilonS",time.timeName(),*candidate.gasMesh,
         Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE),*candidate.gasMesh,
         Foam::dimensionedScalar("epsilonS",Foam::dimless,0));
     importGasFields(*candidate.gasMesh,candidate.model,state);
     importSolidFields(*candidate.solidMesh,candidate.model,state);
-    auto importedSurface=importSurface(*candidate.solidMesh,state.solidMesh,surface);
-    state.surface=importedSurface.mesh;initializeDryInterfaceAux(state);
-    attachCoupledSurface(*candidate.gasMesh,interfaceInput,state);
+    state.surface=importSurface(*candidate.solidMesh,state.solidMesh,surface,solidPatchIds);
+    initializeDryInterfaceAux(state);
+    attachCoupledSurface(*candidate.gasMesh,interfaces.fluidPatchIds,solidPatchIds,state);
     if(candidate.model.physics.enableParticles){
         auto& config=candidate.model.particleInlet;
         const auto& boundary=*state.gasMesh.gasBoundary;
