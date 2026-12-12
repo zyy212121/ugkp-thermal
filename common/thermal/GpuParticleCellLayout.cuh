@@ -8,10 +8,6 @@
 
 namespace {
 
-// Only at a completed transport boundary. The survivor CSR then describes a
-// permutation of [0, count), including donors moved into holes in the prefix.
-// Use the same field registry as tail filling. Cold profiles stay in their
-// handle pool. Eddy samples are a cache keyed by identity and eddy number.
 template<class Visit>
 __host__ __device__ __forceinline__ void visitResidentParticleColumns(DeviceState& s, Visit visit)
 {
@@ -38,9 +34,6 @@ __global__ void selectParticleCellLayout
     const int n = *s.particleCountDevice;
     const auto step = clock->steps + (clock->stage == AdvanceStage::gasParticle);
     const auto last = s.lastParticleLayoutStep;
-    // Charge two sectors per column per particle. One for a scattered read,
-    // one for the index, staging traffic and contiguous store. Even a fully
-    // scattered column cannot save more than one sector per particle per step.
     const unsigned cost = 2*columnCount;
     if (!s.preBaseDirectoryReady || ugkp::diagnostics::hasFatal(s.diagnostics)
         || (clock->stage != AdvanceStage::selectStep && clock->stage != AdvanceStage::gasParticle)
@@ -51,8 +44,6 @@ __global__ void selectParticleCellLayout
         return;
     }
 
-    // Sample entire warps spread across the directory. A sector contains
-    // 32 bytes. Avoid paying for locality when most runs have just one slot.
     constexpr int sectorSlots = 32/sizeof(GpuReal);
     const int lane = threadIdx.x % warpSize;
     const int warp = threadIdx.x / warpSize;
@@ -66,8 +57,6 @@ __global__ void selectParticleCellLayout
     {
         const int ideal = blockDim.x/sectorSlots;
         const int waste = reads-ideal;
-        // The first scattered restart has no previous layout to amortize.
-        // Thereafter budget against just one indirect scalar pass per step.
         const bool move = 2*runs < int(blockDim.x) && waste >= ideal
             && (!last || (step-last)*waste >= cost*blockDim.x);
         if (move) s.lastParticleLayoutStep = step;
@@ -75,9 +64,6 @@ __global__ void selectParticleCellLayout
     }
 }
 
-// Both compact ranks are dead after tail filling. Stage one column at a
-// time. The first barrier protects source slots from early overwrites, the
-// second protects the scratch space from reuse by the following column.
 __global__ void rebuildParticleCellLayout(DeviceState* sp)
 {
     auto& s = *sp;
@@ -110,8 +96,6 @@ __global__ void rebuildParticleCellLayout(DeviceState* sp)
         grid.sync();
     });
 
-    // Invert the old directory for wall references. Cell offsets and the
-    // order of wall entries do not change. All captured addresses stay valid.
     for (unsigned i = first; i < count; i += stride)
     {
         s.compactPCellId[s.preBaseParticleIndex[i]] = i;

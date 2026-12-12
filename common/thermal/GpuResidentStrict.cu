@@ -659,7 +659,7 @@ struct DeviceState
     int* preBaseParticleCountDevice = nullptr;
     int preBaseDirectoryReady = 0;
     bool particleLayoutDue = false;
-    std::uint64_t lastParticleLayoutStep = 0; // Device-only performance hint, reset on state upload.
+    std::uint64_t lastParticleLayoutStep = 0;
     int splitPreDirectoryActive = 0;
     unsigned char* cellScanTempStorage = nullptr;
     size_t cellScanTempBytes = 0;

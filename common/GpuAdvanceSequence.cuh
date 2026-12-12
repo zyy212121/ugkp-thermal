@@ -109,7 +109,6 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
     appendSteadyAcceptance(state,owner,body,physicalDone,loop);
 #else
 #if GPU_OPERATOR_THERMAL
-    // Reuse existing batch boundaries without interrupting the inner step loop.
     if(split)physicalDone=appendParticleCellLayout(state,owner,body,physicalDone);
 #endif
     if(owner.extension)physicalDone=owner.extension->appendTo(body,physicalDone,owner.state,owner.request,owner.stream);
