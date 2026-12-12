@@ -1,4 +1,5 @@
 #pragma once
+#include "mechanics/Window.H"
 #include "gpu/GasWindowGraphStorage.H"
 #include "gpu/Buffer.H"
 #include "gpu/ImplicitMaterialWindow.H"

@@ -586,6 +586,7 @@ namespace chmt {
             stageDefinition.periodicPartner=worldOld.periodicPartner;
             if(hasEmpty){empty_detail::Extrusion worldExtrusion;if(!empty_detail::build(worldOld,worldExtrusion,error))return false;
                 stageDefinition.emptyAxis=worldExtrusion.axis;stageDefinition.emptyMate=worldExtrusion.mate;}
+            stageDefinition.deviceOutput=controls.deviceSweepOutput;
             geometry_device::backend::LocalFrameStageGeometry deviceStage(stageDefinition);
             bool residentCertified=false;
             const auto publishResidual=[&](const geometry_device::backend::SweepResidualStatus& result,Real& metric){
@@ -1317,7 +1318,7 @@ namespace chmt {
             using namespace ugkp::gpu::geometry;
             if(!prepareGas(failure))return false;
             const auto certified=controls.solidEndpoint
-                ?gasPointMotion->solve(geometry_device::pack(trialSolid.points),{dt,tolerances.absoluteGeometry,tolerances.relativeGeometry})
+                ?gasPointMotion->solveBorrowed(controls.deviceSolidEndpoint,{dt,tolerances.absoluteGeometry,tolerances.relativeGeometry})
                 :fromGraph?gasPointMotion->collect():gasPointMotion->solveBorrowed(residentSolid.points,
                 {dt,tolerances.absoluteGeometry,tolerances.relativeGeometry});
             const auto& result=certified.motion;

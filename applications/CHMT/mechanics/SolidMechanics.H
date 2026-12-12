@@ -1,21 +1,29 @@
 #pragma once
 #include "core/HostState.H"
+#include "mechanics/Window.H"
 #include <iosfwd>
 #include <memory>
 
+namespace ugkp::gpu::geometry {struct Point;}
 namespace chmt {
+struct MechanicalField {
+    Vec3 displacement{},diagonal{},shear{};
+    Real vonMises=0;
+};
+struct MechanicalReport { int iterations=0;double relativeResidual=0;int failure=0; };
+
 class SolidMechanics {
     struct Implementation;
     std::unique_ptr<Implementation> data_;
 public:
     SolidMechanics();
     ~SolidMechanics();
-    bool equilibrium(const HostMesh& mesh,const std::vector<Vec3>& reference,
-        const SolidMechanicsOptions&,const std::vector<Real>& thermalStrain,
-        const std::vector<int>& loadedFaces,const std::vector<Vec3>& forces,
-        std::vector<Vec3>& endpoint,std::string& error);
+    ugkp::gpu::geometry::Point* recessionEndpoint(std::size_t points);
+    void enqueue(const HostState& base,bool receded,
+        const ModelConfig&,MechanicalInput,Real dt);
+    bool collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport&,std::string&);
+    const ugkp::gpu::geometry::Point* residentEndpoint()const;
+    void snapshot(const HostState&,const ModelConfig&,std::vector<MechanicalField>&);
 };
-bool moveMaterialReference(const HostMesh&,const std::vector<Vec3>&,std::vector<Vec3>&,std::string&);
-bool thermalEigenstrain(const HostState&,const PhysicsConfig&,std::vector<Real>&,std::string&);
-bool writeSolidMechanics(std::ostream&,const HostState&,const ModelConfig&,std::string&);
+bool writeSolidMechanics(std::ostream&,const std::vector<MechanicalField>&,std::string&);
 }

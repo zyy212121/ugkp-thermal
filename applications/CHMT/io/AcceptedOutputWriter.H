@@ -1,5 +1,6 @@
 #pragma once
 #include "mechanics/SolidMechanics.H"
+#include "materials/CpuMaterialDriver.H"
 #include "io/CoupledOutput.H"
 #include "io/CoupledRadiation.H"
 #include "gpu/AcceptedStateSnapshot.H"
@@ -90,13 +91,14 @@ class AcceptedOutputWriter {
         if(replacing)fs::remove_all(staging);
     }
 
-    void fields(const std::string& suffix,const HostState& state,const ModelConfig& model,bool replace) {
+    void fields(const std::string& suffix,const HostState& state,const ModelConfig& model,bool replace,
+        const std::vector<MechanicalField>& mechanics) {
         const auto path=[&](const char* name){return directory_+"/"+name+"-"+suffix+".csv";};
         csv(path("gas"),replace,[&](auto& stream,auto& e){return writeAcceptedGasFields(stream,state,model,e);});
         if (model.physics.enableParticles)
             csv(path("particles"),replace,[&](auto& stream,auto& e){return writeAcceptedParticleFields(stream,state,e);});
         if(model.physics.meshMotion.elastic)
-            csv(path("mechanics"),replace,[&](auto& stream,auto& e){return writeSolidMechanics(stream,state,model,e);});
+            csv(path("mechanics"),replace,[&](auto& stream,auto& e){return writeSolidMechanics(stream,mechanics,e);});
         csv(path("material"),replace,[&](auto& stream,auto& e){return writeAcceptedMaterialFields(stream,state,model,e);});
     }
 
@@ -139,7 +141,7 @@ public:
     void finish() {
         ugkp::diagnostics::dispatch(collect(),sink_);
     }
-    void submit(const OutputSelection& selected,Backend& backend,const HostState& state,
+    void submit(const OutputSelection& selected,Backend& backend,CpuMaterialDriver& material,const HostState& state,
         CoupledRadiation* radiation,double radiationInterval,double heatInterval) {
         collectReady();
         if (!selected.summary && !selected.fields && !selected.checkpoint) return;
@@ -148,15 +150,17 @@ public:
         const bool saveWarm=selected.checkpoint && radiation;
         const bool captureRadiation=selected.fields && radiationInterval>0;
         std::unique_ptr<HostState> copy;
+        std::vector<MechanicalField> mechanics;
         if (selected.fields || selected.checkpoint) {
             auto report=withReport(summary,[&](auto&) {
                 copy=std::make_unique<HostState>(state);
+                if(selected.fields&&model_.physics.meshMotion.elastic)material.snapshotMechanics(state,mechanics);
                 fieldTransfer_.freeze(backend,state,captureRadiation,selected.fields&&heatInterval>0);
                 if (saveWarm) radiation->freezeWarmStart(warm_,gasWindowDeviceView(backend).producerStream);
             });
             ugkp::diagnostics::dispatch(report,sink_);
         }
-        pending_=std::async(std::launch::async,[this,summary,selected,saveWarm,radiationInterval,heatInterval,copy=std::move(copy)]() mutable {
+        pending_=std::async(std::launch::async,[this,summary,selected,saveWarm,radiationInterval,heatInterval,mechanics=std::move(mechanics),copy=std::move(copy)]() mutable {
             return withReport(summary,[&](ugkp::diagnostics::DeviceContext& context) {
                 auto model=model_;
                 model.physics.diagnostics=&context;
@@ -168,7 +172,7 @@ public:
                 std::vector<double> wallRadiation;
                 std::vector<WallHeatIntegral> wallHeat;
                 if (copy) fieldTransfer_.collect(*copy,wallRadiation,wallHeat);
-                if (selected.fields) fields(suffix,*copy,model,replace);
+                if (selected.fields) fields(suffix,*copy,model,replace,mechanics);
                 if (!wallHeat.empty())
                     csv(directory_+"/wall-heat-"+suffix+".csv",replace,[&](auto& out,auto& e){
                         return writeAcceptedWallHeatFields(out,*copy,heatInterval,wallHeat,e);

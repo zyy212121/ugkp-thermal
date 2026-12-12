@@ -10,6 +10,7 @@
 namespace Foam {class fvMesh;}
 namespace chmt {
 struct ResidentMaterialDriveHistory;
+struct MechanicalField;
 struct MaterialBackend;
 class CoupledHistoryArchive;
 enum class MaterialFailureOrigin { None,ConductionNumerical,ReactionNumerical,FilmNumerical,SurfaceNumerical,GeometryNumerical,TransportNumerical,OwnerNumerical,LocalSourceNumerical };
@@ -33,6 +34,8 @@ struct CpuMaterialReport {
     std::uint64_t materialSteps=0,sourceAuditSamples=0,sourceAuditPopulation=0;
     int implicitIterations=0,geometrySolves=0,materialLinearSolves=0,materialLinearIterations=0;
     bool implicitConverged=false;
+    int mechanicalIterations=0;
+    Real mechanicalResidual=0;
     Real massResidual=0,thermalResidual=0,recessionVolume=0,thermalExpansionVolume=0,netSweptVolume=0,gclResidual=0;
     bool recoverable=false,geometryCorrection=false;Real eventTime=0,eventDuration=0;
     MaterialDonorPlan donorPlan{};
@@ -53,6 +56,7 @@ public:
     CpuMaterialDriver(const ModelConfig&,Foam::fvMesh* actualSolidMesh);
     CpuMaterialDriver(const ModelConfig&,Foam::fvMesh* actualSolidMesh,const ugkwp::GasMechanismConfiguration* mechanism);
     ~CpuMaterialDriver();
+    void snapshotMechanics(const HostState&,std::vector<MechanicalField>&);
     CpuMaterialDriver(const CpuMaterialDriver&)=delete;
     CpuMaterialDriver& operator=(const CpuMaterialDriver&)=delete;
     bool predictWall(const HostState&,const CouplingInterval&,WallProgram&,std::string&,CpuMaterialReport* diagnostics=nullptr)const;

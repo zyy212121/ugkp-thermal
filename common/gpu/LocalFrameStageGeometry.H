@@ -9,6 +9,9 @@ struct LocalFrameStageDefinition {
     std::vector<Point> worldOld,localOld;
     std::vector<int> walls,periodicPartner,emptyMate;
     int emptyAxis=-1;
+    // Optional world endpoint storage owned by the next resident stage.
+    // Must hold worldOld.size() points and outlive this stage and its graphs.
+    Point* deviceOutput=nullptr;
 };
 struct LocalFrameStageInput {
     const Point* worldOld=nullptr;

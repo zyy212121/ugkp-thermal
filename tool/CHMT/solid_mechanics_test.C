@@ -1,4 +1,6 @@
-// Standalone patch test. Link against mechanics/SolidMechanics.C.
+// GPU patch test. Link with the CHMT topology and resident mechanics objects.
+#include "gpu/Buffer.H"
+#include "gpu/CompensatedArithmetic.H"
 #include "mechanics/SolidMechanics.H"
 #include <cmath>
 #include <iostream>
@@ -13,25 +15,66 @@ int main(){
     m.cellFaceOffsets={0,6};m.cellFaces=m.boundaryPatch={0,1,2,3,4,5};
     SolidMechanicsOptions o;o.youngModulus=1e10;o.poissonRatio=0.2;o.boundaries.resize(6);
     using Support=MechanicalBoundary::Support;
-    SolidMechanics solver;std::vector<Vec3> next;
-    std::string error;
-    auto solve=[&](double strain,double pressure=0){
-        if(!solver.equilibrium(m,m.referencePoints,o,{strain},{5},{{-pressure,0,0}},next,error))
-            throw std::runtime_error(error);
+    std::unique_ptr<SolidMechanics> solver;
+    std::vector<Vec3> next;
+    HostState state;ModelConfig model;
+    model.physics.meshMotion.gasLoads=true;
+    model.physics.meshMotion.volumetricExpansionCoefficient=3;
+    model.physics.meshMotion.referenceTemperature=300;
+    CudaFault fault;DeviceStream stream;
+    using Offset=ugkp::gpu::CompensatedValue<EnergyReal>;
+    Buffer<Offset> field;Buffer<Vec3> force;
+    if(!stream.create(fault))throw std::runtime_error(fault.message);
+    auto reset=[&]{
+        solver=std::make_unique<SolidMechanics>();state.solidMesh=m;state.surface.solidFace={5};
+        model.solidMechanics=o;
     };
-    auto check=[](double x,double y){if(!(std::abs(x-y)<1e-12))throw std::runtime_error("elastic patch mismatch");};
+    MechanicalReport report;
+    std::string error;
+    auto attempt=[&](std::vector<double> thermal,double pressure,std::vector<Vec3>* reference=nullptr){
+        std::vector<Offset> temperatures;
+        for(double e:thermal)temperatures.push_back({EnergyReal(e),EnergyReal(e-EnergyReal(e))});
+        if(!field.upload(temperatures,fault)||!force.upload({{-pressure,0,0}},fault))throw std::runtime_error(fault.message);
+        MechanicalInput w{stream.get(),field.data(),force.data(),sizeof(Vec3),field.size(),1,300};
+        if(reference&&!fault.check(cudaMemcpyAsync(solver->recessionEndpoint(next.size()),next.data(),
+            next.size()*sizeof(Vec3),cudaMemcpyHostToDevice,stream.get()),"test recession"))
+            throw std::runtime_error(fault.message);
+        solver->enqueue(state,reference!=nullptr,model,w,1.);
+        return solver->collect(next,reference,report,error);
+    };
+    auto solve=[&](double e,double pressure=0){
+        if(!attempt({e},pressure))throw std::runtime_error(error);
+    };
+    reset();
+    auto check=[](double x,double y){
+        if(!(std::abs(x-y)<1e-12)){
+            std::cerr.precision(17);std::cerr<<"got "<<x<<" expected "<<y<<'\n';
+            throw std::runtime_error("elastic patch mismatch");
+        }
+    };
     solve(0.001);
+    solve(0.001);
+    if(report.iterations!=0)throw std::runtime_error("rigid gauge was fed back into PCG");
     check(next[0].x,-0.0005);check(next[6].z,1.0005);
     for(int k=0;k<6;++k){
         const int i=m.facePoints[4*k],j=m.facePoints[4*k+1];
         check(mag(next[i]-next[j]),1.001);
     }
-    if(solver.equilibrium(m,m.referencePoints,o,{0},{5},{{1,0,0}},next,error))
+    if(attempt({0},-1)||error.find("unbalanced")==std::string::npos)
         throw std::runtime_error("unbalanced free load accepted");
+    // Constant xy shear, including the complementary tractions on the side faces.
+    o.boundaries[2].support=Support::Fixed;
+    o.boundaries[3].traction={1e6,0,0};o.boundaries[4].traction={0,-1e6,0};o.boundaries[5].traction={0,1e6,0};
+    reset();solve(0);
+    check(next[3].x,0.00024);
+    std::vector<MechanicalField> fields;solver->snapshot(state,model,fields);
+    check(fields.at(0).shear.x/1e6,1);
+    check(fields.at(0).vonMises/1e6,std::sqrt(3.));
+    o.boundaries.assign(6,MechanicalBoundary{});
     m.boundaryKind.assign(6,BoundaryKind::NoSlip);m.boundaryKind[0]=m.boundaryKind[1]=BoundaryKind::Empty;
     m.areaVectors={{0,0,-1},{0,0,1},{0,-1,0},{0,1,0},{-1,0,0},{1,0,0}};
     o.boundaries[0].support=o.boundaries[1].support=Support::Roller;
-    ++m.topologyHash;solve(0.001);
+    ++m.topologyHash;reset();solve(0.001);
     for(int i=0;i<4;++i){
         if(next[i].x!=next[i+4].x||next[i].y!=next[i+4].y||next[i].z!=0||next[i+4].z!=1)
             throw std::runtime_error("broken empty extrusion");
@@ -40,21 +83,22 @@ int main(){
     m.boundaryKind.clear();++m.topologyHash;
     o.boundaries[1].support=Support::Free;
     for(int i:{0,2,4})o.boundaries[i].support=Support::Roller;
-    solve(0.001,1e6);
+    reset();solve(0.001,1e6);
     check(next[6].x,1.0009);check(next[6].y,1.00102);check(next[6].z,1.00102);
     solve(0,1e6);
     check(next[6].x,0.9999);check(next[6].y,1.00002);
     solve(0.001);
     m.points=next;solve(0.001);
     check(next[6].x,1.001);
+    if(report.iterations!=0)throw std::runtime_error("unchanged equilibrium not reused");
     for(auto& v:next)v.x*=0.98;
     std::vector<Vec3> reference;
-    if(!moveMaterialReference(m,next,reference,error))throw std::runtime_error(error);
+    if(!attempt({0.001},0,&reference))throw std::runtime_error(error);
     check(reference[6].x,0.98);
     m.referencePoints=reference;m.points=next;solve(0.001);check(next[6].x,0.98*1.001);
     solve(0);check(next[6].x,0.98);
     for(auto& bc:o.boundaries)bc.support=Support::Fixed;
-    solve(0.01);
+    reset();solve(0.01);
     for(int i=0;i<8;++i)check(mag(next[i]-reference[i]),0);
     // Two cells, different eigenstrains, confined transversely. Each axial
     // strain must be (1+nu)/(1-nu) times its local eigenstrain at zero axial load.
@@ -67,8 +111,8 @@ int main(){
     m.boundaryPatch={0,1,2,3,4,-1,0,1,2,3,5};
     for(auto& bc:o.boundaries)bc.support=Support::Roller;
     o.boundaries[5].support=Support::Free;
-    if(!solver.equilibrium(m,m.referencePoints,o,{0.001,-0.0005},{},{},next,error))
+    reset();if(!attempt({0.001,-0.0005},0))
         throw std::runtime_error(error);
     check(next[1].x,1.0015);check(next[8].x,2.00075);
-    std::cout<<"PASS empty extrusion, nonuniform strain, free, unbalanced, uniaxial, Poisson, repeated solve, recession, cooling and clamp\n";
+    std::cout<<"PASS shear, empty extrusion, nonuniform strain, free, unbalanced, uniaxial, Poisson, repeated solve, recession, cooling and clamp\n";
 }

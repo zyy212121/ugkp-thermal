@@ -20,7 +20,8 @@ __global__ void bindLocalFrameStage(const Point* world,const Point* local,const 
 }
 struct LocalFrameStageGeometry::Implementation {
     int points=0;std::unique_ptr<ResidentStageGeometry> stage;
-    Array<Point> referenceWorld,referenceLocal,old,endpoint;
+    Array<Point> referenceWorld,referenceLocal,old,ownedEndpoint;
+    Point* endpoint=nullptr;
     Array<LocalFrameStageInput> input;Array<StageGeometryControls> controls;Array<ugkp::diagnostics::DeviceContext> diagnostics;
     cudaStream_t stream=nullptr;cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;PinnedTransferQueue transfer;
     explicit Implementation(const LocalFrameStageDefinition& d){
@@ -28,7 +29,9 @@ struct LocalFrameStageGeometry::Implementation {
         points=d.worldOld.size();stage.reset(new ResidentStageGeometry(d.topology,points,d.walls,d.periodicPartner,d.emptyAxis,d.emptyMate));
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);PinnedTransferQueue::Operation pending(transfer);
         referenceWorld.upload(d.worldOld,transfer);referenceLocal.upload(d.localOld,transfer);
-        old.reserve(points);endpoint.reserve(points);input.reserve(1);controls.reserve(1);diagnostics.reserve(1);transfer.finish();
+        old.reserve(points);endpoint=d.deviceOutput;
+        if(!endpoint){ownedEndpoint.reserve(points);endpoint=ownedEndpoint.pointer;}
+        input.reserve(1);controls.reserve(1);diagnostics.reserve(1);transfer.finish();
     }
     ~Implementation(){transfer.discard();if(stream)cudaStreamSynchronize(stream);
         if(executable)cudaGraphExecDestroy(executable);if(graph)cudaGraphDestroy(graph);if(stream)cudaStreamDestroy(stream);}
@@ -37,12 +40,12 @@ LocalFrameStageGeometry::LocalFrameStageGeometry(const LocalFrameStageDefinition
     auto& d=*data_;checked(cudaGraphCreate(&d.graph,0));appendTo(d.graph,nullptr,d.input.pointer);checked(cudaGraphInstantiateWithFlags(&d.executable,d.graph,0));
 }
 LocalFrameStageGeometry::~LocalFrameStageGeometry()=default;
-LocalFrameStageView LocalFrameStageGeometry::view()const{const auto& d=*data_;return {d.endpoint.pointer,d.stage->view(),d.diagnostics.pointer};}
+LocalFrameStageView LocalFrameStageGeometry::view()const{const auto& d=*data_;return {d.endpoint,d.stage->view(),d.diagnostics.pointer};}
 ExecutionGraphNode LocalFrameStageGeometry::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,const LocalFrameStageInput* input){
     auto& d=*data_;return executionGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},d.stream,[&]{
         initializeLocalFrameStage<<<1,1,0,d.stream>>>(input,d.controls.pointer,d.diagnostics.pointer);
-        if(d.points)localFrameStageCoordinates<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,input,d.old.pointer,d.endpoint.pointer);
-        d.stage->prepare(d.old.pointer,d.endpoint.pointer,d.controls.pointer,d.diagnostics.pointer,d.stream);
+        if(d.points)localFrameStageCoordinates<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,input,d.old.pointer,d.endpoint);
+        d.stage->prepare(d.old.pointer,d.endpoint,d.controls.pointer,d.diagnostics.pointer,d.stream);
     });
 }
 void LocalFrameStageGeometry::prepare(const LocalFrameStageInput* input,void* rawStream){

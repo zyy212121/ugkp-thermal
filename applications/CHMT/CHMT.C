@@ -124,7 +124,7 @@ int main(int argc,char** argv) {
             return chmt::io::OutputSelection{due(diagnosticInterval),due(fieldInterval),due(checkpointInterval)};
         };
         const auto publish=[&](chmt::io::OutputSelection choice,double radiationInterval=0,double heatInterval=0){
-            output.submit(choice,*backend,input.state,radiation.get(),radiationInterval,heatInterval);
+            output.submit(choice,*backend,material,input.state,radiation.get(),radiationInterval,heatInterval);
         };
         try {
         if(writeInitial||(writeFinal&&input.state.time>=end))publish(selection(input.state.acceptedSteps,true));

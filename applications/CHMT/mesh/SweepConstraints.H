@@ -3,12 +3,15 @@
 #include "mesh/Motion.H"
 #include "core/NumericalControls.H"
 #include "mesh/GeometryDiagnostics.H"
+namespace ugkp::gpu::geometry {struct Point;}
 namespace chmt {
 
 
 struct SweepConstraintControls {
     // A Lagrangian endpoint already satisfies equilibrium. Never smooth its interior twice.
     const std::vector<Vec3>* solidEndpoint=nullptr;
+    const ugkp::gpu::geometry::Point* deviceSolidEndpoint=nullptr;
+    ugkp::gpu::geometry::Point* deviceSweepOutput=nullptr;
     Real absoluteVolumeTolerance=1e-14, relativeVolumeTolerance=1e-10;
 
     std::vector<Real> faceVolumeTolerance{};

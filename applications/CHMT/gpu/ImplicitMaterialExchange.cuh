@@ -92,7 +92,6 @@ __global__ void addExternalRadiation(const EnergyReal* radiation,const int* cell
 
 __global__ void publishRemovals(const ImplicitWindowRemovalSum* input,ImplicitWindowRemoval* output,int n){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=n)return;
-    output[f].impulse=input[f].impulse;
     for(int k=0;k<Nc;++k)output[f].mass[k]=input[f].mass[k].value();
 }
 

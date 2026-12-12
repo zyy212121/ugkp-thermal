@@ -74,7 +74,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
         if(!base.solid.empty()&&cpu.exchangeFrames!=report.acceptedGasMicrosteps){
             error="implicit material window did not consume all accepted gas frames";return false;
         }
-        if(model.physics.meshMotion.elastic&&cpu.geometryCorrection){
+        if(model.physics.meshMotion.elastic){
             const auto height=[](const HostMesh& mesh,int f){
                 return dot(mesh.faceCentres[f]-mesh.cellCentres[mesh.owner[f]],normalized(mesh.areaVectors[f]));
             };
@@ -87,6 +87,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
             for(std::size_t c=0;c<base.solidMesh.volumes.size();++c)
                 minVolumeRatio=std::min(minVolumeRatio,candidate.solidMesh.volumes[c]/base.solidMesh.volumes[c]);
             std::cout<<"CHMT_MECHANICS window="<<interval.identity.sequence
+                <<" gpuPCGIterations="<<cpu.mechanicalIterations<<" relativeResidual="<<cpu.mechanicalResidual
                 <<" maxFirstLayerRelativeChange="<<maxLayerChange
                 <<" minSolidVolumeRatio="<<minVolumeRatio<<std::endl;
         }

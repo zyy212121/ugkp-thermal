@@ -262,7 +262,12 @@ bool runImplicitMaterialSolve(MaterialBackend& b,const IntervalRadiationDeviceVi
     return enqueueImplicitContinuation(b,radiation.energy,error);
 }
 
-bool collectImplicitMaterialSolve(MaterialBackend& b,std::vector<SolidQ>& candidate,ImplicitWindowReport& report,std::string& error){
+MechanicalInput mechanicalInput(MaterialBackend& b){
+    auto& s=b.implicit;
+    return {b.stream.get(),s.conservativeOffset.data(),s.removed.data(),sizeof(ImplicitWindowRemovalSum),
+        s.conservativeOffset.size(),s.removed.size(),double(s.referenceTemperature)};
+}
+bool completeImplicitMaterialSolve(MaterialBackend& b,ImplicitWindowReport& report,std::string& error){
     auto& s=b.implicit;
     if(!readImplicitWindowReport(b,report,error))return false;
     while(report.capacity){
@@ -273,6 +278,9 @@ bool collectImplicitMaterialSolve(MaterialBackend& b,std::vector<SolidQ>& candid
             ||!enqueueImplicitContinuation(b,nullptr,error)||!readImplicitWindowReport(b,report,error))return false;
     }
     if(!report.complete){error="implicit material graph stopped before the endpoint";return false;}
+    return true;
+}
+bool collectImplicitInventory(MaterialBackend& b,std::vector<SolidQ>& candidate,std::string& error){
     if(!b.read(b.next,candidate)||!b.transfers.finish())return b.failure(error);
     return true;
 }
