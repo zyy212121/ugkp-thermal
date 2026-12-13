@@ -4,9 +4,10 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+#include <limits>
 
 namespace chmt {
-bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const ModelConfig&,
+bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const ModelConfig& model,
     const CouplingControls& controls,const CpuMaterialControls& materialControls,Real targetTime,
     bool retainStageGeometry,HostState& accepted,WindowEvolutionReport& report,std::string& error,WindowRadiation* radiation,bool publishHostState,
     bool forceFinalOutput,bool windowOutput) {
@@ -73,9 +74,40 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
         if(!base.solid.empty()&&cpu.exchangeFrames!=report.acceptedGasMicrosteps){
             error="implicit material window did not consume all accepted gas frames";return false;
         }
+        if(model.physics.meshMotion.elastic){
+            const auto height=[](const HostMesh& mesh,int f){
+                return dot(mesh.faceCentres[f]-mesh.cellCentres[mesh.owner[f]],normalized(mesh.areaVectors[f]));
+            };
+            Real maxLayerChange=0,minVolumeRatio=std::numeric_limits<Real>::max();
+            for(int f:base.surface.gasFace)if(f>=0){
+                const Real h=height(candidate.gasMesh,f),old=height(base.gasMesh,f);
+                if(!(h>0&&old>0)){error="nonpositive gas first-layer distance";return false;}
+                maxLayerChange=std::max(maxLayerChange,absValue(h/old-1));
+            }
+            for(std::size_t c=0;c<base.solidMesh.volumes.size();++c)
+                minVolumeRatio=std::min(minVolumeRatio,candidate.solidMesh.volumes[c]/base.solidMesh.volumes[c]);
+            std::cout<<"CHMT_MECHANICS window="<<interval.identity.sequence
+                <<" gpuPCGIterations="<<cpu.mechanicalIterations<<" relativeResidual="<<cpu.mechanicalResidual
+                <<" maxFirstLayerRelativeChange="<<maxLayerChange
+                <<" minSolidVolumeRatio="<<minVolumeRatio<<std::endl;
+        }
         releaseGasWindowHistory(backend);
         if(!acceptCoupledWindow(backend,candidate,cpu.deviceCommit,report.nextGasDt,error)
             ||!material.commitImplicitInventory(candidate,error))return false;
+        const auto printRemoval=[&](const char* name,const MechanicalRemoval& removed){
+            std::cout<<name<<" window="<<interval.identity.sequence
+                <<" requestedKg="<<removed.requested<<" debrisKg="<<removed.dryMass()
+                <<" poreKg="<<removed.poreMass()<<" energyJ="<<removed.energy
+                <<" limitedCells="<<removed.limitedCells;
+            for(int k=0;k<Nc;++k)std::cout<<" condensedKg"<<k<<'='<<removed.condensed[k];
+            for(int s=0;s<Ns;++s)std::cout<<" poreKg"<<s<<'='<<removed.pore[s];
+            std::cout<<std::endl;
+        };
+        if(model.physics.meshMotion.shearDetachment.timeScale>0)
+            std::cout<<"CHMT_SHEAR_DETACHMENT window="<<interval.identity.sequence
+                <<" releasedKg="<<cpu.strippedMass<<std::endl;
+        if(model.physics.meshMotion.gasShear.rate>0)printRemoval("CHMT_GAS_SHEAR",cpu.shear);
+        if(model.physics.meshMotion.particleErosion.referenceYield>0)printRemoval("CHMT_PARTICLE_EROSION",cpu.impact);
         std::cout<<"CHMT_IMPLICIT_WINDOW window="<<interval.identity.sequence
             <<" materialSteps="<<cpu.materialSteps<<" nonlinearIterations="<<cpu.implicitIterations
             <<" converged="<<cpu.implicitConverged<<" geometrySolves="<<cpu.geometrySolves

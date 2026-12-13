@@ -284,6 +284,12 @@ inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
     plan.thermalBlockThreads=readBlock("gpuThermalBlockThreads",128);
     plan.materialBlockThreads=readBlock("gpuMaterialBlockThreads",128);
     plan.coldWallBlockThreads=readBlock("gpuColdWallBlockThreads",128);
+    if(!value.pureGasOnly && plan.coldWallBlockThreads%8)
+    {
+        FatalIOErrorInFunction(properties)
+            << "gpuColdWallBlockThreads must be a positive multiple of 8"
+            << exit(FatalIOError);
+    }
     plan.contactBlockThreads=readBlock("gpuContactBlockThreads",256);
     if
     (

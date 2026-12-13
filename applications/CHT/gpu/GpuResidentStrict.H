@@ -173,7 +173,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int heatTransferEnabled,
     double maximumCoverage,
     double acceptanceCoverage,
-    int softRejection,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
     double adhesionEnergyScale,
@@ -541,7 +540,6 @@ protected:
     word particleStuckWallHeatFluxFieldName_;
     word particleReflectedWallHeatFluxFieldName_;
     word particleLensWallHeatFluxFieldName_{"particleLensWallHeatFlux"};
-    List<unsigned char> particleStuckCandidateFaceMask_;
     scalar residentRhoSolid_;
     scalar residentTpMin_;
     scalar residentTpMax_;
@@ -704,7 +702,6 @@ public:
         (
             "particleReflectedWallHeatFlux"
         ),
-        particleStuckCandidateFaceMask_(),
         residentRhoSolid_(0),
         residentTpMin_(0),
         residentTpMax_(0),
@@ -733,30 +730,6 @@ public:
     bool particleWallHeatTransferEnabled() const
     {
         return particleWallHeatTransferEnabled_;
-    }
-
-    bool particleWallContactEnabledOnPatch
-    (
-        const fvMesh& mesh,
-        const label patchI
-    ) const
-    {
-        requireInitialised("particleWallContactEnabledOnPatch");
-
-        if (!particleWallHeatTransferEnabled_)
-        {
-            return false;
-        }
-        const polyPatch& patch = mesh.boundaryMesh()[patchI];
-        bool anyCandidate = false;
-        forAll(patch, faceI)
-        {
-            const bool candidate =
-                particleStuckCandidateFaceMask_[patch.start() + faceI] != 0;
-            anyCandidate = anyCandidate || candidate;
-        }
-
-        return anyCandidate;
     }
 
     const word& particleStuckWallHeatFluxFieldName() const
@@ -1516,7 +1489,8 @@ protected:
         const scalar TpMax,
         const bool enableParticleModule,
         const GpuSchedulingConfiguration& scheduling,
-        const dictionary* particleWallProps
+        const dictionary* particleWallProps,
+        const labelList& contactPatchIds
     )
     {
 
@@ -1673,15 +1647,14 @@ protected:
         updateDiagnosticOperation(mesh.time().value());
         if(sharedGasModel_)sharedGasModel_->configureResident(handle_);
 
-        uploadMesh(mesh, nCellPlanes, particleWallProps);
+        uploadMesh(mesh, nCellPlanes, particleWallProps, contactPatchIds);
         if (enableParticleModule)
         {
             configureParticleStuckModel
             (
                 mesh,
                 *particleWallProps,
-                solveParticleTemperature,
-                scheduling.csrLevel
+                contactPatchIds
             );
         }
         uploadGasBoundaryFields
@@ -1888,7 +1861,7 @@ protected:
         updateDiagnosticOperation(mesh.time().value());
         if(sharedGasModel_)sharedGasModel_->configureResident(handle_);
 
-        uploadMesh(mesh, nCellPlanes, nullptr);
+        uploadMesh(mesh, nCellPlanes, nullptr, labelList());
         uploadGasBoundaryFields
         (
             mesh,
@@ -3024,8 +2997,7 @@ protected:
     (
         const fvMesh& mesh,
         const dictionary& ugkwpProps,
-        const bool solveParticleTemperature,
-        const GpuCsrLevel csrLevel
+        const labelList& contactPatchIds
     )
     {
         const dictionary* model = nullptr;
@@ -3047,7 +3019,6 @@ protected:
         const scalar acceptanceCoverage = model
           ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
           : ugkp::defaultWallAcceptanceCoverage;
-        const bool softRejection = !model || model->lookupOrDefault<bool>("softRejection", true);
         const scalar depositionHeatTransferEfficiency =
             model == nullptr
           ? scalar(1)
@@ -3073,13 +3044,10 @@ protected:
             (
                 "contactAngleDegree", scalar(145)
             );
-        const word defaultWallInteractionModel =
-            model == nullptr
-          ? word("coldWall1D")
-          : model->lookupOrDefault<word>
-            (
-                "wallInteractionModel", word("coldWall1D")
-            );
+        const auto interaction = readWallInteractionModel
+        (
+            ugkwpProps, model ? *model : dictionary::null
+        );
         const scalar solidThermalConductivityWmK = model == nullptr
           ? scalar(5.9)
           : model->lookupOrDefault<scalar>
@@ -3129,95 +3097,22 @@ protected:
             FatalErrorInFunction << "Duplicate wall flux field " << particleLensWallHeatFluxFieldName_ << exit(FatalError);
 
 
-        const wordList candidatePatches =
-            ugkwpProps.lookupOrDefault<wordList>
-            (
-                "gpuResidentStuckWallPatches",
-                wordList()
-            );
-        List<unsigned char> candidateFaceMask
-        (
-            mesh.nFaces(), static_cast<unsigned char>(0)
-        );
-        const auto wallInteractionCode =
-        [&](const word& name) -> unsigned char
+        particleStuckWallHeatFluxFieldName_ = heatFluxField;
+        particleReflectedWallHeatFluxFieldName_ = reflectionHeatFluxField;
+        particleWallHeatTransferEnabled_ = heatTransfer && !contactPatchIds.empty();
+        if (contactPatchIds.empty())
         {
-            if (name == "reboundContact") return 1;
-            if (name == "solidifyingDeposition" || name == "coldWall1D") return 3;
-            if (name == "coldWall2D")
-            {
-                FatalErrorInFunction
-                    << "coldWall2D has been removed from the solver; "
-                    << "use coldWall1D."
-                    << exit(FatalError);
-            }
-            return 0;
-        };
-        const unsigned char defaultInteractionCode =
-            wallInteractionCode(defaultWallInteractionModel);
-        bool coldWallInteractionPresent = false;
-        forAll(candidatePatches, nameI)
-        {
-            const word& patchName = candidatePatches[nameI];
-            const label patchI = mesh.boundaryMesh().findPatchID(patchName);
-            if (patchI < 0)
-            {
-                FatalErrorInFunction
-                    << "gpuResidentStuckWallPatches names a missing patch: "
-                    << patchName
-                    << exit(FatalError);
-            }
-            const polyPatch& pp = mesh.boundaryMesh()[patchI];
-            forAll(pp, localFaceI)
-            {
-                candidateFaceMask[pp.start() + localFaceI] =
-                    defaultInteractionCode;
-            }
-            coldWallInteractionPresent =
-                coldWallInteractionPresent
-             || defaultInteractionCode == 3
-             || defaultInteractionCode == 4;
-        }
-        if (model != nullptr && model->found("wallInteractionModels"))
-        {
-            const dictionary& interactionModels =
-                model->subDict("wallInteractionModels");
-            forAllConstIter(dictionary, interactionModels, iter)
-            {
-                const word patchName(iter().keyword());
-                const label patchI = mesh.boundaryMesh().findPatchID(patchName);
-                if (patchI < 0)
-                {
-                    FatalErrorInFunction
-                        << "wallInteractionModels entry '" << patchName
-                        << "' names a missing patch."
-                        << exit(FatalError);
-                }
-                const unsigned char interactionCode = wallInteractionCode
-                (
-                    interactionModels.lookup<word>(patchName)
-                );
-                const polyPatch& pp = mesh.boundaryMesh()[patchI];
-                forAll(pp, localFaceI)
-                {
-                    candidateFaceMask[pp.start() + localFaceI] = interactionCode;
-                }
-                coldWallInteractionPresent =
-                    coldWallInteractionPresent
-                 || interactionCode == 3
-                 || interactionCode == 4;
-            }
+            Info<< "Particle stuck model: disabled (no active particle-coupled walls)" << endl;
+            return;
         }
 
-        if (candidatePatches.empty() && !heatTransfer)
+        List<unsigned char> candidateFaceMask(mesh.nFaces(), static_cast<unsigned char>(0));
+        wordList candidatePatches(contactPatchIds.size());
+        forAll(contactPatchIds, i)
         {
-            particleWallHeatTransferEnabled_ = false;
-            particleStuckWallHeatFluxFieldName_ = heatFluxField;
-            particleReflectedWallHeatFluxFieldName_ = reflectionHeatFluxField;
-            particleStuckCandidateFaceMask_.transfer(candidateFaceMask);
-            Info<< "Particle stuck model: disabled (no candidate patches, "
-                << "heatTransfer=0)" << endl;
-            return;
+            const polyPatch& patch = mesh.boundaryMesh()[contactPatchIds[i]];
+            candidatePatches[i] = patch.name();
+            forAll(patch, f) candidateFaceMask[patch.start() + f] = interaction;
         }
 
         check
@@ -3231,7 +3126,6 @@ protected:
                 heatTransfer ? 1 : 0,
                 maximumCoverage,
                 acceptanceCoverage,
-                softRejection ? 1 : 0,
                 depositionHeatTransferEfficiency,
                 reflectionHeatTransferEfficiency,
                 adhesionEnergyScale,
@@ -3244,11 +3138,6 @@ protected:
             ),
             "configure GPU resident Sommerfeld stuck model"
         );
-        particleWallHeatTransferEnabled_ = heatTransfer;
-        particleStuckWallHeatFluxFieldName_ = heatFluxField;
-        particleReflectedWallHeatFluxFieldName_ = reflectionHeatFluxField;
-        particleStuckCandidateFaceMask_.transfer(candidateFaceMask);
-
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
             << " SommerfeldThreshold="
@@ -3256,7 +3145,6 @@ protected:
             << " heatTransfer=" << heatTransfer
             << " maximumCoverage=" << maximumCoverage
             << " acceptanceCoverage=" << acceptanceCoverage
-            << " softRejection=" << softRejection
             << " aluminaWallProperties=temperatureDependent"
             << " depositionHeatTransferEfficiency="
             << depositionHeatTransferEfficiency
@@ -3265,9 +3153,8 @@ protected:
             << " adhesionEnergyScale="
             << (std::isinf(adhesionEnergyScale) ? word("false") : Foam::name(adhesionEnergyScale))
             << " contactAngleDegree=" << contactAngleDegree
-            << " defaultWallInteractionModel="
-            << defaultWallInteractionModel
-            << " coldWall=" << coldWallInteractionPresent
+            << " wallInteractionModel="
+            << (interaction == gpuThermal::particleWallReboundContact ? "reboundContact" : "coldWall1D")
             << " wallProperties=solidRegionProperties(rho,Cp,kappa)"
             << endl;
     }
@@ -3276,7 +3163,8 @@ protected:
     (
         const fvMesh& mesh,
         const label nCellPlanes,
-        const dictionary* particleWallProps
+        const dictionary* particleWallProps,
+        const labelList& contactPatchIds
     )
     {
         const label nFaces = mesh.nFaces();
@@ -3327,7 +3215,7 @@ protected:
             mesh.surfaceInterpolation::weights().primitiveField();
 
         scalarField particleBoundaryCoeff(mesh.boundaryMesh().size(), scalar(1));
-        labelList particleBoundaryStuck(mesh.boundaryMesh().size(), 0);
+        boolList particleBoundaryStuck(mesh.boundaryMesh().size(), false);
         if (particleWallProps != nullptr)
         {
             scalar defaultCoeff =
@@ -3356,26 +3244,7 @@ protected:
                 particleBoundaryCoeff = defaultCoeff;
             }
 
-            const wordList stuckWallPatches =
-                particleWallProps->lookupOrDefault<wordList>
-                (
-                    "gpuResidentStuckWallPatches",
-                    wordList()
-                );
-            forAll(stuckWallPatches, nameI)
-            {
-                const word& patchName = stuckWallPatches[nameI];
-                const label patchI = mesh.boundaryMesh().findPatchID(patchName);
-                if (patchI < 0)
-                {
-                    FatalErrorInFunction
-                        << "gpuResidentStuckWallPatches cannot find patch "
-                        << patchName << exit(FatalError);
-                }
-
-
-                particleBoundaryStuck[patchI] = 1;
-            }
+            for (const label id : contactPatchIds) particleBoundaryStuck[id] = true;
         }
 
         for (label faceI = 0; faceI < nFaces; ++faceI)
@@ -3531,7 +3400,7 @@ protected:
                             kind = 1;
                             restitution = 1.0;
                         }
-                        else if (particleBoundaryStuck[patchI] != 0)
+                        else if (particleBoundaryStuck[patchI])
                         {
                             const scalar coeff =
                                 particleBoundaryCoeff[patchI];
@@ -4165,7 +4034,8 @@ public:
         const scalar dragResidualRe,
         const vector& gravity,
         const GpuSchedulingConfiguration& scheduling,
-        const dictionary& ugkwpProps
+        const dictionary& ugkwpProps,
+        const labelList& contactPatchIds
     )
     {
 
@@ -4232,7 +4102,8 @@ public:
             TpMax,
             true,
             scheduling,
-            &ugkwpProps
+            &ugkwpProps,
+            contactPatchIds
         );
         particleStateCellLocalPacked_ = true;
     }

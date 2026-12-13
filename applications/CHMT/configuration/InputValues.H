@@ -40,6 +40,9 @@ namespace chmt { namespace io {
             Vec3 out{v.x(), v.y(), v.z()};
             return out;
         }
+        inline PhysicalVec3 readPhysicalVector(const Foam::dictionary& d,const char* key,PhysicalVec3 fallback={}) {
+            return readVector(d,key,fallback);
+        }
         inline std::vector<Real> scalars(const Foam::dictionary& d, const char* key) {
             const Foam::scalarList v(d.lookup(key));
             std::vector<Real> out(v.begin(), v.end());

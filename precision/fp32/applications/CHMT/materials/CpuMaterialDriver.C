@@ -1,6 +1,7 @@
 #include "materials/CpuMaterialDriver.H"
 #include "gpu/MaterialBackend.H"
 #include "gpu/ImplicitMaterialWindow.H"
+#include "mechanics/SolidMechanics.H"
 #include "gpu/ResidentMaterialDrive.H"
 #include "gpu/MaterialThermalBackend.H"
 #include "../../../common/gpu/FoamSparseSolve.H"
@@ -13,6 +14,7 @@
 #include "materials/MaterialDrive.H"
 #include "materials/MaterialSourceAudit.H"
 #include "materials/MaterialRecessionMath.H"
+#include "materials/GasShearRemoval.H"
 #include "materials/ThermalExpansion.H"
 #include "materials/SurfacePacketAddressing.H"
 #include "materials/MaterialStepReuse.H"
@@ -272,17 +274,20 @@ bool baseTrace(const HostState& base,const PhysicsConfig& p,std::vector<GasPrimi
     }
     return true;
 }
+#include "ThermalExpansionStage.inl"
 }
 struct CpuMaterialDriver::Implementation {
     std::unique_ptr<ugkp::gpu::SparseConjugateGradient> conduction;
     MaterialConductionWorkspace conductionWorkspace;
-    ThermalExpansionConnectivity expansionConnectivity;
     bool parentPrepared=false,parentConduction=false;
     ModelConfig model;Foam::fvMesh* mesh;
     ugkwp::GasMechanismConfiguration mechanism;
     std::unique_ptr<WallClosureHost> wall;bool terminalWallFailure=false,surfaceNumericalFailure=false;
     std::unique_ptr<MaterialBackend,decltype(&destroyMaterialBackend)> gpu{nullptr,destroyMaterialBackend};
-    Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical):model(m),mesh(region){
+    SolidComponents recessionBodies;
+    ThermalExpansionStage expansion;
+    Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical)
+    :model(m),mesh(region),expansion(model){
         if(m.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){wall.reset(new WallClosureHost);if(canonical)mechanism=*canonical;}
     }
     bool begin(const HostState& state,const PhysicsConfig& p,std::string& error){

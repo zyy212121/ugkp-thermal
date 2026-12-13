@@ -6,6 +6,43 @@
 #if GPU_OPERATOR_THERMAL
 #include "ParticleWallCoverage.H"
 #include "wall/ParticleSpreadEligibility.H"
+#include "wall/ParticleImpactErosion.H"
+
+// Keep the nonlinear law outside the flight walk. A null ledger disables
+// erosion without changing either the phase decision or the random stream.
+template<class State>
+__device__ __noinline__ void addAcceptedSolidImpact
+(
+    const State& s, int i, int face, double ux, double uy, double uz,
+    double nx, double ny, double nz
+)
+{
+    const double dm = ugkp::thermal::particleImpactErosionMass
+    (
+        s.particleSurface.erosion, s.pm[i], s.pd[i],
+        ux*ux + uy*uy + uz*uz, ux*nx + uy*ny + uz*nz
+    );
+    if (dm != 0) atomicAdd(s.particleSurface.impactMass + face, dm);
+}
+
+template<class State>
+__device__ __forceinline__ auto accountSolidImpact
+(
+    const State& s, int i, int face, double ux, double uy, double uz,
+    double nx, double ny, double nz, int
+) -> decltype((void)s.particleSurface.impactMass)
+{
+    if (s.particleSurface.impactMass)
+        addAcceptedSolidImpact(s,i,face,ux,uy,uz,nx,ny,nz);
+}
+
+// Other thermal backends can track wall contacts without an erosion ledger.
+template<class State>
+__device__ __forceinline__ void accountSolidImpact
+(
+    const State&, int, int, double, double, double, double, double, double, long
+) {}
+
 
 __device__ __noinline__ int spreadMarkerAtCrossing
 (
@@ -70,14 +107,13 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
     unsigned long long wallRng = 0;
     bool wallRngLoaded = false;
     int spreadMarker = 0;
-    const bool softRejection = s.particleWallSoftRejection && s.particleWallOccupiedContactArea;
     const auto updateSpreadMarker = [&](int marker)
     {
         if constexpr (!Preview)
             if (marker != spreadMarker) s.pStuckFaceId[i] = marker;
         spreadMarker = marker;
     };
-    if (!s.particleWallHeatTransferEnabled && softRejection)
+    if (!s.particleWallHeatTransferEnabled)
     {
         spreadMarker = s.pStuckFaceId[i];
         if (spreadMarker < ugkp::spreadEligibleFace)
@@ -192,12 +228,9 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             }
         }
 #if GPU_OPERATOR_THERMAL
-        if (softRejection)
-        {
-            if (spreadMarker == 0) spreadMarker = s.pStuckFaceId[i];
-            if (spreadMarker < ugkp::spreadEligibleFace && kind != ParticleFaceKinds::contact)
-                updateSpreadMarker(spreadMarkerAtCrossing(s,i,c,spreadMarker,xHit,yHit,zHit));
-        }
+        if (spreadMarker == 0) spreadMarker = s.pStuckFaceId[i];
+        if (spreadMarker < ugkp::spreadEligibleFace && kind != ParticleFaceKinds::contact)
+            updateSpreadMarker(spreadMarkerAtCrossing(s,i,c,spreadMarker,xHit,yHit,zHit));
 #endif
         if (kind == 0 && next >= 0 && next < s.nCells)
         {
@@ -286,74 +319,74 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     reflect(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
                 }
             };
-            if (solidImpact)
-            {
-                resumeReflectedFlight();
-                continue;
-            }
-
             const auto wallUx = ugkwp::particleWallVelocityX(s,globalFaceId);
             const auto wallUy = ugkwp::particleWallVelocityY(s,globalFaceId);
             const auto wallUz = ugkwp::particleWallVelocityZ(s,globalFaceId);
-            if (softRejection)
+            if (spreadMarker < ugkp::spreadEligibleFace && ugkp::sameSpreadWall(s,spreadMarker,globalFaceId))
             {
-                if (spreadMarker < ugkp::spreadEligibleFace && ugkp::sameSpreadWall(s,spreadMarker,globalFaceId))
+                const auto wallNormal = wallUx*nx + wallUy*ny + wallUz*nz;
+                const auto clip = fmax(GPU_OPERATOR_G(0), un - fmin(wallNormal, GPU_OPERATOR_G(0)));
+                vxStep -= clip*nx;
+                vyStep -= clip*ny;
+                vzStep -= clip*nz;
+                if constexpr (!Preview)
                 {
-                    const auto wallNormal = wallUx*nx + wallUy*ny + wallUz*nz;
-                    const auto clip = fmax(GPU_OPERATOR_G(0), un - fmin(wallNormal, GPU_OPERATOR_G(0)));
-                    vxStep -= clip*nx;
-                    vyStep -= clip*ny;
-                    vzStep -= clip*nz;
-                    if constexpr (!Preview)
+                    const auto slide = [&](auto& ux, auto& uy, auto& uz)
                     {
-                        const auto slide = [&](auto& ux, auto& uy, auto& uz)
-                        {
-                            const auto inward = fmax(GPU_OPERATOR_G(0),
-                                (ux-wallUx)*nx + (uy-wallUy)*ny + (uz-wallUz)*nz);
-                            ux -= inward*nx;
-                            uy -= inward*ny;
-                            uz -= inward*nz;
-                        };
-                        const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
-                        slide(s.pux[i], s.puy[i], s.puz[i]);
-                        slide(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
-                        ugkp::recordRejectedImpact(s,i,true,ux,uy,uz,wallUx,wallUy,wallUz);
-                    }
-                    updateSpreadMarker(ugkp::spreadBlockedFace(globalFaceId));
-                    continue;
+                        const auto inward = fmax(GPU_OPERATOR_G(0),
+                            (ux-wallUx)*nx + (uy-wallUy)*ny + (uz-wallUz)*nz);
+                        ux -= inward*nx;
+                        uy -= inward*ny;
+                        uz -= inward*nz;
+                    };
+                    const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
+                    slide(s.pux[i], s.puy[i], s.puz[i]);
+                    slide(s.puxOld[i], s.puyOld[i], s.puzOld[i]);
+                    ugkp::recordRejectedImpact(s,i,true,ux,uy,uz,wallUx,wallUy,wallUz);
                 }
-                if (spreadMarker < ugkp::spreadEligibleFace)
-                    updateSpreadMarker(ugkp::spreadEligibleFace);
+                updateSpreadMarker(ugkp::spreadBlockedFace(globalFaceId));
+                continue;
+            }
+            if (spreadMarker < ugkp::spreadEligibleFace)
+                updateSpreadMarker(ugkp::spreadEligibleFace);
 
-                const GPU_OPERATOR_REAL occupied =
-                    s.particleWallOccupiedContactArea[globalFaceId]/s.magSf[globalFaceId];
-                const GPU_OPERATOR_REAL acceptance =
-                    ugkp::wallContactAcceptance(occupied, s.particleWallAcceptanceCoverage);
-                bool rejected = !(acceptance > GPU_OPERATOR_R(0.0));
-                if (!rejected && acceptance < GPU_OPERATOR_R(1.0))
+            const GPU_OPERATOR_REAL occupied =
+                s.particleWallOccupiedContactArea[globalFaceId]/s.magSf[globalFaceId];
+            const GPU_OPERATOR_REAL acceptance =
+                ugkp::wallImpactAcceptance(occupied, s.particleWallAcceptanceCoverage, solidImpact);
+            bool rejected = !(acceptance > GPU_OPERATOR_R(0.0));
+            if (!rejected && acceptance < GPU_OPERATOR_R(1.0))
+            {
+                if (!wallRngLoaded)
                 {
-                    if (!wallRngLoaded)
-                    {
-                        wallRng = s.pRng[i];
-                        wallRngLoaded = true;
-                    }
-                    rejected = !(uniform01Device(wallRng) < acceptance);
-                    if constexpr (!Preview) s.pRng[i] = wallRng;
+                    wallRng = s.pRng[i];
+                    wallRngLoaded = true;
                 }
-                if (rejected)
+                rejected = !(uniform01Device(wallRng) < acceptance);
+                if constexpr (!Preview) s.pRng[i] = wallRng;
+            }
+            if (rejected)
+            {
+                remainingDt = GPU_OPERATOR_G(0);
+                if constexpr (!Preview)
                 {
-                    remainingDt = GPU_OPERATOR_G(0);
-                    if constexpr (!Preview)
-                    {
-                        const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
-                        s.puxOld[i] = s.pux[i] = wallUx;
-                        s.puyOld[i] = s.puy[i] = wallUy;
-                        s.puzOld[i] = s.puz[i] = wallUz;
-                        s.pStuckFaceId[i] = ugkp::spreadBlockedFace(globalFaceId);
-                        ugkp::recordRejectedImpact(s,i,false,ux,uy,uz,wallUx,wallUy,wallUz);
-                    }
-                    break;
+                    const auto ux = s.pux[i], uy = s.puy[i], uz = s.puz[i];
+                    s.puxOld[i] = s.pux[i] = wallUx;
+                    s.puyOld[i] = s.puy[i] = wallUy;
+                    s.puzOld[i] = s.puz[i] = wallUz;
+                    s.pStuckFaceId[i] = ugkp::spreadBlockedFace(globalFaceId);
+                    ugkp::recordRejectedImpact(s,i,false,ux,uy,uz,wallUx,wallUy,wallUz);
                 }
+                break;
+            }
+            // Only the accepted solid branch can erode. A blocked liquid
+            // that freezes near this wall is still subject to the lock above.
+            if (solidImpact)
+            {
+                if constexpr (!Preview)
+                    accountSolidImpact(s,i,globalFaceId,vxStep-wallUx,vyStep-wallUy,vzStep-wallUz,nx,ny,nz,0);
+                resumeReflectedFlight();
+                continue;
             }
             const unsigned char wallInteractionType =
                 particleWallFaceInteraction(s,globalFaceId);

@@ -131,6 +131,14 @@ struct SweepResidualEvaluation::Implementation {
     std::unique_ptr<ResidentSweepPlanarity> generated;Array<SweepPlanarityInput> layoutInput;Array<int> planeCount;
     Array<Point> old,endpoint;Array<double> targets,scales,ceiling,planeTolerance;
     Array<PlanarConstraint> planar;Array<SweepResidualProblem> problem;
+    SweepResidualStatus evaluateEndpoint(){
+        currentEndpoint=endpoint.pointer;
+        bindResidualEndpoint<<<1,1,0,stream>>>(currentEndpoint,problem.pointer);
+        owner->evaluate(problem.pointer,stream);
+        SweepResidualStatus result;
+        transfer.download(&result,owner->view().status,sizeof(result));transfer.finish();
+        return result;
+    }
     explicit Implementation(const SweepResidualDefinition& d,const double* uncertainty=nullptr){
         if(d.targets.size()!=d.faces.size()||d.scales.size()!=d.faces.size()
             ||(!d.faceCeiling.empty()&&d.faceCeiling.size()!=d.faces.size())||d.planeTolerance.size()!=d.planar.size())
@@ -159,12 +167,25 @@ SweepResidualEvaluation::~SweepResidualEvaluation()=default;
 SweepPlanarityView SweepResidualEvaluation::planarity()const{const auto& d=*data_;return d.generated?d.generated->view():SweepPlanarityView{d.planar.pointer,d.planeTolerance.pointer,d.planeCount.pointer};}
 int SweepResidualEvaluation::planeCapacity()const{return data_->planeCapacity;}
 SweepResidualView SweepResidualEvaluation::view()const{return data_->owner->view();}
+#include "SweepVolumeBalance.cuh"
 const Point* SweepResidualEvaluation::endpoint()const{return data_->currentEndpoint;}
 SweepResidualStatus SweepResidualEvaluation::evaluate(const std::vector<Point>& endpoint){
     auto& d=*data_;if(endpoint.size()!=std::size_t(d.points))throw std::invalid_argument("sweep residual endpoint shape mismatch");
-    PinnedTransferQueue::Operation pending(d.transfer);d.endpoint.upload(endpoint,d.transfer);d.currentEndpoint=d.endpoint.pointer;
-    bindResidualEndpoint<<<1,1,0,d.stream>>>(d.currentEndpoint,d.problem.pointer);d.owner->evaluate(d.problem.pointer,d.stream);
-    SweepResidualStatus result;d.transfer.download(&result,d.owner->view().status,sizeof(result));d.transfer.finish();return result;
+    PinnedTransferQueue::Operation pending(d.transfer);
+    d.endpoint.upload(endpoint,d.transfer);
+    return d.evaluateEndpoint();
+}
+SweepResidualStatus SweepResidualEvaluation::evaluateHarmonic(HarmonicPointMotion& motion,
+    const std::vector<Point>& boundary,HarmonicDeviceStatus& status){
+    auto& d=*data_;auto& m=*motion.data_;
+    if(m.count!=d.points||boundary.size()!=std::size_t(d.points))
+        throw std::invalid_argument("harmonic sweep endpoint shape mismatch");
+    PinnedTransferQueue::Operation pending(d.transfer);
+    m.boundary.upload(boundary,d.transfer);
+    const auto result=m.enqueue(m.points.pointer,m.boundary.pointer,nullptr,false,d.stream,
+        m.externalGeometryUsed,d.endpoint.pointer);
+    d.transfer.download(&status,result.status,sizeof(status));
+    return d.evaluateEndpoint();
 }
 void SweepResidualEvaluation::beginLineSearch(){
     auto& d=*data_;

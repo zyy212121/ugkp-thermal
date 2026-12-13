@@ -94,10 +94,12 @@ __device__ void sampleOnePoissonPoolParticle
 
 #if GPU_OPERATOR_THERMAL
     const bool wasStuck = s.pStuck[i] != 0;
+#if !GPU_CONTACT_SEPARATE_AGE
     const bool wasFiniteContact =
         s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound
      || s.pStuck[i] == Foam::gpuThermal::particleWallTransientDeposit;
     const GPU_OPERATOR_TIME finiteContactAge = wasFiniteContact ? GPU_CONTACT_AGE(s, i) : GPU_CONTACT_TIME_ZERO;
+#endif
 #endif
     using StoredVelocity = std::remove_reference_t<decltype(s.pux[i])>;
     const StoredVelocity sampledUx = finiteOr(ux, targetUx);
@@ -107,7 +109,12 @@ __device__ void sampleOnePoissonPoolParticle
     const StoredVelocity sampledUz = finiteOr(uz, targetUz);
     s.puz[i] = sampledUz;
     s.pTheta[i] = GPU_OPERATOR_R(0.0);
+#if GPU_OPERATOR_THERMAL && GPU_CONTACT_SEPARATE_AGE
+    // The clock of an attached particle is independent of the collision draw.
+    if(!wasStuck){GPU_RESET_CONTACT_AGE(s, i)}
+#else
     GPU_RESET_CONTACT_AGE(s, i)
+#endif
     const GPU_OPERATOR_REAL dMin = clampMin(s.particleDiameterMin, GPU_OPERATOR_R(1.0e-12));
     const GPU_OPERATOR_REAL dMax = clampMin(s.particleDiameterMax, dMin);
 
@@ -128,10 +135,12 @@ __device__ void sampleOnePoissonPoolParticle
         s.pContactMaximumArea[i] = 0.0f;
         s.pContactPeakFraction[i] = 0.0f;
     }
+#if !GPU_CONTACT_SEPARATE_AGE
     else if (wasFiniteContact)
     {
         GPU_CONTACT_AGE(s, i) = finiteContactAge;
     }
+#endif
 #else
     const GPU_OPERATOR_REAL sampleMass = clampMin(finiteOr(s.pm[i], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0));
 

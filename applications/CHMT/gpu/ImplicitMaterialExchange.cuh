@@ -8,9 +8,9 @@ __device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,in
 }
 
 __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const GasWindowProgress* progress,
-    std::uint64_t acceptedFrame,const int* cells,int cellCount,const int* offsets,const int* faces,bool particles,
-    MaterialWindowCell* exchange,ImplicitWindowRemovalSum* removed,unsigned* receivers,
-    const ImplicitWindowReport* report,DeviceContext* diagnostics,WallHeatIntegral* heat){
+    std::uint64_t acceptedFrame,const int* cells,int cellCount,const int* offsets,const int* faces,bool particles,bool gasLoads,
+    MaterialWindowCell* exchange,ImplicitWindowRemovalSum* removed,Real* shearDemand,Real* impactDemand,unsigned* receivers,
+    ImplicitWindowReport* report,DeviceContext* diagnostics,WallHeatIntegral* heat){
     const int row=blockIdx.x*blockDim.x+threadIdx.x;
     if(row>=cellCount||(progress&&progress->stop==GasWindowStop::Fatal)||ugkp::diagnostics::hasFatal(diagnostics))return;
     const auto end=progress?progress->microSteps:acceptedFrame;
@@ -26,6 +26,17 @@ __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const Ga
             const int f=faces[entry];
             const auto& raw=history.surface[frame*history.faces+f];
             auto* mass=removed[f].mass;
+            if(shearDemand)shearDemand[f]+=raw.shearMass;
+            // Impact yield is already kg per accepted frame, independent of RK and area.
+            if(impactDemand)impactDemand[f]+=raw.impactMass;
+            // Re-entrained particles stay in-domain. They never debit the substrate.
+            if(raw.strippedMass>0)atomicAdd(&report->strippedMass,raw.strippedMass);
+            if(gasLoads){
+                auto& impulse=removed[f].impulse;
+                impulse.x+=raw.solidImpulse.x;
+                impulse.y+=raw.solidImpulse.y;
+                impulse.z+=raw.solidImpulse.z;
+            }
             if(addMaterialWindowPacket(sum,mass,raw.primary,cell)
                 ||(hasPacketTransfer(raw.pore)&&addMaterialWindowPacket(sum,mass,raw.pore,cell))
                 ||(particles&&raw.particleWallEnergy!=0&&addMaterialWindowPacket(sum,mass,materialHistoryPacket(raw,2),cell))
@@ -65,8 +76,9 @@ void enqueueExchange(MaterialBackend& b,const ResidentMaterialDriveHistory& hist
     if(history.faces!=s.surfaceFaces.size()||(owners&&!history.surface))
         throw std::logic_error("implicit material exchange history layout mismatch");
     if(owners)accumulateExchange<<<(owners+threads-1)/threads,threads,0,stream>>>(history,progress,acceptedFrame,
-        s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),particles,
-        s.exchange.data(),s.removed.data(),s.receivers.data(),s.report.data(),b.diagnostics.device(),heat);
+        s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),particles,b.physics.meshMotion.gasLoads,
+        s.exchange.data(),s.removed.data(),s.shearDemand.data(),s.impactDemand.data(),
+        s.receivers.data(),s.report.data(),b.diagnostics.device(),heat);
     acceptExchangeBatch<<<1,1,0,stream>>>(progress,acceptedFrame,s.report.data(),b.diagnostics.device());
 }
 
@@ -83,6 +95,8 @@ __global__ void addExternalRadiation(const EnergyReal* radiation,const int* cell
     }
     exchange[cell]=sum;
 }
+
+#include "gpu/GasShearRemoval.cuh"
 
 __global__ void publishRemovals(const ImplicitWindowRemovalSum* input,ImplicitWindowRemoval* output,int n){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=n)return;
@@ -110,7 +124,23 @@ bool beginImplicitMaterialExchange(MaterialBackend& b,const HostState& base,cons
     if(base.surface.solidFace.size()!=std::size_t(coupled)){
         error="invalid implicit material exchange face layout";return false;
     }
+    const auto& motion=b.physics.meshMotion;
+    if constexpr(sizeof(PhysicalReal)<sizeof(Real)){
+        if(motion.hasMechanicalRemoval()&&s.committedCarry.size()!=std::size_t(cells)){
+            if(!base.checkpointCarry.empty()&&base.checkpointCarry.size()!=base.solid.size()){
+                error="checkpoint carry does not match the material inventory";return false;
+            }
+            if(!b.allocate(s.trialCarry,cells))return b.failure(error);
+            if(!base.checkpointCarry.empty()){
+                if(!b.upload(s.committedCarry,base.checkpointCarry))return b.failure(error);
+            }else if(!b.allocate(s.committedCarry,cells)||!s.committedCarry.zero(b.stream.get()))return b.failure(error);
+        }
+    }
+    if(motion.gasShear.rate>0&&(!b.allocate(s.shearDemand,coupled)||!s.shearDemand.zero(b.stream.get())))return b.failure(error);
+    if(motion.particleErosion.referenceYield>0&&(!b.allocate(s.impactDemand,coupled)||!s.impactDemand.zero(b.stream.get())))return b.failure(error);
     if(!s.surfaceReady||s.surfaceOwners!=base.surface.solidCell||s.exchange.size()!=std::size_t(cells)){
+        // All non-surface cells stay at zero until the surface map changes.
+        if(motion.hasMechanicalRemoval()&&(!b.allocate(s.mechanicalFraction,cells)||!s.mechanicalFraction.zero(b.stream.get())))return b.failure(error);
         std::vector<std::vector<int>> rows(cells);
         for(int f=0;f<coupled;++f){
             const int c=base.surface.solidCell[f];
@@ -193,6 +223,12 @@ bool collectImplicitWindowRemoval(MaterialBackend& b,std::vector<ImplicitWindowR
     auto& s=b.implicit;
     const int n=s.removed.size(),threads=ugkp::gpu::workPlan().materialBlockThreads;
     if(!b.allocate(s.removals,n))return b.failure(error);
-    if(n)publishRemovals<<<blocks(n,threads),threads,0,b.stream.get()>>>(s.removed.data(),s.removals.data(),n);
+    if(n&&b.physics.meshMotion.hasMechanicalRemoval()){
+        // This handoff runs once, before geometry and outside all thermal retries.
+        const int owners=s.surfaceCells.size(),width=std::max(32,(threads/32)*32);
+        settleMechanicalRemoval<<<blocks(owners,width),width,0,b.stream.get()>>>(b.initial.data(),s.exchange.data(),
+            s.surfaceCells.data(),owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),s.shearDemand.data(),s.impactDemand.data(),
+            s.removed.data(),s.removals.data(),s.mechanicalFraction.data(),s.report.data(),b.diagnostics.device());
+    }else if(n)publishRemovals<<<blocks(n,threads),threads,0,b.stream.get()>>>(s.removed.data(),s.removals.data(),n);
     return b.read(s.removals,removed)&&b.finish(error);
 }

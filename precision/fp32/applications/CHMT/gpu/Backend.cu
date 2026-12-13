@@ -350,6 +350,7 @@ int prepareCoupledGeometry(Backend* b){
                 const PhysicalVec3 motion{};in.particleMaterialVelocity=support+in.normal*dot(motion-support,in.normal);
                 in.identity.face=surface.persistentId[i];in.identity.stage=1;in.identity.gasCell=base.gasMesh.owner[f];
                 in.identity.solidCell=surface.solidCell[i];
+                in.ablating=surface.ablating.empty()||surface.ablating[i];
             }
             if(!b->storage.write(b->interfaceInputs.data(),inputs)){b->error=b->storage.error();return 1;}
             b->interfaceGeometryReady=true;

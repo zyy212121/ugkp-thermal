@@ -46,7 +46,7 @@ __global__ void copyInterfaceGasMotionInput(const InterfaceGasPointMotionInput* 
 }
 struct InterfaceGasPointMotion::Implementation {
     int points=0,solidPoints=0,axis=-1;bool anchored=false;
-    cudaStream_t stream=nullptr;cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;PinnedTransferQueue transfer;
+    cudaStream_t stream=nullptr;cudaGraphExec_t executable=nullptr;PinnedTransferQueue transfer;
     std::unique_ptr<ResidentInterfacePointDisplacement> displacement;
     std::unique_ptr<HarmonicPointMotion> motion;
     Array<Point> oldSolid,endpoint,result;
@@ -63,7 +63,7 @@ struct InterfaceGasPointMotion::Implementation {
         displacement.reset(new ResidentInterfacePointDisplacement(d.solidTopology,solidPoints,points,d.solidFaces,d.solidToGas));
         auto gas=d.gas;for(int g:d.solidToGas)if(g>=0)gas.fixed[g]=1;
         std::vector<int> lengths(points);for(int p=0;p<points;++p){lengths[p]=gas.offsets[p+1]-gas.offsets[p];anchored=anchored||gas.fixed[p];}
-        motion.reset(new HarmonicPointMotion(gas.points,gas.offsets,gas.neighbours,gas.fixed,gas.geometricTolerance,gas.harmonicMaximumIterations,gas.slide));
+        motion.reset(new HarmonicPointMotion(gas.points,gas.offsets,gas.neighbours,gas.fixed,gas.geometricTolerance,gas.harmonicMaximumIterations,gas.slide,gas.wallStiffness));
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);PinnedTransferQueue::Operation pending(transfer);
         oldSolid.upload(d.oldSolid,transfer);
         mate.upload(d.emptyMate,transfer);valence.upload(lengths,transfer);endpoint.reserve(solidPoints);result.reserve(points);
@@ -73,11 +73,9 @@ struct InterfaceGasPointMotion::Implementation {
         transfer.upload(hostInput.pointer,&initial,sizeof(initial));transfer.finish();
     }
     ~Implementation(){transfer.discard();if(stream)cudaStreamSynchronize(stream);
-        if(executable)cudaGraphExecDestroy(executable);if(graph)cudaGraphDestroy(graph);if(stream)cudaStreamDestroy(stream);}
+        if(executable)cudaGraphExecDestroy(executable);if(stream)cudaStreamDestroy(stream);}
 };
-InterfaceGasPointMotion::InterfaceGasPointMotion(const InterfaceGasPointMotionDefinition& definition):data_(new Implementation(definition)){
-    auto& d=*data_;checked(cudaGraphCreate(&d.graph,0));appendTo(d.graph,nullptr,d.input.pointer);checked(cudaGraphInstantiateWithFlags(&d.executable,d.graph,0));
-}
+InterfaceGasPointMotion::InterfaceGasPointMotion(const InterfaceGasPointMotionDefinition& definition):data_(new Implementation(definition)){}
 InterfaceGasPointMotion::~InterfaceGasPointMotion()=default;
 InterfaceGasPointMotionView InterfaceGasPointMotion::view()const{return {data_->result.pointer,data_->status.pointer};}
 ExecutionGraphNode InterfaceGasPointMotion::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,const InterfaceGasPointMotionInput* input){
@@ -104,14 +102,14 @@ ExecutionGraphNode InterfaceGasPointMotion::appendTo(ExecutionGraph graph,Execut
 }
 void InterfaceGasPointMotion::solveDevice(const InterfaceGasPointMotionInput* input,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
-    copyInterfaceGasMotionInput<<<1,1,0,stream>>>(input,d.input.pointer);checked(cudaGetLastError());checked(cudaGraphLaunch(d.executable,stream));
+    copyInterfaceGasMotionInput<<<1,1,0,stream>>>(input,d.input.pointer);checked(cudaGetLastError());launchStageGraph(d.executable,*this,d.input.pointer,stream);
 }
 InterfaceGasPointMotionResult InterfaceGasPointMotion::solve(const std::vector<Point>& endpoint){
     auto& d=*data_;if(endpoint.size()!=std::size_t(d.solidPoints))
         throw std::invalid_argument("interface gas point motion input shape mismatch");
     PinnedTransferQueue::Operation pending(d.transfer);d.endpoint.upload(endpoint,d.transfer);
     copyInterfaceGasMotionInput<<<1,1,0,d.stream>>>(d.hostInput.pointer,d.input.pointer);checked(cudaGetLastError());
-    checked(cudaGraphLaunch(d.executable,d.stream));InterfaceGasPointMotionResult result;result.points.resize(d.points);
+    launchStageGraph(d.executable,*this,d.input.pointer,d.stream);InterfaceGasPointMotionResult result;result.points.resize(d.points);
     d.transfer.download(&result.status,d.status.pointer,sizeof(result.status));d.transfer.download(result.points.data(),d.result.pointer,std::size_t(d.points)*sizeof(Point));d.transfer.finish();
     if(result.status.failure!=InterfaceGasMotionFailure::None)result.points.clear();return result;
 }

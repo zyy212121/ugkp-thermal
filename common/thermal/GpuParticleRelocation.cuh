@@ -36,6 +36,48 @@ __device__ int relocationExitPlane
     return -1;
 }
 
+__device__ __forceinline__ bool closedRelocationFace(int kind)
+{
+    return kind==ParticleFaceKinds::contact || kind==1 || kind==2;
+}
+
+__device__ __noinline__ int recoverSweptWallPosition(DeviceState& s,int i,int cell,int plane)
+{
+    const auto tolerance=cellClassificationTolerance(s,cell);
+    const auto nx=s.planeNx[plane],ny=s.planeNy[plane],nz=s.planeNz[plane];
+    const auto d=facePlaneDistance(s,plane,s.px[i],s.py[i],s.pz[i]);
+    const auto back=(d+tolerance)/(nx*nx+ny*ny+nz*nz);
+    auto x=s.px[i]-back*nx,y=s.py[i]-back*ny,z=s.pz[i]-back*nz;
+    int next=relocationExitPlane(s,cell,x,y,z);
+    if(next>=0 && closedRelocationFace(s.cellFaceKind[next]))
+    {
+        const auto cx=s.Cx[cell],cy=s.Cy[cell],cz=s.Cz[cell];
+        GPU_OPERATOR_GEOMETRY fraction=0;
+        const int begin=s.cellPlaneStart[cell],end=begin+s.cellPlaneCount[cell];
+        for(int p=begin;p<end;++p)
+        {
+            if(!closedRelocationFace(s.cellFaceKind[p]))continue;
+            const auto offset=facePlaneDistance(s,p,x,y,z);
+            if(offset<=tolerance)continue;
+            const auto interior=facePlaneDistance(s,p,cx,cy,cz);
+            if(interior>=offset)continue;
+            fraction=fmax(fraction,(offset+tolerance)/(offset-interior));
+        }
+        fraction=fmin(fraction,GPU_OPERATOR_G(1));
+        x+=fraction*(cx-x);y+=fraction*(cy-y);z+=fraction*(cz-z);
+        next=relocationExitPlane(s,cell,x,y,z);
+    }
+    if(!isfinite(x)||!isfinite(y)||!isfinite(z)||(next>=0 && closedRelocationFace(s.cellFaceKind[next])))
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::TrajectoryStalled,30711,0,0,EntityKind::Particle,i,
+            s.cellFaceId[plane],d,tolerance));
+        return -1;
+    }
+    s.px[i]=x;s.py[i]=y;s.pz[i]=z;
+    return next;
+}
+
 __global__ void relocateMobileParticleCellsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
@@ -47,7 +89,10 @@ __global__ void relocateMobileParticleCellsKernel(DeviceState* sp)
         int cell = s.pCellId[i];
         for (int hop = 0; hop < s.nCells && cell >= 0 && cell < s.nCells; ++hop)
         {
-            const int plane = relocationExitPlane(s, cell, s.px[i], s.py[i], s.pz[i]);
+            int plane = relocationExitPlane(s, cell, s.px[i], s.py[i], s.pz[i]);
+            if (plane < 0) break;
+            if (closedRelocationFace(s.cellFaceKind[plane]))
+                plane = recoverSweptWallPosition(s,i,cell,plane);
             if (plane < 0 || s.cellFaceKind[plane] != 0) break;
             const int next = s.cellFaceNeighbor[plane];
             if (next < 0 || next == cell) break;

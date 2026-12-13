@@ -12,6 +12,9 @@ struct IterationView {
     const Real* swept;
     const PhysicalReal* nativeVolume;
     const MaterialWindowCell* exchange;
+    const PhysicalReal* mechanicalFraction;
+    const MaterialInventoryCarry* committedCarry;
+    MaterialInventoryCarry* trialCarry;
     const int* incidentOffsets;
     const int* incident;
     const int* orderedFaces;
@@ -57,8 +60,11 @@ __global__ void startCells(IterationView v){
         }
         fixed[k]=maxValue(PhysicalReal(0),after);
     }
-    for(int r=0;r<Nr;++r)fixed[Nc+Ns+r]=q.progress[r];
-    auto energy=exchange.energy;energy.add(q.energy);
+    const PhysicalReal retained=v.mechanicalFraction?PhysicalReal(1)-v.mechanicalFraction[c]:PhysicalReal(1);
+    for(int r=0;r<Nr;++r)fixed[Nc+Ns+r]=q.progress[r]*retained;
+    auto energy=exchange.energy;
+    if(v.committedCarry)energy.add(v.committedCarry[c].energy);
+    energy.add(q.energy);
     MaterialPrimitive initial;
     if(!finite(energy.value())||!recoverMaterial(q,PhysicalReal(v.baseVolumes[c]),*v.physics,initial)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,energy.value());return;
@@ -113,8 +119,29 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
     v.mass[c]=mass;v.cellMetrics[c]={};
 }
 
-__global__ void prepareState(IterationView v){
+// Rebuild from final signed transfers, never from color-by-color rounded cell updates.
+// Each nonlinear trial starts at the accepted low part. Only commit advances it.
+__device__ inline void reconstructDryInventory(IterationView v,int c,bool transport,bool reactions){
+    Real delta[Nc];
+    for(int k=0;k<Nc;++k)delta[k]=Real(v.committedCarry[c].low[k])+Real(v.exchange[c].mass[k].value());
+    if(transport)for(int j=v.incidentOffsets[c];j<v.incidentOffsets[c+1];++j){
+        const auto& f=v.faces[v.incident[j]];
+        for(int k=0;k<Nc;++k)delta[k]+=f.left==c?-Real(f.transfer[k]):Real(f.transfer[k]);
+    }
+    if(reactions)for(int r=0;r<v.physics->nReactions;++r)
+        for(int k=0;k<Nc;++k)delta[k]+=Real(v.extents[c].values[r])*v.physics->reactions[r].condensedNu[k];
+    for(int k=0;k<Nc;++k){
+        const Real before=v.base[c].condensed[k];
+        const auto rounded=PhysicalReal(before+delta[k]);
+        v.mass[c][k]=rounded;
+        v.trialCarry[c].low[k]=rounded>0?PhysicalReal((before-Real(rounded))+delta[k]):PhysicalReal(0);
+    }
+}
+
+template<bool CorrectDry>
+__global__ void prepareState(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
+    if constexpr(CorrectDry)reconstructDryInventory(v,c,transport,reactions);
     if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
         v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c])){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
@@ -183,6 +210,13 @@ __global__ void reactCells(IterationView v){
         fail(v.diagnostics,38524,EntityKind::Cell,c);
 }
 
+__device__ inline EnergyReal poreGravityWork(IterationView v,int c){
+    PhysicalReal poreMass=0;
+    for(int s=0;s<Ns;++s)poreMass+=v.state[c].pore[s];
+    return EnergyReal(v.controls->dt)*EnergyReal(poreMass)
+        *EnergyReal(dot(v.physics->gravity,v.transport.poreVelocity[c]));
+}
+
 __global__ void thermalCells(IterationView v,bool transport){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     const bool coolingLimit=transport&&v.incidentOffsets[c]!=v.incidentOffsets[c+1];
@@ -191,10 +225,7 @@ __global__ void thermalCells(IterationView v,bool transport){
     }
     auto target=v.fixedEnergy[c];
     if(transport){
-        PhysicalReal poreMass=0;
-        for(int s=0;s<Ns;++s)poreMass+=v.state[c].pore[s];
-        target+=EnergyReal(v.controls->dt)*EnergyReal(poreMass)
-            *EnergyReal(dot(v.physics->gravity,v.transport.poreVelocity[c]));
+        target+=poreGravityWork(v,c);
         for(int i=v.incidentOffsets[c];i<v.incidentOffsets[c+1];++i){
             const auto& f=v.faces[v.incident[i]];
             if(f.left==c)target-=f.energy;else target+=f.energy;
@@ -250,6 +281,32 @@ __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
     trial.set(c,offset);
 }
 
+// The colored updates change a large absolute cell inventory in small increments.
+// Recombine only the accepted face values, then retain the rounding error on device.
+__device__ inline bool carryEnergy(IterationView v,int c){
+    return v.committedCarry&&(v.report->shear.requested>0||v.report->impact.requested>0||v.committedCarry[c].energy!=0);
+}
+__device__ inline EnergyReal energyWithCarry(IterationView v,int c,Real base,Real delta){
+    const EnergyReal high=EnergyReal(base+delta);
+    v.trialCarry[c].energy=EnergyReal((base-Real(high))+delta);
+    return high;
+}
+__device__ inline void rebuildThermalTarget(IterationView v,int c,bool transport){
+    if(!carryEnergy(v,c)){
+        v.trialCarry[c].energy=0;
+        return;
+    }
+    Real delta=Real(v.committedCarry[c].energy)+Real(v.exchange[c].energy.value());
+    if(transport){
+        delta+=poreGravityWork(v,c);
+        for(int i=v.incidentOffsets[c];i<v.incidentOffsets[c+1];++i){
+            const auto& f=v.faces[v.incident[i]];
+            delta+=f.left==c?-Real(f.energy):Real(f.energy);
+        }
+    }
+    v.target[c]=energyWithCarry(v,c,v.base[c].energy,delta);
+}
+
 __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solution,const GpuReal* flux){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     const CaloricOffset solvedOffset{solution[c],v.solutionLow[c]};
@@ -258,7 +315,11 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     const EnergyReal dt=EnergyReal(v.controls->dt);
     EnergyReal boundary=0;
     const EnergyReal conducted=inwardConduction(v,c,flux,dt,&boundary);
-    v.conducted[c]=conducted;const EnergyReal target=v.target[c],energy=target+conducted;
+    v.conducted[c]=conducted;
+    const EnergyReal target=v.target[c];
+    const EnergyReal energy=carryEnergy(v,c)
+        ?energyWithCarry(v,c,target,Real(v.trialCarry[c].energy)+Real(conducted))
+        :target+conducted;
     auto& q=v.state[c];q.energy=energy;
     EnergyReal capacity=0;
     const auto span=caloricEnergySpan(v.caloric[c],v.referenceTemperature,solvedOffset,capacity);
@@ -315,11 +376,12 @@ __device__ void reduceBlock(ImplicitWindowMetrics value,ImplicitWindowMetrics* r
 }
 
 __global__ void assembleTemperatureIncrement(IterationView v,GpuReal* solution,const GpuReal* flux,
-    ImplicitWindowMetrics* parts){
+    ImplicitWindowMetrics* parts,bool transport){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     ImplicitWindowMetrics part;
     if(c<v.mesh.cells&&!hasFatal(v.diagnostics)){
         const auto& controls=*v.controls;
+        if(v.committedCarry)rebuildThermalTarget(v,c,transport);
         const EnergyReal dt=controls.dt,target=v.target[c];
         const EnergyReal conducted=inwardConduction(v,c,flux,dt);
         const EnergyReal defect=ugkp::thermal::energyBalance::residual(

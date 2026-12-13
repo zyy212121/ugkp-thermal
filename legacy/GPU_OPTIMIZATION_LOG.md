@@ -4466,3 +4466,103 @@ FP64 各走 0.205、0.184、0.153 ms，5 个版本正反两轮，30 次均未采
 按 cubin 的 .text 段逐一比对。min 与 ptxas-min 两档，FP32 正式候选与相同档位的整窗实测归约版本在 GpuResidentStrict 上分别有 555 / 555、475 / 475 段逐字节一致。FP64 这两档的 42 个响应核均与原直接累加版逐字节相同。42 个移动更新核的代码大小均未变，常用核指令种类和数量未增加，能量回写附近的寄存器分配、指令次序有差异。重新从正式候选抽取核，复测两精度各 12 组整数对照，内存和同步检查仍为零错误。
 
 最后用同一 ptxas-min 档直接比较正式候选和原版，再跑 18 次，全程未采到编译重叠。FP32 三窗各一对，主步时间分别为 1.6765 → 1.5191、3.1482 → 2.8019、4.8807 → 4.1886 ms，降 9.39%、11.00%、14.18%。FP64 各两对正反序，主步均值为 6.2379 → 6.2387、9.9206 → 9.9299、14.1839 → 14.1892 ms，相差 +0.012%、+0.094%、+0.038%。保留 FP32 同址分组和 FP64 直接写回。实验探针、计时器、临时输入和试验二进制均不进入仓库。本轮不切换生产队列。
+
+## 分支原始记录 · 侵蚀与材料共同开发至 88ae26f，随后为颗粒侵蚀至 689bf8e
+
+本段保留 codex/chmt-expansion-gpu-20261213 的原节号。与性能分支共有的历史只收录一次。
+
+## 2026-12-13　五十二、CHMT 与 CHT 统一气固耦合面和颗粒接触面
+
+本机 CHMT 专用工作区 `chmt/dev`，基线 `30c807d9`，源码提交 `52c9da0`。本轮只修改本机开发分支，未同步服务器、切换生产队列或推送远端。
+
+### 配置与行为
+
+- 常规气固耦合只在 `constant/solidRegionProperties` 的 `solidThermalCoupling.coupledInterfaces` 中声明。每一对都要写 `fluidPatch` 和 `solidPatch`，单对也使用列表。CHT 三域模式保留 `fluidSolidInterfaces` 的非共形映射，`solidSolidInterfaces` 不参与颗粒接触。
+- 删除 `solidThermalCoupling` 顶层的 `fluidPatch`、`solidPatch`，以及 `chmtProperties.surface` 的 `patch`、`patches`、`gasPatch`、`gasPatches` 和 `particleProperties` 的 `gpuResidentStuckWallPatches`。这些旧字段仍在时，程序提示并忽略。缺少必需的配对列表会报错。`surface.ablatingPatches` 仍可选择耦合固体面的子集。
+- 颗粒模块启用时，全部气固耦合面的流体侧都进入颗粒接触模型。关闭气固耦合时不启用黏附。保留全局 `wallInteractionModel`、`sommerfeldThreshold` 和 `heatTransfer`，颗粒是否实际沉积仍由模型决定。逐面覆盖 `wallInteractionModels` 和未知模型名会报错。
+
+### 实现
+
+- 两个求解器共用 `common/FoamCoupledInterfaces.H` 读取配对、解析面编号。CHT 的输运、黏附和壁面换热复用同一组编号，去掉重复读取、长期保存的主机面掩码和二次扫描求交集。未增加逐颗粒判断，未增加续算校验。
+- CHMT 两种精度共用 `io/CoupledSurface.H`。全局几何匹配后逐面核对声明配对，避免两对流体面互换仍通过。CHT 共形映射同时检查局部面序、面心和相反的面积向量。删除未使用的表面包围盒和顶点副本，烧蚀子集改按 patch 编号标记。
+
+### 本机验证
+
+- CHT、CHMT 的 FP32 和 FP64 均编译通过。两种精度各通过 23 项配置和映射检查，覆盖重复面、错误配对、非壁面、旧字段冲突及烧蚀子集。CHMT 使用实际双面网格验证了导入和映射，未运行完整物理算例。
+- CHT 从 2.1 s 的 594 颗预沉积粒子初场起算 4 步，步长 1×10⁻⁸ s。只保留配对列表后，两块面的 FP32 沉积热流分别为 14.459146 和 14.697953 MW/m²，与旧程序显式指定两面的结果一致。把旧黏附名单故意写成入口面，结果仍一致，其他面的沉积热流为零。
+- `sommerfeldThreshold false` 短窗运行通过。`heatTransfer false` 时两面沉积热流均为零。另用零初始固相体积分数关闭气固耦合，确认旧名单不能单独启用黏附。
+
+## 2026-12-13　五十三、CHMT 受约束热膨胀与推移后的应力平衡
+
+在独立开发区的 `constant/chmtProperties` 中，`ThermalExpansion` 和 `CoupledRecessionThermalExpansion` 均可启用 `meshMotion.solidMechanics`。省略该块沿用原膨胀算法。下列参数仅用于短窗验证，未标定石墨材料。
+
+```
+meshMotion
+{
+    policy CoupledRecessionThermalExpansion;
+    volumetricExpansionCoefficient 1.2e-5;
+    referenceTemperature 299;
+    solidMechanics
+    {
+        youngModulus 1e10;
+        poissonRatio 0.2;
+        gasLoads true;
+        patches
+        {
+            outerWall   { type fixed; }
+            solidInlet  { type roller; }
+            solidOutlet { type roller; }
+        }
+    }
+}
+```
+
+- 固体使用均质、各向同性、小应变准静态热弹性。由每个单元的温度求线应变 β(T−Tref)/3，按多面体线性四面体子单元组装刚度。参考几何不变时复用稀疏分解。几何变化但约束图不变时复用符号分析。力学用双精度，依赖 Eigen 3。
+- 固体 patch 可选 fixed、roller、free，附加 pressure 和 traction 均用 Pa，正压向内。普通面默认自由，几何对称面默认法向约束。gasLoads 默认关闭，启用时用窗口内气侧动量交换扣除随质量迁移的动量，施加压力与剪切反力。无约束刚体模态上的不平衡载荷会报错。
+- 退蚀先按受约束后的实际密度换算推移量，保留原退蚀松弛和固体输运。将相对材料的网格运动拉回参考坐标，再解绝对弹性位移。弹性端点不参与二次固体调和光顺。共形气侧按法向位移与首层高度之比加强近壁边权重。输出首层相对变化及最小固体体积比，保留轨迹和几何守恒检查。
+- `mechanics-*.csv` 输出单元顶点平均弹性位移（m）、体积平均应力及其 von Mises 值（Pa）。应力在材料窗口末更新，随后气侧采用修正后的网格。未求解固体惯性、塑性或弹性功与内能的双向耦合。
+- 静网格复用壁层历史时若平衡 ODE 牛顿矩阵奇异，仅该面从当前匹配状态重新求解一次。保留原收敛标准和失败处理。
+
+### 独立区验证
+
+- `tool/CHMT/solid_mechanics_test.C` 覆盖自由膨胀、全固定、单轴压缩、泊松效应、非均匀温升、空边界成对约束、重复求解、退蚀与冷却。
+- 服务器 benchmark 副本分别做两个 1e-8 s 耦合窗口，含带质量移除的组合模式、静网格和全固定工况。全固定算例位移为零，三向等压应力符合解析解。放大至 150 K 温差的 FP64 测试首层法向距离相对变化最大 0.0441%，单元体积比最小 0.9997348。该轮不做性能对比。
+
+## 2026-12-13　五十四、CHMT 固体应力接入常驻材料窗口
+
+- 移除 Eigen 主机分解。CPU 在首次使用时生成拓扑、约束等价点和稀疏装配索引。几何梯度、支承与刚体约束、刚度、热应变、气侧载荷、位移和应力均在 GPU 上计算。两种流体精度均用双精度求解力学。
+- 力学接在材料窗口流上，直接借用温度高低位和面动量交换。退蚀阶段直接写入力学持有的设备坐标，气侧网格运动借用弹性端点。既有 ALE 发布及几何检查仍保留主机坐标，单元力学场仅在写场时回读。
+- 两条 CUDA Graph 分别处理固定参考几何与退蚀后重装配。复用拓扑、设备工作区、上一步位移和未改变的刚度。每个 warp 处理一行 3×3 块稀疏乘法，采用块 Jacobi 预条件和分级归约。PCG 在设备条件循环内迭代并复核真实残差，日志记录迭代数及相对残差。
+- 解析测试增加纯剪切、等效应力和重复载荷热启动。独立区验证使用 benchmark 副本，覆盖纯膨胀、带质量移除的推移加膨胀、全固定和静网格。未改变热弹性本构与网格松弛规则，本轮不做效率对比。
+- 膨胀阶段独占力学子模型。仅膨胀策略下读取 solidMechanics，缺省时保留原自由膨胀。纯推移和静网格可保留这段参数，不构造力学求解器或采集载荷。组合模式由退移阶段交付实际运动标志、扫掠体积与所需的参考体积或设备端点，膨胀阶段不依赖退移算法或求解计数。
+
+## 2026-12-13　五十五、CHMT 推移阶段的气流剪切侵蚀
+
+- 在 chmtProperties 的 meshMotion.recession.gasShear 下配置 criticalShearStress（Pa）、erosionRate（kg/m²/s）和 exponent（默认 1），只在启用推移的策略下读取，缺省关闭。可选 thermalWeakening 以 startTemperature、endTemperature（K）和 residualStrengthFraction 线性削弱临界剪应力，两端取常值。参数为数值研究输入，不内置材料标定。
+- 按气侧接受阶段的切向黏性牵引和实际面积积分 M·max(τ/τc−1,0)^n，使用壁温程序及时间积分权重。只作用于可退移面，独立于 gasLoads 和膨胀。使用已有 CUDA 面交换和固体单元索引，窗口末按化学交换后的剩余库存共同限幅。
+- 均配比移除凝聚物、孔隙气、反应进度和内能，碎屑直接离域，登记质量、组分、元素和能量。无拉格朗日碎屑生成或气相反吹。CHMT_GAS_SHEAR 输出每窗请求量、移除量、能量和限幅单元数。
+- 固定端点造成逐面扫掠约束不相容时，对无额外支承运动的剪切推移按独立固体的扫掠体积三次多项式修正轨迹，再做固体和气体网格认证。逐面残差仍按既有规则保留。FP32 依据最终有向面通量重建凝聚相库存和能量目标，并纳入重力功、壁面交换和导热，跨窗口保存舍入低位，写场合并高低位。未改检查点格式，低位仅在同次运行中延续。
+- tool/CHMT/gas_shear_test.cu 验证切向投影、反向剪切、非线性、热弱化、共用供体限幅和外排守恒。独立 benchmark 副本用于双精度路径及与热化学、膨胀组合的数值验证。
+
+## 2026-12-13　五十六、固液撞壁统一判定、固粒冲蚀和附着颗粒剪切脱附
+
+- 共用热颗粒追踪器先执行同壁保护和一次覆盖判定。softRejection 开启时，固态颗粒按实际裸露率接受，液滴按原 acceptanceCoverage 接受。拒绝的两相均回到壁速并保持可移动。真实反弹之前仅对接受的纯固粒按壁面相对入射速度、入射角、粒径和颗粒包代表质量计算 Oka 冲蚀。预追踪、碰床及锁定期间不登记。所有接触面的运动规则相同，只有允许退移的面向固体提交损失量。
+- chmtProperties 的 meshMotion.recession.particleErosion 只随推移启用。必填 referenceYield（kg/kg）、referenceSpeed（m/s）、referenceDiameter（m）。可指定 velocityExponent、diameterExponent、hardnessGPa、angleExponent1、angleExponent2。默认形状常数取示例值，须按材料标定。冲蚀为单向经验模型，保持原反弹，不增加断裂热或拉格朗日碎屑。
+- 剪切直接退蚀始终只使用裸露面积，阈值使用实际局部切应力。gasLoads 保留法向载荷，去掉覆盖部分的直接切向载荷。气体仍承受完整反力，覆盖部分由附着层承担，不因关闭脱附转给基底。占用含瞬态接触与长期沉积，不含透镜或伪沉积。
+- particleProperties 的 gpuResidentStuckModel.shearDetachment 必须显式设置 enabled true，指定 criticalShearStress（Pa）、timeScale（s）及可选 exponent（默认 1）。与气流侵蚀、碰撞弛豫脱附独立。按气相积分阶段累计超临界幂律等效暴露时间，复用附壁目录和已沉积态空闲的 contactAge 秒数，仅长期沉积可剪切释放。达到 timeScale 后还原原颗粒焓和质量，以壁速释放并保留同壁保护。CHMT_SHEAR_DETACHMENT 登记重新移动的颗粒质量，不计外排。
+- 两种机械侵蚀按单元共享化学和孔隙交换后的库存。一次限幅，分机制输出 CHMT_GAS_SHEAR 和 CHMT_PARTICLE_EROSION，复用质量、能量、网格推移和 FP32 舍入补偿。tool/CHMT/particle_erosion_test.C 及 gas_shear_test.cu 覆盖判定、角度规律、载荷分配、脱附时钟和共用供体。
+- 单次局部冲击后，固定端点可能留下正负相抵的逐面扫掠余量。无支承运动时各独立固体只在新增退移时使用余量，间歇窗口不为余量单独推动网格。结算仍用原余量加物理目标减实际扫掠量，膨胀阶段独立执行。
+
+## 2026-12-13　五十七、CHT 和 CHMT 固定执行撞壁软拒绝
+
+- 两个求解器在全部颗粒接触面统一执行覆盖概率判定、碰床回到壁速及同壁重复撞击保护。固粒按实际裸露率接受，液滴沿用 acceptanceCoverage。换热面积上限 maximumCoverage 与两相接受规律均不变。
+- 删除两端输入选项、运行时输出字段、主机与 CUDA 配置参数、设备开关及逐颗粒开关判断。接触模块初始化时一并分配拒绝统计。关闭传热仍在追踪时刷新同壁保护，开启传热仍复用透镜邻壁搜索。
+- FP32、FP64 新检查点不再写入此选项，旧记录末尾的历史字段仅跳过。CHMT 的 shearDetachment 仍需手动设置 enabled true，脱附后直接设置同壁保护。剪切屏蔽始终独立于脱附开关。
+
+## 2026-12-13　五十八、CHMT 颗粒冲蚀分开计算法向变形和切向切削
+
+- meshMotion.recession.particleErosion 的默认 model 改为 cuttingDeformation。保留 referenceYield（参考速度下正撞的壁材损失质量与入射颗粒质量之比）、referenceSpeed（m/s）、referenceDiameter（m）和 diameterExponent。旧角度公式可显式选用 model Oka。hardnessGPa 和 angleExponent1/2 仅允许用于 Oka。启动时输出 CHMT_IMPACT_LAW。
+- 采用 US Bureau of Mines RI 9490 式 (4) 的无截距归一化特例，角度从壁面起算。令 u 为速比，s、c 为入射角正弦和余弦。变形项为 s² u^p，切削项为 (R−0.25) u^q √(2s) (c/cos30°)^(3/2)。两项之和乘正撞基准、粒径修正和入射颗粒包质量。p 为 velocityExponent，q 为 cuttingVelocityExponent，R 为参考速度下的 yieldRatio30 即 E30/E90。默认值 2.35、2、2.5 仅作延性材料数值起点。角度幂次为开发选取，需按颗粒与基底组合验证。R=0.25 对应纯变形。两种速度指数允许任意正值，p=q 时角度响应与速度解耦。
+- 仅在真实接收的反弹固粒分支求值。默认切削速度项使用乘法，角度项用法向速度投影和平方根，无反三角函数。沿用原有的 GPU 撞击质量累加、供体限幅和材料推移分账，不重复乘裸露率。覆盖保护、剪切脱附、液滴行为不变。
+- tool/CHMT/fit_impact_erosion.py 从同一粒径、材料组合的 speed_m_s、yield90、yield30 三列数据读取质量比（kg/kg）。用 --diameter 和 --speed 指定参考粒径与速度。先从 30° 实测值扣除四分之一的正撞值，再对两个分量分别作对数回归。单速度只设幅值和比值。标定范围外应重新核对速度响应。
+- GPU 双精度和单精度回归覆盖间歇撞击、壁面事件、组合推移与膨胀、30° 和 60° 斜撞、速度指数反向排序与显式 Oka。两组原始钢材的单正撞锚点对照改善，额外钢材中存在显式 Oka 更准确的组合。模型和系数应使用独立速度与角度数据选择。

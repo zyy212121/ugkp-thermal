@@ -1,4 +1,5 @@
 #include "FoamParticleMaterial.H"
+#include "FoamCoupledInterfaces.H"
 #include "../../common/FoamPhysicalAdvanceTime.H"
 #include "FoamGasNumericsControls.H"
 #include "FoamSolverScheme.H"
@@ -388,6 +389,7 @@ int main(int argc, char *argv[])
         autoPtr<gpuThermal::GpuSolidThermalCoupler> solidThermalCoupler;
         gpuThermal::ThermalExchangeRestartState validatedThermalRestartState;
         dictionary resolvedSolidThermalConfiguration;
+        gpuThermal::CoupledInterfaces interfaces;
         if (gpuResidentSolidThermalCoupling)
         {
             IOdictionary solidRegionProperties
@@ -421,6 +423,7 @@ int main(int argc, char *argv[])
                 (
                     "solidThermalCoupling"
                 );
+            interfaces = gpuThermal::readCoupledInterfaces(resolvedCoupling, mesh);
             resolvedCoupling.set
             (
                 "radiationEnabled",
@@ -509,7 +512,8 @@ int main(int argc, char *argv[])
             gpuDragModel->residualRe(),
             g.value(),
             gpuScheduling,
-            ugkwpProps
+            ugkwpProps,
+            gpuResidentPureGasOnly ? labelList::null() : interfaces.fluidPatchIds
         );
         configureResidentSst(resident);
         if (gpuResidentPureGasChtBridge && resident.particleCount() != 0)
@@ -532,6 +536,7 @@ int main(int argc, char *argv[])
                     mesh,
                     resident,
                     resolvedSolidThermalConfiguration,
+                    interfaces,
                     validatedThermalRestartState
                 )
             );

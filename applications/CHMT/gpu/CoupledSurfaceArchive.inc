@@ -1,4 +1,8 @@
 struct CoupledSurfaceRecord {
+    PhysicalVec3 solidImpulse{};
+    Real shearMass=0;
+    PhysicalReal bareFraction=1;
+    bool ablating=false;
     CoupledSurfaceSample sample{};
     GasWallResult rates{};
     WallFaceSample acceptedWall{};
@@ -21,16 +25,21 @@ __device__ inline void packCoupledSurfaceRecord(int slot,const CoupledSurfaceRec
         out.bulk=in.sample.primitive;out.gradient=in.sample.gradient;out.traction=in.rates.traction;
         out.acceptedWall=in.acceptedWall;
     }
+    out.solidImpulse=in.solidImpulse;out.shearMass=in.shearMass;
     out.primary=in.primary;out.pore=in.pore;
     out.radiationEnergy=in.radiationEnergy;out.radiationReceiver=in.radiationReceiver;
-    out.failed=in.failed;
+    const int face=faces[slot];
+    out.impactMass=particle.impactMass&&in.ablating?particle.impactMass[face]:0;
+    out.strippedMass=particle.stripping?particle.stripping[face].releasedKg:0;
+    out.failed=in.failed||!finite(out.impactMass)||out.impactMass<0||!finite(out.strippedMass)||out.strippedMass<0
+        ?(in.failed?in.failed:1):0;
     out.particleWallEnergy=particle.contactHeat(faces[slot]).minus(in.particleHeatAtBegin).high;
     if(wallOutput){
         auto& wall=wallOutput[slot];
         if(captureDrive)wall.matching=in.matching;
         if(captureDrive||in.failed==2){wall.transportCode=in.wallTransportCode;wall.status=in.wallStatus;}
     }
-    if(in.failed)atomicMin(&failure->wall,slot);
+    if(out.failed)atomicMin(&failure->wall,slot);
     if(coupledRecordOwnerFailure(out,solids))atomicMin(&failure->owner,slot);
 }
 struct CoupledSurfaceArchiveView {

@@ -1,11 +1,12 @@
 #pragma once
+#include "mechanics/Window.H"
 #include "gpu/GasWindowGraphStorage.H"
 #include "gpu/Buffer.H"
 #include "gpu/ImplicitMaterialWindow.H"
 #include "gpu/GasWindowControl.H"
 #include "materials/ImplicitMaterialBalance.H"
 #include "materials/MaterialThermalOffset.H"
-#include "materials/MaterialWindowExchange.H"
+#include "materials/GasShearRemoval.H"
 #include "../../../common/gpu/SparseConjugateGradient.H"
 #include "../../../common/thermal/SolidEnergyBalance.H"
 
@@ -22,7 +23,7 @@ struct ImplicitWindowMetrics {
     EnergyReal cellEnergy=0;
     EnergyReal energy=0,boundary=0,linearRelativeTolerance=1;
 };
-struct ImplicitWindowRemovalSum {MaterialWindowSum<PhysicalReal> mass[Nc];};
+struct ImplicitWindowRemovalSum {Vec3 impulse{};MaterialWindowSum<PhysicalReal> mass[Nc];};
 
 struct ImplicitWindowStorage {
     Buffer<ImplicitWindowControls> controls;
@@ -30,6 +31,9 @@ struct ImplicitWindowStorage {
     Buffer<MaterialWindowCell> exchange;
     Buffer<ImplicitWindowRemovalSum> removed;
     Buffer<ImplicitWindowRemoval> removals;
+    Buffer<Real> shearDemand,impactDemand;
+    Buffer<PhysicalReal> mechanicalFraction;
+    Buffer<MaterialInventoryCarry> committedCarry,trialCarry;
     Buffer<unsigned> receivers;
     Buffer<int> surfaceOffsets,surfaceFaces,surfaceCells;
     std::vector<int> surfaceOwners;

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/WallHeatIntegral.H"
 #include "core/Types.H"
+#include "materials/GasShearErosion.H"
 #include "../../../common/GpuPrecisionTypes.H"
 #include "../../../common/gpu/ExecutionGraph.H"
 #include <string>
@@ -20,6 +21,8 @@ struct GasWindowProgress;
 struct IntervalRadiationDeviceView;
 struct ImplicitWindowRemoval {PhysicalReal mass[Nc]{};};
 struct ImplicitWindowReport {
+    MechanicalRemoval shear{},impact{};
+    Real strippedMass=0;
     std::uint64_t frames=0;
     int iterations=0,linearSolves=0,linearIterations=0;
     bool initialized=false,linearPrepared=false,requiresLinearSolve=false,complete=false,converged=false,capacity=false;
@@ -53,6 +56,8 @@ void acceptImplicitWindowExecution(MaterialBackend&,void* producer);
 ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend&,const EnergyReal* radiation,
     ugkp::gpu::ExecutionGraph,ugkp::gpu::ExecutionGraphNode,void*);
 bool runImplicitMaterialSolve(MaterialBackend&,const IntervalRadiationDeviceView&,std::string&);
-bool collectImplicitMaterialSolve(MaterialBackend&,std::vector<SolidQ>&,ImplicitWindowReport&,std::string&);
+bool completeImplicitMaterialSolve(MaterialBackend&,ImplicitWindowReport&,std::string&);
+bool collectImplicitInventory(MaterialBackend&,std::vector<SolidQ>&,std::string&);
+bool snapshotMaterialInventoryCarry(MaterialBackend&,std::vector<MaterialInventoryCarry>&,std::string&);
 bool commitImplicitMaterialInventory(MaterialBackend&,const std::vector<SolidQ>&,std::string&);
 }

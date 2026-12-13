@@ -52,6 +52,8 @@ class ResidentPolyhedralGeometry {
 
 
     friend class PolyhedralGeometry;
+    friend class ResidentStageGeometry;
+    ResidentPolyhedralGeometry(const ResidentPolyhedralGeometry& owner,bool withWalls);
     void configure(const Topology&,const std::vector<int>&,PinnedTransferQueue*);
 public:
     ResidentPolyhedralGeometry(const Topology&,const std::vector<int>& wallFaces);
@@ -85,6 +87,8 @@ struct TrajectoryDeviceView {
 
 
 class ResidentLinearTrajectory {
+    friend class ResidentStageGeometry;
+    ResidentLinearTrajectory(PolyhedralGeometryDeviceView owner,int pointCount);
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     ResidentLinearTrajectory(const Topology&,int pointCount);
@@ -231,7 +235,7 @@ struct HarmonicResult {
 };
 struct HarmonicDeviceStatus {
     double residual=0;
-    int iterations=0,errorPoint=-1,errorKind=0;
+    int iterations=0,errorPoint=-1,errorKind=0,reserved=0;
 };
 struct HarmonicDeviceView {
     const Point* points=nullptr;
@@ -245,11 +249,13 @@ struct HarmonicMotionDeviceInput {
 
 
 class HarmonicPointMotion {
+    friend class SweepResidualEvaluation;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,
         const std::vector<int>& neighbours,const std::vector<unsigned char>& fixed,
-        double tolerance,int maximumIterations=20000,const std::vector<PointSlide>& slide={});
+        double tolerance,int maximumIterations=20000,const std::vector<PointSlide>& slide={},
+        const std::vector<double>& wallStiffness={});
     ~HarmonicPointMotion();
     HarmonicResult solve(const std::vector<Point>& boundary,bool representedDisplacement=false);
     HarmonicDeviceView deviceView()const;

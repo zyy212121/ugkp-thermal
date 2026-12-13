@@ -464,6 +464,10 @@ case Moment:return "incident-radiation moment";default:return "outgoing boundary
 }}}
 namespace ugkp { namespace gpu {
 using namespace radiationDetail;
+void fitRadiationBlocks(WorkPlan& work){
+    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,transportDefect<false>);
+    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,transportDefect<true>);
+}
 struct DiscreteOrdinateRadiation::Implementation {
     RadiationGeometry geometry;RadiationControls controls;MieOpticalProperties optical;
     RadiationGeometryUpdate geometryUpdate{};

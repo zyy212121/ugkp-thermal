@@ -17,6 +17,10 @@ class ParticleCouplingStorage {
     Buffer<int> boundaryKind_,faceOffsets_,facePoints_;
     Buffer<ugkp::thermal::ParticleGeometryPoint> currentPoints_,nextPoints_;
     Buffer<double> restitution_,tangential_;
+    Buffer<double> impactMass_;
+    Buffer<ugkp::thermal::ShearDetachmentStep> stripping_;
+    ugkp::thermal::ParticleErosionLaw erosion_{};
+    double shearTimeScale_=0;
     Buffer<GpuReal> surfaceTemperature_,surfaceUx_,surfaceUy_,surfaceUz_,surfaceEffusivity_;
 public:
     ParticleCouplingStorage()=default;
@@ -27,7 +31,8 @@ public:
     bool active()const{return owner_!=nullptr;}
     const GpuReal* gasFraction()const{return ugkp::thermal::particleGasVolumeFraction(owner_);}
     ugkp::thermal::ParticleWallExchangeView wallExchange()const{return ugkp::thermal::particleWallExchange(owner_);}
-    ugkp::thermal::ParticleSurfaceState surface()const{return {surfaceTemperature_.data(),surfaceUx_.data(),surfaceUy_.data(),surfaceUz_.data(),surfaceEffusivity_.data()};}
+    ugkp::thermal::ParticleSurfaceState surface()const{return {surfaceTemperature_.data(),surfaceUx_.data(),surfaceUy_.data(),surfaceUz_.data(),surfaceEffusivity_.data(),
+        erosion_,impactMass_.data(),stripping_.data(),shearTimeScale_};}
     bool result(int code,std::string& error)const {
         if(code){error=ugkwpGpuResidentStrictLastError();return false;}return true;
     }
@@ -51,6 +56,13 @@ public:
             ||!surfaceUy_.resize(faces,fault_)||!surfaceUz_.resize(faces,fault_)||!surfaceEffusivity_.resize(faces,fault_)){
             error=fault_.message;return false;}
 
+        const auto& motion=model.physics.meshMotion;
+        erosion_=motion.particleErosion;
+        shearTimeScale_=motion.shearDetachment.timeScale;
+        if((erosion_.referenceYield>0&&!impactMass_.resize(faces,fault_))
+            ||(shearTimeScale_>0&&!stripping_.resize(faces,fault_))){
+            error=fault_.message;return false;
+        }
         std::vector<int> kinds(faces,0);
         for(int f=0;f<faces;++f){const auto kind=state.gasMesh.boundaryKind[f];
             kinds[f]=contact[f]?ugkp::particleTracking::ThermalFaceKinds::contact:

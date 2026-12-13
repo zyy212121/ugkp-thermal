@@ -32,7 +32,7 @@ __global__ void copyInterfaceGasStageInput(const InterfaceGasStageInput* input,I
 struct InterfaceGasStage::Implementation {
     std::unique_ptr<InterfaceGasPointMotion> motion;
     std::unique_ptr<ResidentStageGeometry> stage;
-    cudaStream_t stream=nullptr;cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;PinnedTransferQueue transfer;
+    cudaStream_t stream=nullptr;cudaGraphExec_t executable=nullptr;PinnedTransferQueue transfer;
     Array<Point> old;
     Array<InterfaceGasStageInput> input;
     Array<StageGeometryControls> controls;
@@ -47,12 +47,9 @@ struct InterfaceGasStage::Implementation {
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);
     }
     ~Implementation(){transfer.discard();if(stream)cudaStreamSynchronize(stream);
-        if(executable)cudaGraphExecDestroy(executable);if(graph)cudaGraphDestroy(graph);if(stream)cudaStreamDestroy(stream);}
+        if(executable)cudaGraphExecDestroy(executable);if(stream)cudaStreamDestroy(stream);}
 };
-InterfaceGasStage::InterfaceGasStage(const InterfaceGasStageDefinition& definition):data_(new Implementation(definition)){
-    auto& d=*data_;checked(cudaGraphCreate(&d.graph,0));appendTo(d.graph,nullptr,d.input.pointer);
-    checked(cudaGraphInstantiateWithFlags(&d.executable,d.graph,0));
-}
+InterfaceGasStage::InterfaceGasStage(const InterfaceGasStageDefinition& definition):data_(new Implementation(definition)){}
 InterfaceGasStage::~InterfaceGasStage()=default;
 InterfaceGasStageView InterfaceGasStage::view()const{
     const auto& d=*data_;auto geometry=d.stage->view();geometry.status=d.status.pointer;
@@ -71,7 +68,7 @@ ExecutionGraphNode InterfaceGasStage::appendTo(ExecutionGraph graph,ExecutionGra
 
 void InterfaceGasStage::prepare(const InterfaceGasStageInput* input,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
-    copyInterfaceGasStageInput<<<1,1,0,stream>>>(input,d.input.pointer);checked(cudaGetLastError());checked(cudaGraphLaunch(d.executable,stream));
+    copyInterfaceGasStageInput<<<1,1,0,stream>>>(input,d.input.pointer);checked(cudaGetLastError());launchStageGraph(d.executable,*this,d.input.pointer,stream);
 }
 InterfaceGasStageResult InterfaceGasStage::collect(){
     auto& d=*data_;
@@ -100,13 +97,13 @@ ExecutionGraphNode InterfaceGasStage::appendBorrowed(ExecutionGraph graph,Execut
 InterfaceGasStageResult InterfaceGasStage::solveBorrowed(const Point* endpoint,StageGeometryControls controls){
     auto& d=*data_;auto& m=*d.motion->data_;PinnedTransferQueue::Operation pending(d.transfer);
     bindBorrowedInterfaceStage<<<1,1,0,d.stream>>>(m.hostInput.pointer,endpoint,controls,d.input.pointer);
-    checked(cudaGetLastError());checked(cudaGraphLaunch(d.executable,d.stream));return collect();
+    checked(cudaGetLastError());launchStageGraph(d.executable,*this,d.input.pointer,d.stream);return collect();
 }
 InterfaceGasStageResult InterfaceGasStage::solve(const std::vector<Point>& endpoint,StageGeometryControls controls){
     auto& d=*data_;auto& m=*d.motion->data_;
     if(endpoint.size()!=std::size_t(m.solidPoints))throw std::invalid_argument("interface gas stage input shape mismatch");
     PinnedTransferQueue::Operation pending(d.transfer);m.endpoint.upload(endpoint,d.transfer);
     bindBorrowedInterfaceStage<<<1,1,0,d.stream>>>(m.hostInput.pointer,m.endpoint.pointer,controls,d.input.pointer);
-    checked(cudaGetLastError());checked(cudaGraphLaunch(d.executable,d.stream));return collect();
+    checked(cudaGetLastError());launchStageGraph(d.executable,*this,d.input.pointer,d.stream);return collect();
 }
 }}}

@@ -66,6 +66,17 @@ int main(int argc,char** argv) {
         chmt::setDiagnosticsSink(*backend,ugkp::diagnostics::makeFoamSink());
 
 
+        const auto& erosion=input.model.physics.meshMotion.particleErosion;
+        if(erosion.referenceYield>0){
+            std::cout<<"CHMT_IMPACT_LAW velocityExponent="<<erosion.velocityExponent
+                <<" diameterExponent="<<erosion.diameterExponent;
+            if(erosion.model==ugkp::thermal::ParticleErosionModel::cuttingDeformation)
+                std::cout<<" model=cuttingDeformation cuttingVelocityExponent="<<erosion.cuttingVelocityExponent
+                    <<" yieldRatio30="<<erosion.yieldRatio30;
+            else std::cout<<" model=Oka hardnessGPa="<<erosion.hardnessGPa
+                <<" angleExponent1="<<erosion.angleExponent1<<" angleExponent2="<<erosion.angleExponent2;
+            std::cout<<std::endl;
+        }
         std::cout<<"CHMT_TIME_CONTROL adjustTimeStep="<<options.adjustTimeStep
             <<" deltaT="<<options.fixedDeltaT<<" source=system/controlDict readOnce=1"<<std::endl;
         std::cout<<"CHMT_SOLVER_CONTROLS gasMinDt="<<input.model.physics.minDt
@@ -124,7 +135,7 @@ int main(int argc,char** argv) {
             return chmt::io::OutputSelection{due(diagnosticInterval),due(fieldInterval),due(checkpointInterval)};
         };
         const auto publish=[&](chmt::io::OutputSelection choice,double radiationInterval=0,double heatInterval=0){
-            output.submit(choice,*backend,input.state,radiation.get(),radiationInterval,heatInterval);
+            output.submit(choice,*backend,material,input.state,radiation.get(),radiationInterval,heatInterval);
         };
         try {
         if(writeInitial||(writeFinal&&input.state.time>=end))publish(selection(input.state.acceptedSteps,true));

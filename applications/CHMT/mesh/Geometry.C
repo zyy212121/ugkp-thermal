@@ -426,12 +426,10 @@ namespace chmt {
         if ((np && !any))return errorAt(error, "harmonic motion lacks Dirichlet anchor", -1);
         return true;
     }
-    bool harmonicPointMotionRepresentedImpl(const HostMesh& mesh, const std::vector<Vec3>& prescribedDisplacement,
-        const std::vector<unsigned char>& prescribed, std::vector<Vec3>& output, std::string& error,
-        const empty_detail::Extrusion* knownExtrusion,bool* numericalFailure=nullptr,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,
-        const SweepConstraintControls& controls=SweepConstraintControls{},const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
-        if(numericalFailure)*numericalFailure=true;
-
+    bool prepareHarmonicTopology(const HostMesh& mesh,const std::vector<Vec3>& prescribedDisplacement,
+        const std::vector<unsigned char>& prescribed,std::vector<int>& offsets,std::vector<int>& neighbours,
+        std::string& error,const empty_detail::Extrusion* knownExtrusion,
+        const std::vector<ugkp::gpu::geometry::PointSlide>& slide){
         const int np = static_cast<int>(mesh.points.size());
         if ((prescribed.size() != mesh.points.size()
             || prescribedDisplacement.size() != mesh.points.size()))return errorAt(error,
@@ -448,13 +446,14 @@ namespace chmt {
             }
         }
         if(!validatePrescribedPointMotion(mesh,prescribedDisplacement,prescribed,adjacency,hasEmpty,knownExtrusion,error,slide))return false;
-        Real tolerance = controls.harmonicRelativeTolerance*meshScale(mesh.points);
-        std::vector<int> offsets,neighbours;geometry_device::adjacency(adjacency,offsets,neighbours);
-        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,prescribed,tolerance,controls.harmonicMaximumIterations,slide);
-        const auto result=device.solve(geometry_device::pack(prescribedDisplacement));
+        geometry_device::adjacency(adjacency,offsets,neighbours);
+        return true;
+    }
+    template<class Result>
+    bool acceptHarmonic(const Result& result,Real tolerance,std::string& error,
+        ugkp::diagnostics::DeviceContext* diagnostics){
         if(result.errorPoint>=0)return errorAt(error,result.errorKind==1?"zero-length motion edge":"nonfinite harmonic displacement",result.errorPoint);
-        if(np && !(result.residual<=tolerance))geometryWarning(diagnostics,result.residual,tolerance,-1,false);
-        geometry_device::unpack(result.points,output);
+        if(!(result.residual<=tolerance))geometryWarning(diagnostics,result.residual,tolerance,-1,false);
         error.clear();
         return true;
     }
@@ -462,7 +461,16 @@ namespace chmt {
     bool harmonicPointMotion(const HostMesh& mesh, const std::vector<Vec3>& prescribedDisplacement,
         const std::vector<unsigned char>& prescribed, std::vector<Vec3>& output, std::string& error,
         ugkp::diagnostics::DeviceContext* diagnostics) {
-        return harmonicPointMotionRepresentedImpl(mesh,prescribedDisplacement,prescribed,output,error,nullptr,nullptr,diagnostics);
+        std::vector<int> offsets,neighbours;
+        if(!prepareHarmonicTopology(mesh,prescribedDisplacement,prescribed,offsets,neighbours,error,nullptr,{}))return false;
+        const SweepConstraintControls controls{};
+        const Real tolerance=controls.harmonicRelativeTolerance*meshScale(mesh.points);
+        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,
+            prescribed,tolerance,controls.harmonicMaximumIterations);
+        const auto result=device.solve(geometry_device::pack(prescribedDisplacement));
+        if(!acceptHarmonic(result,tolerance,error,diagnostics))return false;
+        geometry_device::unpack(result.points,output);
+        return true;
     }
     namespace {
 
@@ -568,9 +576,9 @@ namespace chmt {
                 for(int p:metricMovable)if(p<extrusion.mate[p])movable.push_back(p);
             }
             report.degreesOfFreedom=static_cast<int>(movable.size());
-            std::vector<Vec3> start;
-            if (!harmonicPointMotionRepresentedImpl(old,prescribedDisplacement,prescribed,start,error,
-                hasEmpty&&paired?&extrusion:nullptr,numericalFailure,tolerances.diagnostics,controls,slide)) return false;
+            std::vector<int> offsets,neighbours;
+            if(!prepareHarmonicTopology(old,prescribedDisplacement,prescribed,offsets,neighbours,error,
+                hasEmpty&&paired?&extrusion:nullptr,slide))return false;
             geometry_device::backend::SweepResidualDefinition residualDefinition;
             residualDefinition.topology=geometry_device::faceTopology(old);residualDefinition.old=geometry_device::pack(old.points);
             residualDefinition.faces=faces;residualDefinition.targets=targets;residualDefinition.scales=sweepScale;
@@ -579,6 +587,15 @@ namespace chmt {
             residualDefinition.rankTolerance=controls.rankTolerance;
             if(hasEmpty&&paired){residualDefinition.emptyAxis=extrusion.axis;residualDefinition.emptyMate=extrusion.mate;}
             geometry_device::backend::SweepResidualEvaluation deviceResidual(residualDefinition,coordinateUncertainty);
+            const Real harmonicTolerance=controls.harmonicRelativeTolerance*length;
+            geometry_device::backend::SweepResidualStatus initial;
+            {
+                geometry_device::backend::HarmonicPointMotion seed(residualDefinition.old,offsets,neighbours,
+                    prescribed,harmonicTolerance,controls.harmonicMaximumIterations,slide);
+                geometry_device::backend::HarmonicDeviceStatus motion;
+                initial=deviceResidual.evaluateHarmonic(seed,geometry_device::pack(prescribedDisplacement),motion);
+                if(!acceptHarmonic(motion,harmonicTolerance,error,tolerances.diagnostics))return false;
+            }
             auto stageTopology=geometry_device::meshTopology(worldOld);
             geometry_device::backend::LocalFrameStageDefinition stageDefinition;
             stageDefinition.topology=std::move(stageTopology.topology);stageDefinition.walls=std::move(stageTopology.walls);
@@ -586,6 +603,7 @@ namespace chmt {
             stageDefinition.periodicPartner=worldOld.periodicPartner;
             if(hasEmpty){empty_detail::Extrusion worldExtrusion;if(!empty_detail::build(worldOld,worldExtrusion,error))return false;
                 stageDefinition.emptyAxis=worldExtrusion.axis;stageDefinition.emptyMate=worldExtrusion.mate;}
+            stageDefinition.deviceOutput=controls.deviceSweepOutput;
             geometry_device::backend::LocalFrameStageGeometry deviceStage(stageDefinition);
             bool residentCertified=false;
             const auto publishResidual=[&](const geometry_device::backend::SweepResidualStatus& result,Real& metric){
@@ -606,12 +624,7 @@ namespace chmt {
                 }
                 return false;
             };
-            auto evaluate=[&](const std::vector<Vec3>& points,std::vector<Real>& residual,
-                std::vector<Real>& sweeps, Real& metric) {
-                residual.clear();sweeps.clear();
-                return publishResidual(deviceResidual.evaluate(geometry_device::pack(points)),metric);
-            };
-            auto certify=[&](const std::vector<Vec3>& localPoints,HostMesh& certified,
+            auto certify=[&](HostMesh& certified,
                 std::vector<Real>& measured,std::string& failure,bool enforceTargets,
                 ugkp::diagnostics::DeviceContext* diagnostics,bool& recoverable) {
                 recoverable=true;
@@ -636,18 +649,15 @@ namespace chmt {
                 }
                 return true;
             };
-            std::vector<Vec3> points=start;
-            std::vector<Real> residual,sweeps;
             Real metric=0;
-            if (!evaluate(points,residual,sweeps,metric)) {
-
+            if (!publishResidual(initial,metric)) {
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite swept-volume constraint residual");
             }
 
             if (metric<=1) {
                 HostMesh certified; std::vector<Real> measured;
                 bool recoverable=true;
-                if (!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)) {
+                if (!certify(certified,measured,error,true,tolerances.diagnostics,recoverable)) {
 
                     report.status=SweepConstraintStatus::InvalidTrajectory; return false;
                 }
@@ -672,17 +682,12 @@ namespace chmt {
 
             report.streamedModes=true;
             geometry_device::backend::HarmonicSweepDefinition definition;
-            definition.topology=geometry_device::faceTopology(old);definition.points=geometry_device::pack(old.points);
+            definition.topology=std::move(residualDefinition.topology);definition.points=std::move(residualDefinition.old);
             definition.fixed=prescribed;definition.slide=slide;definition.faces=faces;definition.scales=sweepScale;
-            definition.harmonicTolerance=controls.harmonicRelativeTolerance*length;
+            definition.harmonicTolerance=harmonicTolerance;
             definition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
-            std::set<std::pair<int,int>> edges;
-            for(std::size_t f=0;f<old.owner.size();++f){const int lo=old.faceOffsets[f],hi=old.faceOffsets[f+1];
-                for(int k=lo;k<hi;++k){const int a=old.facePoints[k],b=old.facePoints[k+1==hi?lo:k+1];
-                    edges.insert({a,b});edges.insert({b,a});}}
-            definition.offsets.assign(np+1,0);
-            for(const auto& edge:edges){++definition.offsets[edge.first+1];definition.neighbours.push_back(edge.second);}
-            for(std::size_t p=1;p<definition.offsets.size();++p)definition.offsets[p]+=definition.offsets[p-1];
+            definition.offsets=std::move(offsets);
+            definition.neighbours=std::move(neighbours);
             for(int p:movable){
                 const Real weight=pointWeight[p]>0?pointWeight[p]:meanWeight;
                 Real scale=length*::sqrt(meanWeight/weight);int partner=-1;
@@ -711,8 +716,30 @@ namespace chmt {
             if(!publishResidual(solved.retained,metric))
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite retained swept-volume residual");
             residentCertified=solved.certificateCurrent;
+            // With fixed ends the face equations can be dependent. Recover each
+            // body's integral before re-certifying the retained ALE trajectory.
+            if(metric>1&&!controls.bodyVolume.empty()){
+                std::vector<int> pointBody;
+                if(controls.bodyVolume.size()>1){
+                    pointBody.assign(np,-1);
+                    for(std::size_t f=0;f<old.owner.size();++f){
+                        const auto body=controls.cellBody->at(old.owner[f]);
+                        for(int k=old.faceOffsets[f];k<old.faceOffsets[f+1];++k){
+                            int& b=pointBody[old.facePoints[k]];
+                            if(b!=-1&&b!=body)return reject(SweepConstraintStatus::Incompatible,
+                                "independent solids share a point at the recession boundary");
+                            b=body;
+                        }
+                    }
+                    for(int& b:pointBody)if(b<0)b=0;
+                }
+                if(!deviceResidual.balanceVolume(controls.materialFaces,controls.bodyVolume,pointBody))
+                    return reject(SweepConstraintStatus::Incompatible,
+                        "recession volume is incompatible with the movable boundary");
+                residentCertified=false;
+            }
             HostMesh certified;std::vector<Real> measured;bool recoverable=true;
-            if(!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)){
+            if(!certify(certified,measured,error,true,tolerances.diagnostics,recoverable)){
                 report.status=SweepConstraintStatus::InvalidTrajectory;return false;
             }
             if(metric>1&&!controls.restrictMotionToAblatingFaces)
@@ -1233,8 +1260,11 @@ namespace chmt {
         HostMesh oldSolid = accepted.solidMesh, oldGas = accepted.gasMesh;
         if (!rebuildGeometryImpl(oldSolid,error,numericalFailure,tolerances.diagnostics) || !rebuildGeometryImpl(oldGas,error,numericalFailure,tolerances.diagnostics))return false;
         if (ns == 0) {
-            std::vector<Real>s; HostMesh gas,solid;
-            if (!makeStageGeometryImpl(oldGas,oldGas.points,dt,gas,s,error,tolerances,numericalFailure) || !makeStageGeometryImpl(oldSolid,oldSolid.points,dt,solid,s,error,tolerances,numericalFailure))return false;
+            CoupledMeshSweeps actual;HostMesh gas,solid;
+            const auto& endpoint=controls.solidEndpoint?*controls.solidEndpoint:oldSolid.points;
+            if(!makeStageGeometryImpl(oldGas,oldGas.points,dt,gas,actual.gas,error,tolerances,numericalFailure)
+                ||!makeStageGeometryImpl(oldSolid,endpoint,dt,solid,actual.solid,error,tolerances,numericalFailure))return false;
+            if(sweeps)*sweeps=std::move(actual);
             gasOut=std::move(gas); solidOut=std::move(solid); surfaceOut = reference;
             report.status=SweepConstraintStatus::Success;
             return true;
@@ -1248,63 +1278,10 @@ namespace chmt {
         if ((mappedGasFaces!=reference.gasFace))
             return errorAt(error,"coupled face identity differs from canonical correspondence",-1);
         std::vector<unsigned char> fixedSolid, fixedGas;
-        fixedPhysicalBoundaries(oldSolid, fixedSolid);
         fixedPhysicalBoundaries(oldGas, fixedGas);
-        std::vector<Vec3> displacement(oldSolid.points.size()),directions(oldSolid.points.size()),support(oldSolid.points.size());
-        std::vector<Real> weight(oldSolid.points.size(), 0);
-        std::vector<geometry_device::backend::BoundaryMotionFace> motionFaces;motionFaces.reserve(ns);
-        if(!controls.restrictMotionToAblatingFaces&&!accepted.solidSweepRemainder.empty()
-            &&accepted.solidSweepRemainder.size()!=solidTargets.size())
-            return errorAt(error,"thermal expansion swept-volume remainder layout mismatch",-1);
-        for (int i = 0; i<ns; ++i) {
-            int f = reference.solidFace[i], g = reference.gasFace[i];
-            if ((f<0 || f >= static_cast<int>(oldSolid.owner.size()) || g<-1
-                || g >= static_cast<int>(oldGas.owner.size()) || oldSolid.neighbour[f] >= 0 || (g >= 0
-                && oldGas.neighbour[g] >= 0)))return errorAt(error, "invalid coupled physical face", i);
-            const auto& old = previousFront[i];
-            const auto& now = candidateFront[i];
-            Vec3 n = normalized(oldSolid.areaVectors[f]);
-            if ((!finite(now.solidFront) || !finite(old.solidFront)
-                || !finite(now.baseVelocity)))return errorAt(error, "invalid coupled front data", i);
-            if ((absValue(dot(now.baseVelocity, n))>1e-12*maxValue(1,
-                mag(now.baseVelocity))))return errorAt(error,
-                "normal moving support requires separate support trajectory (unsupported)", i);
-            // Thermal volume, quadrature and points use geometry precision. Feeding
-            // the seed through a stored physical velocity can lose several geometry ULPs.
-            const Real normalDisplacement=controls.restrictMotionToAblatingFaces
-                ?Real(now.solidFront)-Real(old.solidFront)
-                :(solidTargets[i]+(accepted.solidSweepRemainder.empty()?Real(0):accepted.solidSweepRemainder[i]))
-                    /mag(oldSolid.areaVectors[f]);
-            motionFaces.push_back({f,0,normalDisplacement,
-                {now.baseVelocity.x,now.baseVelocity.y,now.baseVelocity.z}});
-        }
-        if(oldSolid.boundaryPatch.size()!=oldSolid.owner.size())return errorAt(error,"boundary patch identity missing",-1);
-        std::vector<int> sidePatches(oldSolid.owner.size(),-1);
-        for(std::size_t f=0;f<sidePatches.size();++f)
-            if(oldSolid.neighbour[f]<0&&oldSolid.boundaryKind[f]!=BoundaryKind::Interface)sidePatches[f]=oldSolid.boundaryPatch[f];
-        const auto motion=geometry_device::workspace().boundaryMotion(geometry_device::faceTopology(oldSolid),
-            oldSolid.points.size(),geometry_device::pack(oldSolid.areaVectors),motionFaces,sidePatches,dt);
-        for(std::size_t p=0;p<motion.size();++p){displacement[p]=geometry_device::unpack(motion[p].displacement);
-            directions[p]=geometry_device::unpack(motion[p].direction);
-            if(motion[p].weight>0)fixedSolid[p]=1;}
-        if(controls.restrictMotionToAblatingFaces&&!reference.ablating.empty()){
-            if(reference.ablating.size()!=std::size_t(ns))return errorAt(error,"surface ablation mask size mismatch",-1);
-            for(int i=0;i<ns;++i)if(!reference.ablating[i]){
-                if(solidTargets[i]!=0)return errorAt(error,"fixed conjugate face has material recession",i);
-                const int f=reference.solidFace[i];
-                for(int k=oldSolid.faceOffsets[f];k<oldSolid.faceOffsets[f+1];++k){
-                    const int v=oldSolid.facePoints[k];displacement[v]={};directions[v]={};fixedSolid[v]=1;
-                }
-            }
-        }
         std::vector<int> movingSolidFaces,movingGasFaces;
         for(int i=0;i<ns;++i)if(!controls.restrictMotionToAblatingFaces||reference.ablating.empty()||reference.ablating[i]){
             movingSolidFaces.push_back(reference.solidFace[i]);if(reference.gasFace[i]>=0)movingGasFaces.push_back(reference.gasFace[i]);}
-        bool solidHasEmpty=false;for(auto kind:oldSolid.boundaryKind)solidHasEmpty=solidHasEmpty||kind==BoundaryKind::Empty;
-        empty_detail::Extrusion solidExtrusion;
-        if(solidHasEmpty&&!empty_detail::build(oldSolid,solidExtrusion,error))return false;
-        std::vector<ugkp::gpu::geometry::PointSlide> solidSlide;std::vector<int> solidSideFaces;
-        if(!slidingBoundaries(oldSolid,movingSolidFaces,fixedSolid,solidSlide,solidSideFaces,solidHasEmpty?&solidExtrusion:nullptr,error))return false;
         HostMesh gas,solid;
         std::vector<Real> gasSweeps,solidSweeps;
         std::unique_ptr<ugkp::gpu::geometry::InterfaceGasStage> gasPointMotion;
@@ -1330,6 +1307,26 @@ namespace chmt {
                 gasDefinition.fixed=fixedGas;gasDefinition.geometricTolerance=controls.harmonicRelativeTolerance*meshScale(oldGas.points);
                 std::vector<int> gasSideFaces;
                 if(!slidingBoundaries(oldGas,movingGasFaces,gasDefinition.fixed,gasDefinition.slide,gasSideFaces,gasHasEmpty?&gasExtrusion:nullptr,failure))return false;
+                if(controls.solidEndpoint){
+                    // Increase Dirichlet edge stiffness in proportion to normal motion
+                    // relative to the local owner height. Never clip the coupled vertices.
+                    auto& stiffness=gasDefinition.wallStiffness;
+                    stiffness.assign(oldGas.points.size(),1);
+                    for(int i=0;i<ns;++i){
+                        const int f=reference.gasFace[i],s=reference.solidFace[i];
+                        if(f<0)continue;
+                        const Vec3 normal=normalized(oldGas.areaVectors[f]);
+                        const Real height=dot(oldGas.faceCentres[f]-oldGas.cellCentres[oldGas.owner[f]],normal);
+                        if(!(height>0))return errorAt(failure,"invalid gas first-layer height",f);
+                        for(int k=oldSolid.faceOffsets[s];k<oldSolid.faceOffsets[s+1];++k){
+                            const int p=oldSolid.facePoints[k],g=solidToGas[p];
+                            if(g<0)continue;
+                            const Vec3 dx=(*controls.solidEndpoint)[p]-oldSolid.points[p];
+                            // Aim for at most 1% normal strain per window at the first layer.
+                            stiffness[g]=std::max(stiffness[g],1+100*absValue(dot(dx,normal))/height);
+                        }
+                    }
+                }
                 gasDefinition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
                 geometry_device::adjacency(gasPointAdjacency,gasDefinition.offsets,gasDefinition.neighbours);
                 definition.solidTopology=geometry_device::faceTopology(oldSolid);definition.oldSolid=geometry_device::pack(oldSolid.points);
@@ -1344,10 +1341,11 @@ namespace chmt {
         auto buildGas=[&](const HostMesh& trialSolid,
             const geometry_device::backend::LocalFrameStageView& residentSolid,bool fromGraph,
             std::string& failure,ugkp::diagnostics::DeviceContext* diagnostics,bool&) {
-            std::vector<Vec3> gasPoints;
             using namespace ugkp::gpu::geometry;
             if(!prepareGas(failure))return false;
-            const auto certified=fromGraph?gasPointMotion->collect():gasPointMotion->solveBorrowed(residentSolid.points,
+            const auto certified=controls.solidEndpoint
+                ?gasPointMotion->solveBorrowed(controls.deviceSolidEndpoint,{dt,tolerances.absoluteGeometry,tolerances.relativeGeometry})
+                :fromGraph?gasPointMotion->collect():gasPointMotion->solveBorrowed(residentSolid.points,
                 {dt,tolerances.absoluteGeometry,tolerances.relativeGeometry});
             const auto& result=certified.motion;
             using Failure=InterfaceGasMotionFailure;
@@ -1362,67 +1360,117 @@ namespace chmt {
                 case Failure::Harmonic:return errorAt(failure,result.status.harmonic.errorKind==1?"zero-length motion edge":"nonfinite harmonic displacement",result.status.index);
             }
             if(!geometry_device::publishInterfaceStage(oldGas,certified,gas,gasSweeps,failure,diagnostics))return false;
-            if(!result.status.changed||fromGraph)return true;
-
-
             return true;
         };
 
 
 
-        SweepConstraintControls materialControls=controls;
-        if (materialCellCount!=0) {
-            std::vector<Real> limits;
-            if ((materialCellCount!=oldSolid.volumes.size())
-                ||!materialSweepResidualLimits(oldSolid,reference.solidFace,limits)
-                ||(!controls.faceVolumeTolerance.empty()&&controls.faceVolumeTolerance.size()!=limits.size()))
-                return errorAt(error,"invalid material swept-volume accuracy ownership",-1);
-            for (Real limit:controls.faceVolumeTolerance)if((!finite(limit)||limit<=0))
-                return errorAt(error,"invalid per-face material swept-volume error ceiling",-1);
-            if (!controls.faceVolumeTolerance.empty())for(std::size_t i=0;i<limits.size();++i)
-                limits[i]=minValue(limits[i],controls.faceVolumeTolerance[i]);
-            materialControls.faceVolumeTolerance=std::move(limits);
-        }
-
-
-        std::vector<Real> solveTargets;
-        if(!compensateMaterialSweepTargets(accepted,solidTargets,solveTargets,error,tolerances.diagnostics)){return false;}
-
-
-
-
-
-
-        const auto physicalSolveTargets=solveTargets;
-        auto physicalLimits=materialControls.faceVolumeTolerance;
-        const Real materialMeshScale=materialCellCount!=0&&!solveTargets.empty()
-            ?meshScale(oldSolid.points):Real(0);
-        if(materialCellCount!=0)for(std::size_t f=0;f<solveTargets.size();++f){
-            const Real requested=controls.absoluteVolumeTolerance+controls.relativeVolumeTolerance*absValue(solveTargets[f]);
-            const Real floor=32*std::numeric_limits<Real>::epsilon()*mag(oldSolid.areaVectors[reference.solidFace[f]])*materialMeshScale;
-            physicalLimits[f]=minValue(physicalLimits[f],maxValue(requested,floor));
-            if(controls.restrictMotionToAblatingFaces&&solveTargets[f]!=0){
-                solveTargets[f]+=physicalLimits[f]*.5;
-                materialControls.faceVolumeTolerance[f]=physicalLimits[f]*.5;
-            }else materialControls.faceVolumeTolerance[f]=physicalLimits[f];
-        }
-        std::vector<int> constrainedFaces=reference.solidFace;
-        constrainedFaces.insert(constrainedFaces.end(),solidSideFaces.begin(),solidSideFaces.end());
-        std::vector<Real> constrainedTargets=solveTargets;constrainedTargets.resize(constrainedFaces.size(),0);
-        if(!materialControls.faceVolumeTolerance.empty())
-            materialControls.faceVolumeTolerance.resize(constrainedFaces.size(),std::numeric_limits<Real>::max());
-        if (!constrainedMotion(oldSolid,constrainedFaces,constrainedTargets,displacement,fixedSolid,directions,
-            dt,solid,solidSweeps,report,error,materialControls,buildGas,tolerances,numericalFailure,graphGas,solidSlide)) return false;
-        if(materialCellCount!=0){
-            report.maximumSweepResidual=0;
-            for(std::size_t f=0;f<physicalLimits.size();++f){
-                const Real residual=solidSweeps[reference.solidFace[f]]-physicalSolveTargets[f];
-                if(absValue(residual)>physicalLimits[f]){
-                    geometryWarning(tolerances.diagnostics,residual,physicalLimits[f],f);
-                    if(!controls.restrictMotionToAblatingFaces)
-                        return errorAt(error,"thermal expansion physical volume exceeds its tolerance",f);
+        if(controls.solidEndpoint){
+            bool numerical=false;
+            if(!makeStageGeometryImpl(oldSolid,*controls.solidEndpoint,dt,solid,solidSweeps,error,tolerances,numericalFailure)
+                ||!buildGas(solid,{},false,error,tolerances.diagnostics,numerical)){
+                report.status=SweepConstraintStatus::InvalidTrajectory;return false;
+            }
+            report.status=SweepConstraintStatus::Success;
+        }else{
+            fixedPhysicalBoundaries(oldSolid, fixedSolid);
+            std::vector<Vec3> displacement(oldSolid.points.size()),directions(oldSolid.points.size());
+            std::vector<geometry_device::backend::BoundaryMotionFace> motionFaces;motionFaces.reserve(ns);
+            if(!controls.restrictMotionToAblatingFaces&&!accepted.solidSweepRemainder.empty()
+                &&accepted.solidSweepRemainder.size()!=solidTargets.size())
+                return errorAt(error,"thermal expansion swept-volume remainder layout mismatch",-1);
+            for (int i = 0; i<ns; ++i) {
+                int f = reference.solidFace[i], g = reference.gasFace[i];
+                if ((f<0 || f >= static_cast<int>(oldSolid.owner.size()) || g<-1
+                    || g >= static_cast<int>(oldGas.owner.size()) || oldSolid.neighbour[f] >= 0 || (g >= 0
+                    && oldGas.neighbour[g] >= 0)))return errorAt(error, "invalid coupled physical face", i);
+                const auto& old = previousFront[i];
+                const auto& now = candidateFront[i];
+                Vec3 n = normalized(oldSolid.areaVectors[f]);
+                if ((!finite(now.solidFront) || !finite(old.solidFront)
+                    || !finite(now.baseVelocity)))return errorAt(error, "invalid coupled front data", i);
+                if ((absValue(dot(Vec3{now.baseVelocity.x,now.baseVelocity.y,now.baseVelocity.z}, n))>1e-12*maxValue(1,
+                    mag(now.baseVelocity))))return errorAt(error,
+                    "normal moving support requires separate support trajectory (unsupported)", i);
+                // Thermal volume, quadrature and points use geometry precision. Feeding
+                // the seed through a stored physical velocity can lose several geometry ULPs.
+                const Real normalDisplacement=controls.restrictMotionToAblatingFaces
+                    ?Real(now.solidFront)-Real(old.solidFront)
+                    :(solidTargets[i]+(accepted.solidSweepRemainder.empty()?Real(0):accepted.solidSweepRemainder[i]))
+                        /mag(oldSolid.areaVectors[f]);
+                motionFaces.push_back({f,0,normalDisplacement,
+                    {now.baseVelocity.x,now.baseVelocity.y,now.baseVelocity.z}});
+            }
+            if(oldSolid.boundaryPatch.size()!=oldSolid.owner.size())return errorAt(error,"boundary patch identity missing",-1);
+            std::vector<int> sidePatches(oldSolid.owner.size(),-1);
+            for(std::size_t f=0;f<sidePatches.size();++f)
+                if(oldSolid.neighbour[f]<0&&oldSolid.boundaryKind[f]!=BoundaryKind::Interface)sidePatches[f]=oldSolid.boundaryPatch[f];
+            const auto motion=geometry_device::workspace().boundaryMotion(geometry_device::faceTopology(oldSolid),
+                oldSolid.points.size(),geometry_device::pack(oldSolid.areaVectors),motionFaces,sidePatches,dt);
+            for(std::size_t p=0;p<motion.size();++p){displacement[p]=geometry_device::unpack(motion[p].displacement);
+                directions[p]=geometry_device::unpack(motion[p].direction);
+                if(motion[p].weight>0)fixedSolid[p]=1;}
+            if(controls.restrictMotionToAblatingFaces&&!reference.ablating.empty()){
+                if(reference.ablating.size()!=std::size_t(ns))return errorAt(error,"surface ablation mask size mismatch",-1);
+                for(int i=0;i<ns;++i)if(!reference.ablating[i]){
+                    if(solidTargets[i]!=0)return errorAt(error,"fixed conjugate face has material recession",i);
+                    const int f=reference.solidFace[i];
+                    for(int k=oldSolid.faceOffsets[f];k<oldSolid.faceOffsets[f+1];++k){
+                        const int v=oldSolid.facePoints[k];displacement[v]={};directions[v]={};fixedSolid[v]=1;
+                    }
                 }
-                report.maximumSweepResidual=maxValue(report.maximumSweepResidual,absValue(residual));
+            }
+            bool solidHasEmpty=false;for(auto kind:oldSolid.boundaryKind)solidHasEmpty=solidHasEmpty||kind==BoundaryKind::Empty;
+            empty_detail::Extrusion solidExtrusion;
+            if(solidHasEmpty&&!empty_detail::build(oldSolid,solidExtrusion,error))return false;
+            std::vector<ugkp::gpu::geometry::PointSlide> solidSlide;std::vector<int> solidSideFaces;
+            if(!slidingBoundaries(oldSolid,movingSolidFaces,fixedSolid,solidSlide,solidSideFaces,solidHasEmpty?&solidExtrusion:nullptr,error))return false;
+            SweepConstraintControls materialControls=controls;
+            if (materialCellCount!=0) {
+                std::vector<Real> limits;
+                if ((materialCellCount!=oldSolid.volumes.size())
+                    ||!materialSweepResidualLimits(oldSolid,reference.solidFace,limits)
+                    ||(!controls.faceVolumeTolerance.empty()&&controls.faceVolumeTolerance.size()!=limits.size()))
+                    return errorAt(error,"invalid material swept-volume accuracy ownership",-1);
+                for (Real limit:controls.faceVolumeTolerance)if((!finite(limit)||limit<=0))
+                    return errorAt(error,"invalid per-face material swept-volume error ceiling",-1);
+                if (!controls.faceVolumeTolerance.empty())for(std::size_t i=0;i<limits.size();++i)
+                    limits[i]=minValue(limits[i],controls.faceVolumeTolerance[i]);
+                materialControls.faceVolumeTolerance=std::move(limits);
+            }
+            std::vector<Real> solveTargets;
+            if(!compensateMaterialSweepTargets(accepted,solidTargets,solveTargets,error,tolerances.diagnostics)){return false;}
+            const auto physicalSolveTargets=solveTargets;
+            auto physicalLimits=materialControls.faceVolumeTolerance;
+            const Real materialMeshScale=materialCellCount!=0&&!solveTargets.empty()
+                ?meshScale(oldSolid.points):Real(0);
+            if(materialCellCount!=0)for(std::size_t f=0;f<solveTargets.size();++f){
+                const Real requested=controls.absoluteVolumeTolerance+controls.relativeVolumeTolerance*absValue(solveTargets[f]);
+                const Real floor=32*std::numeric_limits<Real>::epsilon()*mag(oldSolid.areaVectors[reference.solidFace[f]])*materialMeshScale;
+                physicalLimits[f]=minValue(physicalLimits[f],maxValue(requested,floor));
+                if(controls.restrictMotionToAblatingFaces&&solveTargets[f]!=0){
+                    solveTargets[f]+=physicalLimits[f]*.5;
+                    materialControls.faceVolumeTolerance[f]=physicalLimits[f]*.5;
+                }else materialControls.faceVolumeTolerance[f]=physicalLimits[f];
+            }
+            std::vector<int> constrainedFaces=reference.solidFace;
+            constrainedFaces.insert(constrainedFaces.end(),solidSideFaces.begin(),solidSideFaces.end());
+            std::vector<Real> constrainedTargets=solveTargets;constrainedTargets.resize(constrainedFaces.size(),0);
+            if(!materialControls.faceVolumeTolerance.empty())
+                materialControls.faceVolumeTolerance.resize(constrainedFaces.size(),std::numeric_limits<Real>::max());
+            if (!constrainedMotion(oldSolid,constrainedFaces,constrainedTargets,displacement,fixedSolid,directions,
+                dt,solid,solidSweeps,report,error,materialControls,buildGas,tolerances,numericalFailure,graphGas,solidSlide)) return false;
+            if(materialCellCount!=0){
+                report.maximumSweepResidual=0;
+                for(std::size_t f=0;f<physicalLimits.size();++f){
+                    const Real residual=solidSweeps[reference.solidFace[f]]-physicalSolveTargets[f];
+                    if(absValue(residual)>physicalLimits[f]){
+                        geometryWarning(tolerances.diagnostics,residual,physicalLimits[f],f);
+                        if(!controls.restrictMotionToAblatingFaces)
+                            return errorAt(error,"thermal expansion physical volume exceeds its tolerance",f);
+                    }
+                    report.maximumSweepResidual=maxValue(report.maximumSweepResidual,absValue(residual));
+                }
             }
         }
         SurfaceMesh surface;

@@ -3,6 +3,10 @@
 #include "wall/ParticleWallFaceInteraction.H"
 #include "wall/GpuColdWall1DHandles.cuh"
 #include "GpuParticleThermalConsumerDevice.cuh"
+#if GPU_CONTACT_SEPARATE_AGE
+#include "wall/ParticleSpreadEligibility.H"
+#include "wall/ShearDetachment.cuh"
+#endif
 #endif
 
 template<bool Mobile, class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
@@ -70,23 +74,21 @@ __device__ void relaxOneParticleToResidentGas
     {
 #include "operators/FiniteContactRelaxation.inl"
     }
-    else if
-    (
-        wallStateAtStepStart == Foam::gpuThermal::particleWallDeposited
-     && s.particleWallHeatTransferEnabled != 0
-    )
+    else if (wallStateAtStepStart == Foam::gpuThermal::particleWallDeposited)
     {
         const int stuckFaceId = s.pStuckFaceId[i];
-        if
-        (
-            stuckFaceId < 0
-         || stuckFaceId >= s.nFaces
-
-        )
+        if (stuckFaceId < 0 || stuckFaceId >= s.nFaces){asm("trap;");return;}
+#if GPU_CONTACT_SEPARATE_AGE
+        if (s.particleSurface.stripping)
         {
-            asm("trap;");
+            // Only the wall-bound directory visits this branch. This particle
+            // was attached at stage entry. A just-formed deposit starts next step.
+            auto& step=s.particleSurface.stripping[stuckFaceId];
+            s.pContactAge[i]+=step.exposureSeconds;
+            if (s.pContactAge[i]>=s.particleSurface.shearTimeScale)
+                releaseShearedDeposit(s,i,stuckFaceId,coldWallContact);
         }
-
+#endif
     }
 #endif
 }

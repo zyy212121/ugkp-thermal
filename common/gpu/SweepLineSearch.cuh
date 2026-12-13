@@ -34,21 +34,16 @@ struct ResidentSweepLineSearch::Implementation {
     ResidentSweepResidual& residual;ResidentSweepTrial trial;
     Array<SweepLineSearchProblem> input,operation;Array<SweepLineSearchStatus> state;
     Array<SweepTrialProblem> trialInput;Array<SweepResidualProblem> residualInput;
-    cudaStream_t capture=nullptr;cudaGraph_t graph=nullptr,continuation=nullptr;cudaGraphExec_t executable=nullptr,resumeExecutable=nullptr;
+    cudaStream_t capture=nullptr;cudaGraphExec_t executable=nullptr,resumeExecutable=nullptr;
     Implementation(int points,ResidentSweepResidual& owner):residual(owner),trial(points){
         input.reserve(1);operation.reserve(1);state.reserve(1);trialInput.reserve(1);residualInput.reserve(1);
         checked(cudaStreamCreateWithFlags(&capture,cudaStreamNonBlocking));
     }
-    ~Implementation(){if(capture)cudaStreamSynchronize(capture);
+    ~Implementation(){
         if(executable)cudaGraphExecDestroy(executable);if(resumeExecutable)cudaGraphExecDestroy(resumeExecutable);
-        if(graph)cudaGraphDestroy(graph);if(continuation)cudaGraphDestroy(continuation);if(capture)cudaStreamDestroy(capture);}
+        if(capture)cudaStreamDestroy(capture);}
 };
-ResidentSweepLineSearch::ResidentSweepLineSearch(int points,ResidentSweepResidual& owner):data_(new Implementation(points,owner)){
-    auto& d=*data_;checked(cudaGraphCreate(&d.graph,0));appendTo(d.graph,nullptr,d.input.pointer,true);
-    checked(cudaGraphInstantiateWithFlags(&d.executable,d.graph,0));
-    checked(cudaGraphCreate(&d.continuation,0));appendTo(d.continuation,nullptr,d.input.pointer,false);
-    checked(cudaGraphInstantiateWithFlags(&d.resumeExecutable,d.continuation,0));
-}
+ResidentSweepLineSearch::ResidentSweepLineSearch(int points,ResidentSweepResidual& owner):data_(new Implementation(points,owner)){}
 ResidentSweepLineSearch::~ResidentSweepLineSearch()=default;
 SweepLineSearchView ResidentSweepLineSearch::view()const{const auto& d=*data_;return {d.trial.view().points,d.state.pointer};}
 ExecutionGraphNode ResidentSweepLineSearch::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,const SweepLineSearchProblem* problem,bool restart,const int* deviceRestart){
@@ -66,7 +61,9 @@ ExecutionGraphNode ResidentSweepLineSearch::appendTo(ExecutionGraph graph,Execut
 }
 void ResidentSweepLineSearch::begin(const SweepLineSearchProblem* problem,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
-    copySweepSearchProblem<<<1,1,0,stream>>>(problem,d.input.pointer);checked(cudaGetLastError());checked(cudaGraphLaunch(d.executable,stream));
+    copySweepSearchProblem<<<1,1,0,stream>>>(problem,d.input.pointer);checked(cudaGetLastError());launchStageGraph(d.executable,*this,d.input.pointer,stream,true);
 }
-void ResidentSweepLineSearch::resume(void* rawStream){checked(cudaGraphLaunch(data_->resumeExecutable,static_cast<cudaStream_t>(rawStream)));}
+void ResidentSweepLineSearch::resume(void* rawStream){
+    launchStageGraph(data_->resumeExecutable,*this,data_->input.pointer,static_cast<cudaStream_t>(rawStream),false);
+}
 }}}

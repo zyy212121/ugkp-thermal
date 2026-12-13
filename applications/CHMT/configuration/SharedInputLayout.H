@@ -30,19 +30,4 @@ inline void normalizeParticleInput(Foam::dictionary& input) {
     boolean("collisionalPressure","gpuResidentCollisionalPressure");
     boolean("packingPressure","gpuResidentJammingPressure");
 }
-
-inline Foam::dictionary coupledSurfaceInput(const Foam::dictionary& coupled,
-    const Foam::dictionary& shared) {
-    Foam::dictionary surface(coupled.subOrEmptyDict("surface"));
-    if(shared.found("coupledInterfaces")){
-        const Foam::PtrList<Foam::dictionary> pairs(shared.lookup("coupledInterfaces"));
-        Foam::wordList solid(pairs.size()),gas(pairs.size());
-        forAll(pairs,i){solid[i]=Foam::word(text(pairs[i],"solidPatch"));gas[i]=Foam::word(text(pairs[i],"fluidPatch"));}
-        surface.set("patches",solid);surface.set("gasPatches",gas);
-    }else{
-        if(!surface.found("patches")&&!surface.found("patch"))surface.set("patch",Foam::word(text(shared,"solidPatch")));
-        if(!surface.found("gasPatches")&&!surface.found("gasPatch"))surface.set("gasPatch",Foam::word(text(shared,"fluidPatch")));
-    }
-    return surface;
-}
 }}

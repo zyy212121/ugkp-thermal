@@ -122,6 +122,7 @@ struct StreamingEncoder {
     template<class T>typename std::enable_if<!std::is_enum<T>::value>::type operator()(const T& x){visit(*this,x);}
 };
 struct Decoder {
+    bool restoreCarry=false;
     const Bytes& data;std::size_t offset=0,limit=0;
     explicit Decoder(const Bytes& input):data(input),limit(input.size()){}
     std::uint64_t integer(int bytes){if(std::size_t(bytes)>limit-offset)throw std::runtime_error("truncated checkpoint");std::uint64_t x=0;for(int i=0;i<bytes;++i)x|=std::uint64_t(data[offset++])<<(8*i);return x;}
@@ -531,6 +532,32 @@ template<class Archive,class Value> void visitGasSstIntegralAuditFields(Archive&
 }
 template<class Archive> void visit(Archive& a,GasSstIntegralAudit& x){visitGasSstIntegralAuditFields(a,x);}
 template<class Archive> void visit(Archive& a,const GasSstIntegralAudit& x){visitGasSstIntegralAuditFields(a,x);}
+template<class Archive,class Value> void visitMaterialInventory(Archive& a,Value& state){
+    constexpr bool reading=std::is_same_v<Archive,Decoder>;
+    if constexpr(reading){
+        if(!a.restoreCarry){a(state.solid);return;}
+        const auto n=a.integer(8);
+        if(n>(a.limit-a.offset)/(8*(Nc+Nr+Ns+2)))throw std::runtime_error("invalid checkpoint material count");
+        state.solid.resize(n);state.checkpointCarry.resize(n);
+    }else{
+        if(state.checkpointCarry.empty()){a(state.solid);return;}
+        if(state.checkpointCarry.size()!=state.solid.size())throw std::runtime_error("invalid checkpoint inventory carry count");
+        a.integer(state.solid.size(),8);
+    }
+    const auto field=[&](auto& high,auto& low){
+        if constexpr(reading){
+            Real wire;a(wire);
+            high=static_cast<std::decay_t<decltype(high)>>(wire);
+            if(!std::isfinite(high))throw std::runtime_error("material inventory is not representable at this precision");
+            low=static_cast<std::decay_t<decltype(low)>>(wire-Real(high));
+        }else a(Real(high)+Real(low));
+    };
+    for(std::size_t i=0;i<state.solid.size();++i){
+        auto& q=state.solid[i];auto& carry=state.checkpointCarry[i];
+        for(int k=0;k<Nc;++k)field(q.condensed[k],carry.low[k]);
+        a(q.progress);a(q.pore);field(q.energy,carry.energy);a(q.porosity);
+    }
+}
 template<class Archive,class Value> void visitHostStateFields(Archive& a,Value& x){
     {a(x.particleSourceFaces);a(x.particleSourceResidualMass);}
     a(x.gasStages);
@@ -544,7 +571,7 @@ template<class Archive,class Value> void visitHostStateFields(Archive& a,Value& 
     a(x.surface);
     a(x.gas);
     a(x.gasChemistryAudit);
-    a(x.solid);
+    visitMaterialInventory(a,x);
     a(x.surfaceFront);
     a(x.particles);
     a(x.sst);
@@ -613,7 +640,6 @@ bool writeCheckpoint(const std::string& directory,const ModelConfig& config,cons
         configData.integer(0x314c4157504b4755ULL,8);
         configData(config.physics.wallModel.localStressCorrection);
         configData(config.particleContact.acceptanceCoverage);
-        configData(config.particleContact.softRejection);
         Encoder header;
         header.integer(0x01020304,4);header.integer(sizeof(Real),4);
         header.integer(Ns,4);header.integer(Nc,4);header.integer(Nr,4);header.integer(Ne,4);
@@ -685,7 +711,8 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
                 decoder(saved.physics.wallModel.localStressCorrection);
                 if (decoder.offset < configEnd) {
                     decoder(saved.particleContact.acceptanceCoverage);
-                    decoder(saved.particleContact.softRejection);
+                    // Earlier wall records ended with a retired 32-bit option.
+                    if(configEnd-decoder.offset==4)decoder.integer(4);
                 } else {
                     saved.particleContact.acceptanceCoverage=saved.particleContact.maximumCoverage;
                 }
@@ -696,6 +723,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
 
         }
         decoder.limit=stateEnd;
+        decoder.restoreCarry=expected.physics.meshMotion.hasMechanicalRemoval();
         HostState candidate;decoder(candidate);
         readMotionCarry(decoder,saved.physics.meshMotion.policy,expected.physics.meshMotion.policy,candidate);
         if(stateEnd-decoder.offset>=8) {

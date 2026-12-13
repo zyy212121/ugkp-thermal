@@ -1,5 +1,6 @@
 #pragma once
 #include "GpuPrecisionTypes.H"
+#include "../wall/ParticleImpactErosion.H"
 #include "../gpu/CompensatedArithmetic.H"
 #if defined(__CUDACC__)
 #define UGKP_SURFACE_HD __host__ __device__
@@ -10,12 +11,21 @@ namespace ugkp { namespace thermal {
 
 
 
+struct ShearDetachmentStep {
+    double exposureSeconds=0,releasedKg=0;
+};
+
 struct ParticleSurfaceState {
+
     const GpuReal* temperature=nullptr;
     const GpuReal* velocityX=nullptr;
     const GpuReal* velocityY=nullptr;
     const GpuReal* velocityZ=nullptr;
     const GpuReal* effusivity=nullptr;
+    ParticleErosionLaw erosion{};
+    double* impactMass=nullptr;
+    ShearDetachmentStep* stripping=nullptr;
+    double shearTimeScale=0;
 };
 
 
@@ -24,6 +34,8 @@ struct ParticleWallExchangeView {
     const GpuReal* reflectedEnergy=nullptr;
     const GpuReal* representedContactArea=nullptr;
     int ledgerStride=0;
+    double* impactMass=nullptr;
+    ShearDetachmentStep* stripping=nullptr;
     UGKP_SURFACE_HD ugkp::gpu::CompensatedValue<GpuReal> contactHeat(int face)const{
         if(!depositedEnergy)return {};
         ugkp::gpu::CompensatedValue<GpuReal> value{depositedEnergy[face],depositedEnergy[ledgerStride+face]};

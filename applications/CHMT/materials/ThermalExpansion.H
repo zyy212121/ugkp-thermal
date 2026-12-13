@@ -1,50 +1,15 @@
 #pragma once
 #include "materials/Thermodynamics.H"
-#include "core/HostState.H"
+#include "mesh/SolidComponents.H"
 #include <cmath>
 #include <vector>
 
 namespace chmt {
-struct ThermalExpansionConnectivity {
-    std::vector<int> component;
-    int bodies=0;
-    std::uint64_t hash=0;
-    bool update(const HostMesh& mesh,std::string& error){
-        const std::size_t cells=mesh.volumes.size();
-        if(mesh.topologyHash&&hash==mesh.topologyHash&&component.size()==cells)return true;
-        hash=0;bodies=0;component.assign(cells,-1);
-        std::vector<int> pending;
-        for(std::size_t start=0;start<cells;++start){
-            if(component[start]>=0)continue;
-            const int body=bodies++;
-            component[start]=body;pending.push_back(int(start));
-            while(!pending.empty()){
-                const int c=pending.back();pending.pop_back();
-                const int first=mesh.cellFaceOffsets[c],end=mesh.cellFaceOffsets[c+1];
-                if(first<0||end<first||std::size_t(end)>mesh.cellFaces.size()){error="invalid thermal expansion cell incidence";return false;}
-                for(int k=first;k<end;++k){
-                    const int f=mesh.cellFaces[k];
-                    if(f<0||std::size_t(f)>=mesh.owner.size()){error="invalid thermal expansion face incidence";return false;}
-                    int other=mesh.owner[f]==c?mesh.neighbour[f]:mesh.owner[f];
-                    if(other<0&&!mesh.periodicPartner.empty()&&mesh.periodicPartner[f]>=0){
-                        const int mate=mesh.periodicPartner[f];
-                        if(std::size_t(mate)>=mesh.owner.size()){error="invalid thermal expansion cyclic pair";return false;}
-                        other=mesh.owner[mate];
-                    }
-                    if(other>=int(cells)){error="invalid thermal expansion neighbour";return false;}
-                    if(other>=0&&component[other]<0){component[other]=body;pending.push_back(other);}
-                }
-            }
-        }
-        hash=mesh.topologyHash;return true;
-    }
-};
-
 // The bulk constitutive law fixes the volume of each connected body. Normal
 // motion is uniform on its free interface; the mesh solver distributes motion
 // inside it. This kinematic closure requires no elastic moduli or stresses.
 inline bool thermalExpansionTargets(const HostState& base,const std::vector<SolidQ>& heated,
-    const PhysicsConfig& physics,ThermalExpansionConnectivity& topology,std::vector<Real>& targets,std::string& error,
+    const PhysicsConfig& physics,SolidComponents& topology,std::vector<Real>& targets,std::string& error,
     const std::vector<Real>& removedReferenceVolume={},const SurfaceMesh* exposedSurface=nullptr)
 {
     const auto& mesh=base.solidMesh;

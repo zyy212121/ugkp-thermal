@@ -1,6 +1,7 @@
 #ifndef GPU_THERMAL_GPU_SOLID_PATCH_MAPPER_H
 #define GPU_THERMAL_GPU_SOLID_PATCH_MAPPER_H
 
+#include "FoamCoupledInterfaces.H"
 #include "List.H"
 #include "fvMesh.H"
 #include "labelList.H"
@@ -22,12 +23,6 @@ public:
     :
         std::runtime_error(message)
     {}
-};
-
-struct SolidPatchPair
-{
-    word fluidPatch;
-    word solidPatch;
 };
 
 class GpuSolidPatchMapper
@@ -73,8 +68,7 @@ public:
     (
         const fvMesh& fluidMesh,
         const fvMesh& solidMesh,
-        const List<SolidPatchPair>& patchPairs,
-        bool allowMappedWall = false
+        const CoupledInterfaces& interfaces
     );
 
     label size() const override;
@@ -115,7 +109,7 @@ public:
     (
         const fvMesh& fluidMesh,
         const fvMesh& solidMesh,
-        const List<SolidPatchPair>& patchPairs
+        const CoupledInterfaces& interfaces
     );
 
     label size() const override;

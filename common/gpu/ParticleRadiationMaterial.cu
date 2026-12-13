@@ -67,6 +67,11 @@ __global__ void sumEscapedBoundaryEnergy(int count,RadiationReal elapsed,const R
 }
 
 }
+void fitAnchorBlocks(WorkPlan& work){
+    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorUpdate);
+    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorInitializeWindow);
+    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorInitialize);
+}
 struct ParticleRadiationMaterial::Implementation {
     ParticleRadiationSolveControls controls;
     std::shared_future<void> externalCompletion;

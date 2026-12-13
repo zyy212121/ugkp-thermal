@@ -43,7 +43,7 @@ bool configureColors(MaterialBackend& b,const HostMesh& m){
 IterationView view(MaterialBackend& b){
     auto& s=b.implicit;auto transport=b.workspace();transport.splitFlux=s.splitFlux.data();
     return {b.mesh(),transport,b.devicePhysics.data(),b.initial.data(),b.next.data(),b.initialVolumes.data(),s.swept.data(),
-        s.nativeVolume.data(),s.exchange.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
+        s.nativeVolume.data(),s.exchange.data(),s.mechanicalFraction.data(),s.committedCarry.data(),s.trialCarry.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
         int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.temperatureOffsetLow.data(),s.solutionLow.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
         s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
@@ -123,6 +123,8 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(b.physics.enableReactions);
     signature.add(b.initial.data());signature.add(b.next.data());signature.add(b.initialVolumes.data());
     signature.add(b.devicePhysics.data());signature.add(s.controls.data());signature.add(s.exchange.data());
+    signature.add(s.committedCarry.data());signature.add(s.trialCarry.data());
+    signature.add(s.mechanicalFraction.data());signature.add(s.shearDemand.data());signature.add(s.impactDemand.data());
     signature.add(s.face.data());signature.add(s.face.size());signature.add(s.swept.data());
     signature.add(s.incident.data());signature.add(s.incidentOffsets.data());signature.add(s.orderedFaces.data());
     signature.add(s.conductionFace.data());
@@ -177,7 +179,7 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         const bool reactions=b.physics.enableReactions;
         reconstructCells<<<cells,threads,0,stream>>>(v,s.transport,reactions);
         if(s.transport){
-            prepareState<<<cells,threads,0,stream>>>(v);
+            prepareState<false><<<cells,threads,0,stream>>>(v,false,false);
             porePressure<<<cells,threads,0,stream>>>(v);
             if(faces)transportRates<<<faces,threads,0,stream>>>(v);
             for(std::size_t i=1;i<s.colorOffsets.size();++i){
@@ -186,7 +188,8 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
             }
         }
         if(reactions)reactCells<<<cells,threads,0,stream>>>(v);
-        prepareState<<<cells,threads,0,stream>>>(v);
+        if(v.committedCarry)prepareState<true><<<cells,threads,0,stream>>>(v,s.transport,reactions);
+        else prepareState<false><<<cells,threads,0,stream>>>(v,false,false);
         thermalCells<<<cells,threads,0,stream>>>(v,s.transport);
         for(std::size_t i=1;i<s.colorOffsets.size();++i){
             const int first=s.colorOffsets[i-1],count=s.colorOffsets[i]-first;
@@ -196,7 +199,7 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         diffusion.enqueueResidentAssembly(stream,&s.controls.data()->interval,s.temperatureOffset.data(),s.referenceTemperature,s.temperatureOffsetLow.data());
         diffusion.enqueueResidentFlux(stream,false,s.referenceTemperature,s.temperatureOffsetLow.data());
         assembleTemperatureIncrement<<<cells,threads,shared,stream>>>(
-            v,diffusion.deviceSolution(),diffusion.deviceBoundaryFlux(),s.parts.data());
+            v,diffusion.deviceSolution(),diffusion.deviceBoundaryFlux(),s.parts.data(),s.transport);
     });
     appendRecorded(preparation,{physical},stream,[&]{
         prepareLinear<<<1,threads,shared,stream>>>(v,s.parts.data(),cells,total,s.linear.data());
@@ -262,7 +265,12 @@ bool runImplicitMaterialSolve(MaterialBackend& b,const IntervalRadiationDeviceVi
     return enqueueImplicitContinuation(b,radiation.energy,error);
 }
 
-bool collectImplicitMaterialSolve(MaterialBackend& b,std::vector<SolidQ>& candidate,ImplicitWindowReport& report,std::string& error){
+MechanicalInput mechanicalInput(MaterialBackend& b){
+    auto& s=b.implicit;
+    return {b.stream.get(),s.conservativeOffset.data(),s.removed.data(),sizeof(ImplicitWindowRemovalSum),
+        s.conservativeOffset.size(),s.removed.size(),double(s.referenceTemperature),b.next.data()};
+}
+bool completeImplicitMaterialSolve(MaterialBackend& b,ImplicitWindowReport& report,std::string& error){
     auto& s=b.implicit;
     if(!readImplicitWindowReport(b,report,error))return false;
     while(report.capacity){
@@ -273,12 +281,23 @@ bool collectImplicitMaterialSolve(MaterialBackend& b,std::vector<SolidQ>& candid
             ||!enqueueImplicitContinuation(b,nullptr,error)||!readImplicitWindowReport(b,report,error))return false;
     }
     if(!report.complete){error="implicit material graph stopped before the endpoint";return false;}
+    return true;
+}
+bool collectImplicitInventory(MaterialBackend& b,std::vector<SolidQ>& candidate,std::string& error){
     if(!b.read(b.next,candidate)||!b.transfers.finish())return b.failure(error);
+    return true;
+}
+
+bool snapshotMaterialInventoryCarry(MaterialBackend& b,std::vector<MaterialInventoryCarry>& output,std::string& error){
+    if(!b.implicit.committedCarry.data())return true;
+    if(!b.read(b.implicit.committedCarry,output)||!b.transfers.finish())return b.failure(error);
     return true;
 }
 
 bool commitImplicitMaterialInventory(MaterialBackend& b,const std::vector<SolidQ>& accepted,std::string& error){
     if(accepted.size()!=b.next.size()){error="implicit material accepted inventory extent mismatch";return false;}
+    auto& s=b.implicit;
+    if(s.trialCarry.data()&&!s.committedCarry.copy(s.trialCarry,b.fault,b.stream.get()))return b.failure(error);
     if(!b.current.copy(b.next,b.fault,b.stream.get()))return b.failure(error);
     b.publishedCurrent=accepted;b.publishedCurrentValid=true;
     return true;

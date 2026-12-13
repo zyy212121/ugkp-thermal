@@ -411,7 +411,6 @@ struct DeviceState
     GpuReal sommerfeldThreshold = GPU_R(20.0);
     GpuReal particleWallMaximumCoverage = GPU_R(ugkp::defaultWallMaximumCoverage);
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
-    int particleWallSoftRejection = 1;
     GpuReal particleWallDepositionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallAdhesionEnergyScale = GPU_R(1.0);
@@ -2694,15 +2693,19 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
 
 
     int residentBlocks = 0;
-    const auto error = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-    (
-        &residentBlocks, relaxColdWall1DParticlesToResidentGasKernel,
-        coldWallBlockThreads, 0
-    );
-    if (error != cudaSuccess || residentBlocks <= 0)
+    const auto checkBlock = [&](auto kernel) {
+        return ugkp::gpu::fitResidentBlock("gpuColdWallBlockThreads",coldWallBlockThreads,kernel,residentBlocks,8);
+    };
+    auto error = cudaSuccess;
+    if (ugkp::gpu::workPlan().boundaryFaceLevel == 2)
     {
-        if (error != cudaSuccess) setLastError("cold-wall launch occupancy", error);
-        else setLastErrorText("cold-wall kernel has zero launch occupancy");
+        error = checkBlock(publishExplicitContactParcelsKernel<false>);
+        if (error == cudaSuccess) error = checkBlock(publishExplicitContactParcelsKernel<true>);
+    }
+    if (error == cudaSuccess) error = checkBlock(relaxColdWall1DParticlesToResidentGasKernel);
+    if (error != cudaSuccess)
+    {
+        setLastError("cold-wall launch occupancy", error);
         return 1;
     }
     const int groupsPerBlock = coldWallBlockThreads/8;
@@ -4959,7 +4962,7 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
     }
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
         gas.nFaces,contactModels.data(),wall.sommerfeldThreshold,wall.heatTransfer,wall.maximumCoverage,
-        wall.acceptanceCoverage,wall.softRejection,
+        wall.acceptanceCoverage,
         wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyScale,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
         wall.solidThermalConductivity,wall.pinningThicknessFraction,wall.interfaceResistance))) {
@@ -4978,7 +4981,8 @@ int prepareParticleGasInterval(void* handle,cudaStream_t stream) {
 ParticleWallExchangeView particleWallExchange(void* handle) {
     auto* s=asState(handle);
     return s?ParticleWallExchangeView{s->particleWallDepositedEnergy,s->particleWallReflectedEnergy,
-        s->particleWallOccupiedContactArea,s->nFaces}:ParticleWallExchangeView{};
+        s->particleWallOccupiedContactArea,s->nFaces,
+        s->particleSurface.impactMass,s->particleSurface.stripping}:ParticleWallExchangeView{};
 }
 const GpuReal* particleGasVolumeFraction(void* handle) {
     auto* s=asState(handle);return s?s->epsGPrev:nullptr;
@@ -5685,7 +5689,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int heatTransferEnabled,
     double maximumCoverageWire,
     double acceptanceCoverageWire,
-    int softRejection,
     double depositionHeatTransferEfficiencyWire,
     double reflectionHeatTransferEfficiencyWire,
     double adhesionEnergyScaleWire,
@@ -5832,7 +5835,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         acquire(candidateMask, static_cast<size_t>(nFaces), "cudaMalloc particle stuck candidate mask", 0) != 0
      || acquire(representedArea, static_cast<size_t>(nFaces), "cudaMalloc particle wall represented contact area", representedAreaInit) != 0
      || (heatTransferEnabled && acquire(s->particleWallLensArea, static_cast<size_t>(nFaces), "cudaMalloc particle lens area", 0) != 0)
-     || (softRejection && acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0)
+     || acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
      || initialise(s->rejectedImpactTotals,7*sizeof(double),rejectedImpactInit) != cudaSuccess
      || acquire(areaScale, static_cast<size_t>(nFaces), "cudaMalloc particle wall contact area scale", areaScaleInit) != 0
      || (
@@ -6005,7 +6008,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     if (configureTrackingWorkGrid(s) != 0) return 1;
     s->particleWallMaximumCoverage = maximumCoverage;
     s->particleWallAcceptanceCoverage = acceptanceCoverage;
-    s->particleWallSoftRejection = softRejection;
     s->particleWallDepositionHeatTransferEfficiency =
         depositionHeatTransferEfficiency;
     s->particleWallReflectionHeatTransferEfficiency =
