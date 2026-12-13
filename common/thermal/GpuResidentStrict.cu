@@ -2372,6 +2372,27 @@ __global__ void accumulateMobileParticleRadiationSumsAtomicKernel
     }
 }
 
+template<class Visit>
+__device__ __forceinline__ void forEachPackedParticleSlot
+(
+    const DeviceState& s,
+    const int begin,
+    const int end,
+    Visit visit
+)
+{
+    const unsigned int limit = static_cast<unsigned int>(end);
+    const unsigned int first = begin + threadIdx.x;
+    int next = first < limit ? ugkp::particleBaseSlot(s, first) : -1;
+    for (unsigned int pos = first; pos < limit; pos += blockDim.x)
+    {
+        const int i = next;
+        const unsigned int following = pos + blockDim.x;
+        next = following < limit ? ugkp::particleBaseSlot(s, following) : -1;
+        if (i >= 0 && i < s.particleCapacity) visit(i);
+    }
+}
+
 __global__ void accumulatePackedMobileParticleRadiationSumsKernel
 (
     DeviceState* sp
@@ -2388,27 +2409,24 @@ __global__ void accumulatePackedMobileParticleRadiationSumsKernel
     GpuEnergy diameterMass = GPU_R(0.0);
     const int begin = s.preBaseCellOffset[c];
     const int end = s.preBaseCellOffset[c + 1];
-    for (int pos = begin + threadIdx.x; pos < end; pos += blockDim.x)
+    forEachPackedParticleSlot(s, begin, end, [&](int i)
     {
-        const int i = ugkp::particleBaseSlot(s, pos);
         if
         (
-            i < 0
-         || i >= s.particleCapacity
-         || s.pCellId[i] != c
-         || !ugkp::gpu::radiationParticleEligible(s.pStatus[i],s.pStuck[i])
+            s.pCellId[i] != c
+         || !ugkp::gpu::radiationParticleEligible(s.pStatus[i], s.pStuck[i])
         )
         {
-            continue;
+            return;
         }
         const auto contribution = particleRadiationContribution(s, i);
         mass += contribution.mass;
         temperatureMass += contribution.temperatureMass;
         diameterMass += contribution.diameterMass;
-    }
+    });
     GpuEnergy sums[3] = {mass, temperatureMass, diameterMass};
     extern __shared__ GpuEnergy energyWarpPartials[];
-    blockReduceComponentSums<3>(sums, energyWarpPartials);
+    blockReduceRowComponentSums(sums, energyWarpPartials, end - begin);
     if (threadIdx.x == 0)
     {
         s.radiationMobileMass[c] = sums[0];
@@ -2478,24 +2496,21 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
     GpuEnergy heat = GPU_R(0.0);
     const int begin = s.preBaseCellOffset[c];
     const int end = s.preBaseCellOffset[c + 1];
-    for (int pos = begin + threadIdx.x; pos < end; pos += blockDim.x)
+    forEachPackedParticleSlot(s, begin, end, [&](int i)
     {
-        const int i = ugkp::particleBaseSlot(s, pos);
         if
         (
-            i < 0
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
+            s.pStatus[i] != 1
          || s.pCellId[i] != c
         )
         {
-            continue;
+            return;
         }
         heat += particleMaterialEnthalpyContribution(s, i);
-    }
+    });
     GpuEnergy sums[1] = {heat};
     extern __shared__ GpuEnergy energyWarpPartials[];
-    blockReduceComponentSums<1>(sums, energyWarpPartials);
+    blockReduceRowComponentSums(sums, energyWarpPartials, end - begin);
     if (threadIdx.x == 0)
     {
         const GpuEnergy heatDensity =
