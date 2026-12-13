@@ -80,7 +80,7 @@ __global__ void distributeFreeExpansion(int n,int bodies,const int* owners,const
 
 bool gpuFreeExpansion(MaterialBackend& b,const std::vector<int>& component,int bodies,
     std::uint64_t hash,const SurfaceMesh& surface,
-    std::vector<Real>& targets,std::string& error){
+    std::vector<Real>& targets,std::vector<SolidQ>& inventory,std::string& error){
     using namespace implicitWindowGpu;
     auto& s=b.implicit;
     const int n=b.initial.size(),nf=surface.area.size();
@@ -105,6 +105,6 @@ bool gpuFreeExpansion(MaterialBackend& b,const std::vector<int>& component,int b
         s.freeTotals.data(),b.diagnostics.device());
     distributeFreeExpansion<<<blocks(std::max(nf,bodies),threads),threads,0,stream>>>(nf,bodies,s.freeOwners.data(),map,
         s.freeArea.data(),s.freeTotals.data(),s.freeTargets.data(),b.diagnostics.device());
-    if(!b.fault.check(cudaGetLastError(),"free expansion")||!b.read(s.freeTargets,targets))return b.failure(error);
+    if(!b.fault.check(cudaGetLastError(),"free expansion")||!b.read(s.freeTargets,targets)||!b.read(b.next,inventory))return b.failure(error);
     return b.finish(error);
 }

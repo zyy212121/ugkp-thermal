@@ -347,6 +347,9 @@ inline void verify(MechanicalReport r){
 }
 } // namespace elastic
 using namespace elastic;
+void fitMechanicalBlocks(ugkp::gpu::WorkPlan& work){
+    ugkp::gpu::fitWorkBlock("gpuSparseBlockThreads",work.sparseBlockThreads,initialStrain);
+}
 struct SolidMechanics::Implementation {
     CudaFault fault;
     DeviceStream initial;
@@ -484,12 +487,12 @@ ugkp::gpu::geometry::Point* SolidMechanics::recessionEndpoint(std::size_t points
     return d.recession.data();
 }
 void SolidMechanics::enqueue(const HostState& base,bool receded,
-    const ModelConfig& model,MechanicalInput window,Real dt){
+    const ModelConfig& model,MechanicalInput window,Real dt,std::vector<SolidQ>* inventory){
     if(!data_)data_=std::make_unique<Implementation>();
     auto& d=*data_;d.bind(window.stream);
     d.prepare(base.solidMesh,base.solidMesh.referencePoints,model.solidMechanics,base.surface.solidFace,model.physics.constitutive);
     const auto& motion=model.physics.meshMotion;
-    if(window.cells!=std::size_t(d.m.nc)||!window.offsets||d.topology!=base.solidMesh.topologyHash||
+    if(window.cells!=std::size_t(d.m.nc)||!window.offsets||(inventory&&!window.inventory)||d.topology!=base.solidMesh.topologyHash||
         (d.evolving&&(!window.inventory||!window.volumes||!window.physics))||
         (motion.gasLoads&&(window.faces!=base.surface.solidFace.size()||(!window.impulse&&window.faces))))
         throw std::runtime_error("mechanical material-window topology mismatch");
@@ -497,6 +500,10 @@ void SolidMechanics::enqueue(const HostState& base,bool receded,
         motion.gasLoads?static_cast<const unsigned char*>(window.impulse):nullptr,window.stride,
         window.origin-motion.referenceTemperature,motion.volumetricExpansionCoefficient/3,1/dt,
         window.inventory,window.volumes,window.physics},receded);
+    if(inventory){
+        inventory->resize(window.cells);
+        d.transfer.download(inventory->data(),window.inventory,window.cells*sizeof(SolidQ));
+    }
 }
 bool SolidMechanics::collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport& report,std::string& error){
     try{

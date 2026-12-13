@@ -415,6 +415,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {30501,"common/GpuGravityUpdate.cuh","applyGasGravityCell",56,"nonfinite gravity update result"},
         {30600,"common/gasTransport/MixtureThermo.H","invertCaloricEnergy",428,"nonfinite caloric energy residual"},
         {30601,"common/gasTransport/MixtureThermo.H","invertCaloricEnergy",434,"nonfinite caloric temperature correction"},
+        {30711,"common/thermal/GpuParticleRelocation.cuh","recoverSweptWallPosition",73,"mobile particle cannot be placed inside the corrected closed wall"},
         {30710,"common/thermal/ParticleGeometryAdapter.cuh","mapAttachedParticleGeometryKernel",64,"attached particle cannot be mapped to the endpoint wall geometry"},
         {30910,"common/GpuParticleRadiationEnergy.cuh","prepareResidentRadiationHeat",102,"nonfinite resident particle radiation heat; publication not committed"},
         {30911,"common/GpuParticleRadiationEnergy.cuh","invalidRadiationProfile",95,"unusable particle thermal state during radiation energy publication"},

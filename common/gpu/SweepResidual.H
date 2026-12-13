@@ -81,6 +81,7 @@ public:
     int planeCapacity()const;
     double* adjustableTargets()const;
     SweepResidualStatus evaluate(const std::vector<Point>&);
+    SweepResidualStatus evaluateHarmonic(HarmonicPointMotion&,const std::vector<Point>& boundary,HarmonicDeviceStatus&);
     // Reparameterize a retained normal-motion trajectory before certification.
     bool balanceVolume(int faceCount,const std::vector<double>& target,const std::vector<int>& pointBody);
 

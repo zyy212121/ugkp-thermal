@@ -20,8 +20,11 @@ public:
         if(mechanics)result.deviceOutput=mechanics->recessionEndpoint(points);
         return &result;
     }
-    void enqueue(const HostState& base,const WindowRecession& recession,MaterialBackend& device,Real dt){
-        if(mechanics)mechanics->enqueue(base,recession.moved,model,mechanicalInput(device),dt);
+    bool enqueue(const HostState& base,const WindowRecession& recession,MaterialBackend& device,Real dt,
+        std::vector<SolidQ>& inventory,std::string& error){
+        if(!mechanics)return enabled()||collectImplicitInventory(device,inventory,error);
+        mechanics->enqueue(base,recession.moved,model,mechanicalInput(device),dt,&inventory);
+        return true;
     }
     bool publish(MaterialBackend&,const HostState&,const PhysicsConfig&,Real,HostState&,CpuMaterialReport&,
         std::string&,const WindowRecession&);
@@ -50,7 +53,7 @@ bool ThermalExpansionStage::publish(MaterialBackend& device,const HostState& bas
         next.surfaceFront=dryGeometryAux(base);
     }else{
         if(!topology.update(base.solidMesh,error)||!gpuFreeExpansion(device,topology.component,topology.bodies,
-            topology.hash,receded?next.surface:base.surface,targets,error))return false;
+            topology.hash,receded?next.surface:base.surface,targets,next.solid,error))return false;
         if(!carry.empty()&&carry.size()!=targets.size()){error="thermal carry does not cover the material interface";return false;}
         bool move=false;
         for(std::size_t f=0;f<targets.size();++f)

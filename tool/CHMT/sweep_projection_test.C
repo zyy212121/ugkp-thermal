@@ -16,6 +16,15 @@ static void close(double a,double b){
     }
 }
 int main(){
+    {
+        const std::vector<Point> pair={{0,0,0},{1,0,0}};
+        HarmonicPointMotion isolated(pair,{0,0,0},{},{1,0},1.e-12,12);
+        const auto result=isolated.solve(pair,true);
+        if(result.errorPoint!=1||result.errorKind!=2||!result.points.empty())return 3;
+        HarmonicPointMotion coincident(pair,{0,0,1},{1},{1,0},1.e-12,12);
+        const auto invalid=coincident.solve(pair,true);
+        if(invalid.errorPoint!=1||invalid.errorKind!=1||!invalid.points.empty())return 4;
+    }
     HarmonicSweepDefinition d;
     d.topology.faceOffsets={0};d.offsets={0};d.harmonicTolerance=1.e-13;
     // Disjoint three-face strips. Only the two internal edges can move.
@@ -45,18 +54,19 @@ int main(){
     const double expected[]={-.5,-2.8,-2.7,-.5,-2,-1.5};
     d.recessionGroups={{0,1,2},{},{5,3,4}};
     check(cudaMalloc(&d.adjustedTargets,t.size()*sizeof(double)));
-    {
-        HarmonicSweepCorrection solve(d);
+    for(int capacity:{0,8,16}){
+        HarmonicSweepCorrection solve(d,capacity);
         // Replay the graph at different amplitudes, then apply a local pulse.
         for(double scale:{1.,1.e-7,2.e-6}){
             const bool pulse=scale==2.e-6;
-            if(pulse)t={-1,0,0,0,0,0};
+            std::vector<double> values=pulse?std::vector<double>{-1,0,0,0,0,0}:t;
             const double single[]={-.5,-.8,.3,0,0,0};
-            std::vector<double> values=t,rhs=t;
+            std::vector<double> rhs=values;
             for(int i=0;i<6;++i){values[i]*=scale;rhs[i]=values[i]/d.scales[i];}
             check(cudaMemcpy(d.adjustedTargets,values.data(),values.size()*sizeof(double),cudaMemcpyHostToDevice));
             const auto r=solve.solve(d.points,rhs,1.e-11,1.e-13);
-            if(r.status.error||!r.status.linearValid||r.correction.size()!=16)return 2;
+            if(r.status.error||!r.status.linearValid||r.correction.size()!=16||r.status.mode!=4
+                ||r.status.modeSolves<4||r.status.modeSolves>8||int(r.modes.size())!=r.status.modeSolves)return 2;
             check(cudaMemcpy(values.data(),d.adjustedTargets,values.size()*sizeof(double),cudaMemcpyDeviceToHost));
             for(int i=0;i<6;++i){
                 const int first=i/3*8+i%3*2;
@@ -87,6 +97,13 @@ int main(){
                 for(int i=0;i<6;++i)close(values[i],expected[i]);
             }
         }
+    }
+    {
+        d.modes[1].point=int(d.points.size());
+        HarmonicSweepCorrection invalid(d);
+        const auto r=invalid.solve(d.points,t,1.e-11,1.e-13);
+        if(r.status.error!=1||r.status.failedMode!=1||r.status.errorPoint!=16
+            ||r.modes.size()!=1||!r.correction.empty())return 5;
     }
     check(cudaFree(d.adjustedTargets));
     std::cout<<"PASS GPU constrained recession, independent volumes, fixed edges and unequal face areas\n";

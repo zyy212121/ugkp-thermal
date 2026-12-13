@@ -60,6 +60,7 @@ struct HostDynamicState {
     SurfaceMesh surface{};
     std::vector<ugkwp::ChemistryAudit<Real,Ns>> gasChemistryAudit{};
     std::vector<GasQ> gas{};std::vector<SolidQ> solid{};
+    std::vector<MaterialInventoryCarry> checkpointCarry{};
     std::vector<Real> gasTemperature{};
     std::vector<SurfaceFront> surfaceFront{};std::vector<ParticleQ> particles{};std::vector<SstQ> sst{};
 

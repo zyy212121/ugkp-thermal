@@ -426,12 +426,10 @@ namespace chmt {
         if ((np && !any))return errorAt(error, "harmonic motion lacks Dirichlet anchor", -1);
         return true;
     }
-    bool harmonicPointMotionRepresentedImpl(const HostMesh& mesh, const std::vector<Vec3>& prescribedDisplacement,
-        const std::vector<unsigned char>& prescribed, std::vector<Vec3>& output, std::string& error,
-        const empty_detail::Extrusion* knownExtrusion,bool* numericalFailure=nullptr,ugkp::diagnostics::DeviceContext* diagnostics=nullptr,
-        const SweepConstraintControls& controls=SweepConstraintControls{},const std::vector<ugkp::gpu::geometry::PointSlide>& slide={}) {
-        if(numericalFailure)*numericalFailure=true;
-
+    bool prepareHarmonicTopology(const HostMesh& mesh,const std::vector<Vec3>& prescribedDisplacement,
+        const std::vector<unsigned char>& prescribed,std::vector<int>& offsets,std::vector<int>& neighbours,
+        std::string& error,const empty_detail::Extrusion* knownExtrusion,
+        const std::vector<ugkp::gpu::geometry::PointSlide>& slide){
         const int np = static_cast<int>(mesh.points.size());
         if ((prescribed.size() != mesh.points.size()
             || prescribedDisplacement.size() != mesh.points.size()))return errorAt(error,
@@ -448,13 +446,14 @@ namespace chmt {
             }
         }
         if(!validatePrescribedPointMotion(mesh,prescribedDisplacement,prescribed,adjacency,hasEmpty,knownExtrusion,error,slide))return false;
-        Real tolerance = controls.harmonicRelativeTolerance*meshScale(mesh.points);
-        std::vector<int> offsets,neighbours;geometry_device::adjacency(adjacency,offsets,neighbours);
-        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,prescribed,tolerance,controls.harmonicMaximumIterations,slide);
-        const auto result=device.solve(geometry_device::pack(prescribedDisplacement));
+        geometry_device::adjacency(adjacency,offsets,neighbours);
+        return true;
+    }
+    template<class Result>
+    bool acceptHarmonic(const Result& result,Real tolerance,std::string& error,
+        ugkp::diagnostics::DeviceContext* diagnostics){
         if(result.errorPoint>=0)return errorAt(error,result.errorKind==1?"zero-length motion edge":"nonfinite harmonic displacement",result.errorPoint);
-        if(np && !(result.residual<=tolerance))geometryWarning(diagnostics,result.residual,tolerance,-1,false);
-        geometry_device::unpack(result.points,output);
+        if(!(result.residual<=tolerance))geometryWarning(diagnostics,result.residual,tolerance,-1,false);
         error.clear();
         return true;
     }
@@ -462,7 +461,16 @@ namespace chmt {
     bool harmonicPointMotion(const HostMesh& mesh, const std::vector<Vec3>& prescribedDisplacement,
         const std::vector<unsigned char>& prescribed, std::vector<Vec3>& output, std::string& error,
         ugkp::diagnostics::DeviceContext* diagnostics) {
-        return harmonicPointMotionRepresentedImpl(mesh,prescribedDisplacement,prescribed,output,error,nullptr,nullptr,diagnostics);
+        std::vector<int> offsets,neighbours;
+        if(!prepareHarmonicTopology(mesh,prescribedDisplacement,prescribed,offsets,neighbours,error,nullptr,{}))return false;
+        const SweepConstraintControls controls{};
+        const Real tolerance=controls.harmonicRelativeTolerance*meshScale(mesh.points);
+        geometry_device::backend::HarmonicPointMotion device(geometry_device::pack(mesh.points),offsets,neighbours,
+            prescribed,tolerance,controls.harmonicMaximumIterations);
+        const auto result=device.solve(geometry_device::pack(prescribedDisplacement));
+        if(!acceptHarmonic(result,tolerance,error,diagnostics))return false;
+        geometry_device::unpack(result.points,output);
+        return true;
     }
     namespace {
 
@@ -571,9 +579,9 @@ namespace chmt {
                 for(int p:metricMovable)if(p<extrusion.mate[p])movable.push_back(p);
             }
             report.degreesOfFreedom=static_cast<int>(movable.size());
-            std::vector<Vec3> start;
-            if (!harmonicPointMotionRepresentedImpl(old,prescribedDisplacement,prescribed,start,error,
-                hasEmpty&&paired?&extrusion:nullptr,numericalFailure,tolerances.diagnostics,controls,slide)) return false;
+            std::vector<int> offsets,neighbours;
+            if(!prepareHarmonicTopology(old,prescribedDisplacement,prescribed,offsets,neighbours,error,
+                hasEmpty&&paired?&extrusion:nullptr,slide))return false;
             geometry_device::backend::SweepResidualDefinition residualDefinition;
             residualDefinition.topology=geometry_device::faceTopology(old);residualDefinition.old=geometry_device::pack(old.points);
             residualDefinition.faces=faces;residualDefinition.targets=targets;residualDefinition.scales=sweepScale;
@@ -582,6 +590,15 @@ namespace chmt {
             residualDefinition.rankTolerance=controls.rankTolerance;
             if(hasEmpty&&paired){residualDefinition.emptyAxis=extrusion.axis;residualDefinition.emptyMate=extrusion.mate;}
             geometry_device::backend::SweepResidualEvaluation deviceResidual(residualDefinition,coordinateUncertainty);
+            const Real harmonicTolerance=controls.harmonicRelativeTolerance*length;
+            geometry_device::backend::SweepResidualStatus initial;
+            {
+                geometry_device::backend::HarmonicPointMotion seed(residualDefinition.old,offsets,neighbours,
+                    prescribed,harmonicTolerance,controls.harmonicMaximumIterations,slide);
+                geometry_device::backend::HarmonicDeviceStatus motion;
+                initial=deviceResidual.evaluateHarmonic(seed,geometry_device::pack(prescribedDisplacement),motion);
+                if(!acceptHarmonic(motion,harmonicTolerance,error,tolerances.diagnostics))return false;
+            }
             auto stageTopology=geometry_device::meshTopology(worldOld);
             geometry_device::backend::LocalFrameStageDefinition stageDefinition;
             stageDefinition.topology=std::move(stageTopology.topology);stageDefinition.walls=std::move(stageTopology.walls);
@@ -610,12 +627,7 @@ namespace chmt {
                 }
                 return false;
             };
-            auto evaluate=[&](const std::vector<Vec3>& points,std::vector<Real>& residual,
-                std::vector<Real>& sweeps, Real& metric) {
-                residual.clear();sweeps.clear();
-                return publishResidual(deviceResidual.evaluate(geometry_device::pack(points)),metric);
-            };
-            auto certify=[&](const std::vector<Vec3>& localPoints,HostMesh& certified,
+            auto certify=[&](HostMesh& certified,
                 std::vector<Real>& measured,std::string& failure,bool enforceTargets,
                 ugkp::diagnostics::DeviceContext* diagnostics,bool& recoverable) {
                 recoverable=true;
@@ -640,18 +652,15 @@ namespace chmt {
                 }
                 return true;
             };
-            std::vector<Vec3> points=start;
-            std::vector<Real> residual,sweeps;
             Real metric=0;
-            if (!evaluate(points,residual,sweeps,metric)) {
-
+            if (!publishResidual(initial,metric)) {
                 return reject(SweepConstraintStatus::InvalidInput,"nonfinite swept-volume constraint residual");
             }
 
             if (metric<=1) {
                 HostMesh certified; std::vector<Real> measured;
                 bool recoverable=true;
-                if (!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)) {
+                if (!certify(certified,measured,error,true,tolerances.diagnostics,recoverable)) {
 
                     report.status=SweepConstraintStatus::InvalidTrajectory; return false;
                 }
@@ -676,17 +685,12 @@ namespace chmt {
 
             report.streamedModes=true;
             geometry_device::backend::HarmonicSweepDefinition definition;
-            definition.topology=geometry_device::faceTopology(old);definition.points=geometry_device::pack(old.points);
+            definition.topology=std::move(residualDefinition.topology);definition.points=std::move(residualDefinition.old);
             definition.fixed=prescribed;definition.slide=slide;definition.faces=faces;definition.scales=sweepScale;
-            definition.harmonicTolerance=controls.harmonicRelativeTolerance*length;
+            definition.harmonicTolerance=harmonicTolerance;
             definition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
-            std::set<std::pair<int,int>> edges;
-            for(std::size_t f=0;f<old.owner.size();++f){const int lo=old.faceOffsets[f],hi=old.faceOffsets[f+1];
-                for(int k=lo;k<hi;++k){const int a=old.facePoints[k],b=old.facePoints[k+1==hi?lo:k+1];
-                    edges.insert({a,b});edges.insert({b,a});}}
-            definition.offsets.assign(np+1,0);
-            for(const auto& edge:edges){++definition.offsets[edge.first+1];definition.neighbours.push_back(edge.second);}
-            for(std::size_t p=1;p<definition.offsets.size();++p)definition.offsets[p]+=definition.offsets[p-1];
+            definition.offsets=std::move(offsets);
+            definition.neighbours=std::move(neighbours);
             for(int p:movable){
                 const Real weight=pointWeight[p]>0?pointWeight[p]:meanWeight;
                 Real scale=length*::sqrt(meanWeight/weight);int partner=-1;
@@ -744,7 +748,7 @@ namespace chmt {
                 residentCertified=false;
             }
             HostMesh certified;std::vector<Real> measured;bool recoverable=true;
-            if(!certify(points,certified,measured,error,true,tolerances.diagnostics,recoverable)){
+            if(!certify(certified,measured,error,true,tolerances.diagnostics,recoverable)){
                 report.status=SweepConstraintStatus::InvalidTrajectory;return false;
             }
             if(metric>1&&!controls.restrictMotionToAblatingFaces)

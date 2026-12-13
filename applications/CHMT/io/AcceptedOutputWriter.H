@@ -152,21 +152,22 @@ public:
         const bool captureRadiation=selected.fields && radiationInterval>0;
         std::unique_ptr<HostState> copy;
         std::vector<MechanicalField> mechanics;
-        std::vector<MaterialInventoryCarry> carry;
         std::vector<MaterialFields> properties;
         if (selected.fields || selected.checkpoint) {
             auto report=withReport(summary,[&](auto&) {
                 copy=std::make_unique<HostState>(state);
-                if(selected.fields&&model_.physics.meshMotion.hasMechanicalRemoval()&&sizeof(PhysicalReal)<sizeof(Real))
-                    material.snapshotMaterialInventoryCarry(carry);
-                if(selected.fields&&model_.physics.constitutive.enabled())material.snapshotConstitutive(state,properties);
+                const bool captureCarry=sizeof(PhysicalReal)<sizeof(Real)&&model_.physics.meshMotion.hasMechanicalRemoval()
+                    &&copy->checkpointCarry.empty();
+                if(selected.fields&&model_.physics.constitutive.enabled())
+                    material.snapshotConstitutive(state,properties,captureCarry?&copy->checkpointCarry:nullptr);
+                else if(captureCarry)material.snapshotMaterialInventoryCarry(copy->checkpointCarry);
                 if(selected.fields&&model_.physics.meshMotion.elastic)material.snapshotMechanics(state,mechanics);
                 fieldTransfer_.freeze(backend,state,captureRadiation,selected.fields&&heatInterval>0);
                 if (saveWarm) radiation->freezeWarmStart(warm_,gasWindowDeviceView(backend).producerStream);
             });
             ugkp::diagnostics::dispatch(report,sink_);
         }
-        pending_=std::async(std::launch::async,[this,summary,selected,saveWarm,radiationInterval,heatInterval,mechanics=std::move(mechanics),carry=std::move(carry),properties=std::move(properties),copy=std::move(copy)]() mutable {
+        pending_=std::async(std::launch::async,[this,summary,selected,saveWarm,radiationInterval,heatInterval,mechanics=std::move(mechanics),properties=std::move(properties),copy=std::move(copy)]() mutable {
             return withReport(summary,[&](ugkp::diagnostics::DeviceContext& context) {
                 auto model=model_;
                 model.physics.diagnostics=&context;
@@ -178,7 +179,7 @@ public:
                 std::vector<double> wallRadiation;
                 std::vector<WallHeatIntegral> wallHeat;
                 if (copy) fieldTransfer_.collect(*copy,wallRadiation,wallHeat);
-                if (selected.fields) fields(suffix,*copy,model,replace,mechanics,carry,properties);
+                if (selected.fields) fields(suffix,*copy,model,replace,mechanics,copy->checkpointCarry,properties);
                 if (!wallHeat.empty())
                     csv(directory_+"/wall-heat-"+suffix+".csv",replace,[&](auto& out,auto& e){
                         return writeAcceptedWallHeatFields(out,*copy,heatInterval,wallHeat,e);

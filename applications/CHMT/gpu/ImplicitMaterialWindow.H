@@ -59,7 +59,8 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend&,const
 bool runImplicitMaterialSolve(MaterialBackend&,const IntervalRadiationDeviceView&,std::string&);
 bool completeImplicitMaterialSolve(MaterialBackend&,ImplicitWindowReport&,std::string&);
 bool collectImplicitInventory(MaterialBackend&,std::vector<SolidQ>&,std::string&);
-bool snapshotConstitutive(MaterialBackend&,const HostState&,std::vector<MaterialFields>&,std::string&);
+bool snapshotConstitutive(MaterialBackend&,const HostState&,std::vector<MaterialFields>&,
+    std::vector<MaterialInventoryCarry>*,std::string&);
 bool snapshotMaterialInventoryCarry(MaterialBackend&,std::vector<MaterialInventoryCarry>&,std::string&);
 bool commitImplicitMaterialInventory(MaterialBackend&,const std::vector<SolidQ>&,std::string&);
 }

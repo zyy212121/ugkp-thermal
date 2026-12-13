@@ -150,8 +150,13 @@ bool beginImplicitMaterialExchange(MaterialBackend& b,const HostState& base,cons
     const auto& motion=b.physics.meshMotion;
     if constexpr(sizeof(PhysicalReal)<sizeof(Real)){
         if(motion.hasMechanicalRemoval()&&s.committedCarry.size()!=std::size_t(cells)){
-            if(!b.allocate(s.committedCarry,cells)||!s.committedCarry.zero(b.stream.get())
-                ||!b.allocate(s.trialCarry,cells))return b.failure(error);
+            if(!base.checkpointCarry.empty()&&base.checkpointCarry.size()!=base.solid.size()){
+                error="checkpoint carry does not match the material inventory";return false;
+            }
+            if(!b.allocate(s.trialCarry,cells))return b.failure(error);
+            if(!base.checkpointCarry.empty()){
+                if(!b.upload(s.committedCarry,base.checkpointCarry))return b.failure(error);
+            }else if(!b.allocate(s.committedCarry,cells)||!s.committedCarry.zero(b.stream.get()))return b.failure(error);
         }
     }
     if(motion.gasShear.rate>0&&(!b.allocate(s.shearDemand,coupled)||!s.shearDemand.zero(b.stream.get())))return b.failure(error);

@@ -1,4 +1,10 @@
 #pragma once
+#ifdef __CUDACC__
+#include <cuda_runtime.h>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#endif
 
 
 namespace ugkp { namespace gpu {
@@ -21,4 +27,35 @@ struct WorkPlan {
     }
 };
 inline WorkPlan& workPlan() { static WorkPlan value; return value; }
+void fitGeometryBlocks(WorkPlan&);
+void fitRadiationBlocks(WorkPlan&);
+void fitAnchorBlocks(WorkPlan&);
+#ifdef __CUDACC__
+template<class Kernel>
+inline cudaError_t fitResidentBlock(const char* key,int& threads,Kernel kernel,int& resident,int group=1){
+    if(threads<group||threads%group)return cudaErrorInvalidConfiguration;
+    int width=threads;
+    for(;;){
+        const auto status=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,kernel,width,0);
+        if(status!=cudaSuccess)return status;
+        if(resident>0)break;
+        if(width<=group)return cudaErrorLaunchOutOfResources;
+        int next=group;
+        while(next*2<width)next*=2;
+        width=next;
+    }
+    if(width!=threads){
+        std::fflush(stdout);
+        std::fprintf(stderr,"GPU launch adjustment %s requested=%d effective=%d (zero occupancy)\n",key,threads,width);
+        threads=width;
+    }
+    return cudaSuccess;
+}
+template<class Kernel>
+inline void fitWorkBlock(const char* key,int& threads,Kernel kernel){
+    int resident=0;
+    const auto status=fitResidentBlock(key,threads,kernel,resident);
+    if(status!=cudaSuccess)throw std::runtime_error(std::string(key)+": "+cudaGetErrorString(status));
+}
+#endif
 }}
