@@ -19,7 +19,10 @@
 #include "../../../common/gasTransport/FoamMolecularTransportIO.H"
 #include <memory>
 #include "../../../common/thermal/ThermalCouplingSchedule.H"
-namespace chmt { namespace io {
+namespace chmt {
+void fitMaterialBlocks(ugkp::gpu::WorkPlan&);
+void fitMechanicalBlocks(ugkp::gpu::WorkPlan&);
+namespace io {
 struct CoupledCaseInput {
     ugkwp::GasModelConfiguration gasModel;
     ugkwp::GasMechanismConfiguration gasMechanism;
@@ -103,6 +106,8 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     Foam::IOdictionary scheduling(Foam::IOobject("schedulingProperties",time.constant(),time,
         Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE,false));
     const auto plan=Foam::readGpuSchedulingConfiguration(scheduling);
+    auto& work=ugkp::gpu::workPlan();
+    ugkp::gpu::fitGeometryBlocks(work);
     Foam::IOdictionary particlePhysics(Foam::IOobject("particleProperties",time.constant(),time,
         plan.pureGasOnly ? Foam::IOobject::READ_IF_PRESENT : Foam::IOobject::MUST_READ,
         Foam::IOobject::NO_WRITE,false));
@@ -177,6 +182,12 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     Foam::IOdictionary radiationProperties(Foam::IOobject("radiationProperties",time.constant(),time,
         Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE,false));
     candidate.coupling=readCouplingControls(time,dt,radiationProperties.lookupOrDefault<bool>("enabled",false));
+    if(!state.solid.empty())fitMaterialBlocks(work);
+    if(candidate.model.physics.meshMotion.elastic)fitMechanicalBlocks(work);
+    if(candidate.coupling.clock.radiationPeriod>0){
+        if(!plan.pureGasOnly)ugkp::gpu::fitAnchorBlocks(work);
+        ugkp::gpu::fitRadiationBlocks(work);
+    }
     candidate.material=readMaterialSolverControls(time,solidRegion);
     candidate.coupling.gasMaxDt=candidate.model.physics.maxDt;
     candidate.coupling.materialMaxSubstep=candidate.material.maxSubstep;

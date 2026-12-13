@@ -20,7 +20,7 @@ public:
     ~SolidMechanics();
     ugkp::gpu::geometry::Point* recessionEndpoint(std::size_t points);
     void enqueue(const HostState& base,bool receded,
-        const ModelConfig&,MechanicalInput,Real dt);
+        const ModelConfig&,MechanicalInput,Real dt,std::vector<SolidQ>* inventory=nullptr);
     bool collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport&,std::string&);
     const ugkp::gpu::geometry::Point* residentEndpoint()const;
     void snapshot(const HostState&,const ModelConfig&,std::vector<MechanicalField>&);

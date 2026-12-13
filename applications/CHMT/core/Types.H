@@ -85,6 +85,7 @@ CHMT_HD inline GasQ operator*(Real b,const GasQ& a) { return a*b; }
 CHMT_HD inline GasQ& operator+=(GasQ& a,const GasQ& b) { a=a+b;return a; }
 struct GasPrimitive { Real rho=0;Vec3 velocity{};Real temperature=0,pressure=0,soundSpeed=0;Real Y[Ns]{}; };
 struct GasGradient { Vec3 rho{},velocity[3]{},temperature{},pressure{},Y[Ns]{}; };
+struct MaterialInventoryCarry { PhysicalReal low[Nc]{}; EnergyReal energy=0; };
 struct SolidQ { Real condensed[Nc]{},progress[Nr]{},pore[Ns]{},energy=0,porosity=0; };
 struct SurfaceFront {
     Vec3 baseVelocity{},normal{};

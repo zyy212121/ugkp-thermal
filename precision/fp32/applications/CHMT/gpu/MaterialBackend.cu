@@ -364,6 +364,7 @@ struct MaterialBackend {
     cudaEvent_t conductionReady=nullptr;
     ~MaterialBackend(){if(localCompletion.valid()){try{localCompletion.get();}catch(...){}}stream.sync();if(localReady)cudaEventDestroy(localReady);if(conductionReady)cudaEventDestroy(conductionReady);}
     bool waitConduction(void* producer){
+        if(producer==stream.get())return true;
         if(!conductionReady&&!fault.check(cudaEventCreateWithFlags(&conductionReady,cudaEventDisableTiming),"create conduction dependency"))return false;
         return fault.check(cudaEventRecord(conductionReady,static_cast<cudaStream_t>(producer)),"record conduction dependency")
             &&fault.check(cudaStreamWaitEvent(stream.get(),conductionReady,0),"wait conduction dependency");
@@ -1679,5 +1680,15 @@ bool evaluateResidentMaterialSurface(MaterialBackend& b,const HostState& h,
     if(!evaluateResidentMaterialSurfaces(b,h,{{&bulk,&gradients,contexts,acceptedRates}},dt,useRates,candidate,
         result,error,numerical,sideVolume,terminalWallFailure,localAudit))return false;
     output=std::move(result.front());return true;
+}
+}
+
+namespace chmt {
+void fitMaterialBlocks(ugkp::gpu::WorkPlan& work){
+    using ugkp::gpu::fitWorkBlock;
+    fitWorkBlock("gpuMaterialBlockThreads",work.materialBlockThreads,implicitWindowGpu::startCells);
+    fitWorkBlock("gpuMaterialBlockThreads",work.materialBlockThreads,evaluateMaterialSurfaceKernel<MaterialSurfaceView>);
+    fitWorkBlock("gpuMaterialBlockThreads",work.materialBlockThreads,
+        evaluateMaterialSurfaceKernel<ugkp::gpu::DeviceValue<MaterialSurfaceView>>);
 }
 }

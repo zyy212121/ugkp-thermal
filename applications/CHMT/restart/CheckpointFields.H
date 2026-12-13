@@ -32,6 +32,7 @@ inline void mapInventories(const ModelConfig& saved,const ModelConfig& current,H
     for(auto& q:state.gas)reorder(q.species,species);
     for(auto& q:state.gasChemistryAudit)reorder(q.speciesMassChange,species);
     for(auto& q:state.solid){reorder(q.condensed,condensed);reorder(q.pore,species);}
+    for(auto& c:state.checkpointCarry)reorder(c.low,condensed);
     for(auto* mesh:{&state.gasMesh,&state.solidMesh})
         for(auto& q:mesh->boundaryPrimitive)reorder(q.Y,species);
     reorder(state.budget.boundarySpecies,species);reorder(state.budget.boundaryElements,elements);

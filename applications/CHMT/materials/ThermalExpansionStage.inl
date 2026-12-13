@@ -22,8 +22,11 @@ public:
         else result.needReferenceVolume=true;
         return &result;
     }
-    void enqueue(const HostState& base,const WindowRecession& recession,MaterialBackend& device,Real dt){
-        if(mechanics)mechanics->enqueue(base,recession.moved,model,mechanicalInput(device),dt);
+    bool enqueue(const HostState& base,const WindowRecession& recession,MaterialBackend& device,Real dt,
+        std::vector<SolidQ>& inventory,std::string& error){
+        if(!mechanics)return collectImplicitInventory(device,inventory,error);
+        mechanics->enqueue(base,recession.moved,model,mechanicalInput(device),dt,&inventory);
+        return true;
     }
     bool publish(const HostState&,const PhysicsConfig&,Real,HostState&,CpuMaterialReport&,
         std::string&,const WindowRecession&);

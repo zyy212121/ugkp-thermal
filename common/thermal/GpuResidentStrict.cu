@@ -2667,15 +2667,19 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
 
 
     int residentBlocks = 0;
-    const auto error = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-    (
-        &residentBlocks, relaxColdWall1DParticlesToResidentGasKernel,
-        coldWallBlockThreads, 0
-    );
-    if (error != cudaSuccess || residentBlocks <= 0)
+    const auto checkBlock = [&](auto kernel) {
+        return ugkp::gpu::fitResidentBlock("gpuColdWallBlockThreads",coldWallBlockThreads,kernel,residentBlocks,8);
+    };
+    auto error = cudaSuccess;
+    if (ugkp::gpu::workPlan().boundaryFaceLevel == 2)
     {
-        if (error != cudaSuccess) setLastError("cold-wall launch occupancy", error);
-        else setLastErrorText("cold-wall kernel has zero launch occupancy");
+        error = checkBlock(publishExplicitContactParcelsKernel<false>);
+        if (error == cudaSuccess) error = checkBlock(publishExplicitContactParcelsKernel<true>);
+    }
+    if (error == cudaSuccess) error = checkBlock(relaxColdWall1DParticlesToResidentGasKernel);
+    if (error != cudaSuccess)
+    {
+        setLastError("cold-wall launch occupancy", error);
         return 1;
     }
     const int groupsPerBlock = coldWallBlockThreads/8;

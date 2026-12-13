@@ -40,9 +40,6 @@ CHMT_HD inline Real shearMassOnBareArea(const GasShearLaw& law,PhysicalReal shea
     return Real(law.rate)*Real(factor)*Real(area)*ledgerDt*bare;
 }
 
-// Low part of the accepted FP32 inventory. Retained on the material stream.
-struct MaterialInventoryCarry { PhysicalReal low[Nc]{}; EnergyReal energy=0; };
-
 // Positive quantities leave the simulated system, including entrained pore gas.
 // Kept separate from reacting gas and Lagrangian particle fluxes.
 struct MechanicalRemoval {

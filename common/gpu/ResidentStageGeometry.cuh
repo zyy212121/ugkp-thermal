@@ -200,9 +200,11 @@ struct ResidentStageGeometry::Implementation {
 ResidentStageGeometry::ResidentStageGeometry(const Topology& topology,int pointCount,const std::vector<int>& walls,
     const std::vector<int>& partner,int axis,const std::vector<int>& mate):data_(new Implementation){
     auto& d=*data_;d.points=pointCount;d.axis=axis;d.hasWalls=!walls.empty();
-    d.old.reset(new ResidentPolyhedralGeometry(topology,walls));d.end.reset(new ResidentPolyhedralGeometry(topology,walls));
-    d.sample.reset(new ResidentPolyhedralGeometry(topology,{}));d.trajectory.reset(new ResidentLinearTrajectory(topology,pointCount));
+    d.old.reset(new ResidentPolyhedralGeometry(topology,walls));
     const auto v=d.old->view();d.faces=v.faces;d.cells=v.cells;
+    d.end.reset(new ResidentPolyhedralGeometry(*d.old,true));
+    d.sample.reset(new ResidentPolyhedralGeometry(*d.old,false));
+    d.trajectory.reset(new ResidentLinearTrajectory(v,pointCount));
     d.boundary.reset(new ResidentGeometryBoundary(topology,v.topology,pointCount,partner,axis,mate));
     d.sampledPoints.reserve(pointCount);d.meshVelocity.reserve(d.faces);d.oneThird.reserve(d.cells);d.twoThird.reserve(d.cells);
     d.oldVolume.reserve(d.cells);d.newVolume.reserve(d.cells);d.sweptVolume.reserve(d.faces);

@@ -225,9 +225,9 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
     }))return false;
     ImplicitWindowReport receipt;
     if(!completeImplicitMaterialSolve(device,receipt,error))return false;
+    next.checkpointCarry.clear();
     // Schedule the optional submodel before reading the accepted inventory.
-    data_->expansion.enqueue(base,recession,device,window.end-window.begin);
-    if(!collectImplicitInventory(device,next.solid,error))return false;
+    if(!data_->expansion.enqueue(base,recession,device,window.end-window.begin,next.solid,error))return false;
     if(data_->expansion.enabled()){
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
