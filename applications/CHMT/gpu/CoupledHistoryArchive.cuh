@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -52,6 +53,9 @@ public:
         int device=0;
         std::size_t faces=0;
         bool matching=false,reusable=false;
+        // The backend owns both this pool and its explicit producer stream.
+        // A spilled archive has already drained both copies before reuse.
+        std::optional<cudaStream_t> residentProducer;
     public:
         TransferStorage()=default;
         TransferStorage(const TransferStorage&)=delete;
@@ -78,7 +82,7 @@ private:
     std::shared_ptr<TransferStorage> transfers_;
     cudaStream_t lastProducer_=nullptr;
     std::size_t faces_=0,frames_=0,queuedFrames_=0;
-    bool matching_=false,retain_=true,sealed_=false,stopping_=false,recycled_=false;
+    bool matching_=false,retain_=true,sealed_=false,stopping_=false;
     std::FILE* file_=nullptr;
     std::thread writer_;std::mutex mutex_;std::condition_variable changed_;
     std::deque<Job> jobs_;std::exception_ptr failure_;
@@ -103,6 +107,13 @@ private:
         auto address=reinterpret_cast<void**>(&pointer);
         checked(pinned?cudaMallocHost(address,count*sizeof(T)):cudaMalloc(address,count*sizeof(T)),
             pinned?"allocate pinned history slab":"allocate device history slab");
+    }
+    void orderReuse(cudaStream_t producer){
+        auto& previous=transfers_->residentProducer;
+        if(!previous)return;
+        if(*previous!=producer || !producer || producer==cudaStreamPerThread || producer==cudaStreamLegacy)
+            checked(cudaStreamWaitEvent(producer,transfers_->slabs[0].produced,0),"order recycled history storage");
+        previous.reset();
     }
     void prepareSlab(Slab& slab,bool pinned){
         allocate(pinned?slab.hostSurface:slab.surface,slabFrames*faces_,pinned);
@@ -184,7 +195,7 @@ public:
         checked(cudaGetDevice(&device),"read history device");
         if(pool)for(auto& entry:*pool){
             if(entry.use_count()==1 && entry->reusable && entry->device==device && entry->faces==faces && entry->matching==matching){
-                transfers_=entry;entry->reusable=false;recycled_=true;break;
+                transfers_=entry;entry->reusable=false;break;
             }
         }
         if(!transfers_){
@@ -203,7 +214,7 @@ public:
     Frame next(cudaStream_t producer=nullptr){
         if(sealed_)ioFailure("cannot append to sealed accepted history");
         const auto slot=writeSlot();
-        if(recycled_){checked(cudaStreamWaitEvent(producer,transfers_->slabs[0].produced,0),"order recycled history storage");recycled_=false;}
+        orderReuse(producer);
         if(retain_ && frames_==slabFrames && !file_){
             queue(0,slabFrames,lastProducer_);
             prepareSlab(transfers_->slabs[1],false);
@@ -232,7 +243,10 @@ public:
     void seal(cudaStream_t producer){
         if(sealed_)return;
         if(!file_){
+            // An empty window may be sealed without ever reserving a frame.
+            orderReuse(producer);
             checked(cudaEventRecord(transfers_->slabs[0].produced,producer),"mark resident history ready");
+            transfers_->residentProducer=producer;
             sealed_=true;transfers_->reusable=true;
             return;
         }
