@@ -1,0 +1,81 @@
+// Compile against the materialized CHMT tree for each precision.
+#include "materials/ImplicitMaterialBalance.H"
+#include "materials/MaterialFaceTransport.H"
+#include "materials/GasShearErosion.H"
+#include "gpu/Buffer.H"
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+
+using namespace chmt;
+using namespace chmt::implicitMaterial;
+namespace {
+struct Sample {
+    Real x,retained,temperature,mass,porosity,energy,darcy,erosion,stress,strain;
+};
+__global__ void advance(const PhysicsConfig* configs,Sample* samples){
+    const int i=threadIdx.x;
+    const auto& p=configs[i];
+    const auto& law=p.constitutive;
+    constexpr PhysicalReal volume=.002,dt=.25;
+    Amount m{};m[0]=1;const Amount initial=m;
+    auto base=inventory(m);base.energy=600000;base.porosity=.5;
+    PhysicalReal progress[Nr]{};
+    MaterialPrimitive w{};SolidQ q{};MaterialCaloric cal{};
+    // Fixed energy. Endothermic products lower the reaction temperature.
+    for(int it=0;it<30;++it){
+        const PhysicalReal t=it?w.temperature:600;
+        PhysicalReal residual=0;
+        if(!updateReactions(m,progress,volume,t,p,dt,residual)
+            ||prepareCell(m,initial,t,volume,volume,p,base,q,cal,w))return;
+        q.energy=base.energy;
+        if(!recoverMaterial(q,volume,p,w))return;
+    }
+    const Real x=conversion(law,q);
+    for(int j=0;j<Nc;++j)q.condensed[j]*=PhysicalReal(.25);
+    const GasShearLaw shear{100,2,2};
+    samples[i]={x,conversion(law,q),w.temperature,m[0]+m[1]+m[Nc],w.porosity,
+        cal.energy(w.temperature),seriesPermeability(1,4,1,3),
+        shearMassOnBareArea(shear,95,1,600,0,1,1,shearStrengthRatio(law,q)),
+        poreStress(law,3000),volumetricEigenstrain(law,x,0,0)};
+}
+}
+int main(){
+    std::vector<PhysicsConfig> host(6);
+    for(int i=0;i<6;++i){
+        auto& p=host[i];p.enableReactions=true;p.nReactions=1;p.gasConductivity=.05;
+        p.meshMotion.policy=i<2?MeshMotionPolicy::Static:i<4?
+            MeshMotionPolicy::ThermalExpansion:MeshMotionPolicy::CoupledRecessionThermalExpansion;
+        for(auto& c:p.condensed){c.rho=1000;c.cp0=1000;c.Tmin=1;c.Tmax=6000;c.conductivity=10;}
+        p.condensed[1].conductivity=2;
+        for(auto& s:p.species){s.R=300;s.cp0=1300;s.Tmin=1;s.Tmax=6000;}
+        p.condensed[1].e0=p.species[0].e0=i%2?100000:0;
+        auto& r=p.reactions[0];r.activationEnergy=6000*universalGasConstant;r.A=std::exp(10.);
+        r.condensedNu[0]=-1;r.condensedNu[1]=.6;r.gasNu[0]=.4;r.order[0]=1;
+        auto& law=p.constitutive;law.virgin=0;law.carbon=1;law.charYield=.6;
+        law.charShearStrengthRatio=.5;law.volumetricShrinkage=.1;
+        law.biotCoefficient=.6;law.referencePorePressure=1000;
+    }
+    CudaFault fault;Buffer<PhysicsConfig> p;Buffer<Sample> out;
+    std::vector<Sample> values(host.size());
+    if(!p.upload(host,fault)||!out.upload(values,fault))return 2;
+    advance<<<1,6>>>(p.data(),out.data());
+    if(cudaGetLastError()!=cudaSuccess||!out.download(values,nullptr))return 3;
+    // Backward Euler: x/(1-x)=0.25 exp(10-6000/T), T=600-e0*x/1000.
+    for(int i=0;i<6;++i){
+        const double x=i%2?.15977847392365:.2;
+        const auto& v=values[i];
+        const double tol=sizeof(PhysicalReal)==4?3e-6:1e-10;
+        auto check=[&](double got,double expected){
+            if(!(std::abs(got-expected)<=tol*std::max(1.,std::abs(expected)))){
+                std::cerr<<"case "<<i<<" got "<<got<<" expected "<<expected<<"\n";
+                std::exit(1);
+            }
+        };
+        check(v.x,x);check(v.retained,x);check(v.temperature,600-(i%2)*100*x);
+        check(v.mass,1);check(v.porosity,.5+.2*x);check(v.energy,600000);
+        check(v.darcy,16./7);check(v.erosion,2*std::pow(.95/(1-.5*x)-1,2));
+        check(v.stress,1200);check(v.strain,-.1*x);
+    }
+    std::cout<<"PASS GPU constitutive response FP"<<8*sizeof(PhysicalReal)<<"\n";
+}

@@ -24,6 +24,7 @@ CHMT_HD inline WallFaceSample interpolateGasWallFace(const WallFaceSample& x,con
         else if(alpha!=0)value.addProduct(PhysicalReal(alpha),b.minus(a));
         q.temperature=value.high;q.temperatureLow=value.low;
     }else q.temperature=interpolateGasWallValue(x.temperature,y.temperature,alpha);
+    q.shearStrengthRatio=interpolateGasWallValue(x.shearStrengthRatio,y.shearStrengthRatio,alpha);
     q.materialEffusivity=interpolateGasWallValue(x.materialEffusivity,y.materialEffusivity,alpha);
     q.velocity={interpolateGasWallValue(x.velocity.x,y.velocity.x,alpha),
         interpolateGasWallValue(x.velocity.y,y.velocity.y,alpha),interpolateGasWallValue(x.velocity.z,y.velocity.z,alpha)};

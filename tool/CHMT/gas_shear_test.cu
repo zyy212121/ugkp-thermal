@@ -10,6 +10,13 @@ __device__ void fail(DeviceContext*,unsigned,EntityKind,int,Real){asm("trap;");}
 #include "gpu/GasShearRemoval.cuh"
 }
 using namespace chmt;
+struct AcceptedMass {PhysicalReal mass[Nc];};
+struct CaptureMass {
+    AcceptedMass* data;
+    __device__ void operator()(int,int f,const PhysicalReal* mass)const{
+        for(int k=0;k<Nc;++k)data[f].mass[k]=mass[k];
+    }
+};
 static int checkSharedDonor(bool shear,bool impact){
     CudaFault fault;
     Buffer<int> cells,offsets,faces;
@@ -17,7 +24,7 @@ static int checkSharedDonor(bool shear,bool impact){
     Buffer<SolidQ> base;
     Buffer<MaterialWindowCell> exchange;
     Buffer<ImplicitWindowRemovalSum> prior;
-    Buffer<ImplicitWindowRemoval> output;
+    Buffer<AcceptedMass> output;
     Buffer<ImplicitWindowReport> report;
     Buffer<PhysicalReal> fraction;
     SolidQ q{};q.condensed[0]=3;q.condensed[1]=1;q.pore[0]=PhysicalReal(.25);q.energy=1600;
@@ -30,8 +37,8 @@ static int checkSharedDonor(bool shear,bool impact){
         ||(impact&&!impactDemand.upload({shear?0.:1.,3.,0.,1.},fault))
         ||!report.upload({{}},fault)||!fraction.resize(3,fault))return 2;
     implicitWindowGpu::settleMechanicalRemoval<<<1,128>>>(base.data(),exchange.data(),cells.data(),3,
-        offsets.data(),faces.data(),shearDemand.data(),impactDemand.data(),prior.data(),output.data(),fraction.data(),report.data(),nullptr);
-    std::vector<ImplicitWindowRemoval> result;std::vector<PhysicalReal> cut; ImplicitWindowReport receipt;
+        offsets.data(),faces.data(),shearDemand.data(),impactDemand.data(),prior.data(),CaptureMass{output.data()},fraction.data(),report.data(),nullptr);
+    std::vector<AcceptedMass> result;std::vector<PhysicalReal> cut; ImplicitWindowReport receipt;
     if(!output.download(result,nullptr)||!fraction.download(cut,nullptr)||!report.downloadOne(receipt,nullptr))return 3;
     auto check=[](double got,double want){
         if(!(std::abs(got-want)<(sizeof(PhysicalReal)==4?2.e-4:1.e-11)))throw std::runtime_error("GPU shared donor failure");};

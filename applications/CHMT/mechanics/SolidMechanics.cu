@@ -41,6 +41,7 @@ struct Shape { V grad[4];double scale; };
 struct Mode {double q[6][6];int fixed;};
 struct Mesh {
     int nv,nc,nf,nt,np,nr,nnz,nb,axis;
+    bool hasSymmetry;
     Cell* cell;Tet* tet;Pair* pair;unsigned char* role;
     int *point,*cellAt,*faceStart,*facePoint,*row,*rep,*cornerStart,*incStart,*inc;
     int *rows,*columns,*blockStart,*terms,*members;
@@ -48,7 +49,7 @@ struct Mesh {
     Corner* corners;PatchFace* faces;MechanicalBoundary* bc;
     V *reference,*center,*centerF,*area,*integral,*elasticU,*supportForce;
     Point* endpoint;
-    double *volume,*weight,*strain;
+    double *volume,*weight,*isotropicSource,*stiffnessRatio;
     M *project,*tensor,*pullback;
     Shape* shape;
     MechanicalField* fields;
@@ -60,6 +61,9 @@ struct Step {
     const unsigned char* impulse;
     std::size_t stride;
     double shift,alpha,inverseTime;
+    const SolidQ* inventory;
+    const Real* volumes;
+    const PhysicsConfig* physics;
 };
 struct Control {
     double rho,alpha,beta,target,residual;
@@ -174,17 +178,69 @@ __global__ void shiftReference(Mesh m,V* updated,const Point* receded){
     }
     if(!(weight>0)){fail(m.report,3);return;}
     V v=sum/weight;
-    if(m.axis>=0){V n=axis(m.axis);v-=n*dot(n,v);}
+    // The cell-averaged pullback need not preserve a tangent displacement.
+    // Only geometric planes constrain the reference shift. Elastic supports
+    // and rigid-body gauges act on u and must not pin an eroding boundary.
+    if(m.hasSymmetry&&m.cornerStart[i]!=m.cornerStart[i+1]){
+        M tangent=diag(1);
+        if(m.axis>=0)blockDirection(tangent,axis(m.axis));
+        V normal{};int patch=-1;
+        for(int k=m.cornerStart[i];k<m.cornerStart[i+1];++k){
+            const int face=m.corners[k].face,id=m.faces[face].patch;
+            if(!m.bc[id].geometricSymmetry)continue;
+            if(id!=patch){blockDirection(tangent,normal);normal={};patch=id;}
+            normal+=m.area[face];
+        }
+        blockDirection(tangent,normal);
+        v=tangent*v;
+    }else if(m.axis>=0){V n=axis(m.axis);v-=n*dot(n,v);}
     updated[i]=v;
 }
 __global__ void applyReference(Mesh m,const V* delta){
     int i=index();if(i<m.nv)m.reference[i]+=delta[m.row[i]];
 }
+CHMT_HD inline bool evolvesMechanically(const ConstitutiveLaw& law){
+    return law.enabled()&&(law.variableStiffness()||law.biotCoefficient!=0
+        ||law.charExpansionRatio!=1||law.volumetricShrinkage!=0);
+}
+// Store the isotropic source divided by the reference 3K. Assembly and
+// stress output must use the same total stress and the same pore pressure.
+__device__ inline void materialSource(Mesh m,int c,const SolidQ& q,const PhysicsConfig& p,
+    const Real* volumes,double dT){
+    const auto& law=p.constitutive;
+    const bool usesComposition=law.charModulusRatio!=1||law.charExpansionRatio!=1||law.volumetricShrinkage!=0;
+    const double x=usesComposition?conversion(law,q):0;
+    const double ratio=m.stiffnessRatio?modulusRatio(law,x,dT):1.;
+    const double strainV=volumetricEigenstrain(law,x,dT,p.meshMotion.volumetricExpansionCoefficient);
+    double pressureTerm=0;
+    if(law.biotCoefficient!=0&&q.porosity>0){
+        // Use final inventory and conservative temperature on the material
+        // mesh before elastic motion, never a previous nonlinear iterate.
+        double gasR=0;
+        for(int j=0;j<Ns;++j)gasR+=double(q.pore[j])*p.species[j].R;
+        const double pressure=gasR*(dT+p.meshMotion.referenceTemperature)/(q.porosity*volumes[c]);
+        pressureTerm=poreStress(law,pressure);
+    }
+    const double source=ratio*(strainV/3.)+pressureTerm/(3*m.lambda+2*m.mu);
+    if(!(ratio>0)||!isfinite(ratio)||!isfinite(source)){
+        fail(m.report,11);
+        if(m.stiffnessRatio)m.stiffnessRatio[c]=1;
+        m.isotropicSource[c]=0;
+        return;
+    }
+    if(m.stiffnessRatio)m.stiffnessRatio[c]=ratio;
+    m.isotropicSource[c]=source;
+}
+template<bool evolve>
 __global__ void strain(Mesh m,const Step* step){
     int c=index();if(c>=m.nc)return;
     const Offset t=step->temperature[c];
-    m.strain[c]=step->alpha*(step->shift+double(t.high)+double(t.low));
-    if(!isfinite(m.strain[c]))fail(m.report,4);
+    const double dT=step->shift+double(t.high)+double(t.low);
+    if constexpr(evolve)materialSource(m,c,step->inventory[c],*step->physics,step->volumes,dT);
+    else{
+        m.isotropicSource[c]=step->alpha*dT;
+        if(!isfinite(m.isotropicSource[c]))fail(m.report,4);
+    }
 }
 __global__ void load(Mesh m,System s,const Step* step){
     int i=index();if(i>=m.nr)return;
@@ -195,17 +251,23 @@ __global__ void load(Mesh m,System s,const Step* step){
     }
     s.z[i]=f;V thermal{};
     for(int k=m.incStart[i];k<m.incStart[i+1];++k){
-        int j=m.inc[k];thermal+=m.integral[j]*m.strain[m.cellAt[j]];
+        int j=m.inc[k];thermal+=m.integral[j]*m.isotropicSource[m.cellAt[j]];
     }
     s.rhs[i]=m.project[i]*(f+thermal*(3*m.lambda+2*m.mu));
 }
+template<bool variable>
 __global__ void assemble(Mesh m,System s){
     int i=index();if(i>=m.nr)return;
     const M pi=m.project[i];
     for(int k=m.rows[i];k<m.rows[i+1];++k){
         int j=m.columns[k];M raw{};
         for(int a=m.blockStart[k];a<m.blockStart[k+1];++a){
-            int e=m.terms[a];raw=raw+(e<0?transpose(m.tensor[-1-e]):m.tensor[e-1]);
+            const int e=m.terms[a],id=e<0?-1-e:e-1;
+            M block=e<0?transpose(m.tensor[id]):m.tensor[id];
+            // For fixed Poisson ratio the entire cell block scales with E.
+            // Reuse the condensed element tensor even when E varies each step.
+            if constexpr(variable)block=block*m.stiffnessRatio[m.pair[id].cell];
+            raw=raw+block;
         }
         M b=pi*raw*m.project[j];
         if(i==j){
@@ -248,12 +310,14 @@ __global__ void initialState(Mesh m){
     int i=index();if(i>=m.nv)return;
     m.elasticU[i]=vector(m.endpoint[i])-m.reference[i];
 }
-__global__ void initialStrain(Mesh m,const SolidQ* solid,const PhysicsConfig* p){
+__global__ void initialStrain(Mesh m,const SolidQ* solid,const PhysicsConfig* p,const Real* volumes){
     int c=index();if(c>=m.nc)return;
     MaterialTemperature temperature;
     if(!recoverSolid<false>(solid[c],*p,temperature,nullptr,c)){fail(m.report,4);return;}
     const auto& a=p->meshMotion;
-    m.strain[c]=a.volumetricExpansionCoefficient*((double(temperature.high)-a.referenceTemperature)+double(temperature.low))/3;
+    const double dT=(double(temperature.high)-a.referenceTemperature)+double(temperature.low);
+    if(evolvesMechanically(p->constitutive))materialSource(m,c,solid[c],*p,volumes,dT);
+    else m.isotropicSource[c]=a.volumetricExpansionCoefficient*dT/3;
 }
 __global__ void endpoints(Mesh m,System s){
     int i=index();if(i>=m.nv)return;
@@ -264,7 +328,8 @@ __global__ void endpoints(Mesh m,System s){
 __global__ void stress(Mesh m){
     int c=index();if(c>=m.nc)return;
     Cell cell=m.cell[c];M g=cellGradient(m,c);
-    M sigma=(g+transpose(g))*m.mu+diag(m.lambda*trace(g)-(3*m.lambda+2*m.mu)*m.strain[c]);
+    const double ratio=m.stiffnessRatio?m.stiffnessRatio[c]:1.;
+    M sigma=(g+transpose(g))*(ratio*m.mu)+diag((ratio*m.lambda)*trace(g)-(3*m.lambda+2*m.mu)*m.isotropicSource[c]);
     M d=sigma-diag(trace(sigma)/3);V u{};
     for(int k=cell.start;k<cell.end;++k)u+=m.elasticU[m.point[k]];
     const double vm=sqrt(1.5*(dot(d.a,d.a)+dot(d.b,d.b)+dot(d.c,d.c)));
@@ -275,7 +340,8 @@ inline void verify(MechanicalReport r){
     static const char* errors[]={"","degenerate boundary face","nonpositive reference tetrahedron",
         "invalid elastic deformation","invalid solid temperature","nonpositive stiffness diagonal",
         "degenerate rigid modes","unbalanced force or torque on a free rigid mode; specify solid supports",
-        "nonpositive curvature or nonfinite residual","iteration limit reached","nonfinite displacement or stress"};
+        "nonpositive curvature or nonfinite residual","iteration limit reached","nonfinite displacement or stress",
+        "invalid constitutive modulus, eigenstrain or pore pressure"};
     if(r.failure)throw std::runtime_error(std::string("GPU solid mechanics: ")+errors[r.failure]+
         " (iterations="+std::to_string(r.iterations)+")");
 }
@@ -297,7 +363,7 @@ struct SolidMechanics::Implementation {
     cudaGraphExec_t exec[2]{};
     MechanicalReport report{};
     std::vector<Vec3> output,reference;
-    bool assembled=false,active=false,prepared=false;
+    bool geometryReady=false,active=false,prepared=false,evolving=false;
     std::uint64_t topology=0;
     ~Implementation(){transfer.drain();for(auto e:exec)if(e)cudaGraphExecDestroy(e);}
     template<class T> T* allocate(std::size_t n){
@@ -314,7 +380,7 @@ struct SolidMechanics::Implementation {
         stream=raw?static_cast<cudaStream_t>(raw):initial.get();transfer.bind(stream);
     }
     int blocks(int n)const{return 1+(n-1)/threads;}
-    void prepare(const HostMesh& mesh,const std::vector<Vec3>& x,const SolidMechanicsOptions& o,const std::vector<int>& loaded){
+    void prepare(const HostMesh& mesh,const std::vector<Vec3>& x,const SolidMechanicsOptions& o,const std::vector<int>& loaded,const ConstitutiveLaw& law){
         if(prepared)return;
         if(x.empty()||x.size()!=mesh.points.size()||mesh.volumes.empty()||!(o.youngModulus>0))
             throw std::runtime_error("invalid GPU solid mechanics input");
@@ -325,6 +391,8 @@ struct SolidMechanics::Implementation {
         m.nv=x.size();m.nc=graph.cells.size();m.nf=graph.faces.size();m.nt=graph.tets.size();
         m.np=graph.pairs.size();m.nr=graph.representative.size();m.nnz=graph.columns.size();
         m.nb=graph.bodies.size();m.axis=graph.emptyAxis;entries=graph.points.size();
+        m.hasSymmetry=std::any_of(o.boundaries.begin(),o.boundaries.end(),
+            [](const MechanicalBoundary& bc){return bc.geometricSymmetry;});
         m.cell=upload(graph.cells);m.tet=upload(graph.tets);m.pair=upload(graph.pairs);m.role=upload(graph.role);
         m.point=upload(graph.points);m.cellAt=upload(graph.cellAt);
         m.faceStart=upload(mesh.faceOffsets);m.facePoint=upload(mesh.facePoints);
@@ -337,7 +405,9 @@ struct SolidMechanics::Implementation {
         m.integral=allocate<V>(entries);m.elasticU=allocate<V>(m.nv);m.supportForce=allocate<V>(m.nr);
         m.endpoint=allocate<Point>(m.nv);
         transfer.upload(m.endpoint,mesh.points.data(),m.nv*sizeof(Point));
-        m.volume=allocate<double>(m.nc);m.weight=allocate<double>(mesh.facePoints.size());m.strain=allocate<double>(m.nc);
+        m.volume=allocate<double>(m.nc);m.weight=allocate<double>(mesh.facePoints.size());m.isotropicSource=allocate<double>(m.nc);
+        evolving=evolvesMechanically(law);
+        if(evolving&&law.variableStiffness())m.stiffnessRatio=allocate<double>(m.nc);
         m.project=allocate<M>(m.nr);m.tensor=allocate<M>(m.np);m.pullback=allocate<M>(m.nc);
         m.shape=allocate<Shape>(m.nt);m.fields=allocate<MechanicalField>(m.nc);
         m.mu=o.youngModulus/(2*(1+o.poissonRatio));m.lambda=2*m.mu*o.poissonRatio/(1-2*o.poissonRatio);
@@ -362,11 +432,11 @@ struct SolidMechanics::Implementation {
         tensors<<<blocks(m.np),threads,0,stream>>>(m);
         supports<<<blocks(m.nr),threads,0,stream>>>(m);
         if(m.nb)rigidBasis<<<m.nb,128,0,stream>>>(m);
-        assemble<<<blocks(m.nr),threads,0,stream>>>(m,s);
-        checked(cudaGetLastError());assembled=true;
+        if(!m.stiffnessRatio)assemble<false><<<blocks(m.nr),threads,0,stream>>>(m,s);
+        checked(cudaGetLastError());geometryReady=true;
     }
     void geometry(bool moved){
-        if(!assembled)rebuild();
+        if(!geometryReady)rebuild();
         if(moved){
             pullback<<<blocks(m.nc),threads,0,stream>>>(m);
             shiftReference<<<blocks(m.nr),threads,0,stream>>>(m,s.z,recession.data());
@@ -376,7 +446,7 @@ struct SolidMechanics::Implementation {
     }
     void solve(const Step& input,bool moved){
         checked(cudaMemsetAsync(m.report,0,sizeof(MechanicalReport),stream));
-        if(!assembled)geometry(false);
+        if(!geometryReady)geometry(false);
         if(moved&&recession.size()!=std::size_t(m.nv))throw std::runtime_error("missing GPU recession endpoint");
         // Stable buffer addresses permit just two graph executables. Their small
         // descriptor follows material buffer rebinding and variable window duration.
@@ -384,7 +454,9 @@ struct SolidMechanics::Implementation {
         auto& graph=exec[moved];
         if(!graph)graph=makeSolver(s,stream,threads,[&]{
             geometry(moved);
-            strain<<<blocks(m.nc),threads,0,stream>>>(m,step);
+            if(evolving)strain<true><<<blocks(m.nc),threads,0,stream>>>(m,step);
+            else strain<false><<<blocks(m.nc),threads,0,stream>>>(m,step);
+            if(m.stiffnessRatio)assemble<true><<<blocks(m.nr),threads,0,stream>>>(m,s);
             load<<<blocks(m.nr),threads,0,stream>>>(m,s,step);
             if(m.nb)rigidProjection<false><<<m.nb,128,0,stream>>>(m,s);
         },[&]{
@@ -418,14 +490,16 @@ void SolidMechanics::enqueue(const HostState& base,bool receded,
     const ModelConfig& model,MechanicalInput window,Real dt,std::vector<SolidQ>* inventory){
     if(!data_)data_=std::make_unique<Implementation>();
     auto& d=*data_;d.bind(window.stream);
-    d.prepare(base.solidMesh,base.solidMesh.referencePoints,model.solidMechanics,base.surface.solidFace);
+    d.prepare(base.solidMesh,base.solidMesh.referencePoints,model.solidMechanics,base.surface.solidFace,model.physics.constitutive);
     const auto& motion=model.physics.meshMotion;
     if(window.cells!=std::size_t(d.m.nc)||!window.offsets||(inventory&&!window.inventory)||d.topology!=base.solidMesh.topologyHash||
+        (d.evolving&&(!window.inventory||!window.volumes||!window.physics))||
         (motion.gasLoads&&(window.faces!=base.surface.solidFace.size()||(!window.impulse&&window.faces))))
         throw std::runtime_error("mechanical material-window topology mismatch");
     d.solve({static_cast<const Offset*>(window.offsets),
         motion.gasLoads?static_cast<const unsigned char*>(window.impulse):nullptr,window.stride,
-        window.origin-motion.referenceTemperature,motion.volumetricExpansionCoefficient/3,1/dt},receded);
+        window.origin-motion.referenceTemperature,motion.volumetricExpansionCoefficient/3,1/dt,
+        window.inventory,window.volumes,window.physics},receded);
     if(inventory){
         inventory->resize(window.cells);
         d.transfer.download(inventory->data(),window.inventory,window.cells*sizeof(SolidQ));
@@ -444,9 +518,10 @@ void SolidMechanics::snapshot(const HostState& state,const ModelConfig& model,st
     auto& d=*data_;
     Buffer<PhysicsConfig> config;
     Buffer<SolidQ> initialSolid;
+    Buffer<Real> initialVolumes;
     if(!d.active){
         d.bind(nullptr);
-        d.prepare(state.solidMesh,state.solidMesh.referencePoints,model.solidMechanics,state.surface.solidFace);
+        d.prepare(state.solidMesh,state.solidMesh.referencePoints,model.solidMechanics,state.surface.solidFace,model.physics.constitutive);
         checked(cudaMemsetAsync(d.m.report,0,sizeof(MechanicalReport),d.stream));
         d.geometry(false);
         auto p=model.physics;p.diagnostics=nullptr;p.tolerances.diagnostics=nullptr;
@@ -454,7 +529,12 @@ void SolidMechanics::snapshot(const HostState& state,const ModelConfig& model,st
             throw std::runtime_error(d.fault.message);
         d.transfer.upload(config.data(),&p,sizeof(p));
         d.transfer.upload(initialSolid.data(),state.solid.data(),state.solid.size()*sizeof(SolidQ));
-        initialStrain<<<d.blocks(d.m.nc),d.threads,0,d.stream>>>(d.m,initialSolid.data(),config.data());
+        if(d.evolving&&p.constitutive.biotCoefficient!=0){
+            if(!initialVolumes.resize(state.solidMesh.volumes.size(),d.fault))
+                throw std::runtime_error(d.fault.message);
+            d.transfer.upload(initialVolumes.data(),state.solidMesh.volumes.data(),state.solidMesh.volumes.size()*sizeof(Real));
+        }
+        initialStrain<<<d.blocks(d.m.nc),d.threads,0,d.stream>>>(d.m,initialSolid.data(),config.data(),initialVolumes.data());
         stress<<<d.blocks(d.m.nc),d.threads,0,d.stream>>>(d.m);
         d.transfer.download(&d.report,d.m.report,sizeof(d.report));d.active=true;
     }

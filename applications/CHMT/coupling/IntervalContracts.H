@@ -22,6 +22,7 @@ struct WallFaceSample {
     Real speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{};
     Real radiationFlux=0,solidNormalVelocity=0,normalVelocity=0;
     Real materialEffusivity=0;
+    PhysicalReal shearStrengthRatio=1;
 };
 struct WallKnot {
     Real time=0; WindowTime localTime{-1}; std::vector<WallFaceSample> faces{};

@@ -165,6 +165,7 @@ SweepResidualEvaluation::SweepResidualEvaluation(const SweepResidualDefinition& 
 SweepResidualEvaluation::SweepResidualEvaluation(const SweepResidualDefinition& d,double uncertainty):data_(new Implementation(d,&uncertainty)){}
 SweepResidualEvaluation::~SweepResidualEvaluation()=default;
 SweepPlanarityView SweepResidualEvaluation::planarity()const{const auto& d=*data_;return d.generated?d.generated->view():SweepPlanarityView{d.planar.pointer,d.planeTolerance.pointer,d.planeCount.pointer};}
+double* SweepResidualEvaluation::adjustableTargets()const{return data_->targets.pointer;}
 int SweepResidualEvaluation::planeCapacity()const{return data_->planeCapacity;}
 SweepResidualView SweepResidualEvaluation::view()const{return data_->owner->view();}
 #include "SweepVolumeBalance.cuh"

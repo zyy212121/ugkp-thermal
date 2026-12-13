@@ -3,6 +3,7 @@
 #ifndef CHMT_CONFIGURATION_MODELIO_H
 #define CHMT_CONFIGURATION_MODELIO_H
 #include "configuration/MeshMotionIO.H"
+#include "configuration/ConstitutiveIO.H"
 #include "core/HostState.H"
 #include "materials/Thermodynamics.H"
 #include "configuration/SharedGasModel.H"
@@ -71,6 +72,7 @@ namespace chmt {
             if (d.found("material")) {
                 const auto& a = d.subDict("material");
                 auto& t = p.material;
+                if(a.found("constitutive"))readConstitutive(a.subDict("constitutive"),m);
                 t.minimumPorosity = readPhysical(a, "minimumPorosity", 0);
                 t.maximumPorosity = readPhysical(a, "maximumPorosity", 1);
                 require(!a.found("phaseCondensed"), "material.phaseCondensed belongs to the removed melting model");
@@ -91,7 +93,7 @@ namespace chmt {
                     }
                 }
             }
-            if (d.found("meshMotion")) readMeshMotion(d.subDict("meshMotion"),p.meshMotion);
+            if (d.found("meshMotion")) readMeshMotion(d.subDict("meshMotion"),p.meshMotion,p.constitutive.volumetricShrinkage>0);
             if(gas.mode==ugkwp::GasMode::SingleLegacy){
                 auto metadata=gas;metadata.mode=ugkwp::GasMode::MixtureFrozen;
                 require(bindSingleGasModel(metadata,text(d,"singleGasSpecies"),m,error),error);

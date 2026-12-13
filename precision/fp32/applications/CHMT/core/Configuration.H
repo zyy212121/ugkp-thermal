@@ -1,6 +1,7 @@
 #ifndef CHMT_CORE_CONFIGURATION_H
 #define CHMT_CORE_CONFIGURATION_H
 #include "core/MeshMotionPolicy.H"
+#include "core/ConstitutiveLaw.H"
 #include "mechanics/Options.H"
 #include "NumericalControls.H"
 #include "../../../common/gasNumerics/GasScalarSolverControls.H"
@@ -59,6 +60,7 @@ struct PhysicsConfig {
     std::uint64_t gasThermoFingerprint=0,gasMechanismFingerprint=0;
     ugkwp::ChemistryControls<PhysicalReal> gasChemistryControls{};
     MeshMotionConfig meshMotion{};
+    ConstitutiveLaw constitutive{};
     ParticlePolicyConfig particle{};
     MaterialPolicyConfig material{};
     SpeciesThermo species[Ns]{};CondensedThermo condensed[Nc]{};Reaction reactions[Nr]{};int nReactions=0,nElements=0;

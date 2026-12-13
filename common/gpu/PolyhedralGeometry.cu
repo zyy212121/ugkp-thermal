@@ -1074,7 +1074,7 @@ ResidentDenseMinimumNorm::ResidentDenseMinimumNorm(int nr,int nc):data_(new Impl
 ResidentDenseMinimumNorm::~ResidentDenseMinimumNorm()=default;
 double* ResidentDenseMinimumNorm::assemblyMatrix()const{return data_->matrix.pointer;}
 MinimumNormDeviceView ResidentDenseMinimumNorm::view()const{
-    const auto& d=*data_;return {d.delta.pointer,d.rhs.pointer,d.control.pointer};
+    const auto& d=*data_;return {d.delta.pointer,d.rhs.pointer,d.control.pointer,d.matrix.pointer,d.order.pointer};
 }
 void ResidentDenseMinimumNorm::solve(const MinimumNormDeviceProblem* input,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);

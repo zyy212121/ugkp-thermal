@@ -79,6 +79,7 @@ public:
     const Point* endpoint()const;
     SweepPlanarityView planarity()const;
     int planeCapacity()const;
+    double* adjustableTargets()const;
     SweepResidualStatus evaluate(const std::vector<Point>&);
     SweepResidualStatus evaluateHarmonic(HarmonicPointMotion&,const std::vector<Point>& boundary,HarmonicDeviceStatus&);
     // Reparameterize a retained normal-motion trajectory before certification.
@@ -86,7 +87,7 @@ public:
 
 
     SweepNewtonReport refine(HarmonicSweepCorrection&,LocalFrameStageGeometry&,InterfaceGasStage*,
-        StageGeometryControls,double rankTolerance,double harmonicTolerance,int maximumIterations,int maximumTrials);
+        StageGeometryControls,double rankTolerance,double harmonicTolerance,int maximumIterations,int maximumTrials,std::vector<double>* projected=nullptr);
     void beginLineSearch();
     SweepLineSearchStatus lineSearch(const Point* correction,int maximumTrials,bool restart);
     std::vector<Point> publishEndpoint();

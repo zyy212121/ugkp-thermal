@@ -17,6 +17,9 @@ struct HarmonicSweepDefinition {
     std::vector<double> scales;
     std::vector<PlanarConstraint> planar;
     std::vector<HarmonicBoundaryMode> modes;
+    // The residual owner lends its target array for this geometry solve.
+    std::vector<std::vector<int>> recessionGroups;
+    double* adjustedTargets=nullptr;
     double harmonicTolerance=0;
     int harmonicMaximumIterations=20000;
 };
@@ -54,6 +57,7 @@ struct HarmonicSweepResult {
 
 
 class HarmonicSweepCorrection {
+    friend class SweepResidualEvaluation;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     explicit HarmonicSweepCorrection(const HarmonicSweepDefinition&);
@@ -61,7 +65,8 @@ public:
     ~HarmonicSweepCorrection();
     HarmonicSweepDeviceView view()const;
     ExecutionGraphNode appendTo(ExecutionGraph,ExecutionGraphNode,
-        const HarmonicSweepDeviceProblem* deviceProblem);
+        const HarmonicSweepDeviceProblem* deviceProblem,bool snapshotRequest=true);
+    // A Newton step borrows the request captured before the enclosing loop.
     ExecutionGraphNode appendBorrowed(ExecutionGraph,ExecutionGraphNode,const Point*,const double* rhs,
         const double* consistency,double rankTolerance,SweepPlanarityView);
     void solveDevice(const HarmonicSweepDeviceProblem*,void* stream=nullptr);

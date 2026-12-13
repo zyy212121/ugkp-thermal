@@ -15,40 +15,26 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     std::vector<Real> targets(count);
     auto remainder=base.solidSweepRemainder;
     bool needsMotion=false,newTarget=false;
-    bool balanceMechanical=p.meshMotion.hasMechanicalRemoval();
+    bool balanceRecession=true;
     for(std::size_t f=0;f<count;++f){
         const bool mobile=surface.ablating.empty()||surface.ablating[f];
         const int c=surface.solidCell[f];
         if(c<0||std::size_t(c)>=base.solid.size()){error="material recession donor missing";return false;}
-        PhysicalReal condensed[Nc]{};
-        bool removed=false;
-        for(int k=0;k<Nc;++k){
-            condensed[k]=removal[f].mass[k];
-            removed|=condensed[k]!=0;
-        }
         if(!mobile){
-            if(removed){error="accepted surface reaction on a fixed material face";return false;}
+            if(removal[f].removed){error="accepted surface reaction on a fixed material face";return false;}
             if(!remainder.empty())remainder[f]=0;
-        }else if(removed){
-            Real reference=0;
-            if(addMaterialRecessionTarget(condensed,base.solid[c],base.solidMesh.volumes[c],p,targets[f],&reference)
-                !=MaterialRecessionError::None){error="cannot recover the material recession target";return false;}
-            if(coupled&&coupled->needReferenceVolume){
-                if(coupled->removedReferenceVolume.empty())coupled->removedReferenceVolume.resize(base.solid.size());
-                coupled->removedReferenceVolume[c]+=reference;
-            }
-        }
+        }else targets[f]=removal[f].target;
         const Real previous=remainder.empty()?0:remainder[f];
         newTarget|=targets[f]!=0;
         needsMotion|=targets[f]+previous!=0;
         // A prescribed support retains its complete trajectory.
-        if(balanceMechanical&&mag(next.surfaceFront[f].baseVelocity)>0)balanceMechanical=false;
+        if(balanceRecession&&mag(next.surfaceFront[f].baseVelocity)>0)balanceRecession=false;
         next.surfaceFront[f]=materialRecessionFront(next.surfaceFront[f],targets[f],surface.area[f],dt);
     }
     if(coupled)coupled->faceVolume.assign(count,0);
     // An isolated impact may leave opposite face errors with zero net volume.
     // Carry these until the next physical recession instead of moving a resting body.
-    if(!needsMotion||(balanceMechanical&&!newTarget)){
+    if(!needsMotion||(balanceRecession&&!newTarget)){
         if(newTarget){
             // Every new target cancels its own carry. Actual sweep is zero.
             remainder.clear();
@@ -66,7 +52,7 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     auto controls=materialSweepControls(p.numerics.meshMotion);
     if(coupled)controls.deviceSweepOutput=coupled->deviceOutput;
     std::vector<Real> savedCarry;
-    if(balanceMechanical){
+    if(balanceRecession){
         if(!bodies.update(base.solidMesh,error))return false;
         // When only some disconnected solids recede, mask dormant bodies for
         // the geometry solve alone. The inventory still owns the full carry.
@@ -95,8 +81,20 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
             error+="; the recession step of this coupling window cannot be resolved by the mesh, reduce thermalCoupling.solidContactCouplingInterval";
         return false;
     }
-    if(!savedCarry.empty())old.solidSweepRemainder.swap(savedCarry);
-    if(!updateMaterialSweepRemainder(old,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,error,p.diagnostics))return false;
+    report.sweepProjected=!motion.projectedTargets.empty();
+    if(report.sweepProjected&&motion.projectedTargets.size()!=count){
+        error="projected recession target count mismatch";return false;
+    }
+    if(!savedCarry.empty()){
+        old.solidSweepRemainder.swap(savedCarry);
+        // savedCarry now contains the masked input. A dormant body retains
+        // its prior residual without counting it as a projection loss.
+        if(report.sweepProjected)for(std::size_t f=0;f<count;++f)
+            if(old.solidSweepRemainder[f]!=savedCarry[f])
+                motion.projectedTargets[f]+=old.solidSweepRemainder[f]-savedCarry[f];
+    }
+    if(!updateMaterialSweepRemainder(old,targets,swept.solid,next.solidMesh,next.solidSweepRemainder,
+        error,p.diagnostics,motion.projectedTargets))return false;
     if(coupled)coupled->moved=true;
     ++report.geometrySolves;
     report.geometryCorrection=!identicalPoints(base.gasMesh.points,next.gasMesh.points)
@@ -106,16 +104,30 @@ bool prepareWindowRecession(const HostState& base,const std::vector<ImplicitWind
     if(!finite(gcl)){error="nonfinite window geometric conservation residual";return false;}
     report.gclResidual=gcl;
     next.budget.gclResidual=std::max(next.budget.gclResidual,gcl);
-    for(std::size_t f=0;f<count;++f){
-        const auto displacement=swept.solid[surface.solidFace[f]];
-        next.surfaceFront[f]=materialRecessionFront(old.surfaceFront[f],displacement,surface.area[f],dt);
-        next.surfaceFront[f].area=next.surface.area[f];
-        next.surfaceFront[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
-            PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
-        if(coupled)coupled->faceVolume[f]=displacement;
-        report.recessionVolume+=displacement;
-        report.netSweptVolume+=displacement;
-    }
+    const auto publish=[&](auto projected){
+        for(std::size_t f=0;f<count;++f){
+            const auto displacement=swept.solid[surface.solidFace[f]];
+            if constexpr(decltype(projected)::value){
+                const Real previous=old.solidSweepRemainder.empty()?0:old.solidSweepRemainder[f];
+                const Real excluded=(targets[f]+previous)-motion.projectedTargets[f];
+                const Real mismatch=absValue(targets[f]-displacement);
+                report.sweepProjectionPeak=maxValue(report.sweepProjectionPeak,absValue(excluded));
+                report.sweepProjectionL1+=absValue(excluded);
+                report.sweepProjectionSum+=excluded;
+                report.sweepPhysicalErrorPeak=maxValue(report.sweepPhysicalErrorPeak,mismatch);
+                report.sweepPhysicalErrorL1+=mismatch;
+            }
+            next.surfaceFront[f]=materialRecessionFront(old.surfaceFront[f],displacement,surface.area[f],dt);
+            next.surfaceFront[f].area=next.surface.area[f];
+            next.surfaceFront[f].normal=PhysicalVec3{PhysicalReal(next.surface.normal[f].x),
+                PhysicalReal(next.surface.normal[f].y),PhysicalReal(next.surface.normal[f].z)};
+            if(coupled)coupled->faceVolume[f]=displacement;
+            report.recessionVolume+=displacement;
+            report.netSweptVolume+=displacement;
+        }
+    };
+    if(report.sweepProjected)publish(std::true_type{});
+    else publish(std::false_type{});
     return true;
 }
 
@@ -231,7 +243,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
     if(data_->expansion.enabled()){
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!implicitWindowHostDiagnostics(base,window,data_->model.physics,error,[&](const PhysicsConfig& physics){
-            return data_->expansion.publish(base,physics,window.end-window.begin,next,report,error,recession);
+            return data_->expansion.publish(device,base,physics,window.end-window.begin,next,report,error,recession);
         }))return false;
     }
     report.strippedMass=receipt.strippedMass;
@@ -253,6 +265,13 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
 
 bool CpuMaterialDriver::commitImplicitInventory(const HostState& state,std::string& error){
     return state.solid.empty()||commitImplicitMaterialInventory(*data_->gpu,state.solid,error);
+}
+
+void CpuMaterialDriver::snapshotConstitutive(const HostState& state,std::vector<MaterialFields>& output,
+    std::vector<MaterialInventoryCarry>* carry){
+    std::string error;
+    if(!data_->gpu&&!data_->begin(state,data_->model.physics,error))throw std::runtime_error(error);
+    if(!chmt::snapshotConstitutive(*data_->gpu,state,output,carry,error))throw std::runtime_error(error);
 }
 
 void CpuMaterialDriver::snapshotMaterialInventoryCarry(std::vector<MaterialInventoryCarry>& output){

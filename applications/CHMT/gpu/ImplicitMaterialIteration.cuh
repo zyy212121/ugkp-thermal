@@ -205,7 +205,7 @@ __global__ void massColor(IterationView v,int first,int count,bool darcy,bool di
 
 __global__ void reactCells(IterationView v){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    if(!updateReactions(v.mass[c],v.extents[c].values,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
+    if(!constitutive::updateReactions(v.mass[c],v.extents[c].values,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
         *v.physics,v.controls->dt,v.cellMetrics[c].mass))
         fail(v.diagnostics,38524,EntityKind::Cell,c);
 }

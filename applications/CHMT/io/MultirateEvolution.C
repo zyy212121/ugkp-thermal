@@ -117,8 +117,12 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
             <<" energyResidualRatio="<<cpu.thermalResidual<<" recessionVolume="<<cpu.recessionVolume
             <<" thermalExpansionVolume="<<cpu.thermalExpansionVolume<<" netSweptVolume="<<cpu.netSweptVolume<<" gclResidual="<<cpu.gclResidual<<" exchangeFrames="<<cpu.exchangeFrames
             <<" linearSolves="<<cpu.materialLinearSolves<<" linearIterations="<<cpu.materialLinearIterations
-            <<" materialExecution="<<(materialInParent?"parent_graph":"continuation_graph")
-            <<std::endl;
+            <<" materialExecution="<<(materialInParent?"parent_graph":"continuation_graph");
+        if(cpu.sweepProjected)
+            std::cout<<" sweepProjectionPeak="<<cpu.sweepProjectionPeak
+                <<" sweepProjectionL1="<<cpu.sweepProjectionL1<<" sweepProjectionSum="<<cpu.sweepProjectionSum
+                <<" sweepPhysicalErrorPeak="<<cpu.sweepPhysicalErrorPeak<<" sweepPhysicalErrorL1="<<cpu.sweepPhysicalErrorL1;
+        std::cout<<std::endl;
         accepted=std::move(candidate);error.clear();return true;
     } catch(const Foam::error&) {
 

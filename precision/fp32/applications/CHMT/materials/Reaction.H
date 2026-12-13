@@ -1,12 +1,14 @@
 #ifndef CHMT_MATERIALS_REACTION_H
 #define CHMT_MATERIALS_REACTION_H
 #include "materials/Thermodynamics.H"
+#include "materials/MaterialFaceTransport.H"
 
 namespace chmt {
 struct MaterialPrimitive {
     EnergyReal temperature=0, pressure=0, conductivity=0;
     PhysicalReal porosity=0, poreDensity=0;
     EnergyReal temperatureLow=0;
+    PhysicalReal permeability=0;
     CHMT_HD EnergyReal temperatureDifference(EnergyReal other,EnergyReal otherLow=0) const {
         return MaterialTemperature{temperature,temperatureLow}.minus({other,otherLow}).high;
     }
@@ -68,6 +70,10 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const 
     next.porosity=phi;
     next.poreDensity=phi>0 ? poreMass/(phi*volume) : 0;
     next.pressure=phi>0 ? poreR*next.temperature/(EnergyReal(phi)*EnergyReal(volume)) : EnergyReal(0);
+    next.permeability=PhysicalReal(p.permeability*permeabilityRatio(p.constitutive,q));
+    if(p.constitutive.conductivityTemperatureCoefficient!=0)
+        conductivity*=thermalConductivityRatio(p.constitutive,
+            (Real(next.temperature)-p.meshMotion.referenceTemperature)+Real(next.temperatureLow));
     next.conductivity=conductivity+(poreMass>0 ? EnergyReal(phi)*EnergyReal(p.gasConductivity) : EnergyReal(0));
     if ((!finite(next.pressure) || !finite(next.conductivity) || next.conductivity<0)) {
         return failStatus(status,ErrorCode::Nonfinite,index,next.pressure,ErrorLocation::Cell);
@@ -177,7 +183,9 @@ CHMT_HD inline bool darcyConductionFluxWithGradient(const SolidQ& left, const So
     if (p.permeability>0) {
         if (!(p.poreViscosity>0)) return false;
         const PhysicalReal rho=0.5f*(a.poreDensity+b.poreDensity);
-        volumeRate=-area*p.permeability/p.poreViscosity
+        const auto permeability=p.constitutive.variablePermeability()
+            ?seriesPermeability(a.permeability,b.permeability,1,1):p.permeability;
+        volumeRate=-area*permeability/p.poreViscosity
             *(normalPressureGradient-rho*dot(p.gravity,normal));
     }
     if (!finite(volumeRate)) return false;

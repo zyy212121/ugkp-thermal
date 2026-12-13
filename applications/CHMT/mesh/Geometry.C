@@ -538,9 +538,12 @@ namespace chmt {
                     return reject(SweepConstraintStatus::InvalidInput,"invalid/duplicate boundary sweep constraint");
                 sweepScale.push_back(mag(old.areaVectors[f])*length);
             }
+            const auto sweepTarget=[&](std::size_t i){
+                return i<report.projectedTargets.size()?report.projectedTargets[i]:targets[i];
+            };
             const auto sweepTolerance=[&](std::size_t i,Real actual) {
                 const Real requested=controls.absoluteVolumeTolerance
-                    +controls.relativeVolumeTolerance*maxValue(absValue(targets[i]),absValue(actual));
+                    +controls.relativeVolumeTolerance*maxValue(absValue(sweepTarget(i)),absValue(actual));
                 const Real geometricFloor=32*std::numeric_limits<Real>::epsilon()*sweepScale[i];
                 const Real tolerance=maxValue(requested,geometricFloor);
                 return controls.faceVolumeTolerance.empty()?tolerance:minValue(tolerance,controls.faceVolumeTolerance[i]);
@@ -638,7 +641,7 @@ namespace chmt {
                 if (enforceTargets) {
                     report.maximumSweepResidual=0;
                     for (std::size_t i=0;i<faces.size();++i) {
-                        const Real actual=measured[faces[i]],residual=absValue(actual-targets[i]);
+                        const Real actual=measured[faces[i]],residual=absValue(actual-sweepTarget(i));
                         report.maximumSweepResidual=maxValue(report.maximumSweepResidual,residual);
                         if(residual>sweepTolerance(i,actual)){
                             geometryWarning(tolerances.diagnostics,residual,sweepTolerance(i,actual),faces[i]);
@@ -696,12 +699,18 @@ namespace chmt {
                 const Vec3 displacement=normalized(directions[p])*scale;
                 definition.modes.push_back({p,partner,{displacement.x,displacement.y,displacement.z}});
             }
+            if(!controls.recessionGroups.empty()&&!definition.modes.empty()){
+                definition.recessionGroups=controls.recessionGroups;
+                definition.adjustedTargets=deviceResidual.adjustableTargets();
+                report.projectedTargets.resize(controls.materialFaces);
+            }
             geometry_device::backend::HarmonicSweepCorrection deviceCorrection(definition,deviceResidual.planeCapacity());
             auto* gas=gasStage?gasStage(error):nullptr;
             if(gasStage&&!gas)return false;
             const auto solved=deviceResidual.refine(deviceCorrection,deviceStage,gas,
                 {interval,tolerances.absoluteGeometry,tolerances.relativeGeometry},controls.rankTolerance,
-                definition.harmonicTolerance,controls.maximumIterations,controls.maximumLineSearch);
+                definition.harmonicTolerance,controls.maximumIterations,controls.maximumLineSearch,
+                report.projectedTargets.empty()?nullptr:&report.projectedTargets);
             report.rank=solved.rank;report.iterations=solved.iterations;report.modeSolves+=solved.modeSolves;
             report.lineSearchTrials+=solved.lineSearchTrials;
             if(solved.modeWarnings)geometryWarning(tolerances.diagnostics,solved.modeResidual,definition.harmonicTolerance,-1,false);
@@ -1441,6 +1450,18 @@ namespace chmt {
             std::vector<Real> solveTargets;
             if(!compensateMaterialSweepTargets(accepted,solidTargets,solveTargets,error,tolerances.diagnostics)){return false;}
             const auto physicalSolveTargets=solveTargets;
+            if(!controls.bodyVolume.empty()){
+                if(!controls.cellBody||controls.materialFaces!=ns)return errorAt(error,"invalid recession body map",-1);
+                auto& groups=materialControls.recessionGroups;
+                groups.resize(controls.bodyVolume.size());
+                for(int i=0;i<ns;++i)if(reference.ablating.empty()||reference.ablating[i]){
+                    const int body=controls.cellBody->at(reference.solidCell[i]);
+                    groups.at(body).push_back(i);
+                }
+                for(auto& group:groups)if(std::none_of(group.begin(),group.end(),
+                    [&](int i){return solveTargets[i]!=0;}))group.clear();
+                if(std::none_of(groups.begin(),groups.end(),[](const auto& g){return !g.empty();}))groups.clear();
+            }
             auto physicalLimits=materialControls.faceVolumeTolerance;
             const Real materialMeshScale=materialCellCount!=0&&!solveTargets.empty()
                 ?meshScale(oldSolid.points):Real(0);
@@ -1448,7 +1469,7 @@ namespace chmt {
                 const Real requested=controls.absoluteVolumeTolerance+controls.relativeVolumeTolerance*absValue(solveTargets[f]);
                 const Real floor=32*std::numeric_limits<Real>::epsilon()*mag(oldSolid.areaVectors[reference.solidFace[f]])*materialMeshScale;
                 physicalLimits[f]=minValue(physicalLimits[f],maxValue(requested,floor));
-                if(controls.restrictMotionToAblatingFaces&&solveTargets[f]!=0){
+                if(materialControls.recessionGroups.empty()&&controls.restrictMotionToAblatingFaces&&solveTargets[f]!=0){
                     solveTargets[f]+=physicalLimits[f]*.5;
                     materialControls.faceVolumeTolerance[f]=physicalLimits[f]*.5;
                 }else materialControls.faceVolumeTolerance[f]=physicalLimits[f];
@@ -1463,7 +1484,8 @@ namespace chmt {
             if(materialCellCount!=0){
                 report.maximumSweepResidual=0;
                 for(std::size_t f=0;f<physicalLimits.size();++f){
-                    const Real residual=solidSweeps[reference.solidFace[f]]-physicalSolveTargets[f];
+                    const Real target=report.projectedTargets.empty()?physicalSolveTargets[f]:report.projectedTargets[f];
+                    const Real residual=solidSweeps[reference.solidFace[f]]-target;
                     if(absValue(residual)>physicalLimits[f]){
                         geometryWarning(tolerances.diagnostics,residual,physicalLimits[f],f);
                         if(!controls.restrictMotionToAblatingFaces)

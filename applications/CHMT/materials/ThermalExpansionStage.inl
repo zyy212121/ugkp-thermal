@@ -1,10 +1,9 @@
 // Included in the material driver's private namespace. The recession law
 // supplies geometry and swept volumes without depending on an elasticity solver.
 struct WindowRecession {
-    bool moved=false,needReferenceVolume=false;
+    bool moved=false;
     ugkp::gpu::geometry::Point* deviceOutput=nullptr;
     std::vector<Real> faceVolume;
-    std::vector<Real> removedReferenceVolume;
 };
 
 class ThermalExpansionStage {
@@ -19,23 +18,22 @@ public:
     WindowRecession* recessionOutput(WindowRecession& result,std::size_t points){
         if(!enabled()||!hasSurfaceRecession(model.physics.meshMotion.policy))return nullptr;
         if(mechanics)result.deviceOutput=mechanics->recessionEndpoint(points);
-        else result.needReferenceVolume=true;
         return &result;
     }
     bool enqueue(const HostState& base,const WindowRecession& recession,MaterialBackend& device,Real dt,
         std::vector<SolidQ>& inventory,std::string& error){
-        if(!mechanics)return collectImplicitInventory(device,inventory,error);
+        if(!mechanics)return enabled()||collectImplicitInventory(device,inventory,error);
         mechanics->enqueue(base,recession.moved,model,mechanicalInput(device),dt,&inventory);
         return true;
     }
-    bool publish(const HostState&,const PhysicsConfig&,Real,HostState&,CpuMaterialReport&,
+    bool publish(MaterialBackend&,const HostState&,const PhysicsConfig&,Real,HostState&,CpuMaterialReport&,
         std::string&,const WindowRecession&);
     void snapshot(const HostState& state,std::vector<MechanicalField>& fields){
         if(mechanics)mechanics->snapshot(state,model,fields);
     }
 };
 
-bool ThermalExpansionStage::publish(const HostState& base,const PhysicsConfig& p,Real dt,
+bool ThermalExpansionStage::publish(MaterialBackend& device,const HostState& base,const PhysicsConfig& p,Real dt,
     HostState& next,CpuMaterialReport& report,std::string& error,const WindowRecession& recession)
 {
     const bool coupled=hasSurfaceRecession(p.meshMotion.policy);
@@ -54,8 +52,8 @@ bool ThermalExpansionStage::publish(const HostState& base,const PhysicsConfig& p
         targets.resize(base.surface.solidFace.size());
         next.surfaceFront=dryGeometryAux(base);
     }else{
-        if(!thermalExpansionTargets(base,next.solid,p,topology,targets,error,recession.removedReferenceVolume,
-            receded?&next.surface:nullptr))return false;
+        if(!topology.update(base.solidMesh,error)||!gpuFreeExpansion(device,topology.component,topology.bodies,
+            topology.hash,receded?next.surface:base.surface,targets,next.solid,error))return false;
         if(!carry.empty()&&carry.size()!=targets.size()){error="thermal carry does not cover the material interface";return false;}
         bool move=false;
         for(std::size_t f=0;f<targets.size();++f)

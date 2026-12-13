@@ -32,6 +32,10 @@ CHMT_HD inline MaterialThermalCoefficients materialThermalCoefficients(const Mat
     out.porosity=out.rawPorosity;
     if(!finite(out.porosity)){out.error=2;return out;}
     out.porosity=maxValue(Real(0),minValue(Real(1),out.porosity));
+    if(p.constitutive.conductivityTemperatureCoefficient!=0){
+        k*=thermalConductivityRatio(p.constitutive,Real(temperature)-p.meshMotion.referenceTemperature);
+        if(!finite(k)||k<0){out.error=2;return out;}
+    }
     out.conductivity=k+(poreMass>0?out.porosity*p.gasConductivity:0);
     return out;
 }

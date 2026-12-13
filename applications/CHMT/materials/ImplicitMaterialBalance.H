@@ -1,21 +1,17 @@
 #pragma once
 #include "materials/MaterialTransportMath.H"
 #include "materials/MaterialCoolingLimit.H"
-#include "materials/ReactionStepControl.H"
+#include "materials/ConstitutiveReaction.H"
 #include <limits>
 
 namespace chmt::implicitMaterial {
-template<class Number>
-CHMT_HD inline Number limited(Number value,Number lower,Number upper){
-    return minValue(maxValue(value,lower),upper);
-}
-
-static constexpr int components=Nc+Ns+Nr;
-struct Amount {
-    PhysicalReal value[components]{};
-    CHMT_HD PhysicalReal& operator[](int i){return value[i];}
-    CHMT_HD PhysicalReal operator[](int i)const{return value[i];}
-};
+using constitutive::Amount;
+using constitutive::components;
+using constitutive::limited;
+using constitutive::inventory;
+using constitutive::residualRatio;
+using constitutive::applyExtent;
+using constitutive::updateReactions;
 struct Face {
     int left,right,geometry;
     Amount transfer{};
@@ -30,27 +26,13 @@ struct PoreResponse {
 struct FaceEnergy {
     EnergyReal value=0,leftSlope=0,rightSlope=0;
 };
-CHMT_HD inline SolidQ inventory(const Amount& mass){
-    SolidQ q;
-    for(int c=0;c<Nc;++c)q.condensed[c]=PhysicalReal(mass[c]);
-    for(int s=0;s<Ns;++s)q.pore[s]=PhysicalReal(mass[Nc+s]);
-    for(int r=0;r<Nr;++r)q.progress[r]=PhysicalReal(mass[Nc+Ns+r]);
-    return q;
-}
-
-CHMT_HD inline PhysicalReal residualRatio(PhysicalReal residual,PhysicalReal a,PhysicalReal b,PhysicalReal amount,const Tolerances& tolerance){
-    const PhysicalReal scale=maxValue(absValue(a),absValue(b));
-    const PhysicalReal roundoff=8*std::numeric_limits<PhysicalReal>::epsilon()*absValue(amount);
-    const PhysicalReal allowed=tolerance.absoluteMass+tolerance.relativeMass*scale+roundoff;
-    return residual==0?0:absValue(residual)/maxValue(allowed,std::numeric_limits<PhysicalReal>::min());
-}
-CHMT_HD inline bool poreCorrections(const PhysicsConfig& p,
+CHMT_HD inline bool poreCorrections(const PhysicsConfig& p,PhysicalReal permeability,
     const MaterialPrimitive& left,const MaterialPrimitive& right,PhysicalReal leftVolume,PhysicalReal rightVolume,PhysicalReal diffusionLoss,
     const Amount& donor,const Amount& defect,PhysicalReal dt,PhysicalReal aleSensitivity,PhysicalReal spacing,PhysicalReal area,
     bool leftDonor,Amount& correction,PoreResponse& response) {
     const PhysicalReal donorVolume=leftDonor?leftVolume:rightVolume;
     const PhysicalReal donorDensity=leftDonor?left.poreDensity:right.poreDensity;
-    const PhysicalReal conductance=p.permeability>0&&spacing>0?p.permeability*area/(p.poreViscosity*spacing):0;
+    const PhysicalReal conductance=permeability>0&&spacing>0?permeability*area/(p.poreViscosity*spacing):0;
     const PhysicalReal orthogonalAdvection=donorVolume>0?dt*conductance*absValue(PhysicalReal(left.pressure)-right.pressure)/donorVolume:0;
     response.velocityDiagonal=orthogonalAdvection;
     const PhysicalReal baseDiagonal=PhysicalReal(1)+aleSensitivity+orthogonalAdvection;
@@ -143,7 +125,7 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
     q=inventory(mass);
     if(hasThermalExpansion(p.meshMotion.policy)){
         q.porosity=base.porosity;
-        if(hasSurfaceRecession(p.meshMotion.policy)){
+        if(hasSurfaceRecession(p.meshMotion.policy)||p.enableReactions){
             // The material solve sees the recession-only mesh. Change its packing
             // with inventory and cell volume; subsequent dilation transports this porosity.
             Real occupied=0,change=0;
@@ -203,7 +185,7 @@ CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const R
     if(right){
         const auto& a=primitive[f.left];const auto& b=primitive[f.right];
         const bool leftDonor=darcy?f.darcyFromLeft:f.sweptFromLeft;
-        if(!poreCorrections(p,a,b,a.porosity*PhysicalReal(volumes[f.left]),b.porosity*PhysicalReal(volumes[f.right]),
+        if(!poreCorrections(p,split.permeability,a,b,a.porosity*PhysicalReal(volumes[f.left]),b.porosity*PhysicalReal(volumes[f.right]),
             diffusionLoss,leftDonor?left:*right,defect,dt,aleSensitivity,spacing,area,leftDonor,correction,response))
             return "nonfinite implicit pore mass preconditioner";
     }
@@ -310,37 +292,4 @@ CHMT_HD inline bool checkFaceEnergy(const Face& face,const PhysicsConfig& p,cons
     return true;
 }
 
-CHMT_HD inline void applyExtent(Amount& mass,const Reaction& reaction,int r,PhysicalReal extent){
-    for(int c=0;c<Nc;++c)mass[c]+=extent*reaction.condensedNu[c];
-    for(int s=0;s<Ns;++s)mass[Nc+s]+=extent*reaction.gasNu[s];
-    mass[Nc+Ns+r]+=extent;
-}
-
-CHMT_HD inline bool updateReactions(Amount& mass,PhysicalReal* extents,PhysicalReal volume,PhysicalReal T,
-    const PhysicsConfig& p,PhysicalReal dt,PhysicalReal& residual){
-    for(int r=0;r<p.nReactions;++r){
-        const auto& reaction=p.reactions[r];PhysicalReal& extent=extents[r];
-        const auto q=inventory(mass);
-        const PhysicalReal rate=reactionRate<false>(reaction,q.condensed,PhysicalReal(volume),T);
-        PhysicalReal derivative=0,lower=-extent,upper=std::numeric_limits<PhysicalReal>::max(),scale=0;
-        for(int c=0;c<Nc;++c)derivative+=reaction.condensedNu[c]
-            *reactionMassDerivative(reaction,c,q,PhysicalReal(volume),T,PhysicalReal(rate));
-        for(int k=0;k<Nc+Ns;++k){
-            const PhysicalReal nu=k<Nc?reaction.condensedNu[k]:reaction.gasNu[k-Nc];
-            if(nu<0)upper=minValue(upper,maxValue(PhysicalReal(0),mass[k])/(-nu));
-            if(nu>0)lower=maxValue(lower,-maxValue(PhysicalReal(0),mass[k])/nu);
-            if(nu!=0)scale=maxValue(scale,absValue(mass[k]/nu));
-        }
-        const PhysicalReal desired=dt*rate,defect=desired-extent;
-        if(!finite(desired)||rate<0||!finite(derivative)){
-            return false;
-        }
-        const PhysicalReal admissible=limited(defect,lower,upper);
-        residual=maxValue(residual,residualRatio(admissible,desired,extent,scale,p.tolerances));
-        const PhysicalReal delta=limited(defect/(PhysicalReal(1)+dt*maxValue(PhysicalReal(0),-derivative)),lower,upper);
-        extent+=delta;
-        applyExtent(mass,reaction,r,delta);
-    }
-    return true;
-}
 }
