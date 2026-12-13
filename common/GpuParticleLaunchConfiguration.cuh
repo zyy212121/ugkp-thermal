@@ -4,11 +4,8 @@
 
 inline void setParticleWorkGridFromResidency(DeviceState* s, const int residentBlocks)
 {
-    const int capacityGrid =
-        s->particleCapacity/s->particleBlockThreads
-        + (s->particleCapacity % s->particleBlockThreads != 0);
-    const int saturationGrid = s->multiprocessorCount*residentBlocks;
-    s->particleWorkGrid = capacityGrid < saturationGrid ? capacityGrid : saturationGrid;
+    s->particleWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads,
+        s->multiprocessorCount*residentBlocks);
 }
 
 template<class BinningKernel>
@@ -54,11 +51,8 @@ inline int configureTrackingWorkGrid(DeviceState* s)
         setLastErrorText("selected particle block has zero tracking occupancy");
         return 1;
     }
-    const int capacityGrid = s->particleCapacity/s->particleBlockThreads
-        + (s->particleCapacity % s->particleBlockThreads != 0);
-    const int saturationGrid = s->multiprocessorCount*residentBlocks;
-    s->trackingWorkGrid = capacityGrid < saturationGrid
-        ? capacityGrid : saturationGrid;
+    s->trackingWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads,
+        s->multiprocessorCount*residentBlocks);
     std::fprintf(stderr,
         "Tracking geometry: B2=%d blocksPerSM=%d grid=%d\n",
         s->particleBlockThreads, residentBlocks, s->trackingWorkGrid);

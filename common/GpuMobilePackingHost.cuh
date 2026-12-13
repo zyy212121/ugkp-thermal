@@ -1,8 +1,26 @@
 #pragma once
 #include "GpuParticleExecutionContext.H"
 
-
-
+inline int configureMobilePackingGrid(DeviceState* s)
+{
+    s->mobilePackingCooperativeGrid = 0;
+    if (!s->jammingPressureEnabled) return 0;
+    int device = 0, cooperative = 0, resident = 0;
+    auto error = cudaGetDevice(&device);
+    if (error == cudaSuccess)
+        error = cudaDeviceGetAttribute(&cooperative, cudaDevAttrCooperativeLaunch, device);
+    if (error == cudaSuccess && cooperative)
+        error = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,
+            completeMobilePackingProjectionCooperativeKernel, s->reductionBlockThreads, 0);
+    if (error != cudaSuccess || resident <= 0)
+    {
+        if (error != cudaSuccess) setLastError("CUDA mobile-packing cooperative occupancy", error);
+        else setLastErrorText("GPU does not support mobile-packing cooperative launch");
+        return 1;
+    }
+    s->mobilePackingCooperativeGrid = s->multiprocessorCount*resident;
+    return 0;
+}
 
 int applyMobilePackingProjection
 (

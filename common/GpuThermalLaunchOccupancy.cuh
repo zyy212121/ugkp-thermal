@@ -82,47 +82,7 @@ int configureLaunchOccupancy(DeviceState* s)
         s->csrHeavyWorkerGrid = 0;
     }
 
-    s->mobilePackingCooperativeGrid = 0;
-    if (s->jammingPressureEnabled != 0)
-    {
-        int device = 0;
-        int cooperativeLaunch = 0;
-        int residentBlocks = 0;
-        err = cudaGetDevice(&device);
-        if (err == cudaSuccess)
-        {
-            err = cudaDeviceGetAttribute
-            (
-                &cooperativeLaunch,
-                cudaDevAttrCooperativeLaunch,
-                device
-            );
-        }
-        if (err == cudaSuccess && cooperativeLaunch != 0)
-        {
-            err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-            (
-                &residentBlocks,
-                completeMobilePackingProjectionCooperativeKernel,
-                s->reductionBlockThreads,
-                0
-            );
-        }
-        if (err != cudaSuccess || cooperativeLaunch == 0 || residentBlocks <= 0)
-        {
-            if (err != cudaSuccess)
-            {
-                setLastError("CUDA mobile-packing cooperative occupancy", err);
-            }
-            else
-            {
-                setLastErrorText("GPU does not support mobile-packing cooperative launch");
-            }
-            return 1;
-        }
-        s->mobilePackingCooperativeGrid =
-            s->multiprocessorCount*residentBlocks;
-    }
+    if (configureMobilePackingGrid(s) != 0) return 1;
 
     int particleResidentBlocks = 0;
     if (queryParticleKernelResidency

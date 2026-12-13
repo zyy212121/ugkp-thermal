@@ -30,5 +30,31 @@ UGKP_BASE_SLOT_HD inline int particleBaseSlot(const State& state, int position)
 {
     return particleDirectorySlot(particleBaseDetail::index(state, 0), position);
 }
+
+template<class State>
+UGKP_BASE_SLOT_HD inline int particleCellCount(const State& s, int cell)
+{
+    return s.cellParticleOffset[cell + 1] - s.cellParticleOffset[cell];
+}
+
+template<class State>
+UGKP_BASE_SLOT_HD inline int particleBaseCount(const State& s, int cell)
+{
+    return s.preBaseCellOffset[cell + 1] - s.preBaseCellOffset[cell];
+}
+
+template<class State>
+UGKP_BASE_SLOT_HD inline int particleCellSlot(const State& s, int cell, int position)
+{
+    return s.sortedParticleIndex[s.cellParticleOffset[cell] + position];
+}
+
+template<class State>
+UGKP_BASE_SLOT_HD inline int particleSplitSlot(const State& s, int cell, int position)
+{
+    const int count = particleBaseCount(s, cell);
+    return position < count ? particleBaseSlot(s, s.preBaseCellOffset[cell] + position)
+        : particleCellSlot(s, cell, position - count);
+}
 }
 #undef UGKP_BASE_SLOT_HD

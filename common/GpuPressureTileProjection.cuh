@@ -15,7 +15,7 @@ struct PressureContactTileOperation
     {
         const CsrReductionTask t = *current;
         bool local = false;
-        for (int pos = t.begin + threadIdx.x; pos < t.end; pos += blockDim.x)
+        for (int pos = t.range.begin + threadIdx.x; pos < t.range.end; pos += blockDim.x)
         {
             const int i = csrTaskParticle<Compact>(s, t, pos);
             if (i>=0 && i<s.particleCapacity
@@ -69,7 +69,7 @@ struct PressureProjectionTileOperation
         PressureParameters q;
         Operation::template prepare<directory>(s, c, dt, shared, q);
         typename Operation::Accumulator accumulator{};
-        for (int pos = t.begin + threadIdx.x; pos < t.end; pos += blockDim.x)
+        for (int pos = t.range.begin + threadIdx.x; pos < t.range.end; pos += blockDim.x)
             Operation::template visit<Split,Compact>(s, c, csrTaskParticle<Compact>(s, t, pos),
                 q.active, q.ux0, q.uy0, q.uz0, q.ux1, q.uy1, q.uz1,
                 q.theta1, q.thermalScale, q.thetaScale, q.resolved, accumulator);

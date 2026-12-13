@@ -1,8 +1,10 @@
 #pragma once
-__device__ void writeCsrReductionTask(DeviceState& s, const int task,
-    const int cell, const int begin, const int end, const CsrReductionTaskSource source)
+
+__device__ __forceinline__ void writeCsrReductionTask
+(
+    DeviceState& s, int task, int cell, ReductionTileRange range, CsrReductionTaskSource source
+)
 {
     if (task < 0) asm("trap;");
-    CsrReductionTask descriptor = {cell, begin, end, static_cast<int>(source)};
-    s.csrReductionTasks[task] = descriptor;
+    s.csrReductionTasks[task] = {cell, range, source};
 }

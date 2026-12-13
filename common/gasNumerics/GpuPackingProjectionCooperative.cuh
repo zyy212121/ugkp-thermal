@@ -453,11 +453,6 @@ __device__ __forceinline__ int packingSideRange
         && s.packingCellCount[c] > 0 ? packingKickRange(s, c, directory) : 0;
 }
 
-__device__ __forceinline__ int packingTileCount(const int count, const int tile)
-{
-    return count > 0 ? 1 + (count - 1)/tile : 0;
-}
-
 __device__ __forceinline__ int reservePackingTasks(DeviceState& s, int* cursor, const int tasks)
 {
     const int first = atomicAdd(cursor, tasks);
@@ -467,14 +462,13 @@ __device__ __forceinline__ int reservePackingTasks(DeviceState& s, int* cursor, 
 
 __device__ __forceinline__ void writePackingTiles
 (
-    DeviceState& s, const int first, const int owner, const int source,
+    DeviceState& s, const int first, const int workIndex, const int side,
     const int begin, const int count, const int tile
 )
 {
-    for (int k = 0; k < packingTileCount(count, tile); ++k)
+    for (int k = 0; k < reductionTileCount(count, tile); ++k)
     {
-        const int b = begin + k*tile;
-        s.packingTasks[first + k] = {owner, b, min(b + tile, begin + count), source};
+        s.packingTasks[first + k] = {workIndex, reductionTileRange(begin, begin + count, k, tile), side};
     }
 }
 
@@ -495,7 +489,7 @@ __device__ __forceinline__ void appendPackingCellTiles
     {
         const int c = s.mobilePackingCorrectionCellList[a];
         const int count = packingKickRange(s, c, directory);
-        const int tasks = packingTileCount(count, tile);
+        const int tasks = reductionTileCount(count, tile);
         if (tasks == 0) continue;
         writePackingTiles(s, reservePackingTasks(s, s.packingWorkCounts, tasks),
             c, 0, s.packingCellBegin[c], count, tile);
@@ -698,13 +692,13 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         grid.sync();
         for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
         {
-            const CsrReductionTask task = s.packingTasks[t];
-            const int c = task.cell, begin = s.packingCellBegin[c];
-            for (int base = task.begin; base < task.end; base += blockDim.x)
+            const PackingTileTask task = s.packingTasks[t];
+            const int c = task.workIndex, begin = s.packingCellBegin[c];
+            for (int base = task.range.begin; base < task.range.end; base += blockDim.x)
             {
                 const int k = base + threadIdx.x;
                 bool kept = false;
-                if (k < task.end)
+                if (k < task.range.end)
                 {
                     PackingParcelKick<GpuReal> kick{-1};
                     const int i = mixtureParticles::parcel(s, c, k - begin, true, split);
@@ -751,8 +745,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             PackingFaceWork<GpuReal>& w = s.packingFaceWork[q];
             const int count0 = packingSideRange(s, w.face, 0, directory);
             const int count1 = packingSideRange(s, w.face, 1, directory);
-            const int tiles0 = packingTileCount(count0, tile);
-            w.taskCount = tiles0 + packingTileCount(count1, tile);
+            const int tiles0 = reductionTileCount(count0, tile);
+            w.taskCount = tiles0 + reductionTileCount(count1, tile);
             w.taskBegin = reservePackingTasks(s, s.packingWorkCounts + 2, w.taskCount);
             if (w.taskCount > s.packingSectionCapacity - (w.taskBegin - s.packingWorkCounts[0])) asm("trap;");
             if (count0 > 0)
@@ -769,8 +763,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     const int faceTaskEnd = s.packingWorkCounts[2];
     for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
     {
-        const CsrReductionTask task = s.packingTasks[t];
-        const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.cell];
+        const PackingTileTask task = s.packingTasks[t];
+        const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.workIndex];
         bool weighted;
         const GpuReal mass = packingTileUnitMass(s, task, w.face, dt, w.budget, partials, weighted);
         if (threadIdx.x == 0)
@@ -806,8 +800,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
         {
             if (s.packingTaskFlag[t] & 2) continue;
-            const CsrReductionTask task = s.packingTasks[t];
-            const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.cell];
+            const PackingTileTask task = s.packingTasks[t];
+            const PackingFaceWork<GpuReal> w = s.packingFaceWork[task.workIndex];
             const GpuReal trial = w.lower + GPU_R(0.5)*(w.upper - w.lower);
             if (!(trial > w.lower && trial < w.upper)) continue;
             GpuReal mass[packingSectionNodes];
@@ -855,8 +849,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
 
     for (int t = blockIdx.x; t < cellTaskEnd; t += gridDim.x)
     {
-        const CsrReductionTask task = s.packingTasks[t];
-        for (int k = task.begin + threadIdx.x; k < task.end; k += blockDim.x)
+        const PackingTileTask task = s.packingTasks[t];
+        for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
         {
             const auto kick = s.packingParcelKicks[k];
             if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt);

@@ -52,8 +52,8 @@
 #define GPU_POOL_MASS_FALLBACK s.injectionParcelMass
 #define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::warpComponents
 #define GPU_POOL_STATIC_DIRECTORY 0
-#define GPU_POOL_SPLIT_DIRECTORY (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitLogical))
-#define GPU_POOL_DIRECT_PARTICLE_INDEX (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitBaseDirect))
+#define GPU_POOL_SPLIT_DIRECTORY (descriptor.source == CsrReductionTaskSource::splitLogical)
+#define GPU_POOL_DIRECT_PARTICLE_INDEX (descriptor.source == CsrReductionTaskSource::splitBaseDirect)
 #define GPU_POOL_SAMPLING_READY(s, c)
 #define GPU_POOL_END_TASK(s, c, first) s.csrCellTaskOffset[c + 1]
 #define GPU_DIRECTORY_PARAMETER_TYPE bool
@@ -158,22 +158,7 @@ static constexpr GpuReal OfVSmall = GPU_REAL_MIN;
 static constexpr GpuReal OfGreat = GPU_R(1.0)/OfSmall;
 static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
 
-enum class CsrReductionTaskSource : int
-{
-    fullIndexed = 0,
-    splitBaseDirect = 1,
-    splitInjectionIndexed = 2,
-    splitLogical = 3
-};
-
-struct CsrReductionTask
-{
-    int cell;
-    int begin;
-    int end;
-    int source;
-};
-
+#include "GpuParticleTasks.cuh"
 
 #include "GpuPressureProjectionTypes.H"
 
@@ -558,7 +543,7 @@ struct DeviceState
     PackingParcelKick<GpuReal>* packingParcelKicks = nullptr;
     GpuReal* packingFaceResponse = nullptr;
     int* packingDirectorySize = nullptr;
-    CsrReductionTask* packingTasks = nullptr;
+    PackingTileTask* packingTasks = nullptr;
     GpuReal* packingSectionMass = nullptr;
     int* packingTaskFlag = nullptr;
     PackingFaceWork<GpuReal>* packingFaceWork = nullptr;
@@ -1503,6 +1488,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     delete s;
 }
 
+#include "GpuParticleWorkStorage.cuh"
+
 int allocateFields(DeviceState* s)
 {
     const size_t nc = static_cast<size_t>(s->nCells);
@@ -1723,29 +1710,11 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->packingParcelKicks, np, "cudaMalloc packing parcel kicks");
         rc |= allocate(s->packingFaceResponse, nf, "cudaMalloc packing face response");
         rc |= allocate(s->packingDirectorySize, 1, "cudaMalloc packing directory size");
-        int device = 0, multiprocessors = 0, residentThreads = 0;
-        cudaError_t attribute = cudaGetDevice(&device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&multiprocessors, cudaDevAttrMultiProcessorCount, device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&residentThreads, cudaDevAttrMaxThreadsPerMultiProcessor, device);
-        const size_t residentGrid = static_cast<size_t>(multiprocessors)
-            *static_cast<size_t>(residentThreads/s->reductionBlockThreads);
-        const size_t sectionCapacity = residentGrid + 2u*nf;
-        const size_t taskCapacity = residentGrid + nc + sectionCapacity;
-        if (attribute != cudaSuccess || residentGrid == 0 || taskCapacity > 2147483647u)
+        if (allocatePackingTasks(s, nc, nf) != 0)
         {
-            setLastError("packing tile capacity", attribute != cudaSuccess ? attribute : cudaErrorInvalidValue);
             releaseState(s);
             return 1;
         }
-        s->packingTaskCapacity = static_cast<int>(taskCapacity);
-        s->packingSectionCapacity = static_cast<int>(sectionCapacity);
-        rc |= allocate(s->packingTasks, taskCapacity, "cudaMalloc packing tile tasks");
-        rc |= allocate(s->packingSectionMass, packingSectionNodes*sectionCapacity, "cudaMalloc packing section mass");
-        rc |= allocate(s->packingTaskFlag, taskCapacity, "cudaMalloc packing tile flags");
-        rc |= allocate(s->packingFaceWork, nf, "cudaMalloc packing face work");
-        rc |= allocate(s->packingWorkCounts, 8, "cudaMalloc packing work counts");
     }
     rc |= allocate(s->mobilePackingActiveCellMask, nc, "cudaMalloc mobile packing active-cell mask");
     rc |= allocate(s->mobilePackingCorrectionCellMask, nc, "cudaMalloc mobile packing correction-cell mask");
@@ -1897,13 +1866,7 @@ int allocateFields(DeviceState* s)
 
 
 
-    const int capacityGrid =
-        (s->particleCapacity + s->particleBlockThreads - 1)
-       /s->particleBlockThreads;
-    const int saturatedGrid = multiprocessorCount;
-    s->particleWorkGrid = capacityGrid < saturatedGrid
-      ? capacityGrid
-      : saturatedGrid;
+    s->particleWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads, multiprocessorCount);
     s->multiprocessorCount = multiprocessorCount;
     s->csrHeavyWorkerGrid = multiprocessorCount;
 
@@ -2709,9 +2672,8 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
         return 1;
     }
     const int groupsPerBlock = coldWallBlockThreads/8;
-    const int capacityGrid = s->particleCapacity/groupsPerBlock
-        + (s->particleCapacity % groupsPerBlock != 0);
-    s->coldWallWorkGrid = std::min(capacityGrid, s->multiprocessorCount*residentBlocks);
+    s->coldWallWorkGrid = particleWorkBlocks(s->particleCapacity, groupsPerBlock,
+        s->multiprocessorCount*residentBlocks);
     std::fprintf(stderr, "Cold-wall launch geometry: threads=%d blocksPerSM=%d grid=%d\n",
         coldWallBlockThreads, residentBlocks, s->coldWallWorkGrid);
     return 0;
@@ -2723,7 +2685,7 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
 
 int updateDynamicHeavyPolicy(DeviceState* s)
 {
-    if (s->csrHeavyReductionMode == 0)
+    if (!s->csrHeavyReductionEnabled)
     {
         return 0;
     }
@@ -3437,9 +3399,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
         releaseState(s);return 1;
     }
-    s->csrHeavyReductionMode = csrHeavyReductionMode;
     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
-    s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
     s->csrWarpAggregatedBinning = csrWarpAggregatedBinning;
     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
@@ -4502,12 +4462,11 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     if (particleGrid > 0)
     {
         if(s->csrCellLocalPathEnabled!=0) {
-            const int directory=s->splitPreDirectoryActive?1:0;
             const GpuTime poolInterval=dt;
             selectResidentPoissonPoolKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
             err=cudaGetLastError();
             if(err!=cudaSuccess){setLastError("select resident Poisson pool",err);return 1;}
-            if(launchCsrConditional(s,5+directory,block,directory,s->nBoundarySources>0,[&](cudaStream_t stream,bool heavy){
+            if(launchCsrConditional(s,[&](cudaStream_t stream,bool heavy){
                 if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
                 if(s->splitPreDirectoryActive) {
                     const size_t sharedBytes=6u*static_cast<size_t>((block+31)/32)*sizeof(GpuEnergy);

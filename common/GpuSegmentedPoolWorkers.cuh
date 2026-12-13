@@ -50,7 +50,7 @@ struct CsrPoolOperation
             {
                 accumulateCsrSplitLogicalPoolTask<PoissonMode>
                 (
-                    s, c, descriptor.begin, descriptor.end,
+                    s, c, descriptor.range.begin, descriptor.range.end,
                     collisionProbability, sums, collisionWarpPartials
                 );
             }
@@ -60,7 +60,7 @@ struct CsrPoolOperation
                     GPU_POOL_DIRECT_PARTICLE_INDEX;
                 accumulateCsrHeavyPoolTask<PoissonMode>
                 (
-                    s, c, descriptor.begin, descriptor.end,
+                    s, c, descriptor.range.begin, descriptor.range.end,
                     directParticleIndex, collisionProbability,
                     sums, collisionWarpPartials
                 );

@@ -7,7 +7,7 @@ template<bool GatherSurvivors = false>
 struct CsrMomentOperation
 {
     CsrReductionTask* current;
-    GPU_PIPELINE_REAL* warpPartials;
+    GPU_PIPELINE_REAL* energyWarpPartials;
     __device__ bool prepare(DeviceState& s, const int task)
     {
         *current = s.csrReductionTasks[task];
@@ -20,7 +20,7 @@ struct CsrMomentOperation
             GPU_PIPELINE_REAL sums[8];
             accumulateCsrHeavyMomentTask<GatherSurvivors>
             (
-                s, c, descriptor.begin, descriptor.end, sums, warpPartials
+                s, c, descriptor.range.begin, descriptor.range.end, sums, energyWarpPartials
             );
             if (threadIdx.x == 0)
             {
@@ -50,13 +50,13 @@ __global__ void accumulateCsrSegmentedMomentTasksPersistentKernel(DeviceState* s
 {
     DeviceState& s = *sp;
     __shared__ CsrReductionTask descriptor;
-    extern __shared__ GPU_PIPELINE_REAL warpPartials[];
-    CsrMomentOperation<GatherSurvivors> operation{&descriptor, warpPartials};
+    extern __shared__ GPU_PIPELINE_REAL energyWarpPartials[];
+    CsrMomentOperation<GatherSurvivors> operation{&descriptor, energyWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
 __device__ __forceinline__ void finalizeCsrMomentCell
-(DeviceState& s,const int c,GPU_PIPELINE_REAL* warpPartials)
+(DeviceState& s,const int c,GPU_PIPELINE_REAL* energyWarpPartials)
 {
 
     if (s.csrCellTaskCount[c] == 1) return;
@@ -75,7 +75,7 @@ __device__ __forceinline__ void finalizeCsrMomentCell
                 ];
             }
         }
-        blockReduceComponentSums<8>(sums, warpPartials);
+        blockReduceComponentSums<8>(sums, energyWarpPartials);
         if (threadIdx.x == 0)
         {
             publishParticleMomentsCell(s, c, sums);
@@ -85,11 +85,11 @@ __device__ __forceinline__ void finalizeCsrMomentCell
 
 struct CsrMomentFinalizeOperation
 {
-    GPU_PIPELINE_REAL* warpPartials;
+    GPU_PIPELINE_REAL* energyWarpPartials;
     __device__ bool prepare(DeviceState&, int) { return true; }
     __device__ void execute(DeviceState& s, const int multiIndex)
     {
-        finalizeCsrMomentCell(s,s.csrMultiTaskCellList[multiIndex],warpPartials);
+        finalizeCsrMomentCell(s,s.csrMultiTaskCellList[multiIndex],energyWarpPartials);
     }
 
 };
@@ -97,8 +97,8 @@ struct CsrMomentFinalizeOperation
 __global__ void finalizeCsrSegmentedMomentCellsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
-    extern __shared__ GPU_PIPELINE_REAL warpPartials[];
-    CsrMomentFinalizeOperation operation{warpPartials};
+    extern __shared__ GPU_PIPELINE_REAL energyWarpPartials[];
+    CsrMomentFinalizeOperation operation{energyWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
 }
 

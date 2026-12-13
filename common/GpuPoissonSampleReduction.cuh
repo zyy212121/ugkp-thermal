@@ -43,7 +43,7 @@ int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int dire
         if(error!=cudaSuccess){setLastError("sample Poisson particles",error);return 1;}
         return 0;
     }
-    return launchCsrConditional(s,8+directory,block,directory,0,[&](cudaStream_t queue,bool heavy){
+    return launchCsrConditional(s,[&](cudaStream_t queue,bool heavy){
         cudaError_t error=cudaSuccess;
         if (heavy)
         {

@@ -27,4 +27,20 @@ GPU_TILE_HD int hardwareReductionTile(const long long population, const int bloc
     const long long tile = shares*blockThreads;
     return tile > 2147483647LL ? 2147483647 : static_cast<int>(tile);
 }
+struct ReductionTileRange
+{
+    int begin, end;
+};
+
+GPU_TILE_HD int reductionTileCount(int count, int tile)
+{
+    return count > 0 ? 1 + (count - 1)/tile : 0;
+}
+
+GPU_TILE_HD ReductionTileRange reductionTileRange(int start, int end, int index, int tile)
+{
+    const int begin = start + index*tile;
+    return {begin, begin + (tile < end - begin ? tile : end - begin)};
+}
+
 #undef GPU_TILE_HD

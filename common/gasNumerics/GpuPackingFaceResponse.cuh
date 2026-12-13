@@ -262,14 +262,14 @@ __device__ int packingKickTrend(const DeviceState& s, const PackingFaceSide& sid
 // decision is a vote, regardless of the number of parcels.
 __device__ GpuReal packingTileUnitMass
 (
-    const DeviceState& s, const CsrReductionTask& task, int face, GpuTime dt,
+    const DeviceState& s, const PackingTileTask& task, int face, GpuTime dt,
     GpuReal budget, GpuReal* partials, bool& weighted
 )
 {
-    const PackingFaceSide side = packingFaceSide(s, face, task.source);
+    const PackingFaceSide side = packingFaceSide(s, face, task.side);
     GpuReal mass[1] = {};
     bool light = false;
-    for (int k = task.begin + threadIdx.x; k < task.end; k += blockDim.x)
+    for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
     {
         const auto kick = s.packingParcelKicks[k];
         if (kick.particle < 0) continue;
@@ -287,17 +287,17 @@ __device__ GpuReal packingTileUnitMass
 
 __device__ void packingTileSectionMass
 (
-    const DeviceState& s, const CsrReductionTask& task, int face, GpuTime dt,
+    const DeviceState& s, const PackingTileTask& task, int face, GpuTime dt,
     GpuReal lower, GpuReal upper, GpuReal* partials,
     GpuReal (&mass)[packingSectionNodes], bool& constant
 )
 {
-    const PackingFaceSide side = packingFaceSide(s, face, task.source);
+    const PackingFaceSide side = packingFaceSide(s, face, task.side);
     const GpuReal width = upper - lower;
     #pragma unroll
     for (int j = 0; j < packingSectionNodes; ++j) mass[j] = GPU_R(0.0);
     bool certified = true;
-    for (int k = task.begin + threadIdx.x; k < task.end; k += blockDim.x)
+    for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
     {
         const auto kick = s.packingParcelKicks[k];
         if (kick.particle < 0) continue;

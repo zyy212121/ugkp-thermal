@@ -5,15 +5,12 @@
 #include "CsrTaskParticle.cuh"
 __device__ int collisionDirectoryCount(const DeviceState& s,int c,int directory)
 {
-    if(!directory)return s.cellParticleOffset[c+1]-s.cellParticleOffset[c];
-    const int base=s.preBaseCellOffset[c+1]-s.preBaseCellOffset[c];
-    return base+(directory==2?0:s.cellParticleOffset[c+1]-s.cellParticleOffset[c]);
+    if (!directory) return ugkp::particleCellCount(s, c);
+    return ugkp::particleBaseCount(s, c) + (directory == 2 ? 0 : ugkp::particleCellCount(s, c));
 }
 __device__ int collisionDirectoryParticle(const DeviceState& s,int c,int pos,int directory)
 {
-    if(!directory)return s.sortedParticleIndex[s.cellParticleOffset[c]+pos];
-    const int base=s.preBaseCellOffset[c],count=s.preBaseCellOffset[c+1]-base;
-    return pos<count?ugkp::particleBaseSlot(s,base+pos):s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
+    return directory ? ugkp::particleSplitSlot(s, c, pos) : ugkp::particleCellSlot(s, c, pos);
 }
 template<bool SelectedPool>
 __device__ __forceinline__ void mergeCollisionCentralParticle(DeviceState& s,int c,int i,GpuReal (&q)[SelectedPool?6:5])
@@ -82,9 +79,9 @@ struct CsrCollisionMomentTask
     __device__ void execute(DeviceState& s,int task)
     {
         const auto d=*current;GpuReal q[5]={};
-        for(int pos=d.begin+threadIdx.x;pos<d.end;pos+=blockDim.x)
+        for(int pos=d.range.begin+threadIdx.x;pos<d.range.end;pos+=blockDim.x)
             policy.visit(s,d.cell,csrTaskParticle(s,d,pos),q);
-        blockReduceCollisionMoments<5>(q,scratch,d.end-d.begin);
+        blockReduceCollisionMoments<5>(q,scratch,d.range.end-d.range.begin);
         if(!threadIdx.x)
         {
             if(s.csrCellTaskCount[d.cell]==1)policy.publish(s,d.cell,q);

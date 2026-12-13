@@ -30,20 +30,20 @@ __global__ void countCsrReductionTasksKernel(DeviceState* sp, const int GPU_DIRE
     if (tile <= 0) asm("trap;");
     if (GPU_DIRECTORY_SELECTOR == GPU_DIRECTORY_FULL)
     {
-        const int count = s.cellParticleOffset[c + 1] - s.cellParticleOffset[c];
-        s.csrCellTaskCount[c] = count > 0 ? 1 + (count - 1)/tile : 0;
+        const int count = ugkp::particleCellCount(s, c);
+        s.csrCellTaskCount[c] = reductionTileCount(count, tile);
         return;
     }
-    const int baseCount = s.preBaseCellOffset[c + 1] - s.preBaseCellOffset[c];
+    const int baseCount = ugkp::particleBaseCount(s, c);
 #if GPU_DIRECTORY_HAS_BASE_ONLY
-    const int baseTasks = baseCount > 0 ? 1 + (baseCount - 1)/tile : 0;
+    const int baseTasks = reductionTileCount(baseCount, tile);
     if (GPU_DIRECTORY_SELECTOR == static_cast<int>(HeavyDirectoryKind::baseOnly))
     {
         s.csrCellTaskCount[c] = baseTasks;
         return;
     }
 #endif
-    const int injectionCount = s.cellParticleOffset[c + 1] - s.cellParticleOffset[c];
+    const int injectionCount = ugkp::particleCellCount(s, c);
     const int totalCount = baseCount + injectionCount;
-    s.csrCellTaskCount[c] = totalCount > 0 ? 1 + (totalCount - 1)/tile : 0;
+    s.csrCellTaskCount[c] = reductionTileCount(totalCount, tile);
 }
