@@ -92,6 +92,12 @@ __global__ void contactConvergenceFinish(int count,const SolidContactConvergence
 }
 
 }
+void fitSolidThermalBlocks(WorkPlan& work){
+    auto& width=work.thermalBlockThreads;
+    fitWorkBlock("gpuThermalBlockThreads",width,thermalConvergenceParts,sizeof(SolidThermalConvergence));
+    fitWorkBlock("gpuThermalBlockThreads",width,evaluateResidentProperties);
+    fitWorkBlock("gpuThermalBlockThreads",width,contactConvergenceParts,3*sizeof(double));
+}
 struct SolidThermalProperties::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;int knotCount=0;
     Array<double> temperatures[4],values[4],knots;Array<ThermalPropertyTable> tables;

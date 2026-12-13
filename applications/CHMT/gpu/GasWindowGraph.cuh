@@ -1,6 +1,12 @@
 #pragma once
 
 namespace chmt {
+namespace transport {
+#include "../../../common/GpuGasLaunchConfiguration.cuh"
+}
+void fitGasWindowBlocks(ugkp::gpu::WorkPlan& work,bool sst){
+    transport::fitGasAdvanceBlocks<SharedGasDeviceView>(work,sst?3:0);
+}
 namespace gas_window_detail {
 template<class T> inline T* writable(const T* value){return const_cast<T*>(value);}
 __global__ void reserve(GasWindowProgress* progress,std::size_t capacity){

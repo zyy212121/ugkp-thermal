@@ -27,18 +27,29 @@ struct WorkPlan {
     }
 };
 inline WorkPlan& workPlan() { static WorkPlan value; return value; }
+void fitChtGasBlocks(WorkPlan&,int);
+void fitSolidThermalBlocks(WorkPlan&);
 void fitGeometryBlocks(WorkPlan&);
 void fitRadiationBlocks(WorkPlan&);
 void fitAnchorBlocks(WorkPlan&);
 #ifdef __CUDACC__
 template<class Kernel>
-inline cudaError_t fitResidentBlock(const char* key,int& threads,Kernel kernel,int& resident,int group=1){
+inline cudaError_t fitResidentBlock(const char* key,int& threads,Kernel kernel,int& resident,int group=1,
+    std::size_t sharedPerThread=0){
     if(threads<group||threads%group)return cudaErrorInvalidConfiguration;
-    int width=threads;
-    for(;;){
-        const auto status=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,kernel,width,0);
+    int width=threads,sharedLimit=threads;
+    if(sharedPerThread){
+        cudaFuncAttributes attr{};
+        const auto status=cudaFuncGetAttributes(&attr,kernel);
         if(status!=cudaSuccess)return status;
-        if(resident>0)break;
+        sharedLimit=int(attr.maxDynamicSharedSizeBytes/sharedPerThread);
+    }
+    for(;;){
+        if(width<=sharedLimit){
+            const auto status=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,kernel,width,width*sharedPerThread);
+            if(status!=cudaSuccess)return status;
+            if(resident>0)break;
+        }
         if(width<=group)return cudaErrorLaunchOutOfResources;
         int next=group;
         while(next*2<width)next*=2;
@@ -52,9 +63,9 @@ inline cudaError_t fitResidentBlock(const char* key,int& threads,Kernel kernel,i
     return cudaSuccess;
 }
 template<class Kernel>
-inline void fitWorkBlock(const char* key,int& threads,Kernel kernel){
+inline void fitWorkBlock(const char* key,int& threads,Kernel kernel,std::size_t sharedPerThread=0){
     int resident=0;
-    const auto status=fitResidentBlock(key,threads,kernel,resident);
+    const auto status=fitResidentBlock(key,threads,kernel,resident,1,sharedPerThread);
     if(status!=cudaSuccess)throw std::runtime_error(std::string(key)+": "+cudaGetErrorString(status));
 }
 #endif

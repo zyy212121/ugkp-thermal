@@ -20,6 +20,7 @@
 #include <memory>
 #include "../../../common/thermal/ThermalCouplingSchedule.H"
 namespace chmt {
+void fitGasWindowBlocks(ugkp::gpu::WorkPlan&,bool);
 void fitMaterialBlocks(ugkp::gpu::WorkPlan&);
 void fitMechanicalBlocks(ugkp::gpu::WorkPlan&);
 namespace io {
@@ -107,13 +108,14 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE,false));
     const auto plan=Foam::readGpuSchedulingConfiguration(scheduling);
     auto& work=ugkp::gpu::workPlan();
-    ugkp::gpu::fitGeometryBlocks(work);
     Foam::IOdictionary particlePhysics(Foam::IOobject("particleProperties",time.constant(),time,
         plan.pureGasOnly ? Foam::IOobject::READ_IF_PRESENT : Foam::IOobject::MUST_READ,
         Foam::IOobject::NO_WRITE,false));
     normalizeParticleInput(particlePhysics);
     const auto momentumInput=ugkp::solverControls::readMomentumTransport(time,*candidate.gasMesh,fluidProperties,&d);
     readSharedPhasePhysics(candidate.model,momentumInput,particlePhysics,!plan.pureGasOnly);
+    if(candidate.model.physics.enableGas)fitGasWindowBlocks(work,candidate.model.physics.enableSst);
+    ugkp::gpu::fitGeometryBlocks(work);
 
 
     auto& particlePlan=candidate.model.particlePhase;

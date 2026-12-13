@@ -163,6 +163,8 @@ int main(int argc, char *argv[])
             << "host mirrors, restart, and log."
             << exit(FatalError);
 #else
+        auto& launchPlan = ugkp::gpu::workPlan();
+        ugkp::gpu::fitChtGasBlocks(launchPlan, gasTurbulenceModel);
         const label gpuResidentParticleCapacity =
             gpuScheduling.particleCapacity;
 
@@ -424,11 +426,14 @@ int main(int argc, char *argv[])
                     "solidThermalCoupling"
                 );
             interfaces = gpuThermal::readCoupledInterfaces(resolvedCoupling, mesh);
-            resolvedCoupling.set
-            (
-                "radiationEnabled",
-                radiationProperties.lookupOrDefault<bool>("enabled", false)
-            );
+            ugkp::gpu::fitSolidThermalBlocks(launchPlan);
+            const bool enableDom = radiationProperties.lookupOrDefault<bool>("enabled", false);
+            if (enableDom)
+            {
+                if (!gpuResidentPureGasOnly) ugkp::gpu::fitAnchorBlocks(launchPlan);
+                ugkp::gpu::fitRadiationBlocks(launchPlan);
+            }
+            resolvedCoupling.set("radiationEnabled", enableDom);
             resolvedCoupling.set
             (
                 "radiation",
