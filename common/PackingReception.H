@@ -6,6 +6,7 @@ namespace ugkp
 struct PackingBedCell
 {
     double mobile, fixed, incoming;
+    double incidentMass, fluctuationEnergy;
     double momentum[3], impulse[3];
     double predictor[3], trial[3], trialNorm, trialWork;
 };

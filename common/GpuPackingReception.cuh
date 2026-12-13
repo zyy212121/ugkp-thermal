@@ -76,6 +76,16 @@ __global__ void measurePackingBedKernel(DeviceState* sp)
     }
 }
 
+__device__ inline double packingBedThetaIncrement(const ugkp::PackingBedCell& bed)
+{
+    return (2.0/3.0)*fmax(0.,bed.fluctuationEnergy)/(bed.mobile+bed.incidentMass);
+}
+
+__device__ inline double packingNormalImpulse(const ugkp::PackingBedCell& bed,const double* normal)
+{
+    return bed.impulse[0]*normal[0]+bed.impulse[1]*normal[1]+bed.impulse[2]*normal[2];
+}
+
 template<bool Pressure>
 __global__ void solvePackingBedKernel(DeviceState* sp)
 {
@@ -92,10 +102,12 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
             const int k=base+threadIdx.x;
             int i=0, donor=0, target=0;
             double impulse=0, m=0, approach=0, normal[3]={};
+            double priorBed=0, priorSource=0;
             bool resetTrial=false;
             if (k<count)
             {
-                i=r.bucket[1+k];
+                const int entry=r.bucket[1+k];
+                i=entry<0 ? ~entry : entry;
                 const int p=Pressure ? r.crossings[1+i] : r.next[i];
                 target=s.cellFaceNeighbor[p];
                 donor=s.pCellId[i];
@@ -118,6 +130,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                     m=packingMassAsDouble(s.pm[i]);
                     if (approach>8*std::numeric_limits<GPU_OPERATOR_REAL>::epsilon()*scale)
                     {
+                        priorBed=packingNormalImpulse(bed,normal);
+                        if (source.incoming>0) priorSource=packingNormalImpulse(source,normal);
                         impulse=m*approach;
                         if constexpr (Pressure)
                         {
@@ -181,6 +195,11 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                 auto& bed=r.bed[target];
                 auto& source=r.bed[donor];
                 const double total=bed.mobile+bed.fixed;
+                if (r.bucket[1+k]>=0)
+                {
+                    r.bucket[1+k]=~i;
+                    atomicAdd(&bed.incidentMass,m);
+                }
                 for (int a=0;a<3;++a)
                 {
                     const double j=impulse*normal[a];
@@ -196,8 +215,34 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                 changed=true;
             }
             __syncthreads();
+            if (impulse>0)
+            {
+                auto& bed=r.bed[target];
+                auto& source=r.bed[donor];
+                const double total=bed.mobile+bed.fixed;
+                const double bedShift=(packingNormalImpulse(bed,normal)-priorBed)*bed.mobile/(total*total);
+                const double halfKick=0.5*impulse/m;
+                double work=approach-halfKick-0.5*bedShift;
+                if (source.incoming>0)
+                {
+                    const double shift=(packingNormalImpulse(source,normal)-priorSource)/(source.mobile+source.fixed);
+                    const double shared=fmin(0.,shift+halfKick);
+                    if (shared<0) atomicAdd(&source.fluctuationEnergy,impulse*shared);
+                    work+=shift-shared;
+                }
+                atomicAdd(&bed.fluctuationEnergy,impulse*work);
+            }
         }
         if (!__syncthreads_or(changed)) break;
+    }
+    for (int k=threadIdx.x;k<count;k+=blockDim.x)
+    {
+        const int entry=r.bucket[1+k];
+        if (entry>=0) continue;
+        const int i=~entry;
+        r.bucket[1+k]=i;
+        const int p=Pressure ? r.crossings[1+i] : r.next[i];
+        s.pTheta[i]+=packingBedThetaIncrement(r.bed[s.cellFaceNeighbor[p]]);
     }
 }
 
@@ -217,7 +262,8 @@ __global__ void applyPackingBedKernel(DeviceState* sp)
         const int c=s.pCellId[i];
         if (c<0 || c>=s.nCells) continue;
         const auto& b=r.bed[c];
-        if (!(b.mobile>0)) continue;
+        if (!(b.incidentMass>0)) continue;
+        s.pTheta[i]+=packingBedThetaIncrement(b);
         const double total=b.mobile+b.fixed;
         const double dx=b.impulse[0]/total, dy=b.impulse[1]/total, dz=b.impulse[2]/total;
         if (dx==0 && dy==0 && dz==0) continue;
