@@ -24,7 +24,12 @@ __host__ __device__
 #endif
 inline Real wallImpactAcceptance(Real occupiedFraction, Real liquidThreshold, bool solidImpact)
 {
-    return wallContactAcceptance(occupiedFraction, solidImpact ? Real(1) : liquidThreshold);
+    if (solidImpact) return wallContactAcceptance(occupiedFraction, Real(1));
+    const Real u = wallContactAcceptance(occupiedFraction, liquidThreshold);
+    const Real x = Real(1) - u;
+    const Real fit = Real(1) + x*(Real(0.812) + x*(Real(0.437282)
+                  + x*(Real(0.980000) - x*Real(2.196485))));
+    return (u*u*u)*fit;
 }
 
 template<class Real>
