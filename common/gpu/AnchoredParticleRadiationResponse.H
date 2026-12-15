@@ -1,4 +1,5 @@
 #pragma once
+#include "RadiationPrecision.H"
 #include "../GpuParticleThermalCarry.H"
 #include <cmath>
 #include "MaterialPublicationResolution.H"
@@ -29,6 +30,16 @@ template<class Real> struct AnchoredRadiationSample {
     RadiationEnergyDomain<Real> domain{};
     bool withinDomain=false,publicationValid=true;
 };
+struct SerialAnchorSum {
+    static constexpr int rank=0,width=1;
+    template<class... Values> UGKP_ANCHORED_RAD_HD void combine(bool&,Values&...)const {}
+    template<class Real,class Term>
+    UGKP_ANCHORED_RAD_HD Real orderedSum(int count,Term term,bool& valid)const {
+        Real total=0;
+        for(int i=0;i<count;++i)total+=term(i,valid);
+        return total;
+    }
+};
 template<class Real,class Caloric,class Entries=const RadiationEntryParticle<Real>*>
 struct AnchoredParticleRadiationResponse {
     Entries entries{};
@@ -58,10 +69,12 @@ struct AnchoredParticleRadiationResponse {
 
         return coldProfileCapacityToBound<Real>(base,caloric.enthalpy(heating?maximumTemperature:minimumTemperature),heating,carry);
     }
-    UGKP_ANCHORED_RAD_HD RadiationEnergyDomain<Real> domain()const {
+    template<class Sum=SerialAnchorSum>
+    UGKP_ANCHORED_RAD_HD RadiationEnergyDomain<Real> domain(Sum sum={})const {
         RadiationEnergyDomain<Real> d;
         CompensatedValue<Real> lower,upper,mass,temperatureMass,grid;
-        for(int i=0;i<count;++i){
+        const unsigned end=count>0?unsigned(count):0;
+        for(unsigned i=sum.rank;i<end;i+=sum.width){
             const auto p=entries[i];
             if(!p.eligible)continue;
             if(p.profile.nodes){
@@ -79,17 +92,22 @@ struct AnchoredParticleRadiationResponse {
             upper.addProduct(p.mass,specificCapacity(p,true));
             mass.add(p.mass);
         }
+        bool valid=true;
+        sum.combine(valid,lower,upper,mass,temperatureMass,grid);
         d.lower=lower.high;d.upper=upper.high;d.mass=mass.high;d.massLow=mass.low;
         d.entryTemperatureGridAllowance=grid.high;
         if(d.mass>Real(0))d.entryTemperature=temperatureMass.dividedBy(mass).high;
         return d;
     }
     UGKP_ANCHORED_RAD_HD AnchoredRadiationSample<Real> operator()(Real q)const {return evaluate(q,domain());}
-    UGKP_ANCHORED_RAD_HD AnchoredRadiationSample<Real> evaluate(Real q,const RadiationEnergyDomain<Real>& cachedDomain)const {
+    template<class Sum=SerialAnchorSum>
+    // Keep the per-trial scan in the caller so its particle view stays local.
+#if defined(__CUDACC__)
+    __forceinline__
+#endif
+    UGKP_ANCHORED_RAD_HD AnchoredRadiationSample<Real> evaluate(
+        Real q,const RadiationEnergyDomain<Real>& cachedDomain,Sum sum={})const {
         AnchoredRadiationSample<Real> out;out.requestedEnergy=q;out.domain=cachedDomain;out.mass=out.domain.mass;
-
-
-
         out.temperatureGridAllowance=out.domain.entryTemperatureGridAllowance;
         out.withinDomain=out.domain.contains(q);
 
@@ -97,8 +115,9 @@ struct AnchoredParticleRadiationResponse {
         const bool heating=q>=Real(0);
         const Real bound=heating?out.domain.upper:out.domain.lower;
         out.fraction=bound!=Real(0)?q/bound:Real(0);
-        CompensatedValue<Real> energy,temperatureMass,grid{out.domain.entryTemperatureGridAllowance,0};
-        for(int i=0;i<count;++i){
+        CompensatedValue<Real> energy,temperatureMass,grid{sum.rank==0?out.domain.entryTemperatureGridAllowance:Real(0),0};
+        const unsigned end=count>0?unsigned(count):0;
+        for(unsigned i=sum.rank;i<end;i+=sum.width){
             const auto p=entries[i];
             if(!p.eligible)continue;
             if(p.profile.nodes){
@@ -120,6 +139,7 @@ struct AnchoredParticleRadiationResponse {
             grid.addProduct(p.mass,resolution);
             temperatureMass.addProduct(p.mass,Real(ugkwp::effectiveParticleTemperature(candidate,caloric)));
         }
+        sum.combine(out.publicationValid,energy,temperatureMass,grid);
         out.actualEnergy=energy.high;
         out.temperatureGridAllowance=grid.high;
         if(out.mass>Real(0))out.temperature=temperatureMass.dividedBy({out.mass,out.domain.massLow}).high;

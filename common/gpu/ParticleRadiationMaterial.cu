@@ -8,8 +8,10 @@
 #include <cub/device/device_scan.cuh>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
 #include <atomic>
 #include "AnchoredMaterialKernels.cuh"
+#include "KernelResources.cuh"
 namespace ugkp { namespace gpu { namespace {
 unsigned long long nextMaterialGraphOwner(){static std::atomic<unsigned long long> next{1};return next.fetch_add(1,std::memory_order_relaxed);}
 void checkedMaterial(cudaError_t status){if(status!=cudaSuccess)throw std::runtime_error(std::string("CUDA particle radiation: ")+cudaGetErrorString(status));}
@@ -66,11 +68,36 @@ __global__ void sumEscapedBoundaryEnergy(int count,RadiationReal elapsed,const R
     *escaped=other;
 }
 
+template<class View> constexpr std::size_t anchorSharedPerThread=
+    (std::is_same_v<View,RadiationDeviceView>?5:3)*sizeof(BlockAnchorSum::Value);
+
+template<class View> void fitAnchorPass(int& width){
+    fitWorkBlock("gpuRadiationBlockThreads",width,anchorDispatch<View>);
+    fitWorkBlock("gpuRadiationBlockThreads",width,anchorWorkers<View>,anchorSharedPerThread<View>);
+}
+template<class View> int anchorWorkerCount(int cells,int width){
+    KernelResources resources;
+    checkedMaterial(kernelResources(anchorWorkers<View>,width,width*anchorSharedPerThread<View>,resources));
+    if(resources.blocksPerMultiprocessor<=0)throw std::runtime_error("no resident radiation material workers");
+    return std::min(cells,resources.multiprocessors*resources.blocksPerMultiprocessor);
+}
+template<class View> void enqueueAnchorPass(const AnchorWindowDescriptor* window,View view,
+    int cells,int width,int workers,int* storage,cudaStream_t stream){
+    if(!cells)return;
+    AnchorQueue queue{};
+    if(workers){
+        // The CSR cursor and both list counts are contiguous. No host count readback.
+        checkedMaterial(cudaMemsetAsync(storage,0,AnchorQueue::counters*sizeof(int),stream));
+        queue={storage,storage+1,storage+2,storage+AnchorQueue::counters,workers};
+    }
+    anchorDispatch<<<1+(cells-1)/width,width,0,stream>>>(window,view,queue);
+    if(workers)anchorWorkers<<<workers,width,width*anchorSharedPerThread<View>,stream>>>(window,view,queue);
+}
+
 }
 void fitAnchorBlocks(WorkPlan& work){
-    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorUpdate);
-    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorInitializeWindow);
-    fitWorkBlock("gpuRadiationBlockThreads",work.radiationBlockThreads,anchorInitialize);
+    fitAnchorPass<RadiationDeviceView>(work.radiationBlockThreads);
+    fitAnchorPass<RadiationThermalIterationDeviceView>(work.radiationBlockThreads);
 }
 struct ParticleRadiationMaterial::Implementation {
     ParticleRadiationSolveControls controls;
@@ -100,7 +127,8 @@ struct ParticleRadiationMaterial::Implementation {
         checkedMaterial(cudaGetLastError());
     }
     MaterialArray<RadiationEntryParticle<GpuReal>> anchors;
-    MaterialArray<int> anchorOffsets;
+    MaterialArray<int> anchorOffsets,anchorWork;
+    int initWorkers=0,updateWorkers=0;
     MaterialArray<RadiationEnergyDomain<RadiationReal>> anchorDomains;
     MaterialArray<RadiationMaximum> maximumA,maximumB;
     MaterialArray<RadiationReal> actualEnergy,entryB,slope,plusSlope,minusSlope,linearizedEmission,thermalFeedback,materialResidual,materialRelativeResidual,maximumMaterialResidual,finalFraction;
@@ -198,7 +226,13 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
  d.anchorCutoff=input.activeEpsilonMinimum;d.anchorParcels=input.response.enabled;d.anchorCp=input.heatFactor;d.anchorMinimum=input.minimumTemperature;d.anchorMaximum=input.maximumTemperature;d.anchorDt=RadiationReal(input.elapsed);d.anchorState=v;d.cells=n;d.faces=faces;
  const int width=workPlan().radiationBlockThreads;
  const bool borrowEntries=input.response.enabled&&d.preparingParent;
+ d.initWorkers=d.updateWorkers=0;
  if(input.response.enabled){
+  if(n){
+   d.anchorWork.reserve(std::size_t(n)+AnchorQueue::counters);
+   d.initWorkers=anchorWorkerCount<RadiationDeviceView>(n,width);
+   d.updateWorkers=anchorWorkerCount<RadiationThermalIterationDeviceView>(n,width);
+  }
   if(borrowEntries)d.anchors.clear();else d.anchors.reserve(std::max(1,input.response.capacity));
   if(!input.response.cellOffsets||input.response.deviceView)d.buildResponseIndex(input.response,n);
   if(!d.preparingParent){
@@ -210,17 +244,18 @@ RadiationThermalCouplingDeviceView ParticleRadiationMaterial::beginAnchoredWindo
   d.anchors.reserve(std::max(1,n));
   if(!d.preparingParent)anchorLumped<<<(n+1+width-1)/width,width,0,d.stream>>>(n,v.mass,v.temperature,d.anchorOffsets.ptr,d.anchors.ptr);
  }
- if(n&&!d.preparingParent){anchorInitialize<<<(n+width-1)/width,width,0,d.stream>>>(n,d.anchorParcels,d.anchorCp,d.anchors.ptr,d.anchorOffsets.ptr,d.anchorMinimum,d.anchorMaximum,d.anchorDt,d.optical.deviceTable(),v,d.arrays(),input.response);}
- if(!d.preparingParent)checkedMaterial(cudaMemsetAsync(d.maximumMaterialResidual.ptr,0,sizeof(RadiationReal),d.stream));checkedMaterial(cudaGetLastError());d.anchorActive=true;d.resultReady=false;d.escapedReady=false;
-
-
  d.windowDescriptor.reserve(1);
  AnchorWindowDescriptor window{n,d.anchorParcels,d.anchorCp,d.anchorMinimum,d.anchorMaximum,d.anchorDt,d.anchors.ptr,d.anchorOffsets.ptr,d.optical.deviceTable(),d.arrays(),d.deviceElapsed,d.diagnostics};
  window.residentEntries=input.response;
  if(borrowEntries)window.residentIndices=d.responseIndices.ptr;
  d.transfer.upload(d.windowDescriptor.ptr,&window,sizeof(window));
+ if(!d.preparingParent){
+  enqueueAnchorPass(d.windowDescriptor.ptr,v,n,width,d.initWorkers,d.anchorWork.ptr,d.stream);
+  checkedMaterial(cudaMemsetAsync(d.maximumMaterialResidual.ptr,0,sizeof(RadiationReal),d.stream));
+ }
+ checkedMaterial(cudaGetLastError());d.anchorActive=true;d.resultReady=false;d.escapedReady=false;
  const std::vector<const void*> pointers{
-  d.windowDescriptor.ptr,d.anchors.ptr,d.anchorOffsets.ptr,d.anchorDomains.ptr,
+  d.anchorParcels?d.anchorWork.ptr:nullptr,d.windowDescriptor.ptr,d.anchors.ptr,d.anchorOffsets.ptr,d.anchorDomains.ptr,
   d.energy.ptr,d.actualEnergy.ptr,d.next.ptr,d.entryB.ptr,d.slope.ptr,d.plusSlope.ptr,d.minusSlope.ptr,
   d.linearizedEmission.ptr,d.thermalFeedback.ptr,d.materialResidual.ptr,d.materialRelativeResidual.ptr,
   d.maximumMaterialResidual.ptr,d.finalFraction.ptr,
@@ -246,7 +281,7 @@ ExecutionGraphNode ParticleRadiationMaterial::appendWindowStartTo(ExecutionGraph
   if(d.preparedResponse.enabled){
    anchorDirectory<<<(n+1+width-1)/width,width,0,d.stream>>>(d.preparedResponse,n,d.responseOffsets.ptr,d.anchorOffsets.ptr);
   }else anchorLumped<<<(n+1+width-1)/width,width,0,d.stream>>>(n,d.anchorState.mass,d.anchorState.temperature,d.anchorOffsets.ptr,d.anchors.ptr);
-  if(n)anchorInitializeWindow<<<(n+width-1)/width,width,0,d.stream>>>(d.windowDescriptor.ptr,d.anchorState);
+  enqueueAnchorPass(d.windowDescriptor.ptr,d.anchorState,n,width,d.initWorkers,d.anchorWork.ptr,d.stream);
   checkedMaterial(cudaMemsetAsync(d.maximumMaterialResidual.ptr,0,sizeof(RadiationReal),d.stream));checkedMaterial(cudaGetLastError());
  });
 }
@@ -270,7 +305,7 @@ void* ParticleRadiationMaterial::producerStream()const noexcept{return data_->st
 ExecutionGraphNode ParticleRadiationMaterial::appendAnchoredIteration(ExecutionGraph graph,ExecutionGraphNode dependency,void* producer,const RadiationThermalIterationDeviceView& view){
  auto& d=*data_;const auto stream=static_cast<cudaStream_t>(producer);const int width=workPlan().radiationBlockThreads;
  return executionGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&](){
-  if(d.cells)anchorUpdate<<<(d.cells+width-1)/width,width,0,stream>>>(d.windowDescriptor.ptr,view);
+  enqueueAnchorPass(d.windowDescriptor.ptr,view,d.cells,width,d.updateWorkers,d.anchorWork.ptr,stream);
   enqueueOrderedMaximum(d.cells,d.materialEffectiveRelative.ptr,nullptr,0,d.maximumMaterialResidual.ptr,
       d.maximumA.ptr,d.maximumB.ptr,width,stream);
   checkedMaterial(cudaGetLastError());});
