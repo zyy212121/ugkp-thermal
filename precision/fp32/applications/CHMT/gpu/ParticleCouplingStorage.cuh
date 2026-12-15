@@ -83,15 +83,14 @@ public:
         if(!inlet.faces.empty()){
             const std::vector<double> fractionWire(inlet.volumeFraction.begin(),inlet.volumeFraction.end());
             std::vector<int> cells;std::vector<double> px,py,pz,u(inlet.faces.size(),0),
-                temperature(inlet.faces.size(),inlet.temperature),theta(inlet.faces.size(),std::isfinite(inlet.theta)&&inlet.theta>0?inlet.theta:0),
-                diameter(inlet.faces.size(),config.diameter);
+                temperature(inlet.faces.size(),inlet.temperature),theta(inlet.faces.size(),std::isfinite(inlet.theta)&&inlet.theta>0?inlet.theta:0);
             for(int f:inlet.faces){
                 const int cell=state.gasMesh.owner.at(f);cells.push_back(cell);
                 const auto x=state.gasMesh.faceCentres.at(f)+(state.gasMesh.cellCentres.at(cell)-state.gasMesh.faceCentres.at(f))*1e-6;
                 px.push_back(x.x);py.push_back(x.y);pz.push_back(x.z);
             }
             if(!result(ugkwpGpuResidentStrictUploadBoundarySources(owner_,inlet.faces.size(),cells.data(),inlet.faces.data(),
-                px.data(),py.data(),pz.data(),u.data(),u.data(),u.data(),temperature.data(),theta.data(),diameter.data(),u.data()),error)
+                px.data(),py.data(),pz.data(),u.data(),u.data(),u.data(),temperature.data(),theta.data(),u.data()),error)
                 ||!result(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity(owner_,inlet.velocitySpecified,
                     inlet.velocity[0],inlet.velocity[1],inlet.velocity[2]),error)
 )return false;

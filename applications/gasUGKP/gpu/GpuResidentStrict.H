@@ -157,7 +157,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceD,
     const double* sourceMassRate
 );
 
@@ -679,13 +678,8 @@ protected:
                 mesh,
                 epsS,
                 U,
-                Tp,
                 theta,
-                dMeanCell,
                 rhoSolid,
-                particleDiameterFallback,
-                thetaMin,
-                injectionTheta,
                 injectionTp,
                 TpMin
             );
@@ -2316,13 +2310,8 @@ protected:
         const fvMesh& mesh,
         const volScalarField& epsS,
         const volVectorField& U,
-        const volScalarField& Tp,
         const volScalarField& theta,
-        const volScalarField& dMeanCell,
         const scalar rhoSolid,
-        const scalar particleDiameterFallback,
-        const scalar thetaMin,
-        const scalar injectionTheta,
         const scalar injectionTp,
         const scalar TpMin
     )
@@ -2343,7 +2332,6 @@ protected:
         DynamicList<scalar> sourceUz;
         DynamicList<scalar> sourceT;
         DynamicList<scalar> sourceTheta;
-        DynamicList<scalar> sourceD;
         DynamicList<scalar> sourceMassRate;
 
         const vectorField& faceCentres = mesh.faceCentres();
@@ -2374,7 +2362,6 @@ protected:
             const label start = mesh.boundaryMesh()[patchI].start();
             const fvPatchVectorField& UPatch = U.boundaryField()[patchI];
             const fvPatchScalarField& thetaPatch = theta.boundaryField()[patchI];
-            const fvPatchScalarField& dPatch = dMeanCell.boundaryField()[patchI];
 
             forAll(faceCells, i)
             {
@@ -2400,20 +2387,6 @@ protected:
                 if (((x - faceCentres[faceI]) & toCell) < scalar(0))
                 {
                     x = faceCentres[faceI] + n*(scalar(1.0e-6)*h);
-                }
-
-                scalar dValue = dPatch[i];
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = dMeanCell.primitiveField()[cellI];
-                }
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = particleDiameterFallback;
-                }
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = scalar(1.0e-6);
                 }
 
                 scalar Tvalue = injectionTp;
@@ -2445,7 +2418,6 @@ protected:
                 sourceUz.append(particleVelocity.z());
                 sourceT.append(max(Tvalue, max(TpMin, SMALL)));
                 sourceTheta.append(thetaValue);
-                sourceD.append(dValue);
                 sourceMassRate.append(incomingMassRate);
                 totalMassRate += incomingMassRate;
             }
@@ -2461,7 +2433,6 @@ protected:
         Field<double> sourceUzField(sourceUz.size());
         Field<double> sourceTField(sourceT.size());
         Field<double> sourceThetaField(sourceTheta.size());
-        Field<double> sourceDField(sourceD.size());
         Field<double> sourceMassRateField(sourceMassRate.size());
 
         forAll(sourceCellList, i)
@@ -2476,7 +2447,6 @@ protected:
             sourceUzField[i] = sourceUz[i];
             sourceTField[i] = sourceT[i];
             sourceThetaField[i] = sourceTheta[i];
-            sourceDField[i] = sourceD[i];
             sourceMassRateField[i] = sourceMassRate[i];
         }
 
@@ -2496,7 +2466,6 @@ protected:
                 sourceUzField.begin(),
                 sourceTField.begin(),
                 sourceThetaField.begin(),
-                sourceDField.begin(),
                 sourceMassRateField.begin()
             ),
             "upload GPU resident boundary particle sources"

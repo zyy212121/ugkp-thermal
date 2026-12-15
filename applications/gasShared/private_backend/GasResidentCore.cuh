@@ -604,7 +604,6 @@ struct DeviceState
     GpuReal* sourceUz = nullptr;
     GpuReal* sourceT = nullptr;
     GpuReal* sourceTheta = nullptr;
-    GpuReal* sourceD = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -1285,7 +1284,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->sourceUz);
     release(s->sourceT);
     release(s->sourceTheta);
-    release(s->sourceD);
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -3752,7 +3750,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceD,
     const double* sourceMassRate
 )
 {
@@ -3775,7 +3772,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     release(s->sourceUz);
     release(s->sourceT);
     release(s->sourceTheta);
-    release(s->sourceD);
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -3802,7 +3798,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
      || sourceUz == nullptr
      || sourceT == nullptr
      || sourceTheta == nullptr
-     || sourceD == nullptr
      || sourceMassRate == nullptr
     )
     {
@@ -3821,7 +3816,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     rc |= allocate(s->sourceUz, n, "cudaMalloc strict sourceUz");
     rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
     rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
-    rc |= allocate(s->sourceD, n, "cudaMalloc strict sourceD");
     rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
     rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -3847,7 +3841,6 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     rc |= copyToDevice(s->sourceUz, sourceUz, n, "cudaMemcpy strict sourceUz");
     rc |= copyToDevice(s->sourceT, sourceT, n, "cudaMemcpy strict sourceT");
     rc |= copyToDevice(s->sourceTheta, sourceTheta, n, "cudaMemcpy strict sourceTheta");
-    rc |= copyToDevice(s->sourceD, sourceD, n, "cudaMemcpy strict sourceD");
     rc |= copyToDevice(s->sourceMassRate, sourceMassRate, n, "cudaMemcpy strict sourceMassRate");
     if (rc != 0)
     {

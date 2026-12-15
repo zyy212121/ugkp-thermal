@@ -157,7 +157,7 @@ __global__ void injectBoundaryParticlesKernel
         resetParticleThermalEnthalpyResidual(s, slot, 0);
         s.pTheta[slot] = sourceTheta;
         resetSeparateContactAge(s, slot, 0);
-        s.pd[slot] = sampleDiameterAroundDevice(s, finiteOr(s.sourceD[j], s.particleDiameterFallback), rng);
+        s.pd[slot] = sampleDiameterAroundDevice(s, s.particleDiameterFallback, rng);
         s.pm[slot] = injectionParcelMass;
         s.pCellId[slot] = sourceCell;
         s.pStatus[slot] = 1;
