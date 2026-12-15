@@ -68,7 +68,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const int* sourceFace, const double* sourcePx, const double* sourcePy,
     const double* sourcePz, const double* sourceUx, const double* sourceUy,
     const double* sourceUz, const double* sourceT, const double* sourceTheta,
-    const double* sourceMassRate
+    const double* sourceMassRate, const int* sourceThetaFunction=nullptr
 );
 
 

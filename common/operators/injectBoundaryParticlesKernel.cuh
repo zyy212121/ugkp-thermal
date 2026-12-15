@@ -27,6 +27,7 @@ __device__ bool fieldParticleInlet(const State& s,int face,int cell,Time time,
     rate=(eps>Real(0)?eps:Real(0))*s.rhoSolid*(incoming>Real(0)?incoming:Real(0));
     return true;
 }
+template<bool timedTheta>
 __global__ void injectBoundaryParticlesKernel
 (
     DeviceState* sp,
@@ -76,9 +77,12 @@ __global__ void injectBoundaryParticlesKernel
 
 
 
-    const GPU_OPERATOR_REAL sourceTheta=clampMin(finiteOr(
-        s.sourceTheta[j]==GPU_OPERATOR_R(-1.0)?s.theta[sourceCell]:s.sourceTheta[j],
-        GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0));
+    GPU_OPERATOR_REAL sourceTheta=s.sourceTheta[j]==GPU_OPERATOR_R(-1.0)?s.theta[sourceCell]:s.sourceTheta[j];
+    if constexpr(timedTheta) {
+        sourceTheta=GPU_OPERATOR_REAL(ugkp::boundary::evaluate(
+            s.gasBoundaryProgram,s.sourceThetaFunction[j],simulationTime,sourceTheta));
+    }
+    sourceTheta=clampMin(finiteOr(sourceTheta,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0));
     GPU_OPERATOR_REAL rate=finiteOr(s.sourceMassRate[j],GPU_OPERATOR_R(0.0));
     fieldParticleInlet(s,sourceFace,sourceCell,simulationTime,
         sourceUx,sourceUy,sourceUz,rate,ugkp::boundary::Capability<DeviceState>{});
@@ -189,4 +193,15 @@ __global__ void injectBoundaryParticlesKernel
         s.sourceInjectedCount[j] = created;
     }
 #endif
+}
+
+inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPERATOR_TIME time,
+    cudaStream_t stream,unsigned long long sequence=0,bool useSequence=false)
+{
+    const int block=s->particleBlockThreads;
+    const int grid=(s->nBoundarySources+block-1)/block;
+    if(s->sourceThetaFunction)
+        injectBoundaryParticlesKernel<true><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+    else
+        injectBoundaryParticlesKernel<false><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
 }

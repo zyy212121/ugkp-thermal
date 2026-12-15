@@ -686,6 +686,7 @@ struct DeviceState
     GpuReal* sourceUz = nullptr;
     GpuReal* sourceT = nullptr;
     GpuReal* sourceTheta = nullptr;
+    int* sourceThetaFunction = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 
@@ -1439,6 +1440,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->sourceUz);
     release(s->sourceT);
     release(s->sourceTheta);
+    release(s->sourceThetaFunction);
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
 
@@ -3609,7 +3611,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceMassRate
+    const double* sourceMassRate, const int* sourceThetaFunction
 )
 {
 
@@ -3632,6 +3634,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     release(s->sourceUz);
     release(s->sourceT);
     release(s->sourceTheta);
+    release(s->sourceThetaFunction);
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
     s->nBoundarySources = 0;
@@ -3673,6 +3676,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     rc |= allocate(s->sourceUz, n, "cudaMalloc strict sourceUz");
     rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
     rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
+    if(sourceThetaFunction)rc |= allocate(s->sourceThetaFunction,n,"allocate theta function indices");
     rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
     rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
     if (rc != 0)
@@ -3690,6 +3694,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     rc |= copyToDevice(s->sourceUz, sourceUz, n, "cudaMemcpy strict sourceUz");
     rc |= copyToDevice(s->sourceT, sourceT, n, "cudaMemcpy strict sourceT");
     rc |= copyToDevice(s->sourceTheta, sourceTheta, n, "cudaMemcpy strict sourceTheta");
+    if(sourceThetaFunction)rc |= copyToDevice(s->sourceThetaFunction,sourceThetaFunction,n,"copy theta function indices");
     rc |= copyToDevice(s->sourceMassRate, sourceMassRate, n, "cudaMemcpy strict sourceMassRate");
     if (rc != 0)
     {
@@ -4407,11 +4412,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     {
         err=preparePackingReception<false>(s,dt,stream);
         if (err!=cudaSuccess) {setLastError("packing inlet inventory",err); return 1;}
-        const int sourceGrid =
-            (s->nBoundarySources + s->particleBlockThreads - 1)
-           /s->particleBlockThreads;
-        injectBoundaryParticlesKernel
-            <<<sourceGrid, s->particleBlockThreads,0,stream>>>(s->deviceState, dt, simulationTime);
+        launchBoundaryInjection(s,dt,simulationTime,stream);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {

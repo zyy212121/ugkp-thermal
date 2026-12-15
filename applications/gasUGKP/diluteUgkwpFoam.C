@@ -61,7 +61,7 @@ int main(int argc, char *argv[])
     GpuParticleResidentSolver resident;
     initialiseGasParticles(resident);
     advance(resident,false,[&]{
-        resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell);
+        resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell,runTime.value());
         resident.downloadSharedGasSpecies(sharedGasModel,rho);
         ugkp::gpu::mirrorGasTurbulence(resident,runTime,gasTurbulenceModel,k,omega,nut);
         return resident.prepareParticleRestartMirror(runTime);

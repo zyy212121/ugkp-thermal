@@ -1,7 +1,7 @@
 #include "FoamBoundaryInjectionSampling.H"
 #include "FoamParticleInjectionVelocity.H"
 #include "thermal/ParticleTrackingGeometry.H"
-#include "gasBoundary/FoamInput.H"
+#include "gasBoundary/FoamParticleTheta.H"
 #include "gasBoundary/Api.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "gasTransport/MolecularTransportApi.H"
@@ -157,7 +157,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceMassRate
+    const double* sourceMassRate, const int* sourceThetaFunction
 );
 
 
@@ -380,6 +380,7 @@ class GpuResidentStrictBase
 {
 protected:
     void* handle_;
+    ugkp::boundary::foam::ParticleThetaProgram thetaProgram_;
     const Time* diagnosticTime_=nullptr;
     mutable std::uint64_t diagnosticSequence_=0;
     label hostMirrorCells_;
@@ -668,8 +669,9 @@ protected:
             p,
             Tgas,
             RgasValue,
-            strictOpenFoamGasBoundaries
-            , gasModel && gasModel->active()
+            strictOpenFoamGasBoundaries,
+            gasModel && gasModel->active(),
+            enableParticleModule ? &theta : nullptr
         );
         if (enableParticleModule)
         {
@@ -1089,7 +1091,8 @@ public:
         volVectorField& Us,
         volScalarField& theta,
         volScalarField& Tp,
-        volScalarField& dMeanCell
+        volScalarField& dMeanCell,
+        const scalar boundaryTime
     )
     {
         requireInitialised("downloadToHostMirror");
@@ -1165,6 +1168,7 @@ public:
         assignScalar(rhoHp, rhoHpF);
         assignVector(Us, UsxF, UsyF, UszF);
         assignScalar(theta, thetaF);
+        thetaProgram_.mirror(theta,boundaryTime);
         assignScalar(Tp, TpF);
         assignScalar(dMeanCell, dMeanF);
 
@@ -2294,11 +2298,13 @@ protected:
         const volScalarField& Tgas,
         const scalar RgasValue,
         const bool strictOpenFoamGasBoundaries,
-        const bool mixtureThermodynamics = false
+        const bool mixtureThermodynamics = false,
+        const volScalarField* theta = nullptr
     )
     {
-        const auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
+        auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
             strictOpenFoamGasBoundaries);
+        thetaProgram_.configure(boundary,theta);
         check(ugkwpGpuResidentStrictConfigureBoundary(handle_,int(boundary.faces.size()),
             boundary.faces.data(),int(boundary.functions.size()),boundary.functions.data(),
             int(boundary.terms.size()),boundary.terms.data()),
@@ -2332,6 +2338,7 @@ protected:
         DynamicList<scalar> sourceUz;
         DynamicList<scalar> sourceT;
         DynamicList<scalar> sourceTheta;
+        std::vector<int> sourceThetaFunction;
         DynamicList<scalar> sourceMassRate;
 
         const vectorField& faceCentres = mesh.faceCentres();
@@ -2418,6 +2425,7 @@ protected:
                 sourceUz.append(particleVelocity.z());
                 sourceT.append(max(Tvalue, max(TpMin, SMALL)));
                 sourceTheta.append(thetaValue);
+                thetaProgram_.appendSource(sourceThetaFunction,patchI);
                 sourceMassRate.append(incomingMassRate);
                 totalMassRate += incomingMassRate;
             }
@@ -2466,7 +2474,8 @@ protected:
                 sourceUzField.begin(),
                 sourceTField.begin(),
                 sourceThetaField.begin(),
-                sourceMassRateField.begin()
+                sourceMassRateField.begin(),
+                sourceThetaFunction.empty()?nullptr:sourceThetaFunction.data()
             ),
             "upload GPU resident boundary particle sources"
         );

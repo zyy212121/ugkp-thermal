@@ -106,7 +106,7 @@ while(runTime.run())
         scalarField means;
         const bool writeMean=haveSamplingMean && (windowComplete || force);
         ugkp::gpu::writeGasOutput(runTime,force,[&]{
-            resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell);
+            resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell,samplingBoundaryTime);
             resident.downloadSharedGasSpecies(sharedGasModel,rho);
             ugkp::gpu::mirrorGasTurbulence(resident,runTime,gasTurbulenceModel,k,omega,nut);
             if(writeMean)resident.downloadSamplingMean(means);

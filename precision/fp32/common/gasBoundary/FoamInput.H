@@ -25,9 +25,9 @@ inline int scalarMode(const word& type,bool fixes,bool strict) {
     if(!strict)return fixes?1:0;
     throw std::runtime_error("unsupported resident scalar boundary: "+std::string(type));
 }
-template<class Type> void function(Definition& out,const dictionary& dict,const word& key,
-    int firstComponent,std::vector<Face>& faces,int start,int count) {
-    if(!dict.found(key))return;
+template<class Type> int appendFunction(Definition& out,const dictionary& dict,const word& key) {
+    if(!dict.found(key))return -1;
+    const int first=int(out.functions.size());
     const dictionary* sub=dict.isDict(key)?&dict.subDict(key):nullptr;
     word kind;ITstream* input=nullptr;
     if(sub)kind=word(sub->lookup("type"));
@@ -64,9 +64,16 @@ template<class Type> void function(Definition& out,const dictionary& dict,const 
         fn.begin=int(out.terms.size());fn.constant=GpuReal(Foam::component(constant,c));
         for(const auto& row:rows)out.terms.push_back(Term::table(row.first(),GpuReal(Foam::component(row.second(),c))));
         for(const auto& term:powers)out.terms.push_back(Term::polynomial(GpuReal(term.first()),GpuReal(term.second())));
-        const int id=int(out.functions.size());out.functions.push_back(fn);
-        for(int i=0;i<count;++i)faces[start+i].function[firstComponent+c]=id;
+        out.functions.push_back(fn);
     }
+    return first;
+}
+template<class Type> void function(Definition& out,const dictionary& dict,const word& key,
+    int firstComponent,std::vector<Face>& faces,int start,int count) {
+    const int first=appendFunction<Type>(out,dict,key);
+    if(first<0)return;
+    for(int c=0;c<pTraits<Type>::nComponents;++c)
+        for(int i=0;i<count;++i)faces[start+i].function[firstComponent+c]=first+c;
 }
 
 
