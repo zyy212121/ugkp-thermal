@@ -47,7 +47,7 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
     ParticleGasWallHit hit{-1,-1,0};
     if constexpr (Seen::wallScan)
     {
-        if (mobile)
+        if (Seen::velocity || mobile)
         {
             hit=Seen::wall(s,i,c);
             gas=Seen::sample(s,i,c,cell,hit);
