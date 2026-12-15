@@ -1,5 +1,6 @@
 #pragma once
 #include "ParticleWallCoverage.H"
+#include "operators/ParticleExchangeModel.H"
 #include <cstdint>
 #include "../GpuPrecisionTypes.H"
 namespace ugkp { namespace thermal {
@@ -8,6 +9,7 @@ namespace ugkp { namespace thermal {
 
 
 struct ParticlePhaseConfiguration {
+    ugkp::exchange::Dynamics dynamics{};
     int capacity=0,maxFaceWalkHops=32;
     std::uint64_t randomSeed=1;
     GpuReal injectionParcelMass=1e-10;

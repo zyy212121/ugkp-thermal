@@ -1,6 +1,7 @@
 #ifndef CHMT_CORE_HOSTSTATE_H
 #define CHMT_CORE_HOSTSTATE_H
 #include "Configuration.H"
+#include "ParticleEddyHistory.H"
 #include "../../../common/SharedSnapshotVector.H"
 #include <vector>
 #include <array>
@@ -58,6 +59,7 @@ struct HostDynamicState {
     Real nextDt=0,lastAcceptedDt=0;
     int stepsSinceCourant=-1;
     Real radiationTime=0;
+    ugkp::exchange::ParticleEddyHistory particleEddies;
     std::vector<int> particleSourceFaces;
     std::vector<PhysicalReal> particleSourceResidualMass;
     SurfaceMesh surface{};

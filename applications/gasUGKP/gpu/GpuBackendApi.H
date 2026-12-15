@@ -1,3 +1,4 @@
+#include "ParticleGasDynamicsApi.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
 #include "gasTransport/GasSpeciesApi.H"

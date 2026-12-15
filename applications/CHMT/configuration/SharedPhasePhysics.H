@@ -1,6 +1,7 @@
 #pragma once
 #include "configuration/ModelIO.H"
 #include "FoamParticleMaterial.H"
+#include "FoamParticleGasDynamics.H"
 #include "FoamMomentumTransportInput.H"
 namespace chmt { namespace io {
 inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& momentum,
@@ -54,6 +55,11 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 t.packingPressure=flag(a,"packingPressure",t.packingPressure);
                 const auto drag=Foam::GpuDragModel::New(a);
                 t.dragModel=drag->modelId();
+                t.dynamics=Foam::readParticleGasDynamics(a);
+                require(!t.dynamics.dispersion || p.enableSst,
+                    "particle turbulent dispersion requires kOmegaSST");
+                require(!t.dynamics.lift || t.dragModel!=ugkp::exchange::none,
+                    "particleForces.lift saffmanMei requires an active dragModel");
                 t.dragResidualRe=drag->residualRe();
                 t.heatTransferModel=phase.heatId;
                 auto& w=m.particleContact;

@@ -125,29 +125,5 @@ template<class Missing> void writeCurrent(std::ostream& os,const ConstView& v,co
     }
     if(!os.good())throw std::runtime_error("failed writing CHT particle restart");
 }
-inline void writeEddyHistory(std::ostream& os,std::size_t count,const double* clocks,
-    std::size_t sources,const unsigned long long* serials)
-{
-    const std::uint64_t header[]={0x314445504b475555ULL,count,sources};
-    gpuThermalRestart::writeArray(os,header,0,3);
-    gpuThermalRestart::writeArray(os,clocks,0,count);
-    gpuThermalRestart::writeArray(os,serials,0,sources);
-}
-inline void readEddyHistory(std::istream& is,std::size_t count,double* clocks,
-    std::size_t sources,unsigned long long* serials)
-{
-    std::uint64_t header[3]{};
-    gpuThermalRestart::readArray(is,header,0,3);
-    if (header[0]!=0x314445504b475555ULL || header[1]!=count || header[2]!=sources)
-        throw std::runtime_error("invalid particle eddy history header");
-    gpuThermalRestart::readArray(is,clocks,0,count);
-    gpuThermalRestart::readArray(is,serials,0,sources);
-    for (std::size_t i=0;i<count;++i)
-        if (!(clocks[i]>=0. && clocks[i]<0x1p64))
-            throw std::runtime_error("invalid particle eddy clock");
-    for (std::size_t j=0;j<sources;++j)
-        if (serials[j]>(1ULL<<40)-(1ULL<<31))
-            throw std::runtime_error("invalid particle injection sequence");
-}
 
 } }

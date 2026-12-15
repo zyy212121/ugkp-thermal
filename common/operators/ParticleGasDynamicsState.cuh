@@ -1,0 +1,19 @@
+#pragma once
+
+struct ParticleGasDynamicsState
+{
+    int mode = 0, drag = 1, source = 0, dispersion = 0, lift = 0;
+    GpuReal dispersionTimeScale = GpuReal(0.15);
+    const void* faces = nullptr;
+    ugkp::exchange::ParticleGasFlow flow;
+    GpuReal* faceProfile = nullptr;
+    GpuReal* exchangeScratch = nullptr;
+    double* eddyClock = nullptr;
+    double2* eddySample = nullptr;
+    struct alignas(4*sizeof(GpuReal)) CellSpin { GpuReal x, y, z, magnitude; };
+    CellSpin* spin = nullptr;
+    double2* cellEddy = nullptr;
+    double* compactEddyClock = nullptr;
+    unsigned long long* eddySerial = nullptr;
+    int2* wallPlanes = nullptr;
+};

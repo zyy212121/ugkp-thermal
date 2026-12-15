@@ -5,6 +5,7 @@
 #include "FoamSolverScheme.H"
 #include "FoamSommerfeldConfiguration.H"
 #include "FoamParticleInjectionVelocity.H"
+#include "FoamParticleGasDynamics.H"
 #include "FoamBoundaryInjectionSampling.H"
 #include "thermal/ParticleTrackingGeometry.H"
 #include "gasBoundary/FoamParticleTheta.H"
@@ -527,9 +528,7 @@ protected:
     SharedGasModelInput* sharedGasModel_=nullptr;
     void* handle_;
     ugkp::boundary::foam::ParticleThetaProgram thetaProgram_;
-    std::streamoff eddyPayloadOffset_=-1;
-    bool eddyHistoryEnabled_=false;
-    int eddyHistorySources_=0;
+    ResidentParticleGasDynamics particleDynamics_;
     const Time* diagnosticTime_=nullptr;
     mutable std::uint64_t diagnosticSequence_=0;
     label hostMirrorCells_;
@@ -570,91 +569,10 @@ public:
         check(ugkp::gpu::collectFoamAdvance(handle_,report,time),"collect device advance");return report;
     }
 
-    void configureParticleNearWallGas(const dictionary& ugkwpProps)
+    void configureParticleGasDynamics(const dictionary& properties)
     {
-        requireInitialised("configure particle near-wall gas");
-        const dictionary* model = ugkwpProps.found("particleNearWallGas")
-          ? &ugkwpProps.subDict("particleNearWallGas") : nullptr;
-        const word name = model ? model->lookupOrDefault<word>("model", "cellMean") : word("cellMean");
-        int mode = 0;
-        if (name == "wallProfile") mode = 1;
-        else if (name != "cellMean")
-        {
-            FatalIOErrorInFunction(*model)
-                << "particleNearWallGas model must be cellMean or wallProfile, not " << name
-                << exit(FatalIOError);
-        }
-        const bool drag = model ? model->lookupOrDefault<bool>("drag", true) : true;
-        int source = 0;
-        check
-        (
-            ugkwpGpuResidentStrictConfigureParticleNearWallGas(handle_, mode, drag ? 1 : 0, &source),
-            "configure GPU resident particle near-wall gas"
-        );
-        static const char* sources[] =
-            {"cellMean", "molecularSublayer", "wallFunctionSublayer", "boundaryLayerProfile"};
-        Info<< "Particle near-wall gas: model=" << name << " drag=" << drag
-            << " source=" << sources[source] << endl;
-
-        const dictionary forces = ugkwpProps.subOrEmptyDict("particleForces");
-        const dictionary dispersionDict = forces.subOrEmptyDict("turbulentDispersion");
-        const dictionary liftDict = forces.subOrEmptyDict("lift");
-        const word dispersionName = dispersionDict.lookupOrDefault<word>("model", "none");
-        const word liftName = liftDict.lookupOrDefault<word>("model", "none");
-        if (dispersionName != "none" && dispersionName != "eddyInteraction")
-        {
-            FatalIOErrorInFunction(dispersionDict)
-                << "particleForces.turbulentDispersion model must be none or eddyInteraction, not "
-                << dispersionName << exit(FatalIOError);
-        }
-        if (liftName != "none" && liftName != "saffmanMei")
-        {
-            FatalIOErrorInFunction(liftDict)
-                << "particleForces.lift model must be none or saffmanMei, not " << liftName
-                << exit(FatalIOError);
-        }
-        if (liftName == "saffmanMei"
-         && ugkwpProps.lookupOrDefault<word>("dragModel", "SchillerNaumann") == "none")
-        {
-            FatalIOErrorInFunction(liftDict)
-                << "particleForces.lift saffmanMei requires an active dragModel."
-                << exit(FatalIOError);
-        }
-        const scalar timeScale = dispersionDict.lookupOrDefault<scalar>("timeScaleConstant", 0.15);
-        check
-        (
-            ugkwpGpuResidentStrictConfigureParticleForces
-            (
-                handle_, dispersionName == "eddyInteraction" ? 1 : 0, timeScale,
-                liftName == "saffmanMei" ? 1 : 0, &source
-            ),
-            "configure GPU resident particle forces"
-        );
-        eddyHistoryEnabled_=dispersionName=="eddyInteraction" && residentParticleCapacity_>0;
-        if (eddyHistoryEnabled_)
-        {
-            check(ugkwpGpuResidentStrictDownloadSourceResidualMass(handle_,&eddyHistorySources_,0,nullptr,nullptr),
-                "read injection sequence count");
-            const int n=particleCount();
-            if (eddyPayloadOffset_>=0)
-            {
-                const fileName path=particleRestartFile(*diagnosticTime_);
-                std::ifstream is(path.c_str(),std::ios::binary);
-                is.seekg(eddyPayloadOffset_,std::ios::beg);
-                List<double> clocks(n);
-                List<unsigned long long> serials(eddyHistorySources_);
-                try {gpuChtRestart::readEddyHistory(is,n,clocks.begin(),eddyHistorySources_,serials.begin());}
-                catch(const std::exception& e){failParticleRestartInput(path,e.what());}
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
-                    clocks.begin(),serials.begin(),1),"restore particle eddy history");
-            }
-            else if (n)
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
-                    nullptr,nullptr,2),"initialise legacy particle eddy history");
-        }
-        Info<< "Particle forces: turbulentDispersion=" << dispersionName
-            << " timeScaleConstant=" << timeScale << " lift=" << liftName
-            << " nearWallSource=" << sources[source] << endl;
+        requireInitialised("configure particle gas dynamics");
+        particleDynamics_.configure(handle_,properties,particleRestartFile(*diagnosticTime_),check);
     }
 
     void configureBoundaryLayer(BoundaryLayerInput& input,const Time& time,
@@ -2341,14 +2259,7 @@ public:
             gpuThermalRestart::validate(restartView);
             const ugkp::gpu::RestartZeroExtent zeros(os);
             gpuChtRestart::writeCurrent(os,restartView,zeros);
-            if (eddyHistoryEnabled_)
-            {
-                List<double> clocks(nParticles);
-                List<unsigned long long> serials(eddyHistorySources_);
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,nParticles,eddyHistorySources_,
-                    clocks.begin(),serials.begin(),0),"download particle eddy history");
-                gpuChtRestart::writeEddyHistory(os,nParticles,clocks.cdata(),eddyHistorySources_,serials.cdata());
-            }
+            particleDynamics_.snapshot(handle_,nParticles,check).write(os);
             os.close();
             if (!os.good() || std::rename(stagingFile.c_str(),restartFile.c_str())!=0)
                 throw std::runtime_error("failed publishing complete particle restart");
@@ -2838,7 +2749,7 @@ protected:
             {
                 if(header.fp32)gpuChtRestart::readBinaryPayload<float>(is,header.chunk,restartView);
                 else gpuChtRestart::readBinaryPayload<double>(is,header.chunk,restartView);
-                if (is.peek()!=std::char_traits<char>::eof()) eddyPayloadOffset_=is.tellg();
+                particleDynamics_.locateHistory(is,nParticles);
             }
             catch (const std::exception& error)
             {

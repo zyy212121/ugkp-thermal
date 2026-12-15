@@ -9,7 +9,7 @@
 #endif
 #endif
 
-template<bool Mobile, class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
+template<bool Mobile, class DragModel, bool Cached = false, bool Dispersion = false>
 __device__ void relaxOneParticleToResidentGas
 (
     DeviceState& s,
@@ -40,11 +40,11 @@ __device__ void relaxOneParticleToResidentGas
 #endif
     if constexpr (Mobile)
     {
-        advanceMobileExchange<DragModel,Seen>(s,i,c,dt,dragModel);
+        advanceMobileExchange<DragModel,Cached,Dispersion>(s,i,c,dt,dragModel);
         return;
     }
 #if GPU_OPERATOR_THERMAL
-    advanceParticleEddyClock(s,i,c,dt);
+    if (s.particleDynamics.dispersion) advanceParticleEddyClock(s,i,c);
     const unsigned char wallStateAtStepStart = Mobile
         ? Foam::gpuThermal::particleWallMobile : s.pStuck[i];
     const bool stuck = !Mobile;

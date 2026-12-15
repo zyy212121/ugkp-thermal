@@ -267,6 +267,7 @@ def refine_restart(
     reader,
     writer,
     output_marker: str,
+    injection_id_base: int | None = None,
 ) -> dict[str, object]:
     source = Path(source).resolve()
     output = Path(output).resolve()
@@ -292,9 +293,11 @@ def refine_restart(
     extra_particles = selected_source_particles * (factor - 1)
     output_particles = before.particle_count + extra_particles
 
-    maximum_id = int(np.max(source_ids)) if len(source_ids) else -1
-    if maximum_id + extra_particles > np.iinfo(np.uint64).max:
-        raise OverflowError("not enough uint64 origId space for refinement")
+    limit = injection_id_base if injection_id_base is not None else 2**64
+    existing = source_ids[source_ids < limit] if injection_id_base is not None else source_ids
+    maximum_id = int(np.max(existing)) if len(existing) else -1
+    if maximum_id + extra_particles >= limit:
+        raise OverflowError("not enough origId space for refinement outside future injection IDs")
     new_ids = np.arange(
         maximum_id + 1,
         maximum_id + 1 + extra_particles,

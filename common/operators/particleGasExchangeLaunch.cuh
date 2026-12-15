@@ -16,7 +16,7 @@ inline void bindParticleExchangeModel(DeviceState* s)
     s->exchangeKernels.accumulate=reinterpret_cast<const void*>(
         accumulateParticleGasExchangeKernel<DragModel,Seen>);
     s->exchangeKernels.advance=reinterpret_cast<const void*>(
-        relaxMobileParticlesToResidentGasKernelStatic<DragModel,Seen,Seen::velocity>);
+        relaxMobileParticlesToResidentGasKernelStatic<DragModel,Seen::wallScan,Seen::dispersion>);
 }
 
 template<class Seen>
@@ -31,6 +31,14 @@ inline void bindParticleGasExchange(DeviceState* s)
 inline int prepareParticleGasExchange(DeviceState* s,int grid,int block,cudaStream_t stream)
 {
     cudaError_t err;
+    const auto faces=s->particleDynamics.faces;
+    const int boundaryFaces=s->nFaces-s->nInternalFaces;
+    if (faces && boundaryFaces>0)
+    {
+        const int threads=s->fixedFaceBlockThreads;
+        err=launchParticleKernel(faces,(boundaryFaces+threads-1)/threads,threads,stream,s->deviceState);
+        if (err!=cudaSuccess) {setLastError("publish particle near-wall face profile",err);return 1;}
+    }
     computePressureGradientKernel<<<grid, block,0,stream>>>(s->deviceState);
     err = cudaGetLastError();
     if (err != cudaSuccess)
@@ -39,7 +47,8 @@ inline int prepareParticleGasExchange(DeviceState* s,int grid,int block,cudaStre
         return 1;
     }
 
-    snapshotParticleGasCouplingStateKernel<<<grid,block,0,stream>>>(s->deviceState);
+    if (faces) snapshotParticleGasCouplingStateKernel<true><<<grid,block,0,stream>>>(s->deviceState);
+    else snapshotParticleGasCouplingStateKernel<false><<<grid,block,0,stream>>>(s->deviceState);
     err=cudaGetLastError();
     if (err!=cudaSuccess) {setLastError("particle coupling snapshot",err);return 1;}
     err=cudaMemsetAsync(s->particleExchangeEnergy,0,s->nCells*sizeof(GpuEnergy),stream);

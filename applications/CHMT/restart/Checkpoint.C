@@ -1,7 +1,9 @@
 #include "../../../common/gasBoundary/Wire.H"
 #include "Checkpoint.H"
 #include "CheckpointFields.H"
+#include "core/InitialParticleEddies.H"
 #include "../../../common/PrecisionRestart.H"
+#include "../../../common/ParticleRestartIO.H"
 #include "../../../common/GpuParticleRestartConversion.H"
 #include <algorithm>
 #include <cerrno>
@@ -571,6 +573,7 @@ std::string parentDirectory(std::string path){
     const auto slash=path.find_last_of('/');return slash==std::string::npos?".":(slash==0?"/":path.substr(0,slash));
 }
 #include "restart/CheckpointParticleHistory.inl"
+#include "restart/CheckpointParticleDynamics.inl"
 #include "restart/CheckpointMotion.inl"
 template<class Archive> void encodeStatePayload(Archive& payload,const HostState& state,const ModelConfig& config){
         payload(state);
@@ -585,6 +588,7 @@ template<class Archive> void encodeStatePayload(Archive& payload,const HostState
             payload.integer(state.particles.size(),8);payload.integer(sizeof(GpuReal),1);
             for(const auto& particle:state.particles)encodeParticleHistory(payload,particle.thermal);
         }
+        if(config.particlePhase.dynamics.dispersion)encodeParticleEddies(payload,state);
         if(!state.gasTemperature.empty()){
             payload(state.gasTemperature);
             payload.integer(8+8*state.gasTemperature.size(),8);
@@ -606,6 +610,7 @@ bool writeCheckpoint(const std::string& directory,const ModelConfig& config,cons
         configData.integer(0x314c4157504b4755ULL,8);
         configData(config.physics.wallModel.localStressCorrection);
         configData(config.particleContact.acceptanceCoverage);
+        encodeParticleDynamics(configData,config.particlePhase.dynamics);
         Encoder header;
         header.integer(0x01020304,4);header.integer(sizeof(Real),4);
         header.integer(Ns,4);header.integer(Nc,4);header.integer(Nr,4);header.integer(Ne,4);
@@ -681,6 +686,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
                     saved.particleContact.acceptanceCoverage=saved.particleContact.maximumCoverage;
                 }
             }
+            if(decoder.offset<configEnd)decodeParticleDynamics(decoder,saved.particlePhase.dynamics);
             if(decoder.offset!=configEnd)throw std::runtime_error("checkpoint configuration length mismatch");
 
 
@@ -705,6 +711,12 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             if(width!=4&&width!=8)throw std::runtime_error("invalid CHMT particle profile storage width");
             for(auto& particle:candidate.particles)
                 decodeParticleHistory(decoder,particle,saved.particleContact.model,width==4);
+        }
+        if(saved.particlePhase.dynamics.dispersion){
+            decodeParticleEddies(decoder,candidate);
+            if(!expected.particlePhase.dynamics.dispersion)candidate.particleEddies={};
+        }else if(expected.particlePhase.dynamics.dispersion){
+            initializeParticleEddies(candidate,ParticleIdentitySource::slotCheckpoint);
         }
         if(decoder.offset<stateEnd){
             const auto first=decoder.offset;

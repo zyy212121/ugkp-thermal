@@ -8,6 +8,7 @@ struct ParticleSeenGas
 struct ParticleCellMeanGas
 {
     static constexpr bool velocity = false;
+    static constexpr bool dispersion = false;
     static constexpr bool lift = false;
     static constexpr bool wallScan = false;
 

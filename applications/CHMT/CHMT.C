@@ -37,6 +37,11 @@ int main(int argc,char** argv) {
             <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
                 input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde?"equilibriumOde":"reactingSst")
             <<" equilibrium stress="<<(input.model.physics.wallModel.localStressCorrection?"localStress":"wallStress")<<'\n';
+        const auto& dynamics=input.model.particlePhase.dynamics;
+        if(input.model.physics.enableParticles)
+            std::cout<<"Particle near-wall gas: model="<<dynamics.wallName()<<" drag="<<dynamics.wallDrag
+                <<" turbulentDispersion="<<dynamics.dispersionName()
+                <<" timeScaleConstant="<<dynamics.dispersionTimeScale<<" lift="<<dynamics.liftName()<<'\n';
         if(args.optionFound("check-input")) {
             std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
         }

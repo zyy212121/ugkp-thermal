@@ -27,7 +27,7 @@ __device__ bool fieldParticleInlet(const State& s,int face,int cell,Time time,
     rate=(eps>Real(0)?eps:Real(0))*s.rhoSolid*(incoming>Real(0)?incoming:Real(0));
     return true;
 }
-template<bool timedTheta>
+template<bool timedTheta, bool Dispersion>
 __global__ void injectBoundaryParticlesKernel
 (
     DeviceState* sp,
@@ -106,15 +106,13 @@ __global__ void injectBoundaryParticlesKernel
 
     for (int k = 0; k < nNew; ++k)
     {
-#if GPU_OPERATOR_THERMAL
-        if (s.particleNearWall.dispersion && s.particleEddySerial[j] >= (1ULL<<40)-(1ULL<<31))
+        if (Dispersion && s.particleDynamics.eddySerial[j] >= ugkp::exchange::eddySerialLimit)
         {
             using namespace ugkp::diagnostics;
             recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,39615,39,0,
-                EntityKind::Face,sourceFace,-1,double(s.particleEddySerial[j])));
+                EntityKind::Face,sourceFace,-1,double(s.particleDynamics.eddySerial[j])));
             return;
         }
-#endif
         if (!reservePackingInlet(s,sourceCell,double(injectionParcelMass))) break;
         const int slot = atomicAdd(s.particleCountDevice, 1);
         if (slot >= s.particleCapacity)
@@ -130,15 +128,13 @@ __global__ void injectBoundaryParticlesKernel
             (static_cast<unsigned long long>(j) << 40) ^ static_cast<unsigned long long>(slot);
         unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
             + static_cast<unsigned long long>(slot);
-#if GPU_OPERATOR_THERMAL
-        if (s.particleNearWall.dispersion)
+        if constexpr (Dispersion)
         {
-            const auto serial = (1ULL << 31) + s.particleEddySerial[j]++;
+            const auto serial = ugkp::exchange::firstInjectedIdentity + s.particleDynamics.eddySerial[j]++;
             identity = (static_cast<unsigned long long>(j) << 40) | serial;
             sampleKey = identity;
-            s.particleEddyClock[slot] = 0.0;
+            s.particleDynamics.eddyClock[slot] = 0.0;
         }
-#endif
         unsigned long long rng = mixSeed(s.rngSeed ^ (0xd1b54a32d192ed03ULL + sampleKey));
         s.px[slot] = finiteOr(s.sourcePx[j], s.Cx[sourceCell]);
         s.py[slot] = finiteOr(s.sourcePy[j], s.Cy[sourceCell]);
@@ -200,8 +196,14 @@ inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPER
 {
     const int block=s->particleBlockThreads;
     const int grid=(s->nBoundarySources+block-1)/block;
-    if(s->sourceThetaFunction)
-        injectBoundaryParticlesKernel<true><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
-    else
-        injectBoundaryParticlesKernel<false><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+    const auto launch=[&](auto dispersion)
+    {
+        constexpr bool eddy=decltype(dispersion)::value;
+        if(s->sourceThetaFunction)
+            injectBoundaryParticlesKernel<true,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+        else
+            injectBoundaryParticlesKernel<false,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+    };
+    if(s->particleDynamics.dispersion) launch(std::true_type{});
+    else launch(std::false_type{});
 }

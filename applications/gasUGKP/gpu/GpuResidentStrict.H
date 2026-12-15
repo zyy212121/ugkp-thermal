@@ -1,5 +1,6 @@
 #include "FoamBoundaryInjectionSampling.H"
 #include "FoamParticleInjectionVelocity.H"
+#include "FoamParticleGasDynamics.H"
 #include "thermal/ParticleTrackingGeometry.H"
 #include "gasBoundary/FoamParticleTheta.H"
 #include "gasBoundary/Api.H"
@@ -381,6 +382,7 @@ class GpuResidentStrictBase
 protected:
     void* handle_;
     ugkp::boundary::foam::ParticleThetaProgram thetaProgram_;
+    ResidentParticleGasDynamics particleDynamics_;
     const Time* diagnosticTime_=nullptr;
     mutable std::uint64_t diagnosticSequence_=0;
     label hostMirrorCells_;
@@ -976,6 +978,12 @@ public:
         );
     }
 
+    void configureParticleGasDynamics(const dictionary& properties)
+    {
+        requireInitialised("configure particle gas dynamics");
+        particleDynamics_.configure(handle_,properties,particleRestartFile(*diagnosticTime_),check);
+    }
+
     void configureBoundaryLayer(BoundaryLayerInput& input,const Time& time,
         const fvMesh& mesh,const volScalarField& temperature)
     {
@@ -1295,7 +1303,8 @@ public:
         const fileName restartFile = particleRestartFile(runTime);
         const auto writeEps=prepareEpsGPrevRestartMirror(runTime);
         const auto writeSource=prepareSourceResidualRestartMirror(runTime);
-        return [px=std::move(px), py=std::move(py), pz=std::move(pz), pux=std::move(pux), puy=std::move(puy), puz=std::move(puz), pT=std::move(pT), pTheta=std::move(pTheta), pd=std::move(pd), pm=std::move(pm), pCellId=std::move(pCellId), pStatus=std::move(pStatus), pRng=std::move(pRng), pOrigId=std::move(pOrigId), pHeatRemainder=std::move(pHeatRemainder), nParticles, restartFile, writeEps, writeSource]() {
+        auto eddy=particleDynamics_.snapshot(handle_,nParticles,check);
+        return [eddy=std::move(eddy), px=std::move(px), py=std::move(py), pz=std::move(pz), pux=std::move(pux), puy=std::move(puy), puz=std::move(puz), pT=std::move(pT), pTheta=std::move(pTheta), pd=std::move(pd), pm=std::move(pm), pCellId=std::move(pCellId), pStatus=std::move(pStatus), pRng=std::move(pRng), pOrigId=std::move(pOrigId), pHeatRemainder=std::move(pHeatRemainder), nParticles, restartFile, writeEps, writeSource]() {
         std::ofstream os
         (
             restartFile.c_str(),
@@ -1340,6 +1349,7 @@ public:
             if (ugkp::precision::compiledBits==32)
                 writeBinaryParticleBlock(os, pHeatRemainder.begin() + offset, count, "pHeatRemainder", restartFile);
         }
+        eddy.write(os);
         os.flush();
         if (!os.good())
         {
@@ -1851,6 +1861,7 @@ protected:
             offset += count;
         }
 
+        particleDynamics_.locateHistory(is,nParticles);
         check
         (
             ugkwpGpuResidentStrictUploadParticleRestartMirror

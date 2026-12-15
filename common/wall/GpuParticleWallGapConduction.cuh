@@ -37,7 +37,7 @@ __device__ ParticleWallLensCandidate nearestParticleWallLensDevice(DeviceState& 
     if (s.pStatus[i] == 0 || s.pStuck[i] != Foam::gpuThermal::particleWallMobile) return best;
     const int c = s.pCellId[i];
     if (c < 0 || c >= s.nCells) return best;
-    const int wall = s.particleWallPlanes[c].y;
+    const int wall = s.particleDynamics.wallPlanes[c].y;
     if (wall == noParticleWallPlane)
     {
         if constexpr (trackRejection)

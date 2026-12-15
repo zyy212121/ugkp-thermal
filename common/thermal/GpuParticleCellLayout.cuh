@@ -20,7 +20,7 @@ __host__ __device__ __forceinline__ void visitResidentParticleColumns(DeviceStat
 #undef UGKP_VISIT_COLUMN
     if (s.pThermalEnthalpyResidual) visit(s.pThermalEnthalpyResidual);
     if (s.pColdHandle) visit(s.pColdHandle);
-    if (s.particleEddyClock) visit(s.particleEddyClock);
+    if (s.particleDynamics.eddyClock) visit(s.particleDynamics.eddyClock);
 }
 
 __global__ void selectParticleCellLayout

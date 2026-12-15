@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleRestartIO.H"
 #include "PrecisionBuild.H"
 #include <algorithm>
 #include <cmath>
@@ -12,32 +13,9 @@
 namespace Foam { namespace gpuThermalRestart {
 inline constexpr std::uint32_t maximumChunkParticles=262144u;
 using NativeProfile=std::conditional_t<ugkp::precision::compiledBits==32,float,double>;
-inline bool littleEndian()
-{ const std::uint16_t one=1; return *reinterpret_cast<const unsigned char*>(&one)==1; }
-template<class T> inline void writeArray(std::ostream& os,const T* p,std::size_t begin,std::size_t n)
-{
-    if (!n) return;
-    if (!p) throw std::runtime_error("missing restart source field");
-    if (littleEndian() || sizeof(T)==1) os.write(reinterpret_cast<const char*>(p+begin),n*sizeof(T));
-    else for (std::size_t i=begin;i<begin+n;++i)
-    {
-        const char* bytes=reinterpret_cast<const char*>(p+i);
-        for (std::size_t j=sizeof(T);j;--j) os.put(bytes[j-1]);
-    }
-    if (!os.good()) throw std::runtime_error("failed writing restart field");
-}
-template<class T> inline void readArray(std::istream& is,T* p,std::size_t begin,std::size_t n)
-{
-    if (!n) return;
-    if (!p) throw std::runtime_error("missing restart destination field");
-    if (littleEndian() || sizeof(T)==1) is.read(reinterpret_cast<char*>(p+begin),n*sizeof(T));
-    else for (std::size_t i=begin;i<begin+n;++i)
-    {
-        char* bytes=reinterpret_cast<char*>(p+i);
-        for (std::size_t j=sizeof(T);j;--j) is.get(bytes[j-1]);
-    }
-    if (!is.good()) throw std::runtime_error("truncated restart field");
-}
+using ugkp::particleRestart::littleEndian;
+using ugkp::particleRestart::readArray;
+using ugkp::particleRestart::writeArray;
 
 template<class Disk,class View,class Op>
 void fields(const View& v,std::size_t begin,std::size_t count,Op op)

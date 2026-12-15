@@ -554,7 +554,7 @@ int main(int argc, char *argv[])
         scalar lastMeasuredCo = scalar(0);
         resident.configureMolecularTransport(molecularTransport.config());
         resident.configureBoundaryLayer(boundaryLayerInput,runTime,mesh,Tgas);
-        resident.configureParticleNearWallGas(ugkwpProps);
+        resident.configureParticleGasDynamics(ugkwpProps);
 
         const label maxThermalEvents=runTime.controlDict().lookupOrDefault<label>("maxThermalCouplingEvents",0);
         if(maxThermalEvents<0||(maxThermalEvents>0&&!solidThermalCoupler.valid()))

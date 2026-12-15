@@ -85,6 +85,7 @@ using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #include "GpuParticleRestartConversion.H"
 #include "operators/ParticleExchangeHeat.H"
 #include "operators/ParticleExchangeModel.H"
+#include "operators/ParticleGasFlow.H"
 
 #include <thrust/device_ptr.h>
 #include <thrust/execution_policy.h>
@@ -136,6 +137,7 @@ enum class HeavyDirectoryKind : int
 
 #include "GpuPressureProjectionTypes.H"
 
+#include "operators/ParticleGasDynamicsState.cuh"
 struct DeviceState;
 void releaseAdvanceSequence(DeviceState*);
 template<bool Capture> int launchBoundaryLayer(DeviceState*);
@@ -192,9 +194,12 @@ struct DeviceState
     GpuReal gasPr = 0.4;
     GpuReal gasPrClamped = 0.4;
     GpuReal gasPrOneThird = 0.0;
+    ParticleGasDynamicsState particleDynamics;
     ugkp::exchange::Kernels exchangeKernels;
     GpuReal* particleExchange = nullptr;
     GpuEnergy* particleExchangeEnergy = nullptr;
+    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
+    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
     int dragModelId = ugkp::exchange::schillerNaumann;
     GpuReal dragResidualRe = 0;
     GpuReal gravityX = 0.0;
@@ -443,8 +448,6 @@ struct DeviceState
     GpuReal* Uz = nullptr;
     GpuReal* p = nullptr;
     GpuReal* Tgas = nullptr;
-    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
-    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
 
     GpuReal* epsS = nullptr;
     GpuReal* rhoUsx = nullptr;
@@ -931,8 +934,6 @@ void scrubHostCalculationScalars(DeviceState* s)
     s->gasPr = 0.0;
     s->gasPrClamped = 0.0;
     s->gasPrOneThird = 0.0;
-    s->dragModelId = ugkp::exchange::schillerNaumann;
-    s->dragResidualRe = 0;
     s->gravityX = 0.0;
     s->gravityY = 0.0;
     s->gravityZ = 0.0;
@@ -970,6 +971,8 @@ void scrubHostCalculationScalars(DeviceState* s)
 
 
 #include "GpuBoundaryInjectionStorage.cuh"
+
+#include "operators/releaseParticleGasExchange.cuh"
 
 void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=nullptr)
 {
@@ -1136,10 +1139,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->Uz);
     release(s->p);
     release(s->Tgas);
-    release(s->particleExchange);
-    release(s->particleExchangeEnergy);
-    release(s->couplingPrimitive);
-    release(s->couplingTransport);
+    releaseParticleGasExchange(s);
 
     release(s->epsS);
     release(s->rhoUsx);
@@ -2040,6 +2040,7 @@ using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithoutWallEnergy<double,do
 #include "GpuThermalParticleRelaxation.cuh"
 #include "operators/relaxMobileParticlesToResidentGasKernelStatic.cuh"
 #include "operators/particleGasExchangeLaunch.cuh"
+#include "wall/ParticleNearWallGasLaunch.cuh"
 
 #include "GpuCollisionProbability.cuh"
 
@@ -3537,7 +3538,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
     s->gasPrOneThird = std::pow(s->gasPrClamped, 1.0/3.0);
     s->dragModelId = dragModelId;
     s->dragResidualRe = GpuReal(dragResidualRe);
-    bindParticleGasExchange<ParticleCellMeanGas>(s);
+    bindParticleCellMeanGasKernels(s);
     s->gravityX = gravityX;
     s->gravityY = gravityY;
     s->gravityZ = gravityZ;
@@ -3737,6 +3738,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
 }
 
 #include "GpuParticleInjectionVelocityConfiguration.cuh"
+#include "GpuParticleGasDynamicsConfiguration.cuh"
 
 extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
 (
@@ -4464,7 +4466,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     const int centralDirectory=s->csrCellLocalPathEnabled ? static_cast<int>(currentPreTransportDirectoryKind(s)) : 0;
     const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
     if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
+    launchClearPoissonThermalPool(s,grid,block,stream,dt);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {

@@ -229,4 +229,5 @@ auto initialiseGasParticles = [&](GpuParticleResidentSolver& resident)
 
     resident.configureMolecularTransport(molecularTransport.config());
     resident.configureBoundaryLayer(boundaryLayerInput, runTime, mesh, Tgas);
+    resident.configureParticleGasDynamics(ugkwpProps);
 };

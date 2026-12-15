@@ -1,7 +1,7 @@
 #pragma once
 #include "ParticleResidentInterval.H"
 
-template<class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
+template<class DragModel, bool Cached = false, bool Dispersion = false>
 __global__ void relaxMobileParticlesToResidentGasKernelStatic
 (
     DeviceState* sp,
@@ -25,7 +25,7 @@ __global__ void relaxMobileParticlesToResidentGasKernelStatic
          && exchangeParticleMobile(s,i)
         )
         {
-            relaxOneParticleToResidentGas<true, DragModel, Seen, SeenDrag>(s, i, dt, dragModel);
+            relaxOneParticleToResidentGas<true, DragModel, Cached, Dispersion>(s, i, dt, dragModel);
         }
     }
 }

@@ -1,3 +1,4 @@
+#include "ParticleGasDynamicsApi.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
 #include "gasTransport/GasWallApi.H"
@@ -52,20 +53,6 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     const double* cellFaceRestitution, const double* cellFaceTangential,
     const double* planeNx, const double* planeNy, const double* planeNz,
     const double* planeD
-);
-
-extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
-(
-    void* handle, int count, int sources, double* clocks, unsigned long long* serials, int upload
-);
-extern "C" int ugkwpGpuResidentStrictConfigureParticleNearWallGas
-(
-    void* handle, int mode, int drag, int* source
-);
-
-extern "C" int ugkwpGpuResidentStrictConfigureParticleForces
-(
-    void* handle, int dispersion, double dispersionTimeScale, int lift, int* source
 );
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel

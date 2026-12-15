@@ -36,7 +36,7 @@ struct ParticleGasVector
 __device__ __forceinline__ ParticleGasWallHit nearestParticleGasWall(const DeviceState& s, const int i, const int c)
 {
     ParticleGasWallHit best{-1, -1, GpuReal(0)};
-    const int wall = s.particleWallPlanes[c].x;
+    const int wall = s.particleDynamics.wallPlanes[c].x;
     if (wall == noParticleWallPlane)
     {
         return best;
@@ -57,7 +57,7 @@ __device__ __forceinline__ ParticleGasWallHit nearestParticleGasWall(const Devic
         {
             const int plane = start + k;
             const int f = s.cellFaceId[plane];
-            if (f < s.nInternalFaces || f >= s.nFaces || s.riemannBoundaryKind[f] != 2) continue;
+            if (f < s.nInternalFaces || f >= s.nFaces || s.particleDynamics.flow.kind[f] != 2) continue;
             const GpuReal gap = fmax(-GpuReal(facePlaneDistance(s, plane, x, y, z)), GpuReal(0));
             if (best.face < 0 || gap < best.height) best = {f, plane, gap};
         }
@@ -69,7 +69,7 @@ __device__ __forceinline__ ParticleGasWallHit nearestParticleGasWall(const Devic
 
 __device__ __forceinline__ const GpuReal* particleNearWallFaceProfile(const DeviceState& s, const ParticleGasWallHit& hit)
 {
-    return s.particleNearWallFace + std::size_t(hit.face - s.nInternalFaces)*particleNearWallFaceValues;
+    return s.particleDynamics.faceProfile + std::size_t(hit.face - s.nInternalFaces)*particleNearWallFaceValues;
 }
 
 __device__ __forceinline__ GpuReal particleNearWallMomentumFraction(const DeviceState& s, const ParticleGasWallHit& hit)
@@ -132,11 +132,10 @@ struct ParticleWallLayerProfileGas
     {
         if (hit.face < 0) return gas;
         const GpuReal* fallback = particleNearWallFaceProfile(s, hit);
-        const auto& layer = s.gasBoundaryLayer;
-        const auto& model = s.gasBoundaryLayerModel;
+        const auto& layer = s.particleDynamics.flow;
         const int slot = layer.faceSlot ? layer.faceSlot[hit.face] : -1;
-        if (slot < 0 || slot >= layer.count) return particleSublayerGas<Drag>(fallback, hit.height, gas);
-        const auto& frame = model.acceptedFrame[slot];
+        if (slot < 0 || slot >= layer.layers) return particleSublayerGas<Drag>(fallback, hit.height, gas);
+        const auto& frame = layer.frame[slot];
         const int nodes = frame.nodes;
         const GpuReal distance = GpuReal(frame.distance);
         const GpuReal stretch = GpuReal(frame.stretch);
@@ -149,7 +148,7 @@ struct ParticleWallLayerProfileGas
         const GpuReal y0 = distance*pow(GpuReal(k)/intervals, stretch);
         const GpuReal y1 = distance*pow(GpuReal(k + 1)/intervals, stretch);
         const GpuReal w = y1 > y0 ? clampRange((hit.height - y0)/(y1 - y0), GpuReal(0), GpuReal(1)) : GpuReal(0);
-        const GpuReal* lower = model.acceptedHistory + (std::size_t(slot)*nodes + k)*B;
+        const GpuReal* lower = layer.history + (std::size_t(slot)*nodes + k)*B;
         const GpuReal* upper = lower + B;
         ParticleSeenGas seen = gas;
         seen.T = GpuReal(frame.temperature) + lower[2] + w*(upper[2] - lower[2]);
@@ -187,8 +186,8 @@ __device__ __forceinline__ void prepareParticleCellEddy
     const double omega = double(finiteOr(s.omega[c], GPU_R(0.0)));
     const double intensity = k > 0.0 && omega > 0.0 ? sqrt(2.0*k/3.0) : 0.0;
     const double step = omega > 0.0 && dt > 0
-        ? double(dt)*0.045*omega/double(s.particleNearWall.dispersionTimeScale) : 0.0;
-    s.particleCellEddy[c] = make_double2(intensity, step);
+        ? double(dt)*0.045*omega/double(s.particleDynamics.dispersionTimeScale) : 0.0;
+    s.particleDynamics.cellEddy[c] = make_double2(intensity, step);
 }
 
 struct ParticleEddyDispersion
@@ -198,13 +197,13 @@ struct ParticleEddyDispersion
         const DeviceState& s, const int i, const int c, ParticleSeenGas gas, const ParticleGasWallHit& hit
     )
     {
-        const double intensity = s.particleCellEddy[c].x;
+        const double intensity = s.particleDynamics.cellEddy[c].x;
         if (!(intensity > 0.0)) return gas;
         const unsigned long long id = s.pOrigId[i] ^ particleDispersionMix(s.rngSeed);
         const double phase = particleDispersionUnit(particleDispersionMix(id ^ 0x6a09e667f3bcc909ULL));
-        const unsigned long long eddy = static_cast<unsigned long long>(floor(s.particleEddyClock[i] + phase));
+        const unsigned long long eddy = static_cast<unsigned long long>(floor(s.particleDynamics.eddyClock[i] + phase));
         const auto sample = particleEddySample
-            (s.particleEddySample+i, s.particleCapacity, id ^ particleDispersionMix(eddy));
+            (s.particleDynamics.eddySample+i, s.particleCapacity, id ^ particleDispersionMix(eddy));
         const double sigma = intensity*double(particleNearWallMomentumFraction(s, hit));
         gas.ux += GpuReal(sigma*sample.radius1*sample.cosine1);
         gas.uy += GpuReal(sigma*sample.radius1*sample.sine1);
@@ -215,7 +214,7 @@ struct ParticleEddyDispersion
 
 struct ParticleSaffmanMeiLift
 {
-    __device__ static DeviceState::CellSpin vorticity
+    __device__ static ParticleGasDynamicsState::CellSpin vorticity
     (
         const DeviceState& s, const int c, const ParticleGasWallHit& hit
     )
@@ -236,7 +235,7 @@ struct ParticleSaffmanMeiLift
                 return {x,y,z,sqrt(x*x+y*y+z*z)};
             }
         }
-        return s.couplingSpin[c];
+        return s.particleDynamics.spin[c];
     }
 
     __device__ static ParticleGasVector acceleration
@@ -274,6 +273,7 @@ struct ParticleGasCoupling
 {
     static constexpr bool velocity = WallDrag || Dispersion;
     static constexpr bool lift = Lift;
+    static constexpr bool dispersion = Dispersion;
     static constexpr bool sublayerDrag = WallDrag && std::is_same<Wall,ParticleWallSublayerGas>::value;
     static constexpr bool wallScan = !std::is_same<Wall, ParticleCellMeanGas>::value || Dispersion || Lift;
 
@@ -306,17 +306,18 @@ __global__ void publishParticleNearWallFaceKernel(DeviceState* sp)
     const int b = blockIdx.x*blockDim.x + threadIdx.x;
     const int f = s.nInternalFaces + b;
     if (f >= s.nFaces) return;
-    GpuReal* out = s.particleNearWallFace + std::size_t(b)*particleNearWallFaceValues;
-    if (s.riemannBoundaryKind[f] != 2)
+    GpuReal* out = s.particleDynamics.faceProfile + std::size_t(b)*particleNearWallFaceValues;
+    if (s.particleDynamics.flow.kind[f] != 2)
     {
         out[2] = GpuReal(-1);
         return;
     }
     const int own = s.faceOwner[f];
     const GpuReal cellT = particlePrimitiveGas(s, own).T;
-    const bool fixedT = s.riemannBoundaryTFix[f] != 0;
-    const bool fixedU = s.riemannBoundaryUFix[f] != 0;
-    const GpuReal wallT = fixedT ? GpuReal(s.riemannBoundaryT[f]) : cellT;
+    const auto& flow=s.particleDynamics.flow;
+    const bool fixedT = flow.fixedT[f] != 0;
+    const bool fixedU = flow.fixedU[f] != 0;
+    const GpuReal wallT = fixedT ? GpuReal(flow.temperature[f]) : cellT;
     const GpuReal delta = GpuReal(s.deltaCoeffs[f]);
     GpuReal gradient = (cellT - wallT)*delta;
     GpuReal inverseLength = delta;
@@ -337,15 +338,14 @@ __global__ void publishParticleNearWallFaceKernel(DeviceState* sp)
     out[0] = wallT;
     out[1] = gradient;
     out[2] = inverseLength;
-    out[3] = fixedU ? GpuReal(s.riemannBoundaryUx[f]) : GpuReal(0);
-    out[4] = fixedU ? GpuReal(s.riemannBoundaryUy[f]) : GpuReal(0);
-    out[5] = fixedU ? GpuReal(s.riemannBoundaryUz[f]) : GpuReal(0);
+    out[3] = fixedU ? GpuReal(flow.ux[f]) : GpuReal(0);
+    out[4] = fixedU ? GpuReal(flow.uy[f]) : GpuReal(0);
+    out[5] = fixedU ? GpuReal(flow.uz[f]) : GpuReal(0);
 }
 
 __device__ __forceinline__ void advanceParticleEddyClock
-(const DeviceState& s, int i, int c, GPU_OPERATOR_TIME dt)
+(const DeviceState& s, int i, int c)
 {
-    if (!s.particleNearWall.dispersion || !(dt > 0)) return;
-    const double step = s.particleCellEddy[c].y;
-    if (step > 0.0) s.particleEddyClock[i] += step;
+    const double step = s.particleDynamics.cellEddy[c].y;
+    if (step > 0.0) s.particleDynamics.eddyClock[i] += step;
 }

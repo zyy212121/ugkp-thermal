@@ -15,11 +15,13 @@ __device__ __forceinline__ int2 particleWallPlaneIndices
         if (gasWall)
         {
             const int face = s.cellFaceId[p];
-            if (face >= s.nInternalFaces && face < s.nFaces && s.riemannBoundaryKind[face] == 2)
+            if (face >= s.nInternalFaces && face < s.nFaces && s.particleDynamics.flow.kind[face] == 2)
                 gas = gas == noParticleWallPlane ? p : multipleParticleWallPlanes;
         }
+#if GPU_OPERATOR_THERMAL
         if (lens && s.cellFaceKind[p] == ParticleFaceKinds::contact)
             contact = contact == noParticleWallPlane ? p : multipleParticleWallPlanes;
+#endif
     }
     return make_int2(gas, contact);
 }

@@ -11,6 +11,7 @@ __host__ __device__ __forceinline__ void swapParticleBuffersDevice(DeviceState& 
     GPU_PARTICLE_FIELDS_PRIMARY_AFTER_CONTACT(GPU_SWAP_FIELD)
     ParticleFieldExtension::swap(s);
     GPU_PARTICLE_FIELDS_IDENTITY(GPU_SWAP_FIELD)
+    if (s.particleDynamics.eddyClock) swapParticlePointerDevice(s.particleDynamics.eddyClock,s.particleDynamics.compactEddyClock);
 #undef GPU_SWAP_FIELD
 }
 

@@ -17,7 +17,6 @@ struct CellLocalThermalExtraFields
             GPU_PARTICLE_FIELDS_SEPARATE_AGE(GPU_SWAP_FIELD)
         }
         GPU_PARTICLE_FIELDS_CONTACT_SCALAR(GPU_SWAP_FIELD)
-        if (s.particleEddyClock) swapParticlePointerDevice(s.particleEddyClock,s.compactParticleEddyClock);
         if (s.coldWallSolidificationEnabled != 0)
         {
             if constexpr (Foam::gpuWall::HasColdHandles<State>::value)
@@ -60,8 +59,6 @@ struct CellLocalThermalExtraFields
     {
 #define GPU_COPY_SCALAR(src, dest, value) (InPlace ? s.src : s.dest)[dst] = value;
         GPU_PARTICLE_FIELDS_CONTACT_SCALAR(GPU_COPY_SCALAR)
-        if (s.particleEddyClock)
-            (InPlace ? s.particleEddyClock : s.compactParticleEddyClock)[dst]=s.particleEddyClock[i];
         if (s.coldWallSolidificationEnabled != 0)
         {
             if constexpr (Foam::gpuWall::HasColdHandles<State>::value)

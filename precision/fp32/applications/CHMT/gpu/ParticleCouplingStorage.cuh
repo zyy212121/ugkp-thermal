@@ -107,6 +107,8 @@ public:
                 int(vertices.size()),offsets.data(),vertices.data(),
                 int(points.size()),points.data()),error))return false;
         }
+        if(config.dynamics.active() && !result(ugkwpGpuResidentStrictConfigureParticleGasDynamics(
+            owner_,&config.dynamics,nullptr,nullptr),error))return false;
         return load(model,state,gas,stream,error);
     }
     bool refreshGeometry(SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
@@ -144,7 +146,7 @@ public:
         }
 
 
-        if(!result(ugkp::thermal::uploadParticleState(owner_,particles.size(),particles.data()),error))return false;
+        if(!result(ugkp::thermal::uploadParticleState(owner_,particles.size(),particles.data(),state.particleEddies),error))return false;
         if(!state.gasVoidFraction.empty()){
             const std::vector<double> wireFraction(state.gasVoidFraction.begin(),state.gasVoidFraction.end());
             if(!result(ugkwpGpuResidentStrictUploadEpsGPrev(owner_,wireFraction.data()),error))return false;
@@ -190,7 +192,7 @@ public:
     bool download(HostState& state,std::string& error){
         if(!owner_)return true;
         std::vector<ugkp::thermal::ParticleState<>> particles;
-        if(!result(ugkp::thermal::downloadParticleState(owner_,particles),error))return false;
+        if(!result(ugkp::thermal::downloadParticleState(owner_,particles,state.particleEddies),error))return false;
         int sources=0;
         if(!result(ugkwpGpuResidentStrictDownloadSourceResidualMass(owner_,&sources,0,nullptr,nullptr),error))return false;
         state.particleSourceFaces.resize(sources);state.particleSourceResidualMass.resize(sources);

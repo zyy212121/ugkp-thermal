@@ -3,7 +3,7 @@
 #include "particleExternalAcceleration.cuh"
 #include "ParticleResidentInterval.H"
 #include "particleGasReservoir.cuh"
-#include "wall/ParticleSeenGas.cuh"
+#include "wall/ParticleNearWallGas.cuh"
 
 __host__ __device__ inline bool gasDragModelActive(const int modelId)
 {
@@ -44,7 +44,6 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
     const auto cell=particleCouplingGas(s,c);
     ParticleSeenGas gas=cell;
     GpuReal response=1;
-#if GPU_OPERATOR_THERMAL
     ParticleGasWallHit hit{-1,-1,0};
     if constexpr (Seen::wallScan)
     {
@@ -56,7 +55,6 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
                 response=particleNearWallMomentumFraction(s,hit);
         }
     }
-#endif
     const GpuReal rho=s.couplingTransport[c].density;
     const GpuReal mu=clampMin(s.couplingTransport[c].viscosity,GPU_R(1e-30));
     const GpuReal d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12));
@@ -80,14 +78,12 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
             p.dx+=(j-t)*acceleration.x;
             p.dy+=(j-t)*acceleration.y;
             p.dz+=(j-t)*acceleration.z;
-#if GPU_OPERATOR_THERMAL
             if constexpr (Seen::lift)
             {
                 const auto lift=ParticleSaffmanMeiLift::acceleration(s,c,gas,hit,
                     s.pux[i],s.puy[i],s.puz[i],d,rho,mu);
                 p.dx+=j*lift.x; p.dy+=j*lift.y; p.dz+=j*lift.z;
             }
-#endif
         }
     }
     if (mobile && exchangeParticleHeatActive(s,i))
@@ -105,7 +101,6 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
     return p;
 }
 
-#if GPU_OPERATOR_THERMAL
 struct MobileExchangeView
 {
     enum Field { lambda, decay, heat, seenT, fields };
@@ -140,9 +135,8 @@ struct MobileExchangeView
 
 __device__ __forceinline__ MobileExchangeView mobileExchangeView(const DeviceState& s,int i)
 {
-    return {s.puxOld+i,s.puyOld+i,s.puzOld+i,s.mobileExchangeScratch+i,std::size_t(s.particleCapacity)};
+    return {s.puxOld+i,s.puyOld+i,s.puzOld+i,s.particleDynamics.exchangeScratch+i,std::size_t(s.particleCapacity)};
 }
-#endif
 
 template<class Combine>
 __device__ __forceinline__ bool combineExchangeByCell(int c, Combine combine)
@@ -185,10 +179,8 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
         const int c=s.pCellId[i];
         if (c<0 || c>=s.nCells) continue;
         const auto p=particleExchangeResponse<DragModel,Seen>(s,i,c,dt,model,mobile);
-#if GPU_OPERATOR_THERMAL
         if constexpr (Seen::wallScan)
             if (mobile) mobileExchangeView(s,i).store(p);
-#endif
         const GpuReal m=s.pm[i];
         auto* a=s.particleExchange+ugkp::exchange::stride*c;
         GpuReal sums[8]={};
@@ -292,13 +284,12 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     s.rhoUz[c]+=rho*(scale*z);
 }
 
-template<class DragModel,class Seen>
+template<class DragModel,bool Cached,bool Dispersion>
 __device__ __forceinline__ void advanceMobileExchange
 (DeviceState& s,int i,int c,GpuTime dt,const DragModel& model)
 {
     ExchangeResponse p{};
-#if GPU_OPERATOR_THERMAL
-    if constexpr (Seen::wallScan)
+    if constexpr (Cached)
     {
         mobileExchangeView(s,i).load(p);
         const auto acceleration=particleExternalAcceleration(s,c);
@@ -308,8 +299,7 @@ __device__ __forceinline__ void advanceMobileExchange
         if (p.heat>0) p.temperature=clampRange(s.pT[i],s.TpMin,s.TpMax);
     }
     else
-#endif
-        p=particleExchangeResponse<DragModel,Seen>(s,i,c,dt,model,true);
+        p=particleExchangeResponse<DragModel,ParticleCellMeanGas>(s,i,c,dt,model,true);
     const auto* a=s.particleExchange+ugkp::exchange::stride*c;
     const GpuReal scale=a[4];
     const GpuReal ux=s.pux[i],uy=s.puy[i],uz=s.puz[i];
@@ -363,9 +353,7 @@ __device__ __forceinline__ void advanceMobileExchange
         });
         if (leader) atomicAdd(s.particleExchangeEnergy+c,transferred);
     }
-#if GPU_OPERATOR_THERMAL
-    advanceParticleEddyClock(s,i,c,dt);
-#endif
+    if constexpr (Dispersion) advanceParticleEddyClock(s,i,c);
 }
 
 __global__ void settleParticleGasExchangeEnergyKernel(DeviceState* sp)

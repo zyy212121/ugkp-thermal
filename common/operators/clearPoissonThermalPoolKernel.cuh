@@ -2,6 +2,7 @@
 
 #include "GpuCollisionProbability.cuh"
 
+template<bool Dispersion>
 __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATOR_TIME dt)
 {
     DeviceState& s = *sp;
@@ -23,10 +24,8 @@ __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATO
 #ifdef GPU_PAIRED_PARTICLE_HEAT
     clearPairedParticleHeatCell(s, c);
 #endif
-#if GPU_OPERATOR_THERMAL
-    if (s.particleNearWall.dispersion)
+    if constexpr (Dispersion)
         prepareParticleCellEddy(s, c, ugkwp::particleResidentStepDt(s, dt));
-#endif
     s.poolThermalCount[c] = 0;
     s.poolThermalSumUx[c] = GPU_OPERATOR_R(0.0);
     s.poolThermalSumUy[c] = GPU_OPERATOR_R(0.0);
@@ -39,4 +38,12 @@ __global__ void clearPoissonThermalPoolKernel(DeviceState* sp, const GPU_OPERATO
     s.poissonPoolMomY[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolMomZ[c] = GPU_OPERATOR_R(0.0);
     s.poissonPoolEnergy[c] = GPU_OPERATOR_R(0.0);
+}
+
+inline void launchClearPoissonThermalPool(DeviceState* s,int grid,int block,cudaStream_t stream,GpuTime dt)
+{
+    if (s->particleDynamics.dispersion)
+        clearPoissonThermalPoolKernel<true><<<grid,block,0,stream>>>(s->deviceState,dt);
+    else
+        clearPoissonThermalPoolKernel<false><<<grid,block,0,stream>>>(s->deviceState,dt);
 }
