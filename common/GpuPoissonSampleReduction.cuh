@@ -24,7 +24,7 @@ struct PoissonSamplePolicy {
 __global__ void samplePoissonPoolCellsCentralKernel(DeviceState* sp,int directory,int thetaDrag)
 {
     DeviceState& s=*sp;const int c=blockIdx.x;GpuReal q[5]={};
-    const int count=collisionDirectoryCount(s,c,directory);
+    const int count=ugkp::particleDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
     {
         const int i=collisionDirectoryParticle(s,c,pos,directory);

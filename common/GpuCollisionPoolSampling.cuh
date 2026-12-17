@@ -28,6 +28,7 @@ __device__ void sampleOnePoissonPoolParticle
     const GPU_OPERATOR_REAL poolMass = clampMin(s.poissonPoolMass[c], GPU_OPERATOR_R(0.0));
     if (n <= 0 || poolMass <= GPU_OPERATOR_R(0.0))
     {
+        if (s.csrCellLocalPathEnabled) atomicSub(s.cellParticleCount+c,1);
         s.pStatus[i] = 0;
         Foam::gpuWall::releaseColdWall1DHandle(s,i);
         return;

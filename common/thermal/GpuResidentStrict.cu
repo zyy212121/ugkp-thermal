@@ -4338,7 +4338,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     const int centralDirectory=s->csrCellLocalPathEnabled ? (s->splitPreDirectoryActive?1:0) : 0;
     const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
     if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    launchClearPoissonThermalPool(s,grid,block,stream,dt);
+    launchClearPoissonThermalPool(s,grid,block,stream,dt,centralDirectory);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {

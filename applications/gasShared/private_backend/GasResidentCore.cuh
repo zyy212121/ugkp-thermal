@@ -4446,7 +4446,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     const int centralDirectory=s->csrCellLocalPathEnabled ? static_cast<int>(currentPreTransportDirectoryKind(s)) : 0;
     const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
     if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    launchClearPoissonThermalPool(s,grid,block,stream,dt);
+    launchClearPoissonThermalPool(s,grid,block,stream,dt,centralDirectory);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {

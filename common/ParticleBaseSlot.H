@@ -58,6 +58,13 @@ UGKP_BASE_SLOT_HD inline int particleBaseCount(const State& s, int cell)
 }
 
 template<class State>
+UGKP_BASE_SLOT_HD inline int particleDirectoryCount(const State& s, int cell, int directory)
+{
+    if (!directory) return particleCellCount(s,cell);
+    return particleBaseCount(s,cell) + (directory == 2 ? 0 : particleCellCount(s,cell));
+}
+
+template<class State>
 UGKP_BASE_SLOT_HD inline int particleCellSlot(const State& s, int cell, int position)
 {
     return s.sortedParticleIndex[s.cellParticleOffset[cell] + position];

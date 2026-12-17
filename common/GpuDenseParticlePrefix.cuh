@@ -11,6 +11,8 @@ __global__ void prepareDenseParticlePrefixKernel(DeviceState* sp)
     if (i < s.nCells && s.csrHeavyReductionEnabled && s.collisionalPressureEnabled)
         s.pressureCellHasContact[i]=0;
 #endif
+    if (i < s.nCells && s.particleCapacity)
+        s.cellParticleWrite[i] = s.cellParticleOffset[i];
     if (i <= s.nCells)
         s.preBaseCellOffset[i] = s.particleCapacity ? s.cellParticleOffset[i] : 0;
     if (i == 0)

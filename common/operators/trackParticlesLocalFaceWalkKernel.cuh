@@ -18,6 +18,15 @@ __global__ void trackParticlesLocalFaceWalkKernel(DeviceState* sp, const GPU_OPE
     )
     {
         const int slot=compact ? s.reception.crossings[1+i] : i;
-        trackOneParticleLocalFaceWalk<SommerfeldEnabled>(s,compact && slot<0 ? ~slot : slot,dt);
+        const int p=compact && slot<0 ? ~slot : slot;
+        if (p<0 || p>=nParticles) continue;
+        const bool tracked=s.csrCellLocalPathEnabled && s.pStatus[p]!=0;
+        const int from=tracked ? s.pCellId[p] : -1;
+        trackOneParticleLocalFaceWalk<SommerfeldEnabled>(s,p,dt);
+        if (!tracked) continue;
+        const int to=s.pStatus[p]==1 ? s.pCellId[p] : -1;
+        if (to==from) continue;
+        if (from>=0 && from<s.nCells) atomicSub(s.cellParticleCount+from,1);
+        if (to>=0 && to<s.nCells) atomicAdd(s.cellParticleCount+to,1);
     }
 }

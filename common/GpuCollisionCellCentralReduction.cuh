@@ -3,11 +3,6 @@
 #include "GpuCollisionCentralReduction.cuh"
 #include "CsrPersistentQueue.cuh"
 #include "CsrTaskParticle.cuh"
-__device__ int collisionDirectoryCount(const DeviceState& s,int c,int directory)
-{
-    if (!directory) return ugkp::particleCellCount(s, c);
-    return ugkp::particleBaseCount(s, c) + (directory == 2 ? 0 : ugkp::particleCellCount(s, c));
-}
 __device__ int collisionDirectoryParticle(const DeviceState& s,int c,int pos,int directory)
 {
     return directory ? ugkp::particleSplitSlot(s, c, pos) : ugkp::particleCellSlot(s, c, pos);
@@ -36,7 +31,7 @@ __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
     DeviceState& s=*sp;const int c=blockIdx.x;
     constexpr int components = SelectedPool ? 6 : 5;
     GpuReal q[components] = {};
-    const int count=collisionDirectoryCount(s,c,directory);
+    const int count=ugkp::particleDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
         mergeCollisionCentralParticle<SelectedPool>(s,c,collisionDirectoryParticle(s,c,pos,directory),q);
     extern __shared__ GpuReal scratch[];
