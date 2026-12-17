@@ -40,8 +40,7 @@ inline RadiationVector physicalRadiationVector(const vector& v) {
 inline RadiationReal radiationMagnitude(const RadiationVector& v) {
     return std::sqrt(v.x()*v.x()+v.y()*v.y()+v.z()*v.z());
 }
-namespace
-{
+
 struct PatchRadiationControls
 {
     word type;
@@ -51,6 +50,8 @@ struct PatchRadiationControls
     RadiationReal fixedIntensity;
 };
 
+namespace
+{
 [[noreturn]] void solveFailure
 (
     const std::string& reason,

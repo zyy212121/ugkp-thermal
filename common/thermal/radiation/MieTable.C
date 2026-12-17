@@ -14,15 +14,15 @@ namespace gpuThermal
 {
 using MieReal = ugkp::gpu::RadiationReal;
 using MieField = std::vector<MieReal>;
-namespace
-{
 
-struct Node
+struct MieTableNode
 {
     MieReal Qabs, Qsca, Qext;
     MieField phi;
 };
 
+namespace
+{
 struct Bracket
 {
     std::size_t lo;
@@ -128,7 +128,7 @@ class MieTableData
 public:
     fileName file;
     MieField T, D, mu, band;
-    std::vector<Node> nodes;
+    std::vector<MieTableNode> nodes;
     std::size_t node(const std::size_t d, const std::size_t t) const
     { return d*static_cast<std::size_t>(T.size()) + t; }
 };
@@ -154,12 +154,10 @@ MieTable::MieTable(const fileName& tableFile)
         std::istringstream words(line);
         words >> name;
         if (name != expectedName) fail(tableFile, "expected " + expectedName);
-        std::vector<MieReal> values;
+        MieField values;
         std::string word;
         while (words >> word) values.push_back(number(tableFile, expectedName, word));
-        MieField result(values.size());
-        forAll(result, i) result[i] = values[i];
-        return result;
+        return values;
     };
 
     std::shared_ptr<MieTableData> data(new MieTableData);
@@ -187,7 +185,7 @@ MieTable::MieTable(const fileName& tableFile)
         std::string tag, ds, ts, qa, qs, qe;
         if (!(words >> tag >> ds >> ts >> qa >> qs >> qe) || tag != "NODE")
             fail(tableFile, "malformed NODE");
-        Node n;
+        MieTableNode n;
         n.Qabs = number(tableFile, "Qabs", qa);
         n.Qsca = number(tableFile, "Qsca", qs);
         n.Qext = number(tableFile, "Qext", qe);
@@ -197,16 +195,16 @@ MieTable::MieTable(const fileName& tableFile)
         phiWords >> tag;
         if (tag != "PHI") fail(tableFile, "malformed PHI");
         n.phi.resize(data->mu.size());
-        forAll(n.phi, i)
+        for (auto& value : n.phi)
         {
             const std::streampos position = phiWords.tellg();
-            if (!(phiWords >> n.phi[i]))
+            if (!(phiWords >> value))
             {
                 phiWords.clear();
                 phiWords.seekg(position);
                 std::string word;
                 if (!(phiWords >> word)) fail(tableFile, "invalid PHI value");
-                n.phi[i] = number(tableFile, "PHI value", word);
+                value = number(tableFile, "PHI value", word);
             }
         }
         data->nodes.push_back(std::move(n));
@@ -220,10 +218,10 @@ MieOpticalSample MieTable::query(const scalar diameter, const scalar temperature
 {
     const Bracket d = logBracket(data_->D, diameter);
     const Bracket t = linearBracket(data_->T, temperature);
-    const Node& a = data_->nodes[data_->node(d.lo,t.lo)];
-    const Node& b = data_->nodes[data_->node(d.lo,t.lo+1)];
-    const Node& c = data_->nodes[data_->node(d.lo+1,t.lo)];
-    const Node& e = data_->nodes[data_->node(d.lo+1,t.lo+1)];
+    const MieTableNode& a = data_->nodes[data_->node(d.lo,t.lo)];
+    const MieTableNode& b = data_->nodes[data_->node(d.lo,t.lo+1)];
+    const MieTableNode& c = data_->nodes[data_->node(d.lo+1,t.lo)];
+    const MieTableNode& e = data_->nodes[data_->node(d.lo+1,t.lo+1)];
     const auto bi = [&](MieReal av, MieReal bv, MieReal cv, MieReal ev)
     { return blend(blend(av,bv,t.w), blend(cv,ev,t.w), d.w); };
     return {bi(a.Qabs,b.Qabs,c.Qabs,e.Qabs), bi(a.Qsca,b.Qsca,c.Qsca,e.Qsca),
@@ -235,11 +233,11 @@ scalar MieTable::phase(const scalar diameter, const scalar temperature, const sc
     const Bracket d = logBracket(data_->D, diameter);
     const Bracket t = linearBracket(data_->T, temperature);
     const Bracket m = linearBracket(data_->mu, mu);
-    const Node& a = data_->nodes[data_->node(d.lo,t.lo)];
-    const Node& b = data_->nodes[data_->node(d.lo,t.lo+1)];
-    const Node& c = data_->nodes[data_->node(d.lo+1,t.lo)];
-    const Node& e = data_->nodes[data_->node(d.lo+1,t.lo+1)];
-    const auto at = [&](const Node& n){ return blend(n.phi[m.lo],n.phi[m.lo+1],m.w); };
+    const MieTableNode& a = data_->nodes[data_->node(d.lo,t.lo)];
+    const MieTableNode& b = data_->nodes[data_->node(d.lo,t.lo+1)];
+    const MieTableNode& c = data_->nodes[data_->node(d.lo+1,t.lo)];
+    const MieTableNode& e = data_->nodes[data_->node(d.lo+1,t.lo+1)];
+    const auto at = [&](const MieTableNode& n){ return blend(n.phi[m.lo],n.phi[m.lo+1],m.w); };
     const auto bi = [&](MieReal av, MieReal bv, MieReal cv, MieReal ev)
     { return blend(blend(av,bv,t.w), blend(cv,ev,t.w), d.w); };
     const MieReal q = bi(a.Qsca,b.Qsca,c.Qsca,e.Qsca);

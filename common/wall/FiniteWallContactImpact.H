@@ -243,8 +243,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK, const GpuReal diameterM,
     const GpuReal normalSpeedMps, const GpuReal contactAngleCosine,
-    const bool coldWall1D = false,
-    const ColdWallContactCooling<GpuReal>& cooling = {}
+    const bool coldWall1D = false
 ) noexcept
 {
     const AluminaLiquidProperties material = liquidAluminaProperties(particle,particleTemperatureK);
@@ -308,14 +307,9 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     // The footprint selection is complete. Both positive footprints use the same dynamics.
     if (coldWall1D && maximumArea > GPU_R(0))
     {
-        const auto times = coldWallContactTimes
-        (
-            capillaryTime, maximumArea, diameterM, normalSpeedMps, recoilDuration,
-            contactAngleCosine, ohnesorge, material,
-            aluminaMolarMassKgMol, aluminaViscosityActivationK, cooling
-        );
-        spreadingDuration = times.spreading;
-        recoilDuration = times.recoil;
+        spreadingDuration = GpuTime(0.5)*beta*
+            (weber < GPU_R(1) ? capillaryTime : GpuTime(diameterM)/normalSpeedMps);
+        recoilDuration = coldWallRecoilDuration(recoilDuration, capillaryTime, beta);
     }
     else if (!useSphericalCap)
     {

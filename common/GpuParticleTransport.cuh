@@ -399,32 +399,6 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
 
             const bool coldWall1D =
                 wallInteractionType == Foam::gpuThermal::particleWallSolidifyingDeposition;
-            Foam::gpuThermal::ColdWallContactCooling<GpuReal> cooling;
-            if (coldWall1D && s.particleWallHeatTransferEnabled != 0)
-            {
-                const auto& parameters = s.coldWallSolidificationParameters;
-                const GpuReal wallEffusivity = ugkwp::particleWallEffusivity
-                (
-                    s, globalFaceId, s.particleWallEffusivityByFace != nullptr
-                  ? s.particleWallEffusivityByFace[globalFaceId]
-                  : sqrt
-                    (
-                        s.particleWallDensityKgM3*s.particleWallSpecificHeatJkgK
-                       *s.particleWallConductivityWmK
-                    )
-                );
-                cooling =
-                {
-                    static_cast<GpuReal>(ugkwp::particleWallTemperature(s, globalFaceId)),
-                    wallEffusivity,
-                    s.particleWallReflectionHeatTransferEfficiency
-                   *s.particleWallContactAreaScale[globalFaceId],
-                    parameters.interfaceResistanceM2KW,
-                    parameters.meltingTemperatureK,
-                    parameters.latentHeatJkg,
-                    parameters.wallTransientResistance != 0
-                };
-            }
             const Foam::gpuThermal::FiniteWallContactImpact finiteImpact =
                 Foam::gpuThermal::evaluateFiniteWallContactImpact
                 (
@@ -433,7 +407,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     s.pd[i],
                     normalSpeed,
                     s.particleWallContactAngleCosine,
-                    coldWall1D, cooling
+                    coldWall1D
                 );
             const auto contactDuration = GPU_CONTACT_DURATION(finiteImpact.contactDurationS);
             const double contactMaximumArea = double(finiteImpact.maximumAreaM2);

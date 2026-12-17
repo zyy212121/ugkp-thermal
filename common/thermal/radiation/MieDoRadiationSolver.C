@@ -31,8 +31,7 @@ namespace Foam
 {
 namespace gpuThermal
 {
-namespace
-{
+
 struct PatchRadiationControls
 {
     word type;
@@ -42,6 +41,8 @@ struct PatchRadiationControls
     scalar fixedIntensity;
 };
 
+namespace
+{
 [[noreturn]] void solveFailure
 (
     const std::string& reason,
