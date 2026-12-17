@@ -1,12 +1,12 @@
 #pragma once
 #include "GpuParticleExecutionContext.H"
 
-template<bool SurvivorsOnly>
+template<bool FromWallDirectory>
 inline cudaError_t markPressureContactCells(DeviceState* s, cudaStream_t stream)
 {
     auto err = cudaMemsetAsync(s->pressureCellHasContact, 0, std::size_t(s->nCells)*sizeof(int), stream);
     if (err != cudaSuccess) return err;
-    markPressureContactCellsKernel<SurvivorsOnly><<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+    markPressureContactCellsKernel<FromWallDirectory><<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
     return cudaGetLastError();
 }
 
@@ -37,19 +37,14 @@ struct ContactAwarePressureLaunch
             else applyContactAwarePressureProjectionKernel<FullMoments,false>
                 <<<s->nCells,threads,shared,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
             err=cudaGetLastError();
+            if(err!=cudaSuccess)return err;
+            preparePressureProjectionCacheKernel<PressureCacheMode::FreeCells>
+                <<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>
+                (s->deviceState,dt,s->pressureCellHasContact);
+            err=cudaGetLastError();
         }
         if(err!=cudaSuccess)return err;
-        // Each free cell has one independent face sum. Compute neighboring
-        // cells in neighboring lanes after the constrained cells are known.
-        preparePressureProjectionCacheKernel<true>
-            <<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>
-            (s->deviceState,dt,s->pressureCellHasContact);
-        err=cudaGetLastError();if(err!=cudaSuccess)return err;
-        if(compact)applyFreePressureProjectionParticlesKernel<true>
-            <<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        else applyFreePressureProjectionParticlesKernel<false>
-            <<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        return cudaGetLastError();
+        return launchCachedPressureProjection<true>(s,compact,s->pressureCellHasContact);
     }
     static cudaError_t projectUnsorted(DeviceState* s,PressureTime dt,int grid,int block)
     {

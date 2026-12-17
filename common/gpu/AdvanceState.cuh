@@ -19,7 +19,7 @@ namespace ugkp { namespace gpu {
 struct AdvanceReceipt {
     AdvanceState state;
     diagnostics::DeviceContext diagnostics;
-    const int* activeCells;
+    const void* activeVelocity;
     int baseReady;
 };
 
@@ -289,7 +289,7 @@ __global__ void publishAdvanceReceipt(const State* physics,const AdvanceState* s
     copyReceiptField(receipt->state,*state);
     copyReceiptField(receipt->diagnostics,*physics->diagnostics);
     if(threadIdx.x==0){
-        receipt->activeCells=physics->pCellId;
+        receipt->activeVelocity=physics->pux;
         receipt->baseReady=physics->preBaseDirectoryReady;
     }
 }

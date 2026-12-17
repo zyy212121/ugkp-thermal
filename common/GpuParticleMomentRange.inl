@@ -12,17 +12,10 @@
          cursor < static_cast<unsigned int>(end); cursor += blockDim.x)
     {
         const int pos = static_cast<int>(cursor);
-        const int i = s.sortedParticleIndex[pos];
-        if
-        (
-            i < 0
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
-         || s.pCellId[i] != c
-        )
-        {
-            continue;
-        }
+        const int i=IndexedSurvivors ? ugkp::particleBaseSlot(s,pos) : s.sortedParticleIndex[pos];
+        if (i<0 || i>=s.particleCapacity) continue;
+        if constexpr (!IndexedSurvivors)
+            if (s.pStatus[i]!=1 || s.pCellId[i]!=c) continue;
 
 #include "GpuParticleMomentContribution.inl"
         rho += m;

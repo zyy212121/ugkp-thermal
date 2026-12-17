@@ -135,7 +135,7 @@ __global__ void finalizeCsrSegmentedPoolCellsKernel(DeviceState* sp)
     DeviceState& s = *sp;
     extern __shared__ GpuReal collisionWarpPartials[];
     CsrPoolFinalizeOperation operation{collisionWarpPartials};
-    runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
+    runCsrCellFolds(s,operation);
 }
 
 #ifndef UGKP_POOL_REDUCTION_DEVICE_ONLY
@@ -214,16 +214,7 @@ int launchCsrSegmentedPoolReduction
         setLastError("CSR segmented pool worker launch", err);
         return 1;
     }
-    const int finalizeGrid =
-        s->multiprocessorCount < s->nCells
-      ? s->multiprocessorCount
-      : s->nCells;
-    err = resetCsrPersistentQueue(s,stream);
-    if (err != cudaSuccess)
-    {
-        setLastError("reset CSR persistent queue", err);
-        return 1;
-    }
+    const int finalizeGrid = csrCellFoldGrid(*s);
     finalizeCsrSegmentedPoolCellsKernel
         <<<finalizeGrid, block, sharedBytes,stream>>>(s->deviceState);
     err = cudaGetLastError();

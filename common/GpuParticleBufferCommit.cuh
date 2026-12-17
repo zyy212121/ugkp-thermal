@@ -17,6 +17,12 @@ __host__ __device__ __forceinline__ void swapParticleBuffersDevice(DeviceState& 
 
 
 
+inline void swapParticleBufferPointersHost(DeviceState* s)
+{
+    if (s->csrCellLocalPathEnabled) swapParticleVelocityLevels(*s);
+    else swapParticleBuffersDevice(*s);
+}
+
 template<class State>
 __host__ __device__ auto publishParticleBaseDirectory(State& s,int ready,int)
     ->decltype(s.preBaseDirectoryReady=ready,void()){s.preBaseDirectoryReady=ready;}

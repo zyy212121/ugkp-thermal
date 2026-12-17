@@ -13,17 +13,12 @@ struct AnalyticPressureLaunch
         const int grid=(s->nCells+threads-1)/threads;
         preparePressureProjectionCacheKernel<<<grid,threads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
         auto err=cudaGetLastError();if(err!=cudaSuccess)return err;
-        if(compact)applyCachedPressureProjectionParticlesKernel<true>
-            <<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        else applyCachedPressureProjectionParticlesKernel<false>
-            <<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        return cudaGetLastError();
+        return launchCachedPressureProjection<false>(s,compact,nullptr);
     }
     static cudaError_t projectUnsorted(DeviceState* s,PressureTime dt,int grid,int block)
     {
         preparePressureProjectionCacheKernel<<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt);
         cudaError_t err=cudaGetLastError();if(err!=cudaSuccess)return err;
-        applyCachedPressureProjectionParticlesKernel<false><<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState);
-        return cudaGetLastError();
+        return launchCachedPressureProjection<false>(s,false,nullptr);
     }
 };

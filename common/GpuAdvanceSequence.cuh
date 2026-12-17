@@ -209,7 +209,7 @@ extern "C" int ugkwpGpuResidentStrictCollectAdvanceProgress(void* handle,ugkp::g
             if(result->submissionSteps==1)++owner.singleStepBatches;
             owner.longestBatch=std::max(owner.longestBatch,result->submissionSteps);
         }
-        if(receipt.activeCells!=state->pCellId)swapParticleBufferPointersHost(state);
+        if(receipt.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
         state->preBaseDirectoryReady=receipt.baseReady;collectAdvanceDirectoryMirror(*state,owner);
         state->particlePhaseGraphs.positionSequence=result->positionSequence;
         state->particlePhaseGraphs.submitted=false;state->gasGraphIntervalSubmitted=false;

@@ -120,39 +120,55 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     return booked;
 }
 
-__global__ void accumulateParticleWallLensAreaKernel(DeviceState* sp)
+__device__ __forceinline__ void accumulateParticleWallLensArea(DeviceState& s, int i)
 {
-    DeviceState& s = *sp;
-    const int n = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
+    const auto lens = nearestParticleWallLensDevice<true>(s, i);
+    if (lens.face < 0) return;
+    const GpuReal radius = GpuReal(0.5)*GpuReal(s.pd[i]);
+    GpuReal area=Foam::gpuThermal::representedDepositionContactArea
+        (s.rhoSolid, s.pd[i], GpuReal(OfPi)*radius*radius, s.pm[i]);
+    const bool leader=combineParticleCell<32>(lens.face,[&](unsigned mask,int other)
     {
-        const auto lens = nearestParticleWallLensDevice<true>(s, i);
-        if (lens.face < 0) continue;
-        const GpuReal radius = GpuReal(0.5)*GpuReal(s.pd[i]);
-        atomicAdd
-        (
-            &s.particleWallLensArea[lens.face],
-            Foam::gpuThermal::representedDepositionContactArea
-                (s.rhoSolid, s.pd[i], GpuReal(OfPi)*radius*radius, s.pm[i])
-        );
+        area+=__shfl_sync(mask,area,other);
+    });
+    if (leader) atomicAdd(s.particleWallLensArea+lens.face,area);
+    if (s.coldWallSolidificationEnabled && s.particleSolidContact.rows>0
+        && s.particleSolidContact.directoryLevel==1)
+    {
+        auto& work=s.particleSolidContact;
+        const int row=work.rowForFace[lens.face];
+        if (row>=0) stageContactParcel<true>(work,row,i,lens.face,lens.gap);
+        else
+        {
+            work.links[i].face=lens.face;
+            work.links[i].gap=lens.gap;
+            work.parcelIndex[work.parcelIndexCapacity-1-reserveContactParcel(&work.directLensCount)]=i;
+        }
     }
 }
 
+template<bool Staged>
 __global__ void registerParticleWallLensKernel(DeviceState* sp, const GpuTime requestedDt)
 {
     DeviceState& s = *sp;
     const auto dt = ugkwp::particleResidentStepDt(s, requestedDt);
-    const int n = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < n; i += blockDim.x*gridDim.x)
+    auto& work=s.particleSolidContact;
+    const int n = Staged ? work.directLensCount : clampRange(*s.particleCountDevice, 0, s.particleCapacity);
+    for (int k = blockIdx.x*blockDim.x + threadIdx.x; k < n; k += blockDim.x*gridDim.x)
     {
-        const auto lens = nearestParticleWallLensDevice<false>(s, i);
-        if (lens.face < 0) continue;
-        auto& work = s.particleSolidContact;
-        const int row = work.rowForFace ? work.rowForFace[lens.face] : -1;
-        if (row >= 0)
+        const int i=Staged ? work.parcelIndex[work.parcelIndexCapacity-1-k] : k;
+        ParticleWallLensCandidate lens;
+        if constexpr (Staged) lens={work.links[i].face,work.links[i].gap};
+        else
         {
-            stageContactParcel(work, row, i, lens.face, lens.gap);
-            continue;
+            lens=nearestParticleWallLensDevice<false>(s,i);
+            if (lens.face<0) continue;
+            const int row=work.rowForFace ? work.rowForFace[lens.face] : -1;
+            if (row>=0)
+            {
+                stageContactParcel<true>(work,row,i,lens.face,lens.gap);
+                continue;
+            }
         }
         (void)particleWallLensHeatDevice<false>
             (s, i, lens.face, lens.gap, GpuReal(dt), GpuReal(ugkwp::particleWallTemperature(s, lens.face)));

@@ -177,6 +177,7 @@ __global__ void injectBoundaryParticlesKernel
 #endif
         s.pRng[slot] = rng;
         s.pOrigId[slot] = identity;
+        s.particleDynamics.invalidateEddySample(slot);
 
         consumed += GPU_OPERATOR_REAL(s.pm[slot]);
         ++created;
@@ -194,7 +195,7 @@ __global__ void injectBoundaryParticlesKernel
 inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPERATOR_TIME time,
     cudaStream_t stream,unsigned long long sequence=0,bool useSequence=false)
 {
-    const int block=s->particleBlockThreads;
+    const int block=independentParticleThreads(s,s->nBoundarySources,s->particleBlockThreads);
     const int grid=(s->nBoundarySources+block-1)/block;
     const auto launch=[&](auto dispersion)
     {

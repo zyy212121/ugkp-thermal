@@ -1,6 +1,16 @@
 #pragma once
 #include "ParticleGasDynamicsApi.H"
 
+inline int clearParticleEddySamples(DeviceState* s,size_t count)
+{
+    auto* cache=s->particleDynamics.eddySample;
+    if (!cache || !count) return 0;
+    const auto err=cudaMemset(cache,0,count*sizeof(*cache));
+    if (err==cudaSuccess) return 0;
+    setLastError("reset particle eddy samples",err);
+    return 1;
+}
+
 __global__ void initialiseLegacyParticleEddyIdentity(unsigned long long* ids, int n)
 {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
@@ -25,6 +35,8 @@ extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
         setLastErrorText("missing particle eddy history storage");
         return 1;
     }
+    if ((transfer==ugkp::exchange::EddyTransfer::initialize || transfer==ugkp::exchange::EddyTransfer::restore)
+        && clearParticleEddySamples(s,count)) return 1;
     if (transfer==ugkp::exchange::EddyTransfer::initialize)
     {
         if (!count) return 0;

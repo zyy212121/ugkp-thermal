@@ -66,8 +66,66 @@ UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<
     return allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team);
 }
 
+#if defined(__CUDA_ARCH__)
+template<int Active,class R,int B>
+__device__ __noinline__ bool eliminateWallColumns(R (&a)[B][B],R (&upper)[B][B],R* rhs)
+{
+    constexpr unsigned mask=0xffffffffu;
+    const int lane=threadIdx.x%wallWarpWidth;
+    R column[Active];
+    #pragma unroll
+    for (int i=0;i<Active;++i)
+        column[i]=lane<Active?a[i][lane]:(lane<2*Active?upper[i][lane-Active]:rhs[i]);
+    #pragma unroll
+    for (int col=0;col<Active;++col)
+    {
+        R diag=__shfl_sync(mask,column[col],col);
+        int pivot=col;
+        #pragma unroll
+        for (int i=col+1;i<Active;++i)
+        {
+            const R candidate=__shfl_sync(mask,column[i],col);
+            if (abs(candidate)>abs(diag)) {diag=candidate;pivot=i;}
+        }
+        if (!gasFinite(diag)||abs(diag)<std::numeric_limits<R>::min()*R(100)) return false;
+        R normalized=column[col];
+        #pragma unroll
+        for (int i=col+1;i<Active;++i)
+            if (pivot==i) { normalized=column[i];column[i]=column[col]; }
+        if (lane>col) normalized/=diag;
+        column[col]=normalized;
+        #pragma unroll
+        for (int i=0;i<Active;++i)
+        {
+            if (i==col) continue;
+            const R factor=__shfl_sync(mask,column[i],col);
+            if (lane>col) column[i]-=factor*normalized;
+        }
+    }
+    __syncwarp(mask);
+    #pragma unroll
+    for (int i=0;i<Active;++i)
+    {
+        if (lane>=Active&&lane<2*Active) upper[i][lane-Active]=column[i];
+        if (lane==2*Active) rhs[i]=column[i];
+    }
+    __syncwarp(mask);
+    return true;
+}
+#endif
+
 template<class R,int B,class Team> UGKWP_GAS_HD inline bool eliminateBlockTeam(
  R (&a)[B][B],R (&upper)[B][B],R* rhs,int active,const Team& team){
+#if defined(__CUDA_ARCH__)
+    if constexpr (2*B+1<=wallWarpWidth)
+    {
+        if (team.size()==wallWarpWidth)
+        {
+            if (active==B) return eliminateWallColumns<B>(a,upper,rhs);
+            if (active==B-2) return eliminateWallColumns<B-2>(a,upper,rhs);
+        }
+    }
+#endif
     for(int col=0;col<active;++col){
         int pivot=col;
         for(int row=col+1;row<active;++row)

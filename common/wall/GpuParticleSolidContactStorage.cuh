@@ -28,14 +28,15 @@ int prepareParticleContactRows(DeviceState* s,int rows,
         ||reserve(work.links,work.parcelCapacity,s->particleCapacity,"allocate particle contact links"))return 1;
     work.directoryLevel=ugkp::gpu::workPlan().boundaryFaceLevel==0?0:1;
     work.rows=rows;
-    if(work.directoryLevel==1
-        &&(reserve(work.rowCount,work.rowCountCapacity,rows,"allocate particle contact row counts")
-        ||reserve(work.rowOffset,work.rowOffsetCapacity,rows+1,"allocate particle contact row offsets")
-        ||reserve(work.stagedCount,work.stagedCountCapacity,1,"allocate particle contact staging counter")
-        ||reserve(work.staged,work.stagedCapacity,s->particleCapacity,"allocate particle contact staging")
-        ||reserve(work.parcelIndex,work.parcelIndexCapacity,s->particleCapacity,"allocate particle contact directory")))
-        return 1;
     work.explicitFlat=ugkp::gpu::workPlan().boundaryFaceLevel==2;
+    if(work.directoryLevel==1){
+        if(reserve(work.parcelIndex,work.parcelIndexCapacity,s->particleCapacity,"allocate particle contact directory"))
+            return 1;
+        if(!work.explicitFlat && (reserve(work.rowCount,work.rowCountCapacity,rows,"allocate particle contact row counts")
+            ||reserve(work.rowOffset,work.rowOffsetCapacity,rows+1,"allocate particle contact row offsets")
+            ||reserve(work.staged,work.stagedCapacity,s->particleCapacity,"allocate particle contact staging")))
+            return 1;
+    }
     work.explicitStages=work.explicitFlat?1:0;
     if(work.explicitFlat && port){
         std::vector<int> offsets(port->groups+1);
@@ -56,9 +57,9 @@ int prepareParticleContactRows(DeviceState* s,int rows,
     if(error==cudaSuccess&&work.explicitFlat&&port)error=cudaMemset(work.explicitRowState,0,rows*sizeof(int));
     if(error==cudaSuccess)error=cudaMemset(work.heads,-1,rows*sizeof(int));
     if(work.directoryLevel==1){
-        if(error==cudaSuccess)error=cudaMemset(work.rowCount,0,rows*sizeof(int));
-        if(error==cudaSuccess)error=cudaMemset(work.rowOffset,0,(rows+1)*sizeof(int));
-        if(error==cudaSuccess)error=cudaMemset(work.stagedCount,0,sizeof(int));
+        if(error==cudaSuccess && !work.explicitFlat)error=cudaMemset(work.rowCount,0,rows*sizeof(int));
+        if(error==cudaSuccess && !work.explicitFlat)error=cudaMemset(work.rowOffset,0,(rows+1)*sizeof(int));
+        work.stagedCount=work.directLensCount=work.coldCount=0;
     }
     if(error==cudaSuccess)error=cudaMemcpy(
         reinterpret_cast<unsigned char*>(s->deviceState)+offsetof(DeviceState,particleSolidContact),
@@ -129,14 +130,14 @@ buildContactParcelDirectoryKernel(DeviceState* device){
     }
     if(!threadIdx.x)work.rowOffset[n]=carry;
     __syncthreads();
-    const int total=*work.stagedCount;
+    const int total=work.stagedCount;
     for(int k=threadIdx.x;k<total;k+=blockDim.x){
         const auto stage=work.staged[k];
         const int row=work.rowForFace[work.links[stage.parcel].face];
         work.parcelIndex[work.rowOffset[row]+stage.rank]=stage.parcel;
     }
     __syncthreads();
-    if(!threadIdx.x)*work.stagedCount=0;
+    if(!threadIdx.x)work.stagedCount=work.directLensCount=0;
 #ifdef UGKP_DEVELOPMENT_PROBES
     if(!threadIdx.x)++contactSweepStats[26];
 #endif
@@ -147,12 +148,13 @@ inline void launchParticleContactRows(DeviceState* s,GpuTime dt,int contactThrea
     const auto& work=s->particleSolidContact;
     const int groups=Prescribed?work.rows:work.port.groups;
     if(work.explicitFlat){
-        const int groupGrid=(groups+127)/128;
+        const int width=independentParticleThreads(s,groups,128);
+        const int groupGrid=(groups+width-1)/width;
         for(int stage=0;stage<work.explicitStages;++stage){
             if constexpr(!Prescribed)
-                prepareExplicitContactWallKernel<<<groupGrid,128,0,stream>>>(s->deviceState,stage);
+                prepareExplicitContactWallKernel<<<groupGrid,width,0,stream>>>(s->deviceState,stage);
             publishExplicitContactParcelsKernel<Prescribed><<<s->coldWallWorkGrid,coldThreads,0,stream>>>(s->deviceState,dt);
-            foldExplicitContactLedgerKernel<Prescribed><<<groupGrid,128,0,stream>>>(s->deviceState,stage);
+            foldExplicitContactLedgerKernel<Prescribed><<<groupGrid,width,0,stream>>>(s->deviceState,stage);
         }
     }else{
         const auto scratch=(contactThreads/8)*(sizeof(int)+2*sizeof(GpuReal));

@@ -1,4 +1,5 @@
 #include "GpuPrecisionTypes.H"
+#include "GpuParticleCellReduction.cuh"
 #include "GpuColdWallThermalCarry.cuh"
 #include "GpuColdWall1DAlgebra.cuh"
 #include "ContactLedger.cuh"
@@ -94,21 +95,29 @@ __device__ inline GpuReal coldWallParcelAtWall(DeviceState& s,int i,int faceI,in
     return booked;
 }
 
+__device__ __forceinline__ int reserveContactParcel(int* count)
+{
+    const unsigned active=__activemask();
+    const int lane=threadIdx.x&31,first=__ffs(active)-1;
+    int base=0;
+    if(lane==first)base=atomicAdd(count,__popc(active));
+    return __shfl_sync(active,base,first)+__popc(active&((1u<<lane)-1u));
+}
+
+template<bool Lens>
 __device__ void stageContactParcel(ugkp::gpu::ParticleSolidContactWorkspace& work,int row,int i,int face,
     GpuReal gap)
 {
     auto& link=work.links[i];
     link.face=face;
     link.gap=gap;
-    if(work.directoryLevel==1){
+    if(work.explicitFlat){
+        const int k=reserveContactParcel(Lens?&work.stagedCount:&work.coldCount);
+        work.parcelIndex[Lens?k:work.parcelIndexCapacity-1-k]=i;
+        if(particleGroupLeader(row))atomicExch(work.heads+row,face);
+    }else if(work.directoryLevel==1){
         const int rank=atomicAdd(work.rowCount+row,1);
-        const unsigned leaders=__activemask();
-        const int warpLane=threadIdx.x&31;
-        const int first=__ffs(leaders)-1;
-        int base=0;
-        if(warpLane==first)base=atomicAdd(work.stagedCount,__popc(leaders));
-        base=__shfl_sync(leaders,base,first);
-        work.staged[base+__popc(leaders&((1u<<warpLane)-1u))]={i,rank};
+        work.staged[reserveContactParcel(&work.stagedCount)]={i,rank};
     }else link.next=atomicExch(work.heads+row,i);
 }
 
@@ -162,7 +171,7 @@ __global__ void relaxColdWall1DParticlesToResidentGasKernel
         if(s.particleSolidContact.rowForFace){
             const int row=s.particleSolidContact.rowForFace[faceI];
             if(row>=0){
-                if(lane==0)stageContactParcel(s.particleSolidContact,row,i,faceI,GpuReal(0));
+                if(lane==0)stageContactParcel<false>(s.particleSolidContact,row,i,faceI,GpuReal(0));
                 continue;
             }
         }

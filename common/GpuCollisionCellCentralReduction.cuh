@@ -12,12 +12,14 @@ __device__ int collisionDirectoryParticle(const DeviceState& s,int c,int pos,int
 {
     return directory ? ugkp::particleSplitSlot(s, c, pos) : ugkp::particleCellSlot(s, c, pos);
 }
-template<bool SelectedPool>
+template<bool SelectedPool,bool IndexedActive=false>
 __device__ __forceinline__ void mergeCollisionCentralParticle(DeviceState& s,int c,int i,GpuReal (&q)[SelectedPool?6:5])
 {
     constexpr int components = SelectedPool ? 6 : 5;
-    if(i<0||i>=s.particleCapacity||s.pCellId[i]!=c
-       ||(SelectedPool?s.pStatus[i]!=2:s.pStatus[i]==0))return;
+    static_assert(!SelectedPool || !IndexedActive);
+    if (i<0 || i>=s.particleCapacity) return;
+    if constexpr (!IndexedActive)
+        if (s.pCellId[i]!=c || (SelectedPool?s.pStatus[i]!=2:s.pStatus[i]==0)) return;
     const GpuReal m=clampMin(finiteOr(s.pm[i],0.0f),0.0f);
     const GpuReal ux=finiteOr(s.pux[i],0.0f),uy=finiteOr(s.puy[i],0.0f),uz=finiteOr(s.puz[i],0.0f);
     const GpuReal theta=GPU_POOL_PARTICLE_THETA(s,i);
@@ -51,7 +53,7 @@ struct CollisionCentralPolicy
     static constexpr bool skipEmpty = false;
     __device__ void visit(DeviceState& s,int c,int i,GpuReal (&q)[5]) const
     {
-        mergeCollisionCentralParticle<false>(s,c,i,q);
+        mergeCollisionCentralParticle<false,true>(s,c,i,q);
     }
     __device__ void publish(DeviceState& s,int c,const GpuReal (&q)[5]) const
     {
@@ -131,19 +133,17 @@ __global__ void foldCollisionMomentTasksKernel(DeviceState* sp,Policy policy)
         if(s.csrCellTaskCount[c]==0)policy.publish(s,c,empty);
     extern __shared__ GpuReal scratch[];
     CsrCollisionMomentFold<Policy> operation{scratch,policy};
-    runCsrPersistentQueue(s,*s.csrHeavyCellCount,operation);
+    runCsrCellFolds(s,operation);
 }
 template<class Policy>
 cudaError_t launchCollisionMomentTasks(DeviceState* s,int block,Policy policy,cudaStream_t stream)
 {
     const size_t sharedBytes=5u*size_t((block+31)/32)*sizeof(GpuReal);
-    const int foldGrid=s->multiprocessorCount<s->nCells?s->multiprocessorCount:s->nCells;
+    const int foldGrid = csrCellFoldGrid(*s);
     cudaError_t error=resetCsrPersistentQueue(s,stream);
     if(error!=cudaSuccess)return error;
     reduceCollisionMomentTasksKernel<<<s->csrHeavyWorkerGrid,block,sharedBytes,stream>>>(s->deviceState,policy);
     error=cudaGetLastError();
-    if(error!=cudaSuccess)return error;
-    error=resetCsrPersistentQueue(s,stream);
     if(error!=cudaSuccess)return error;
     foldCollisionMomentTasksKernel<<<foldGrid,block,sharedBytes,stream>>>(s->deviceState,policy);
     return cudaGetLastError();

@@ -16,6 +16,9 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
         return;
     }
 
+    if constexpr (IncludeTurbulence)
+        if (s.turbulenceModel==3 && f>=s.nInternalFaces)
+            s.sstPhiRhoK[f]=GPU_OPERATOR_R(0.0);
     s.gasPhiRho[f] = GPU_OPERATOR_R(0.0);
     s.gasPhiRhoUx[f] = GPU_OPERATOR_R(0.0);
     s.gasPhiRhoUy[f] = GPU_OPERATOR_R(0.0);

@@ -98,6 +98,7 @@ __global__ void rebuildParticleCellLayout(DeviceState* sp)
 
     for (unsigned i = first; i < count; i += stride)
     {
+        if (s.preBaseParticleIndex[i]!=i) s.particleDynamics.invalidateEddySample(i);
         s.compactPCellId[s.preBaseParticleIndex[i]] = i;
         s.preBaseParticleIndex[i] = i;
     }

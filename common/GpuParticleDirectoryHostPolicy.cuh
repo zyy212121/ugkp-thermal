@@ -76,10 +76,11 @@ inline int initialiseParticleInjectionWrites(DeviceState* s, const int grid, con
 }
 
 inline int prepareParticleDirectoryTasks(DeviceState* s, const int block,
-    const GPU_DIRECTORY_PARAMETER_TYPE kind)
+    const GPU_DIRECTORY_PARAMETER_TYPE kind,
+    CsrReductionTaskSource source=CsrReductionTaskSource::fullIndexed)
 {
 #if !GPU_DIRECTORY_OWNS_TILE_POLICY
     if (updateDynamicHeavyPolicy(s) != 0) return 1;
 #endif
-    return prepareCsrSegmentedReductionTasks(s, block, kind);
+    return prepareCsrSegmentedReductionTasks(s,block,kind,source);
 }

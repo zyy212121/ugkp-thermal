@@ -2,7 +2,8 @@
 __global__ void materializeCsrReductionTasksKernel
 (
     DeviceState* sp,
-    const int GPU_DIRECTORY_SELECTOR
+    const int GPU_DIRECTORY_SELECTOR,
+    CsrReductionTaskSource source
 )
 {
     DeviceState& s=*sp;
@@ -25,8 +26,7 @@ __global__ void materializeCsrReductionTasksKernel
         const int begin = s.cellParticleOffset[c], end = s.cellParticleOffset[c+1];
         if (GPU_DIRECTORY_SELECTOR == GPU_DIRECTORY_FULL)
         {
-            writeCsrReductionTask(s, task, c, reductionTileRange(begin, end, local, tile),
-                CsrReductionTaskSource::fullIndexed);
+            writeCsrReductionTask(s,task,c,reductionTileRange(begin,end,local,tile),source);
             continue;
         }
         const int base = s.preBaseCellOffset[c], baseEnd = s.preBaseCellOffset[c+1];

@@ -23,9 +23,8 @@ __device__ ContactInversion contactOwnerOffset(const ugkp::gpu::ParticleSolidCon
     using namespace ugkp::gpu;
     ThermalPropertyStatus status;
     ContactPair iterate{offset,0};
-    const auto rho=lookupSolidProperty(port.tables[0],base,0,status);
-    const auto cp=lookupSolidProperty(port.tables[1],base,1,status);
-    const auto initialCapacity=rho.times(cp).times(volume);
+    const auto initial=sampleThermalCaloric(port.tables,base,status);
+    const auto initialCapacity=initial.density.times(initial.cp).times(volume);
     if(status.error!=ThermalPropertyError::None || !(initialCapacity.high>0)
         || !std::isfinite(heat.high)||!std::isfinite(heat.low))return ContactInversion::inadmissible;
     limit=port.absoluteEnergyTolerance+port.relativeEnergyTolerance*std::fabs(heat.high);
@@ -37,9 +36,9 @@ __device__ ContactInversion contactOwnerOffset(const ugkp::gpu::ParticleSolidCon
     for(int it=0;it<port.maximumIterations;++it){
         auto temp=base;temp.add(iterate);
         if(!(temp.high>0)||!std::isfinite(temp.high))return ContactInversion::inadmissible;
-        const auto storage=thermalIntegralOffsetPair(port.tables,port.knots,port.knotCount,base,iterate,status);
-        const auto density=lookupSolidProperty(port.tables[0],temp,0,status);
-        const auto capacity=density.times(lookupSolidProperty(port.tables[1],temp,1,status)).times(volume);
+        const auto trial=sampleThermalCaloric(port.tables,temp,status);
+        const auto storage=thermalIntegralOffsetPair(port.tables,port.knots,port.knotCount,base,iterate,status,&initial,&trial);
+        const auto capacity=trial.density.times(trial.cp).times(volume);
         if(status.error!=ThermalPropertyError::None||!(capacity.high>0))return ContactInversion::inadmissible;
         const auto defect=storage.times(volume).minus(heat);
         const auto change=defect.dividedBy(capacity);
@@ -71,10 +70,14 @@ __device__ void contactDiagnostic(DeviceState& s,int face,bool physical,GpuReal 
     if(physical)recordFatal(s.diagnostics,record);else recordWarning(s.diagnostics,record);
 }
 
-__device__ GpuReal contactParcelWallHeat(DeviceState& s,int i,int lane,unsigned mask,GpuTime dt,
+enum class ContactParcelKind { mixed, lens, cold };
+
+template<ContactParcelKind Kind=ContactParcelKind::mixed>
+__device__ __forceinline__ GpuReal contactParcelWallHeat(DeviceState& s,int i,int lane,unsigned mask,GpuTime dt,
     GpuReal wall,GpuReal wallLow){
     const auto& link=s.particleSolidContact.links[i];
-    if(s.pStuck[i]==Foam::gpuThermal::particleWallMobile)
+    if(Kind==ContactParcelKind::lens ||
+        (Kind==ContactParcelKind::mixed && s.pStuck[i]==Foam::gpuThermal::particleWallMobile))
         return lane?GpuReal(0):particleWallLensHeatDevice<true>(s,i,link.face,link.gap,GpuReal(dt),wall);
     return coldWallParcelAtWall<true>(s,i,link.face,lane,mask,dt,wall,wallLow);
 }
@@ -264,7 +267,7 @@ __global__ void prepareExplicitContactWallKernel(DeviceState* device,int stage){
     if(start+stage>=end)return;
     const int row=port.groupRows[start+stage];
     int state=0;
-    if(work.rowOffset[row+1]>work.rowOffset[row]&&!ugkp::diagnostics::hasFatal(s.diagnostics)){
+    if(work.heads[row]>=0&&!ugkp::diagnostics::hasFatal(s.diagnostics)){
         const int cell=port.owners[port.boundaryFaces[port.groupRows[start]]];
         const ContactPair base{port.cellTemperature[cell],port.cellRemainder?port.cellRemainder[cell]:GpuReal(0)};
         const GpuReal anchor=base.high;
@@ -279,7 +282,7 @@ __global__ void prepareExplicitContactWallKernel(DeviceState* device,int stage){
                 inventory.add(ugkp::gpu::contactLedgerValue(s.particleWallReflectedEnergy,s.nFaces,f));
             }
         }
-        const int exampleFace=work.links[work.parcelIndex[work.rowOffset[row]]].face;
+        const int exampleFace=work.heads[row];
         GpuReal ownerOffset=0,defectJ=0,limit=0;
         const auto inversion=contactOwnerOffset(port,base,volume,inventory,ownerOffset,defectJ,limit);
         const bool valid=anchor>0 && volume>0 && inversion!=ContactInversion::inadmissible;
@@ -295,45 +298,62 @@ __global__ void prepareExplicitContactWallKernel(DeviceState* device,int stage){
     work.explicitRowState[row]=state;
 }
 
+template<bool Prescribed,bool Lens>
+__device__ __forceinline__ void publishExplicitContactParcel(DeviceState& s,int i,int lane,unsigned mask,GpuTime dt)
+{
+    const auto& work=s.particleSolidContact;
+    const auto& link=work.links[i];
+    const int face=link.face;
+    GpuReal wall,low=0;
+    if constexpr(Prescribed){
+        wall=GpuReal(ugkwp::particleWallTemperature(s,face));
+        if(!(wall>0) || !std::isfinite(wall)){
+            if(!lane)contactDiagnostic(s,face,true,wall,0,1);
+            return;
+        }
+    }else{
+        const int row=work.rowForFace[face];
+        if(!work.explicitRowState[row])return;
+        wall=work.explicitWall[2*row];
+        low=work.explicitWall[2*row+1];
+    }
+    constexpr auto kind=Lens?ContactParcelKind::lens:ContactParcelKind::cold;
+    const GpuReal q=contactParcelWallHeat<kind>(s,i,lane,mask,dt,wall,low);
+    if(!lane&&!std::isfinite(q))contactDiagnostic(s,face,true,q,wall,7);
+}
+
 template<bool Prescribed>
 __global__ void publishExplicitContactParcelsKernel(DeviceState* device,GpuTime requestedDt){
     DeviceState& s=*device;
     const auto& work=s.particleSolidContact;
     const GpuTime dt=ugkwp::particleResidentStepDt(s,requestedDt);
-    const int lane=threadIdx.x&7,groups=blockDim.x/8;
-    const unsigned mask=0xffu<<((threadIdx.x&31)/8*8);
-    const int total=work.rowOffset[work.rows];
-    for(int slot=blockIdx.x*groups+threadIdx.x/8;slot<total;slot+=gridDim.x*groups){
-        const int i=work.parcelIndex[slot];
-        const int face=work.links[i].face;
-        GpuReal wall,low=0;
-        if constexpr(Prescribed){
-            wall=GpuReal(ugkwp::particleWallTemperature(s,face));
-            if(!(wall>0) || !std::isfinite(wall)){
-                if(!lane)contactDiagnostic(s,face,true,wall,0,1);
-                continue;
-            }
-        }else{
-            const int row=work.rowForFace[face];
-            if(!work.explicitRowState[row])continue;
-            wall=work.explicitWall[2*row];
-            low=work.explicitWall[2*row+1];
-        }
-        const GpuReal q=contactParcelWallHeat(s,i,lane,mask,dt,wall,low);
-        if(!lane&&!std::isfinite(q))contactDiagnostic(s,face,true,q,wall,7);
+    const int stride=gridDim.x*blockDim.x;
+    const int lenses=work.stagedCount,cold=work.coldCount;
+    const int width=blockDim.x;
+    const int lensBlocks=lenses/width+(lenses%width!=0);
+    int block=blockIdx.x;
+    for(;block<lensBlocks;block+=gridDim.x){
+        const int k=block*width+threadIdx.x;
+        if(k<lenses)publishExplicitContactParcel<Prescribed,true>(s,work.parcelIndex[k],0,0,dt);
     }
+    const int lane=threadIdx.x&7;
+    const unsigned mask=0xffu<<((threadIdx.x&31)/8*8);
+    for(int k=(block-lensBlocks)*(width/8)+threadIdx.x/8;k<cold;k+=stride/8)
+        publishExplicitContactParcel<Prescribed,false>(s,work.parcelIndex[work.parcelIndexCapacity-1-k],lane,mask,dt);
 }
 
 template<bool Prescribed>
 __global__ void foldExplicitContactLedgerKernel(DeviceState* device,int stage){
     DeviceState& s=*device;
-    const auto& work=s.particleSolidContact;
+    auto& work=s.particleSolidContact;
     const auto& port=work.port;
     const int group=blockIdx.x*blockDim.x+threadIdx.x;
+    if(!group && stage+1==work.explicitStages)
+        work.stagedCount=work.directLensCount=work.coldCount=0;
     if constexpr(Prescribed){
-        if(group<work.rows&&work.rowOffset[group+1]>work.rowOffset[group]){
-            const int i=work.parcelIndex[work.rowOffset[group]];
-            foldParticleContactFace(s,work.links[i].face);
+        if(group<work.rows&&work.heads[group]>=0){
+            foldParticleContactFace(s,work.heads[group]);
+            work.heads[group]=-1;
         }
         return;
     }
@@ -341,6 +361,7 @@ __global__ void foldExplicitContactLedgerKernel(DeviceState* device,int stage){
     const int start=port.groupOffsets[group];
     if(start+stage>=port.groupOffsets[group+1])return;
     const int row=port.groupRows[start+stage];
+    work.heads[row]=-1;
     if(!work.explicitRowState[row])return;
     for(int q=s.wallEnergy.interfaceRowOffsets[row];q<s.wallEnergy.interfaceRowOffsets[row+1];++q){
         const int f=s.wallEnergy.enabledFaceIds[s.wallEnergy.interfaceSourceIndices[q]];

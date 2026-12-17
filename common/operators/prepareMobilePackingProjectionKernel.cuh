@@ -18,13 +18,24 @@ __global__ void prepareMobilePackingProjectionKernel
     }
 
     const GPU_OPERATOR_REAL invV = GPU_OPERATOR_R(1.0)/clampMin(s.V[c], OfVSmall);
-    s.mobilePackingRho[c] *= invV;
-    s.packingStuckRho[c] *= invV;
 
     // The tracker publishes whole parcels to cells. Use its free-flight mass
     // and the immobile mass for the pressure right-hand side.
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     const bool exact=packingMassGridExact(s.reception.massGridLow,s.reception.massGridHigh,n);
+    if constexpr (sizeof(GPU_OPERATOR_REAL)==sizeof(float))
+    {
+        const int low=s.reception.massGridLow;
+        if (exact && low>=-126 && !packingMassGridExact<GPU_OPERATOR_REAL>(low,s.reception.massGridHigh,n))
+        {
+            auto& bed=s.reception.bed[c];
+            s.mobilePackingRho[c]=GPU_OPERATOR_REAL(bed.mobile);
+            s.packingStuckRho[c]=GPU_OPERATOR_REAL(bed.fixed);
+            bed.mobile=bed.fixed=0;
+        }
+    }
+    s.mobilePackingRho[c] *= invV;
+    s.packingStuckRho[c] *= invV;
     if (c==0) s.reception.exactFlightMassReady=s.reception.freeFlightsReady && exact;
     if (exact)
     {
@@ -33,6 +44,8 @@ __global__ void prepareMobilePackingProjectionKernel
             s.rhoSolid,s.V[c],s.packingFraction,excess);
         s.pressureDeltaEnergy[c]=clampRange(finiteOr(massResidual/(dt*dt),
             GPU_OPERATOR_R(0.0)),-OfGreat,OfGreat);
+        if (excess || !(s.reception.mass[c]<=packingMassLimit(s,c)))
+            atomicExch(&s.reception.flightInventoryRequired,1);
         if (excess) seedMobilePackingActivity(s,c);
         return;
     }

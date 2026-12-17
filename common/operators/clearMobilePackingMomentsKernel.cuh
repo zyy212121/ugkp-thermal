@@ -29,6 +29,9 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
     {
         s.reception.freeFlightsReady = s.reception.next != nullptr;
         if constexpr (splitPackingFlightPreview)
+            s.reception.deferInteriorFlight=s.reception.flightInventoryRequired!=0;
+        s.reception.flightInventoryRequired = 0;
+        if constexpr (splitPackingFlightPreview)
         {
             if (s.reception.crossings) s.reception.crossings[0] = 0;
         }

@@ -169,10 +169,18 @@ __device__ __noinline__ GpuReal packingFirstPlaneGain
     return packingValue(high);
 }
 
+// A mesh may split a flat interface into several faces. Only identical
+// oriented planes impose the same geometric constraint.
+__device__ inline bool packingSamePlane(const DeviceState& s,int p,int q)
+{
+    return s.planeNx[p]==s.planeNx[q] && s.planeNy[p]==s.planeNy[q]
+        && s.planeNz[p]==s.planeNz[q] && s.planeD[p]==s.planeD[q];
+}
+
 __device__ GpuReal packingRealizedParcelGain
 (
     const DeviceState& s, const PackingParcelKick<GpuReal>& kick,
-    int cell, GpuTime dt, GpuReal maximum
+    int cell, GpuTime dt, GpuReal maximum, int& contactPlane, bool& joint
 )
 {
     if (!(maximum>0)) return GPU_R(0.0);
@@ -187,6 +195,8 @@ __device__ GpuReal packingRealizedParcelGain
     for (;;)
     {
         const auto previous=gain;
+        int contacts=0;
+        bool recoil=false;
         for (int plane=begin; plane<end; ++plane)
         {
             const int face=s.cellFaceId[plane];
@@ -203,14 +213,67 @@ __device__ GpuReal packingRealizedParcelGain
                     ? cap : packingEndpoint(s, kick, dt, approved);
                 target = packingDistance(s, plane, endpoint) > tol;
             }
+            // Count the complete active set, including faces already satisfied
+            // by an earlier plane. Only the final, unchanged pass is binding.
+            if (target!=freeOutside)
+            {
+                if (!contacts)
+                {
+                    contactPlane=freeOutside ? plane : ~plane;
+                    contacts=1;
+                }
+                else if (contacts==1)
+                {
+                    const int q=contactPlane<0 ? ~contactPlane : contactPlane;
+                    if (!packingSamePlane(s,plane,q)
+                        || (freeOutside && s.cellFaceNeighbor[plane]!=s.cellFaceNeighbor[q]))
+                        ++contacts;
+                }
+                recoil|=!freeOutside;
+            }
             if ((gain==0 ? freeOutside : packingDistance(s,plane,current)>tol)==target) continue;
             if (!(gain<maximum)) return GPU_R(0.0);
             gain=packingFirstPlaneGain(s,kick,plane,dt,tol,target,gain,maximum,current,cap);
             if (!(gain>0)) return GPU_R(0.0);
             current=packingEndpoint(s,kick,dt,gain);
         }
-        if (gain==previous) return gain;
+        if (gain==previous)
+        {
+            joint=contacts>1;
+            if (!recoil || !(gain<maximum)) return gain;
+            // The impulse conversion and shared bed recoil can round.
+            // Stay within the approved budget and keep every plane on the
+            // same side, even when an oblique predicate is non-monotone.
+            const GpuReal guard=fmin(maximum,gain*(GPU_R(1.0)
+                +GPU_R(4.0)*std::numeric_limits<GpuReal>::epsilon()));
+            const auto trial=packingEndpoint(s,kick,dt,guard);
+            for (int p=begin;p<end;++p)
+                if ((packingDistance(s,p,current)>tol)!=(packingDistance(s,p,trial)>tol))
+                    return gain;
+            return guard;
+        }
     }
+}
+
+// The final trial satisfies every face predicate. A different endpoint
+// classification therefore identifies exactly the paid pressure contacts.
+struct PackingPressureFaces
+{
+    PackingEndpoint free, trial;
+    GPU_OPERATOR_GEOMETRY tolerance;
+    __device__ int target(const DeviceState& s,int c,int p) const
+    {
+        const bool out=packingDistance(s,p,free)>tolerance;
+        if (out==(packingDistance(s,p,trial)>tolerance)) return -1;
+        return out ? s.cellFaceNeighbor[p] : c;
+    }
+};
+
+__device__ inline PackingPressureFaces packingPressureFaces
+(const DeviceState& s,const PackingParcelKick<GpuReal>& kick,int c,GpuTime dt,GpuReal gain)
+{
+    return {packingEndpoint(s,kick,dt,0),packingEndpoint(s,kick,dt,gain),
+            cellClassificationTolerance(s,c)};
 }
 
 // Certify a constant classification throughout the remaining gain interval.

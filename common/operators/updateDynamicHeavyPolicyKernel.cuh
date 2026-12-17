@@ -18,7 +18,7 @@ __global__ void updateDynamicHeavyPolicyKernel
     {
         population += *s.preBaseParticleCountDevice;
     }
-    const int threshold = hardwareReductionTile(population, s.reductionBlockThreads,
+    const int threshold = particleReductionTile(population, s.reductionBlockThreads,
         s.multiprocessorCount, s.lightResidentBlocksPerSm);
     if (threshold == 0) asm("trap;");
     s.csrHeavyTileParticles = static_cast<int>(threshold);

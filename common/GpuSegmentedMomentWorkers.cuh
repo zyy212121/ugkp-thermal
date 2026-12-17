@@ -3,7 +3,7 @@
 
 #include "CsrPersistentQueue.cuh"
 #include "GpuLaunchOptions.cuh"
-template<bool GatherSurvivors = false>
+template<bool GatherSurvivors=false,bool IndexedSurvivors=false>
 struct CsrMomentOperation
 {
     CsrReductionTask* current;
@@ -18,7 +18,7 @@ struct CsrMomentOperation
         const CsrReductionTask& descriptor = *current;
         const int c = descriptor.cell;
             GPU_PIPELINE_REAL sums[8];
-            accumulateCsrHeavyMomentTask<GatherSurvivors>
+            accumulateCsrHeavyMomentTask<GatherSurvivors,IndexedSurvivors>
             (
                 s, c, descriptor.range.begin, descriptor.range.end, sums, energyWarpPartials
             );
@@ -45,13 +45,13 @@ struct CsrMomentOperation
     }
 };
 
-template<bool GatherSurvivors = false>
+template<bool GatherSurvivors=false,bool IndexedSurvivors=false>
 __global__ void accumulateCsrSegmentedMomentTasksPersistentKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     __shared__ CsrReductionTask descriptor;
     extern __shared__ GPU_PIPELINE_REAL energyWarpPartials[];
-    CsrMomentOperation<GatherSurvivors> operation{&descriptor, energyWarpPartials};
+    CsrMomentOperation<GatherSurvivors,IndexedSurvivors> operation{&descriptor, energyWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
@@ -99,7 +99,7 @@ __global__ void finalizeCsrSegmentedMomentCellsKernel(DeviceState* sp)
     DeviceState& s = *sp;
     extern __shared__ GPU_PIPELINE_REAL energyWarpPartials[];
     CsrMomentFinalizeOperation operation{energyWarpPartials};
-    runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
+    runCsrCellFolds(s,operation);
 }
 
 int launchCommonSegmentedMomentReduction
@@ -124,6 +124,9 @@ int launchCommonSegmentedMomentReduction
     if (gatherSurvivors)
         accumulateCsrSegmentedMomentTasksPersistentKernel<true>
             <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState);
+    else if (options.payload==MomentPayload::indexedSurvivors)
+        accumulateCsrSegmentedMomentTasksPersistentKernel<false,true>
+            <<<s->csrHeavyWorkerGrid,block,sharedBytes,stream>>>(s->deviceState);
     else
         accumulateCsrSegmentedMomentTasksPersistentKernel<false>
             <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState);
@@ -136,16 +139,7 @@ int launchCommonSegmentedMomentReduction
 
     if (!deferRecovery)
     {
-        const int finalizeGrid =
-            s->multiprocessorCount < s->nCells
-          ? s->multiprocessorCount
-          : s->nCells;
-        err = resetCsrPersistentQueue(s,stream);
-        if (err != cudaSuccess)
-        {
-            setLastError("reset CSR persistent queue", err);
-            return 1;
-        }
+        const int finalizeGrid = csrCellFoldGrid(*s);
         finalizeCsrSegmentedMomentCellsKernel
             <<<finalizeGrid, block, sharedBytes,stream>>>(s->deviceState);
         err = cudaGetLastError();

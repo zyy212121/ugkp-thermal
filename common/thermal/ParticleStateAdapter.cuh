@@ -8,6 +8,7 @@ __global__ void uploadParticleSnapshotKernel(DeviceState* sp,int begin,int count
     DeviceState& s=*sp;
     for(int k=blockIdx.x*blockDim.x+threadIdx.x;k<count;k+=blockDim.x*gridDim.x) {
         const int i=begin+k;const ParticleSnapshot& q=in[k];
+        s.particleDynamics.invalidateEddySample(i);
 #define UGKP_PARTICLE_FIELD(Field,Value) s.Field[i]=q.Value;
 #define UGKP_PARTICLE_OPTIONAL(Field,Value) if(s.Field)s.Field[Foam::gpuWall::coldWallFieldSlot(s,s.Field,i)]=q.Value;
 #define UGKP_PARTICLE_ARRAY(Field,Value,N) if(s.Field)for(int j=0;j<N;++j)s.Field[Foam::gpuWall::coldWallFieldSlot(s,s.Field,i)*N+j]=q.Value[j];

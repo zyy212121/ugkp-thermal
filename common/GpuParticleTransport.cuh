@@ -502,7 +502,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         s.px[i] = x;
         s.py[i] = y;
         s.pz[i] = z;
-        s.pCellId[i] = c;
+        if (!firstSegment) s.pCellId[i] = c;
     }
     return c;
 }

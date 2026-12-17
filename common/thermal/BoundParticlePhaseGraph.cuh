@@ -13,7 +13,7 @@ __global__ void prepare(DeviceState* state,const ugkwp::ParticleResidentInterval
 }
 __global__ void publishMirror(const DeviceState* state,BoundParticleMirror* mirror){
     if(threadIdx.x||blockIdx.x)return;
-    *mirror={state->pCellId,state->preBaseDirectoryReady};
+    *mirror={state->pux,state->preBaseDirectoryReady};
 }
 }
 
@@ -68,7 +68,7 @@ int enqueueBoundParticleMirror(void* handle,BoundParticleMirror* output,cudaStre
 int acceptBoundParticleMirror(void* handle,const BoundParticleMirror& mirror){
     auto* state=asState(handle);
     if(!state){setLastErrorText("missing bound particle mirror owner");return 1;}
-    if(mirror.activeCells!=state->pCellId)swapParticleBufferPointersHost(state);
+    if(mirror.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
     state->preBaseDirectoryReady=mirror.baseReady;
     state->splitPreDirectoryActive=0;
 

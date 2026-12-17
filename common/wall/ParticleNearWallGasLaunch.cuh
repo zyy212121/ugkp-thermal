@@ -108,13 +108,13 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
     if (k.dispersion && !k.eddySample && s->particleCapacity > 0)
     {
         const auto n = std::size_t(s->particleCapacity);
-        double2* samples = nullptr;
-        if (allocate(samples,3*n,"cudaMalloc particle eddy samples")) return 1;
-        const auto err = cudaMemset(samples,0,n*sizeof(double2));
+        GpuReal* samples = nullptr;
+        if (allocate(samples,4*n,"cudaMalloc particle eddy samples")) return 1;
+        const auto err = cudaMemset(samples,0,n*sizeof(*samples));
         if (err != cudaSuccess)
         {
             release(samples);
-            setLastError("clear particle eddy sample tags",err);
+            setLastError("clear particle eddy cache",err);
             return 1;
         }
         k.eddySample = samples;

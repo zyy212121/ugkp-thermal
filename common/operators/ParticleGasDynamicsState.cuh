@@ -9,7 +9,13 @@ struct ParticleGasDynamicsState
     GpuReal* faceProfile = nullptr;
     GpuReal* exchangeScratch = nullptr;
     double* eddyClock = nullptr;
-    double2* eddySample = nullptr;
+    GpuReal* eddySample = nullptr;
+
+    __device__ __forceinline__ void invalidateEddySample(int slot) const
+    {
+        if (eddySample) eddySample[slot]=GpuReal(0);
+    }
+
     struct alignas(4*sizeof(GpuReal)) CellSpin { GpuReal x, y, z, magnitude; };
     CellSpin* spin = nullptr;
     double2* cellEddy = nullptr;

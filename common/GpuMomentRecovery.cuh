@@ -32,8 +32,7 @@ __global__ void finalizeCsrSegmentedMomentsAndRecoverKernel(DeviceState* sp)
 {
 
     DeviceState& s = *sp;
-    const int heavyGrid = s.multiprocessorCount < s.nCells
-        ? s.multiprocessorCount : s.nCells;
+    const int heavyGrid = csrCellFoldGrid(s);
     if (static_cast<int>(blockIdx.x) >= heavyGrid)
     {
         const int c = (static_cast<int>(blockIdx.x) - heavyGrid)*blockDim.x + threadIdx.x;
@@ -49,6 +48,6 @@ __global__ void finalizeCsrSegmentedMomentsAndRecoverKernel(DeviceState* sp)
     }
     extern __shared__ GPU_PIPELINE_REAL energyWarpPartials[];
     CsrMomentRecoveryOperation operation{energyWarpPartials};
-    runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
+    runCsrCellFolds(s,operation);
 }
 #undef GPU_PIPELINE_REAL

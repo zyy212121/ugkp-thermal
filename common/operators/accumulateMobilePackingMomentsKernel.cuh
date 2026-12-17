@@ -1,8 +1,8 @@
 #pragma once
 #include "ParticleResidentInterval.H"
 #include "GpuPackingMassGrid.cuh"
-#if GPU_OPERATOR_THERMAL
 #include "GpuPackingPreviewPlanes.cuh"
+#include "wall/ParticleSpreadEligibility.H"
 
 template<class State>
 __device__ __forceinline__ bool packingPreviewInside(const State& s,int c,double x,double y,double z)
@@ -22,7 +22,6 @@ __device__ __forceinline__ bool packingPreviewInside(const State& s,int c,double
     }
     return count>0;
 }
-#endif
 
 template<bool SommerfeldEnabled, bool Preview>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState&, int, GPU_OPERATOR_TIME);
@@ -58,32 +57,42 @@ __device__ __forceinline__ void accumulatePackingFlight
     else addPackingMass(s.mobilePackingPredictedMass + destination, m, low);
 }
 
-__global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp, const GPU_OPERATOR_TIME requestedDt,
-    int* const mobileCountsForUnsortedDirectory)
+__device__ __forceinline__ double interiorDisplacement(GPU_OPERATOR_REAL sum, GPU_OPERATOR_TIME dt)
 {
-    DeviceState& s = *sp;
-    const auto dt = ugkwp::particleResidentStepDt(s, requestedDt);
-    const int nParticles =
-        clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    const int low=s.reception.massGridLow, high=s.reception.massGridHigh;
-    const bool exact=packingMassGridExact(low,high,nParticles);
-    const bool exactNative=packingMassGridExact<GPU_OPERATOR_REAL>(low,high,nParticles);
-    const bool compact = compactPackingFlights(s, exact, dt);
-    for
-    (
-        int i = blockIdx.x*blockDim.x + threadIdx.x;
-        i < nParticles;
-        i += blockDim.x*gridDim.x
-    )
+    return __dmul_rn(0.5*double(sum),dt);
+}
+
+__device__ __forceinline__ bool reversibleFlight(double from,double to,double delta)
+{
+    return __double_as_longlong(__dsub_rn(to,delta))==__double_as_longlong(from);
+}
+
+struct PackingMomentPass
+{
+    int low;
+    bool exact,exactNative,compact;
+    int* mobileCountsForUnsortedDirectory;
+
+    __device__ __forceinline__ PackingMomentPass(const DeviceState& s,int n,GPU_OPERATOR_TIME dt)
+        :low(s.reception.massGridLow),
+         exact(packingMassGridExact(low,s.reception.massGridHigh,n)),
+         exactNative(packingMassGridExact<GPU_OPERATOR_REAL>(low,s.reception.massGridHigh,n)),
+         compact(compactPackingFlights(s,exact,dt)),
+         mobileCountsForUnsortedDirectory(s.csrCellLocalPathEnabled ? nullptr : s.packingCellCount)
+    {}
+
+    __device__ __forceinline__ void add(DeviceState& s,int i,GPU_OPERATOR_TIME dt) const
     {
         if (s.pStatus[i] != 1)
         {
-            continue;
+            if (splitPackingFlightPreview && compact && s.pStatus[i] && !s.reception.deferInteriorFlight)
+                appendPackingFlight(s.reception.crossings,~i);
+            return;
         }
         const int c = s.pCellId[i];
         if (c < 0 || c >= s.nCells)
         {
-            continue;
+            return;
         }
         const GPU_OPERATOR_REAL m = mobilePackingParcelMass(s, i);
 #if GPU_OPERATOR_THERMAL
@@ -92,37 +101,68 @@ __global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp, const GPU_
             if (s.reception.next) s.reception.next[i]=c;
             if (exact) addCertifiedPackingMass(s.reception.mass,c,m,low);
             if (exactNative) addCertifiedPackingMass(s.packingStuckRho,c,m,low);
+            else if (exact && low>=-126) addPackingMassGroup(&s.reception.bed[c].fixed,c,m);
             else addPackingMass(s.packingStuckRho+c,m,low);
-            continue;
+            return;
         }
 #endif
         if (exactNative) addCertifiedPackingMass(s.mobilePackingRho,c,m,low);
+        else if (exact && low>=-126) addPackingMassGroup(&s.reception.bed[c].mobile,c,m);
         else addPackingMass(s.mobilePackingRho+c,m,low);
         if (mobileCountsForUnsortedDirectory) atomicAdd(&mobileCountsForUnsortedDirectory[c], 1);
         if constexpr (!splitPackingFlightPreview)
         {
             accumulatePackingFlight(s, i, c, dt, m, low, exact);
-            continue;
+            return;
         }
-        if (!compact) continue;
-        const auto x1 = s.px[i] + GPU_OPERATOR_G(0.5)*(s.puxOld[i] + s.pux[i])*dt;
-        const auto y1 = s.py[i] + GPU_OPERATOR_G(0.5)*(s.puyOld[i] + s.puy[i])*dt;
-        const auto z1 = s.pz[i] + GPU_OPERATOR_G(0.5)*(s.puzOld[i] + s.puz[i])*dt;
-#if GPU_OPERATOR_THERMAL
+        if (!compact) return;
+        const auto dx = interiorDisplacement(s.puxOld[i] + s.pux[i],dt);
+        const auto dy = interiorDisplacement(s.puyOld[i] + s.puy[i],dt);
+        const auto dz = interiorDisplacement(s.puzOld[i] + s.puz[i],dt);
+        const double x=s.px[i],y=s.py[i],z=s.pz[i];
+        const double x1=x+0.5*(s.puxOld[i]+s.pux[i])*dt;
+        const double y1=y+0.5*(s.puyOld[i]+s.puy[i])*dt;
+        const double z1=z+0.5*(s.puzOld[i]+s.puz[i])*dt;
         if (packingPreviewInside(s, c, x1, y1, z1))
-#else
-        if (pointInsideCell(s, c, x1, y1, z1))
-#endif
         {
-            if (s.reception.next) s.reception.next[i] = ugkp::PackingReception::insideDonor;
+            if (s.reception.next)
+            {
+                int flag=ugkp::PackingReception::insideDonor;
+#if GPU_OPERATOR_THERMAL
+                const bool canAdvance = s.particleWallHeatTransferEnabled
+                    || s.pStuckFaceId[i]>=ugkp::spreadEligibleFace;
+#else
+                constexpr bool canAdvance=true;
+#endif
+                if (!s.reception.deferInteriorFlight && canAdvance
+                    && (reversibleFlight(x,x1,dx) & reversibleFlight(y,y1,dy) & reversibleFlight(z,z1,dz)))
+                {
+                    __stcs(s.px+i,x1);
+                    __stcs(s.py+i,y1);
+                    __stcs(s.pz+i,z1);
+                    flag=ugkp::PackingReception::advancedInside;
+                }
+                if (flag==ugkp::PackingReception::insideDonor && !s.reception.deferInteriorFlight)
+                    appendPackingFlight(s.reception.crossings,~i);
+                s.reception.next[i]=flag;
+            }
             addCertifiedPackingMass(s.reception.mass, c, m, low);
         }
         else
         {
-            int* list = s.reception.crossings;
-            list[1 + atomicAdd(list, 1)] = i;
+            appendPackingFlight(s.reception.crossings,i);
         }
     }
+};
+
+__global__ void accumulateMobilePackingMomentsKernel(DeviceState* sp,GPU_OPERATOR_TIME requestedDt)
+{
+    DeviceState& s=*sp;
+    const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
+    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    const PackingMomentPass pass(s,n,dt);
+    for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
+        pass.add(s,i,dt);
 }
 
 __global__ void resolveMobilePackingFlights(DeviceState* sp, GPU_OPERATOR_TIME requestedDt)
@@ -137,7 +177,7 @@ __global__ void resolveMobilePackingFlights(DeviceState* sp, GPU_OPERATOR_TIME r
     for (int k = blockIdx.x*blockDim.x + threadIdx.x; k < count; k += blockDim.x*gridDim.x)
     {
         const int i = compact ? s.reception.crossings[1 + k] : k;
-        if (!compact && s.pStatus[i] != 1) continue;
+        if (compact ? i<0 : s.pStatus[i]!=1) continue;
         const int c = s.pCellId[i];
         if (!compact && (c < 0 || c >= s.nCells)) continue;
 #if GPU_OPERATOR_THERMAL

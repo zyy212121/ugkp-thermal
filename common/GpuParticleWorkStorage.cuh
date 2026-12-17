@@ -1,9 +1,22 @@
 #pragma once
 
-inline int particleWorkBlocks(int capacity, int itemsPerBlock, int residentBlocks)
+inline int particleWorkBlocks(int capacity, int itemsPerBlock, int residentBlocks, int waves = 1)
 {
     const int blocks = capacity/itemsPerBlock + (capacity % itemsPerBlock != 0);
-    return blocks < residentBlocks ? blocks : residentBlocks;
+    const auto limit = static_cast<long long>(residentBlocks)*waves;
+    return blocks < limit ? blocks : static_cast<int>(limit);
+}
+
+inline int particleStreamingBlocks(const DeviceState* s, int residentBlocks)
+{
+    constexpr int waves = 4;
+    return particleWorkBlocks(s->particleCapacity, s->particleBlockThreads, residentBlocks, waves);
+}
+
+inline int independentParticleThreads(const DeviceState* s,int tasks,int threads)
+{
+    while (threads>1 && tasks<threads*s->multiprocessorCount) threads/=2;
+    return threads;
 }
 
 inline int allocatePackingTasks(DeviceState* s, size_t nc, size_t nf)

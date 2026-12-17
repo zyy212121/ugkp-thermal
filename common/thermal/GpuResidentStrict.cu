@@ -13,6 +13,7 @@
 #include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "GpuParticlePhaseGraph.cuh"
+#include "gpu/KernelResources.cuh"
 #include "gpu/ParticleRestartHistory.H"
 #include "ParticleResidentInterval.H"
 #include "GpuParticleDirectoryGraph.H"
@@ -1365,7 +1366,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleSolidContact.links);
     release(s->particleSolidContact.rowCount);
     release(s->particleSolidContact.rowOffset);
-    release(s->particleSolidContact.stagedCount);
     release(s->particleSolidContact.staged);
     release(s->particleSolidContact.parcelIndex);
     release(s->particleSolidContact.explicitWall);
@@ -1665,7 +1665,7 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.queue, 2*nc+1, "cudaMalloc oversubscribed receivers");
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
-        rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
+        rc |= allocate(s->reception.credit, std::max(nc,size_t(ugkp::PackingReception::selectBins)), "cudaMalloc returned parcel units");
         rc |= allocate(s->reception.bed, nc, "cudaMalloc packed-bed state");
         rc |= allocate(s->reception.bedRemaining, np, "cudaMalloc packed-bed remaining time");
         rc |= allocate(s->reception.bedWallImpulse, 3*nc, "cudaMalloc packed-bed support impulse");
@@ -2502,21 +2502,25 @@ __global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     const int count = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for (unsigned int i = blockIdx.x*blockDim.x + threadIdx.x; i < static_cast<unsigned>(count); i += blockDim.x*gridDim.x)
+    const unsigned threads=blockDim.x;
+    for (unsigned i=blockIdx.x*threads+threadIdx.x;i<unsigned(count);i+=threads*gridDim.x)
     {
+        const unsigned lane=threadIdx.x%warpSize;
+        const unsigned valid=min(unsigned(warpSize),unsigned(count)-(i-lane));
         const int c = s.pCellId[i];
-        int selected = -1;
+        bool selected=false;
         if (s.pStatus[i] != 0 && c >= 0 && c < s.nCells)
         {
             const GpuReal probability = s.poissonCellCollisionProbability[c];
             unsigned long long rng;
             if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, probability, rng))
             {
-                selected = c;
-                atomicExch(s.poissonPoolSampleTargetCount + c, 1);
+                selected=true;
+                if (particleGroupLeader(c)) atomicExch(s.poissonPoolSampleTargetCount + c, 1);
             }
         }
-        s.compactPStatus[i] = selected;
+        const unsigned mask=__ballot_sync(0xffffffffu>>(warpSize-valid),selected);
+        if (!lane) reinterpret_cast<unsigned*>(s.compactPStatus)[i/warpSize]=mask;
     }
 }
 
@@ -2592,15 +2596,6 @@ __device__ void finalizeOneThermalizedMobileParticle
 
 #include "GpuParticleBufferCommit.cuh"
 #include "GpuDenseParticlePrefix.cuh"
-
-
-
-
-
-void swapParticleBufferPointersHost(DeviceState* s)
-{
-    swapParticleBuffersDevice(*s);
-}
 
 #include "operators/clearParticleMomentsAndCountsAtomicKernel.cuh"
 
@@ -4300,7 +4295,8 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         return 1;
     }
 
-    if (prepareParticleGasExchange(s,grid,block,stream)) return 1;
+    ParticleWallProfileLaunch wallProfile;
+    if (prepareParticleGasExchange(s,grid,block,stream,wallProfile)) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeEulerianCoupling);
 
     UGKP_DEV_PROBE_ENTER(ProbeInjection);
@@ -4327,6 +4323,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     }
     UGKP_DEV_PROBE_LEAVE(ProbeBinPre);
 
+    if (wallProfile.join(stream)) return 1;
     UGKP_DEV_PROBE_ENTER(ProbePressurePre);
     if (applyCollisionalPressureKick<true>(s, GPU_R(0.5)*dt, block) != 0)
     {
@@ -4368,7 +4365,8 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     {
         if(s->csrCellLocalPathEnabled!=0) {
             const GpuTime poolInterval=dt;
-            selectResidentPoissonPoolKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+            const int width=std::max(32,s->particleBlockThreads/32*32);
+            selectResidentPoissonPoolKernel<<<particleStreamingBlocks(s,particleGrid),width,0,stream>>>(s->deviceState);
             err=cudaGetLastError();
             if(err!=cudaSuccess){setLastError("select resident Poisson pool",err);return 1;}
             if(launchCsrConditional(s,[&](cudaStream_t stream,bool heavy){
@@ -4408,8 +4406,13 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         if(launchPoissonPoolSampling(s,block,particleGrid,
             s->splitPreDirectoryActive?1:0,stream))return 1;
 
+        if (s->particleWallHeatTransferEnabled)
+        {
+            err = cudaMemsetAsync(s->particleWallLensArea,0,std::size_t(s->nFaces)*sizeof(GpuReal),stream);
+            if (err != cudaSuccess) { setLastError("clear particle lens area",err); return 1; }
+        }
         if (pairedHeatActive)
-            err = launchParticleKernel(s->pairedMobile, particleGrid,
+            err = launchParticleKernel(s->pairedMobile, particleStreamingBlocks(s,particleGrid),
                 s->particleBlockThreads, stream, s->deviceState, 0, GpuTime(dt));
         else
             correctPoissonThermalizedMobileParticlesKernel<false>
@@ -4457,13 +4460,10 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     {
         if (s->particleWallHeatTransferEnabled != 0)
         {
-            err = cudaMemsetAsync(s->particleWallLensArea,0,std::size_t(s->nFaces)*sizeof(GpuReal),stream);
-            if (err != cudaSuccess) { setLastError("clear particle lens area",err); return 1; }
-            accumulateParticleWallLensAreaKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
-            err = cudaGetLastError();
-            if (err != cudaSuccess) { setLastError("accumulate particle lens area",err); return 1; }
-            registerParticleWallLensKernel
-                <<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState, dt);
+            const bool stage=s->coldWallSolidificationEnabled && s->particleSolidContact.rows>0
+                && s->particleSolidContact.directoryLevel==1;
+            if (stage) registerParticleWallLensKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
+            else registerParticleWallLensKernel<false><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
             err = cudaGetLastError();
             if (err != cudaSuccess)
             {
@@ -4486,7 +4486,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
                 return 1;
             }
             if(s->particleSolidContact.rows){
-                if(s->particleSolidContact.directoryLevel==1){
+                if(s->particleSolidContact.directoryLevel==1 && !s->particleSolidContact.explicitFlat){
                     buildContactParcelDirectoryKernel<<<1,contactDirectoryBlockThreads,0,stream>>>(s->deviceState);
                     err=cudaGetLastError();
                     if(err!=cudaSuccess){setLastError("particle and solid contact directory",err);return 1;}
@@ -4652,7 +4652,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         }
         s->preBaseDirectoryReady = 0;
     }
-    if (s->csrCellLocalPathEnabled == 0) swapParticleBufferPointersHost(s);
+    swapParticleBufferPointersHost(s);
     s->splitPreDirectoryActive = 0;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
     }
@@ -6216,6 +6216,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     }
     rc |= copyToDevice(s->pRng, pRng, n, "cudaMemcpy strict restart pRng");
     rc |= copyToDevice(s->pOrigId, pOrigId, n, "cudaMemcpy strict restart pOrigId");
+    rc |= clearParticleEddySamples(s,n);
 
     if (rc != 0)
     {

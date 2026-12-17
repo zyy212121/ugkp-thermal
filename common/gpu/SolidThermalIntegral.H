@@ -52,29 +52,50 @@ UGKP_THERMAL_HD inline CaloricScalar thermalIntegral(const NativeCaloricTable* t
     return reverse?-value:value;
 }
 
+template<class Real>
+struct ThermalCaloricSample {
+    CompensatedValue<Real> density,cp;
+};
+
+template<class Table,class Real>
+UGKP_THERMAL_HD inline ThermalCaloricSample<Real> sampleThermalCaloric(
+    const Table* tables,CompensatedValue<Real> t,ThermalPropertyStatus& status){
+    return {lookupSolidProperty(tables[0],t,0,status),lookupSolidProperty(tables[1],t,1,status)};
+}
+
 template<class Table,class Real>
 UGKP_THERMAL_HD inline CompensatedValue<Real> thermalIntegralOffsetPair(
     const Table* tables,const Real* knots,int count,CompensatedValue<Real> anchor,CompensatedValue<Real> end,
-    ThermalPropertyStatus& status){
+    ThermalPropertyStatus& status,const ThermalCaloricSample<Real>* base=nullptr,
+    const ThermalCaloricSample<Real>* trial=nullptr){
     using Pair=CompensatedValue<Real>;
     if(end.high==0 && end.low==0)return {};
     const bool cooling=end.less({});
     Pair start=cooling?end:Pair{},upper=cooling?Pair{}:end,total;
     auto at=anchor;at.add(start);
-    auto rho0=lookupSolidProperty(tables[0],at,0,status);
-    auto cp0=lookupSolidProperty(tables[1],at,1,status);
+    if(base){
+        const auto normalized=anchor.shifted(Real(0));
+        if(anchor.high!=normalized.high || anchor.low!=normalized.low)base=nullptr;
+    }
+    const auto* lowerSample=cooling?trial:base;
+    const auto* upperSample=cooling?base:trial;
+    auto previous=lowerSample?*lowerSample:sampleThermalCaloric(tables,at,status);
     for(int k=0;k<=count;++k){
-        const auto next=k==count?upper:Pair{knots[k],0}.minus(anchor);
-        if(k<count && !(start.less(next)&&next.less(upper)))continue;
+        auto next=k==count?upper:Pair{knots[k],0}.minus(anchor);
+        if(k<count && !start.less(next))continue;
+        const bool last=k==count || !next.less(upper);
+        if(last)next=upper;
         at=anchor;at.add(next);
-        const auto rho1=lookupSolidProperty(tables[0],at,0,status);
-        const auto cp1=lookupSolidProperty(tables[1],at,1,status);
+        const auto current=last && upperSample?*upperSample:sampleThermalCaloric(tables,at,status);
+        const auto rho0=previous.density,cp0=previous.cp;
+        const auto rho1=current.density,cp1=current.cp;
         // Exact integral of the product of two linear material laws on this span.
         auto weight=rho0.times(cp0).times(Real(2));
         weight.add(rho0.times(cp1));weight.add(rho1.times(cp0));
         weight.add(rho1.times(cp1).times(Real(2)));
         total.add(next.minus(start).times(weight).dividedBy({Real(6),0}));
-        start=next;rho0=rho1;cp0=cp1;
+        if(last)break;
+        start=next;previous=current;
     }
     return cooling?Pair{}.minus(total):total;
 }

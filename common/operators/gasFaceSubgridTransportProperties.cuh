@@ -101,6 +101,8 @@ __device__ void gasFaceSubgridTransportProperties
             {
                 const auto wall = evaluateCompressibleSstWallFace(s, f, own, muWall);
                 if (!wall.valid) return;
+                s.sstPhiRhoK[f]=wall.density;
+                s.sstPhiRhoOmega[f]=wall.nut;
                 muTurbulent = wall.dynamicViscosity;
                 kTurbulent = wall.excessConductivity;
                 directWallHeatFlux = wall.heatFlux;

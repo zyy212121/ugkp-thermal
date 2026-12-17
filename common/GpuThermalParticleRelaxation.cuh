@@ -9,7 +9,7 @@
 #endif
 #endif
 
-template<bool Mobile, class DragModel, bool Cached = false, bool Dispersion = false>
+template<bool Mobile, class DragModel, bool Cached = false>
 __device__ void relaxOneParticleToResidentGas
 (
     DeviceState& s,
@@ -40,7 +40,7 @@ __device__ void relaxOneParticleToResidentGas
 #endif
     if constexpr (Mobile)
     {
-        advanceMobileExchange<DragModel,Cached,Dispersion>(s,i,c,dt,dragModel);
+        advanceMobileExchange<DragModel,Cached>(s,i,c,dt,dragModel);
         return;
     }
 #if GPU_OPERATOR_THERMAL
@@ -69,6 +69,12 @@ __device__ void relaxOneParticleToResidentGas
         s.puzOld[i] = uz;
     }
 
+    else if (s.csrCellLocalPathEnabled)
+    {
+        s.puxOld[i]=s.pux[i];
+        s.puyOld[i]=s.puy[i];
+        s.puzOld[i]=s.puz[i];
+    }
     s.pux[i]=s.puy[i]=s.puz[i]=GpuReal(0);
     if (finiteContact)
     {

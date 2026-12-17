@@ -57,17 +57,28 @@ __global__ void initialiseParticleCellWritesKernel(DeviceState* sp)
     }
 }
 
+template<bool PublishPrefix>
 __global__ void scatterRankedParticlesByCellKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
+    if constexpr (PublishPrefix)
+        if (ugkp::diagnostics::hasFatal(s.diagnostics)) return;
     const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
     for (int i = blockIdx.x*blockDim.x + threadIdx.x; i < nParticles; i += blockDim.x*gridDim.x)
     {
         const int rank = s.compactPCellId[i];
-        if (rank < 0) continue;
-
-        const int c = s.pCellId[i];
-        const int pos = s.cellParticleOffset[c] + rank;
-        if (pos < s.cellParticleOffset[c + 1]) s.sortedParticleIndex[pos] = i;
+        int pos = -1;
+        if (rank >= 0)
+        {
+            const int c = s.pCellId[i];
+            pos = s.cellParticleOffset[c] + rank;
+            if (pos < s.cellParticleOffset[c + 1])
+            {
+                if (!PublishPrefix || !s.csrHeavyReductionEnabled) s.sortedParticleIndex[pos]=i;
+            }
+            else if constexpr (PublishPrefix) asm("trap;");
+        }
+        if constexpr (PublishPrefix)
+            indexDenseParticleSlot(s,i,pos,*s.preBaseParticleCountDevice);
     }
 }

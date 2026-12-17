@@ -1,24 +1,60 @@
 #pragma once
 #include "GpuParticleExecutionContext.H"
 
+constexpr int packingBedThreads=256;
+
+inline int particleFlightThreads(const DeviceState* s)
+{
+    return splitPackingFlightPreview && s->jammingPressureEnabled
+        ? std::min(32,s->particleBlockThreads) : s->particleBlockThreads;
+}
+__global__ void resolvePackingReceivers(DeviceState*);
+template<bool Pressure> __global__ void solvePackingBedKernel(DeviceState*,GpuTime);
+
+template<class K>
+inline int packingResidentGrid(K kernel,int threads,int& blocks)
+{
+    ugkp::gpu::KernelResources resources;
+    const auto e=ugkp::gpu::kernelResources(kernel,threads,0,resources);
+    const int resident=resources.blocksPerMultiprocessor;
+    if (e!=cudaSuccess || resident<=0)
+    {
+        if(e!=cudaSuccess) setLastError("CUDA packing cooperative occupancy",e);
+        else setLastErrorText("zero occupancy in packing cooperative kernel");
+        return 1;
+    }
+    blocks=resources.multiprocessors*resident;
+    return 0;
+}
+
 inline int configureMobilePackingGrid(DeviceState* s)
 {
     s->mobilePackingCooperativeGrid = 0;
     if (!s->jammingPressureEnabled) return 0;
-    int device = 0, cooperative = 0, resident = 0;
+    int device = 0, cooperative = 0;
     auto error = cudaGetDevice(&device);
     if (error == cudaSuccess)
         error = cudaDeviceGetAttribute(&cooperative, cudaDevAttrCooperativeLaunch, device);
-    if (error == cudaSuccess && cooperative)
-        error = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident,
-            completeMobilePackingProjectionCooperativeKernel, s->reductionBlockThreads, 0);
-    if (error != cudaSuccess || resident <= 0)
+    if (error != cudaSuccess || !cooperative)
     {
-        if (error != cudaSuccess) setLastError("CUDA mobile-packing cooperative occupancy", error);
+        if(error!=cudaSuccess) setLastError("CUDA packing cooperative launch support",error);
         else setLastErrorText("GPU does not support mobile-packing cooperative launch");
         return 1;
     }
-    s->mobilePackingCooperativeGrid = s->multiprocessorCount*resident;
+    return packingResidentGrid(completeMobilePackingProjectionCooperativeKernel,
+               s->reductionBlockThreads,s->mobilePackingCooperativeGrid)
+        || packingResidentGrid(solvePackingBedKernel<false>,packingBedThreads,s->reception.bedGrid[0])
+        || packingResidentGrid(solvePackingBedKernel<true>,packingBedThreads,s->reception.bedGrid[1])
+        || packingResidentGrid(resolvePackingReceivers,ugkp::PackingReception::selectBins,s->reception.resolveGrid);
+}
+
+inline int beginMobilePackingPass(DeviceState* s,GasHostPolicy::Time dt,int block,cudaStream_t stream)
+{
+    if (!s->jammingPressureEnabled || s->particleWorkGrid<=0 || dt==0) return 0;
+    const int grid=std::max((s->nCells+block-1)/block,s->particleWorkGrid);
+    clearMobilePackingMomentsKernel<<<grid,block,0,stream>>>(s->deviceState);
+    const auto err=cudaGetLastError();
+    if (err!=cudaSuccess) {setLastError("clear mobile packing moments launch",err);return 1;}
     return 0;
 }
 
@@ -47,22 +83,21 @@ int applyMobilePackingProjection
         return 1; \
     }
 
-    PACKING_LAUNCH
-    (
-        (clearMobilePackingMomentsKernel<<<std::max(cellGrid,s->particleWorkGrid), block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState)),
-        "clear mobile packing moments launch"
-    );
-    PACKING_LAUNCH
-    (
-        (accumulateMobilePackingMomentsKernel<<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
-        (s->deviceState, dt, s->csrCellLocalPathEnabled ? nullptr : s->packingCellCount)),
-        "accumulate mobile packing moments launch"
-    );
-    if constexpr (splitPackingFlightPreview)
+    if constexpr (!splitPackingFlightPreview)
+    {
+        if (beginMobilePackingPass(s,dt,block,ugkp::gpu::particleRecordingStream(s))) return 1;
+        PACKING_LAUNCH
+        (
+            (accumulateMobilePackingMomentsKernel<<<s->particleWorkGrid,s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
+            (s->deviceState,dt)),
+            "accumulate mobile packing moments launch"
+        );
+    }
+    else
     {
         PACKING_LAUNCH
         (
-            (resolveMobilePackingFlights<<<s->particleWorkGrid, s->particleBlockThreads,0,ugkp::gpu::particleRecordingStream(s)>>>
+            (resolveMobilePackingFlights<<<s->trackingWorkGrid, particleFlightThreads(s),0,ugkp::gpu::particleRecordingStream(s)>>>
             (s->deviceState, dt)),
             "resolve mobile packing flights launch"
         );

@@ -152,10 +152,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
         nutFace = GPU_OPERATOR_R(0.0);
         if (ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
         {
-            const auto wall = evaluateCompressibleSstWallFace(s, f, own, molecularViscosity);
-            if (!wall.valid) return;
-            rhoFace = wall.density;
-            nutFace = wall.nut;
+            if (!sstWallMomentumFromGasFlux(s,f,own,molecularViscosity,rhoFace,nutFace)) return;
         }
         else
         {

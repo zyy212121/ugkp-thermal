@@ -40,10 +40,10 @@ struct ParticleSolidContactWorkspace {
     int rows=0;
     int* rowCount=nullptr;
     int* rowOffset=nullptr;
-    int* stagedCount=nullptr;
+    int stagedCount=0,directLensCount=0,coldCount=0;
     ContactParcelStage* staged=nullptr;
     int* parcelIndex=nullptr;
-    int rowCountCapacity=0,rowOffsetCapacity=0,stagedCountCapacity=0,
+    int rowCountCapacity=0,rowOffsetCapacity=0,
         stagedCapacity=0,parcelIndexCapacity=0;
     GpuReal* explicitWall=nullptr;
     int* explicitRowState=nullptr;

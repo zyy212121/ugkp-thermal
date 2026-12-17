@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuParticleCellReduction.cuh"
 #include "ParticleResidentInterval.H"
 #include "GpuPackingMassGrid.cuh"
 
@@ -25,11 +26,6 @@ __device__ inline bool modifyPackingMass(double* value, double amount, double li
     }
 }
 
-__device__ inline double packingMassLimit(const DeviceState& s,int c)
-{
-    return __dmul_rd(__dmul_rd(double(s.rhoSolid),double(s.packingFraction)),double(s.V[c]));
-}
-
 __device__ inline bool tryPackingTransit(DeviceState& s,int i,int donor,int next)
 {
     if (s.reception.crossings[1+i]==next) return false;
@@ -46,7 +42,17 @@ __device__ inline void recordPackingBedHit(DeviceState& s,int i,int plane,GPU_OP
     r.bucket[1+atomicAdd(r.bedActive,1)]=i;
     r.next[i]=plane;
     r.bedRemaining[i]=remaining;
-    atomicAdd(&r.bed[c].incoming,packingMassAsDouble(s.pm[i]));
+    addPackingMassGroup(&r.bed[c].incoming,c,s.pm[i]);
+}
+
+template<int N>
+__device__ __forceinline__ bool reducePackingRecipients(int c,double (&v)[N])
+{
+    return combineParticleCell<32>(c,[&](unsigned mask,int lane)
+    {
+        #pragma unroll
+        for (int j=0;j<N;++j) v[j]+=__shfl_sync(mask,v[j],lane);
+    });
 }
 
 __global__ void measurePackingBedKernel(DeviceState* sp)
@@ -54,6 +60,7 @@ __global__ void measurePackingBedKernel(DeviceState* sp)
     auto& s=*sp;
     auto& r=s.reception;
     if (!*r.bedActive) return;
+    if (!threadIdx.x && !blockIdx.x) r.bedWave=r.bedSweep=0;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
@@ -65,14 +72,16 @@ __global__ void measurePackingBedKernel(DeviceState* sp)
 #if GPU_OPERATOR_THERMAL
         if (s.pStuck[i]!=0)
         {
-            atomicAdd(&bed.fixed,m);
+            addPackingMassGroup(&bed.fixed,c,s.pm[i]);
             continue;
         }
 #endif
-        atomicAdd(&bed.mobile,m);
-        atomicAdd(&bed.momentum[0],m*s.pux[i]);
-        atomicAdd(&bed.momentum[1],m*s.puy[i]);
-        atomicAdd(&bed.momentum[2],m*s.puz[i]);
+        double x[4]={m,m*s.pux[i],m*s.puy[i],m*s.puz[i]};
+        if(reducePackingRecipients(c,x))
+        {
+            atomicAdd(&bed.mobile,x[0]);
+            for(int a=0;a<3;++a) atomicAdd(&bed.momentum[a],x[a+1]);
+        }
     }
 }
 
@@ -86,37 +95,314 @@ __device__ inline double packingNormalImpulse(const ugkp::PackingBedCell& bed,co
     return bed.impulse[0]*normal[0]+bed.impulse[1]*normal[1]+bed.impulse[2]*normal[2];
 }
 
+// With a single local reaction, round the net velocity once. Otherwise
+// two large, nearly cancelling stores can swallow a small outward kick.
+// Pressure does not use the collision predictor or its norm. Retain the
+// already applied impulse there so the bed pass adds only the remainder.
+__device__ inline void packingOwnRecoil(ugkp::PackingBedCell& bed,int i,const double* j,double scale)
+{
+    bed.trialNorm=double(i)+1;
+    for (int a=0;a<3;++a) bed.predictor[a]=scale*j[a];
+}
+
+// Reproduce the incident and bed velocity stores in their actual order.
+__device__ inline double packingPressureMidpoint(GpuReal u,GpuReal old,double dv,double recoil)
+{
+    const GpuReal a=GpuReal(GpuReal(old-dv)+recoil);
+    const GpuReal b=GpuReal(GpuReal(u-dv)+recoil);
+    return 0.5*(a+b);
+}
+
+// The normal projection can lose a tangential cancellation from the
+// approved kick. Bound this contact (including its own recoil) before
+// booking work or momentum. Other parcels' reactions remain bed motion.
+template<bool Joint>
+__device__ __forceinline__ double packingSafePressure
+(
+    const DeviceState& s,int i,int c,GpuTime dt,int paid,const PackingPressureFaces* faces,
+    double amount,double m,double own,const double* direction,const double* reaction,double direct=1.
+)
+{
+    const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
+    const auto tol=cellClassificationTolerance(s,c);
+    const auto free=Joint ? faces->free : packingEndpoint(s,{i,0,0,0},dt,0);
+    for (int attempt=0;attempt<3;++attempt)
+    {
+        double dv[3],recoil[3];
+        for (int a=0;a<3;++a)
+        {
+            dv[a]=Joint ? amount*direction[a]/m : (amount/m*direct)*direction[a];
+            recoil[a]=own>0 ? amount*reaction[a]/own : 0;
+        }
+        const PackingEndpoint actual={
+            s.px[i]+dt*packingPressureMidpoint(s.pux[i],s.puxOld[i],dv[0],recoil[0]),
+            s.py[i]+dt*packingPressureMidpoint(s.puy[i],s.puyOld[i],dv[1],recoil[1]),
+            s.pz[i]+dt*packingPressureMidpoint(s.puz[i],s.puzOld[i],dv[2],recoil[2])};
+        double fraction=1;
+        for (int p=begin;p<end;++p)
+        {
+            if (!Joint && p==paid) continue;
+            const auto d0=packingDistance(s,p,free),d1=packingDistance(s,p,actual);
+            if ((d0>tol)==(d1>tol)) continue;
+            if constexpr (Joint)
+            {
+                if ((d0>tol)!=(packingDistance(s,p,faces->trial)>tol)) continue;
+            }
+            else if (paid>=0 && packingSamePlane(s,p,paid)) continue;
+            // Back off from the first unpaid crossing. Recheck after
+            // rounding, with one conservative retry at a tie.
+            fraction=fmin(fraction,attempt ? 0.5 :
+                (tol-d0)/(d1-d0)*(1-8*std::numeric_limits<GpuReal>::epsilon()));
+        }
+        if (fraction==1) return amount;
+        if (!(fraction>0)) break;
+        amount*=fraction;
+    }
+    return 0;
+}
+
+// All active normals of one corner use the same pre-impact velocities.
+// Sum impulses by receiving bed before evaluating the quadratic work:
+// two faces of one bed have only one recoil, including the local parcel.
+__device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuTime dt)
+{
+    auto& r=s.reception;
+    const int c=s.pCellId[i];
+    const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
+    const auto kick=s.packingParcelKicks[r.crossings[1+i]];
+    const GpuReal gain=GpuReal(-r.bedRemaining[i]);
+    const auto faces=packingPressureFaces(s,kick,c,dt,gain);
+    auto& source=r.bed[c];
+    const double own=source.mobile+source.fixed;
+    const double m=packingMassAsDouble(s.pm[i]);
+    if (!(m>0)) return;
+    const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
+    const double delta[3]={double(kick.dx),double(kick.dy),double(kick.dz)};
+    double sum[3]={},work=0,norm=0;
+    for (int p=begin;p<end;++p)
+    {
+        const int t=faces.target(s,c,p);
+        if (t<0 || t>=s.nCells) continue;
+        bool duplicate=false;
+        for (int q=begin;q<p;++q)
+            if (packingSamePlane(s,p,q) && faces.target(s,c,q)==t)
+            { duplicate=true; break; }
+        if (duplicate) continue;
+        auto& b=r.bed[t];
+        const double total=b.mobile+b.fixed;
+        if (!(total>0) || (t==c && !(total>m))) continue;
+        const double n[3]={s.planeNx[p],s.planeNy[p],s.planeNz[p]};
+        double approach=0,limit=0,scale=1;
+        for (int a=0;a<3;++a)
+        {
+            const double v=u[a]+(own>0 ? source.impulse[a]/own : 0);
+            const double w=b.momentum[a]/total;
+            approach+=(v-w)*n[a];
+            limit-=delta[a]*n[a];
+            scale=fmax(scale,fmax(fabs(v),fabs(w)));
+        }
+        const double sign=t==c ? -1. : 1.;
+        if (!(sign*approach>8*std::numeric_limits<GPU_OPERATOR_REAL>::epsilon()*scale)
+            || !(sign*limit>0)) continue;
+        const double response=t==c ? (total-m)/total : 1.;
+        const double j=sign*m*fmin(sign*approach,sign*limit*double(gain))/response;
+        work+=j*approach;
+        b.trialWork+=j*approach;
+        for (int a=0;a<3;++a)
+        {
+            const double x=j*n[a];
+            norm+=x*(2*b.trial[a]+x)*b.mobile/(total*total);
+            b.trial[a]+=x;
+            sum[a]+=x;
+        }
+    }
+    if (!(work>0)) return;
+    const bool single=source.incoming==m && source.trialWork>0;
+    double net[3],direct[3];
+    for (int a=0;a<3;++a)
+    {
+        const double local=own>0 ? source.trial[a]/own : 0;
+        direct[a]=single ? (sum[a]-source.trial[a])+source.trial[a]*((own-m)/own) : sum[a];
+        net[a]=single ? direct[a]/m : sum[a]/m-local;
+        norm+=sum[a]*(sum[a]/m-2*local);
+    }
+    // Limit the shared step to the dissipative branch and each face's
+    // permitted normal change, even for non-orthogonal or repeated normals.
+    double step=norm>work ? work/norm : 1.;
+    for (int p=begin;p<end;++p)
+    {
+        const int t=faces.target(s,c,p);
+        if (t<0 || t>=s.nCells) continue;
+        const double sign=t==c ? -1. : 1.;
+        const double change=sign*(net[0]*s.planeNx[p]+net[1]*s.planeNy[p]+net[2]*s.planeNz[p]);
+        const double cap=-sign*double(gain)*(delta[0]*s.planeNx[p]+delta[1]*s.planeNy[p]+delta[2]*s.planeNz[p]);
+        if (change>0 && cap>=0) step=fmin(step,cap/change);
+    }
+    step=packingSafePressure<true>(s,i,c,dt,-1,&faces,step,m,single ? 0. : own,direct,source.trial);
+    if (single && step>0) packingOwnRecoil(source,i,source.trial,step);
+    const double loss=step*(work-0.5*step*norm);
+    for (int p=begin;p<end;++p)
+    {
+        const int t=faces.target(s,c,p);
+        if (t<0 || t>=s.nCells) continue;
+        auto& b=r.bed[t];
+        if (!(b.trialWork>0)) continue;
+        const double total=b.mobile+b.fixed;
+        for (int a=0;a<3;++a)
+        {
+            const double j=step*b.trial[a];
+            b.impulse[a]+=j;
+            b.momentum[a]+=j*(b.mobile/total);
+            b.trial[a]=0;
+        }
+        // Split this parcel's external share now. No second incident-mass
+        // entry is needed when the same parcel touches several beds.
+        double energy=loss*(b.trialWork/work);
+        if (t!=c)
+        {
+            const double specific=energy/(m+b.mobile);
+            s.pTheta[i]+=(2./3.)*specific;
+            energy=b.mobile*specific;
+        }
+        b.fluctuationEnergy+=energy;
+        b.trialWork=0;
+    }
+    if (!(step>0)) return; // All trial accumulators have now been cleared.
+    if (own>0) for (int a=0;a<3;++a) source.momentum[a]-=step*sum[a];
+    invalidatePackingPrediction(s,i,c);
+    const double dx=step*direct[0]/m,dy=step*direct[1]/m,dz=step*direct[2]/m;
+    s.pux[i]-=dx; s.puy[i]-=dy; s.puz[i]-=dz;
+    s.puxOld[i]-=dx; s.puyOld[i]-=dy; s.puzOld[i]-=dz;
+}
+
+struct PackingWave
+{
+    bool wide;
+    __device__ __forceinline__ void sync() const
+    {
+        if (wide) packingCg::this_grid().sync();
+        else __syncthreads();
+    }
+    __device__ __forceinline__ bool any(bool condition,int& word,int tag) const
+    {
+        const int flag=__syncthreads_or(condition);
+        if(!wide) return flag!=0;
+        if(flag && threadIdx.x==0) atomicExch(&word,tag);
+        sync();
+        return word==tag;
+    }
+};
+
+__device__ __forceinline__ void joinPackingBeds(int* parent,int a,int b)
+{
+    while (a!=b)
+    {
+        const int hi=max(a,b),lo=min(a,b);
+        const int previous=atomicMin(parent+hi,lo);
+        if (previous==hi) break;
+        a=lo;
+        b=previous;
+    }
+}
+
+__device__ __noinline__ void solveJointPackingComponents
+(DeviceState& s,int i,bool pending,GpuTime requestedDt,PackingWave wave)
+{
+    auto& r=s.reception;
+    auto* parent=r.arrivals;
+    auto* head=r.bucketEnd;
+    const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
+    const int c=pending ? s.pCellId[i] : -1;
+    const int begin=pending ? s.cellPlaneStart[c] : 0;
+    const int end=pending ? begin+s.cellPlaneCount[c] : 0;
+    const int slot=pending ? r.crossings[1+i] : -1;
+    PackingPressureFaces faces{};
+    if (pending)
+        faces=packingPressureFaces(s,s.packingParcelKicks[slot],c,dt,GpuReal(-r.bedRemaining[i]));
+    for (int pass=0;pass<2;++pass)
+    {
+        if (pending) for (int p=begin-1;p<end;++p)
+        {
+            const int t=p<begin ? c : faces.target(s,c,p);
+            if (t<0 || t>=s.nCells) continue;
+            if (!pass)
+            {
+                atomicExch(parent+t,t);
+                atomicExch(head+t,-1);
+            }
+            else joinPackingBeds(parent,c,t);
+        }
+        wave.sync();
+    }
+    int root=c;
+    bool leader=false;
+    if (pending)
+    {
+        while (parent[root]!=root) root=parent[root];
+        const int next=atomicExch(head+root,slot);
+        r.crossings[1+i]=next;
+        leader=next<0;
+    }
+    wave.sync();
+    if (leader)
+    {
+        for (int j=head[root];j>=0;)
+        {
+            const int parcel=s.packingParcelKicks[j].particle;
+            const int next=r.crossings[1+parcel];
+            r.crossings[1+parcel]=j;
+            solveJointPackingPressure(s,parcel,dt);
+            j=next;
+        }
+    }
+}
+
 template<bool Pressure>
-__global__ void solvePackingBedKernel(DeviceState* sp)
+__global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
 {
     auto& s=*sp;
     auto& r=s.reception;
     const int count=*r.bedActive;
     if (!count) return;
+    const PackingWave wave{count>(Pressure ? 1 : 2)*packingBedThreads && gridDim.x>1};
+    if (!wave.wide && blockIdx.x) return;
+    const int stride=wave.wide ? int(blockDim.x*gridDim.x) : packingBedThreads;
+    const int tid=blockIdx.x*blockDim.x+threadIdx.x;
     constexpr int maxSweeps=Pressure ? 1 : 16;
+    int tag=0;
     for (int sweep=0;sweep<maxSweeps;++sweep)
     {
         bool changed=false;
-        for (int base=0;base<count;base+=blockDim.x)
+        for (long long base=0;base<count;base+=stride)
         {
-            const int k=base+threadIdx.x;
-            int i=0, donor=0, target=0;
+            ++tag;
+            const int k=base+tid<count ? int(base+tid) : count;
+            const int entry=k<count ? r.bucket[1+k] : 0;
+            const int i=entry<0 ? ~entry : entry;
+            // Consume the partial-braking tag before reusing the sign
+            // for the external incident-energy distribution below.
+            if constexpr (Pressure) if (entry<0) r.bucket[1+k]=i;
+            const double limit=Pressure && k<count ? r.bedRemaining[i] : 0.;
+            const bool joint=limit<0;
+            int donor=0, target=0, face=0;
             double impulse=0, m=0, approach=0, normal[3]={};
             double priorBed=0, priorSource=0;
             bool resetTrial=false;
-            if (k<count)
+            double direct=1., outgoing=0.;
+            if (k<count && !joint)
             {
-                const int entry=r.bucket[1+k];
-                i=entry<0 ? ~entry : entry;
-                const int p=Pressure ? r.crossings[1+i] : r.next[i];
-                target=s.cellFaceNeighbor[p];
+                face=Pressure ? r.crossings[1+i] : r.next[i];
+                const bool local=Pressure && face<0;
+                const int p=local ? ~face : face;
                 donor=s.pCellId[i];
+                target=local ? donor : s.cellFaceNeighbor[p];
                 const auto& bed=r.bed[target];
                 const auto& source=r.bed[donor];
                 const double total=bed.mobile+bed.fixed;
-                if (total>0 && target!=donor)
+                if (total>0 && (local || target!=donor))
                 {
-                    normal[0]=s.planeNx[p]; normal[1]=s.planeNy[p]; normal[2]=s.planeNz[p];
+                    const double sign=local ? -1. : 1.;
+                    normal[0]=sign*s.planeNx[p]; normal[1]=sign*s.planeNy[p]; normal[2]=sign*s.planeNz[p];
                     const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
                     const double own=source.mobile+source.fixed;
                     double scale=1;
@@ -130,29 +416,54 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                     m=packingMassAsDouble(s.pm[i]);
                     if (approach>8*std::numeric_limits<GPU_OPERATOR_REAL>::epsilon()*scale)
                     {
-                        priorBed=packingNormalImpulse(bed,normal);
+                        if constexpr (Pressure) priorBed=packingNormalImpulse(bed,normal);
                         if (source.incoming>0) priorSource=packingNormalImpulse(source,normal);
                         impulse=m*approach;
                         if constexpr (Pressure)
                         {
-                            if (source.incoming>0) impulse*=0.5;
-                            impulse/=1+bed.incoming*bed.mobile/(total*total);
-                            impulse=fmin(impulse,m*r.bedRemaining[i]);
+                            // A lone local reaction has effective inverse mass
+                            // 1/m - 1/total. Its own recoil is not a competing
+                            // contact. Keep the batch bound for shared beds.
+                            const double response=local ? (total-m)/total : 1.;
+                            if (local && bed.incoming==m)
+                            {
+                                direct=response;
+                                impulse=response>0 ? m*fmin(approach,limit)/response : 0.;
+                            }
+                            else
+                            {
+                                if (source.incoming>0) impulse*=0.5;
+                                impulse/=1+bed.incoming*bed.mobile/(total*total);
+                                impulse=response>0 ? fmin(impulse,m*limit/response) : 0.;
+                            }
+                            if (impulse>0)
+                                impulse=packingSafePressure<false>
+                                (
+                                    s,i,donor,ugkwp::particleResidentStepDt(s,requestedDt),
+                                    entry<0 ? -1 : p,nullptr,impulse,m,
+                                    local && bed.incoming!=m ? total : 0.,normal,normal,direct
+                                );
                         }
                         else
                         {
                             auto& b=r.bed[target];
-                            resetTrial=atomicAdd(&b.trialWork,impulse*approach)==0;
-                            for (int a=0;a<3;++a)
-                                atomicAdd(&b.predictor[a],impulse*normal[a]);
+                            double x[1]={impulse};
+                            if(!wave.wide || reducePackingRecipients(face,x))
+                            {
+                                resetTrial=atomicExch(&b.leader,tag)!=tag;
+                                for(int a=0;a<3;++a)
+                                    if(normal[a]!=0) atomicAdd(&b.predictor[a],x[0]*normal[a]);
+                            }
                         }
                     }
                 }
             }
-            if constexpr (Pressure) { __syncthreads(); }
+            bool corners=false;
+
+            if constexpr (Pressure) corners=wave.any(joint,r.bedWave,tag);
             else
             {
-                const bool overlaps=__syncthreads_or(impulse>0 && r.bed[donor].incoming>0);
+                const bool overlaps=wave.any(impulse>0 && r.bed[donor].incoming>0,r.bedWave,tag);
                 if (impulse>0)
                 {
                     const auto& b=r.bed[target];
@@ -162,31 +473,88 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                     for (int a=0;a<3;++a) shift+=normal[a]*b.predictor[a];
                     impulse=m*fmax(0.,approach-inv*shift);
                 }
-                if (resetTrial) r.bed[target].trialWork=0;
-                __syncthreads();
                 if (impulse>0)
                 {
                     auto& b=r.bed[target];
-                    atomicAdd(&b.trialNorm,impulse*impulse/m);
-                    atomicAdd(&b.trialWork,impulse*approach);
-                    for (int a=0;a<3;++a)
-                        atomicAdd(&b.trial[a],impulse*normal[a]);
+                    double x[3]={impulse,impulse*impulse/m,impulse*approach};
+                    if(!wave.wide || reducePackingRecipients(face,x))
+                    {
+                        outgoing=x[0];
+                        atomicAdd(&b.trialNorm,x[1]);
+                        atomicAdd(&b.trialWork,x[2]);
+                        for(int a=0;a<3;++a) if(normal[a]!=0) atomicAdd(&b.trial[a],x[0]*normal[a]);
+                    }
                 }
-                __syncthreads();
-                if (impulse>0)
+                wave.sync();
+                if (impulse>0 || resetTrial)
                 {
-                    const auto& b=r.bed[target];
+                    auto& b=r.bed[target];
                     const double total=b.mobile+b.fixed;
                     const auto* j=b.trial;
                     const double net2=j[0]*j[0]+j[1]*j[1]+j[2]*j[2];
                     const double norm=b.trialNorm+net2*b.mobile/(total*total);
-                    impulse*=fmin(1.,b.trialWork/norm)*(overlaps ? 0.5 : 1.);
+                    const double scale=norm>0 ? fmin(1.,b.trialWork/norm)*(overlaps ? 0.5 : 1.) : 0.;
+                    impulse*=scale;
+                    outgoing*=scale;
+                    if(resetTrial)
+                    {
+                        atomicAdd(&b.fluctuationEnergy,scale*(b.trialWork-0.5*scale*norm));
+                        for(int a=0;a<3;++a)
+                        {
+                            const double added=scale*j[a];
+                            b.impulse[a]+=added;
+                            if(added!=0) atomicAdd(&b.momentum[a],added*(b.mobile/total));
+                            b.predictor[a]=0;
+                        }
+                    }
                 }
-                __syncthreads();
-                if (resetTrial)
+            }
+            if (impulse>0)
+            {
+                auto& bed=r.bed[target];
+                auto& source=r.bed[donor];
+                const double total=bed.mobile+bed.fixed;
+                // An outward pressure contact is already counted among the
+                // mobile bed parcels, including its share of fluctuation energy.
+                const bool fresh=target!=donor && r.bucket[1+k]>=0;
+                if (fresh)
+                {
+                    r.bucket[1+k]=~i;
+                    addPackingMassGroup(&bed.incidentMass,target,s.pm[i]);
+                }
+                if constexpr (Pressure)
+                {
+                    double x[1]={impulse};
+                    if(!wave.wide || reducePackingRecipients(face,x))
+                    {
+                        outgoing=x[0];
+                        for(int a=0;a<3;++a) if(normal[a]!=0)
+                        {
+                            const double j=x[0]*normal[a];
+                            atomicAdd(&bed.impulse[a],j);
+                            atomicAdd(&bed.momentum[a],j*(bed.mobile/total));
+                        }
+                    }
+                }
+                if(source.incoming>0 && outgoing>0)
+                    for(int a=0;a<3;++a) if(normal[a]!=0)
+                        atomicAdd(&source.momentum[a],-outgoing*normal[a]);
+                if constexpr (Pressure)
+                {
+                    if (target==donor && bed.incoming==m) packingOwnRecoil(bed,i,normal,impulse);
+                    invalidatePackingPrediction(s,i,donor);
+                }
+                const double dv=impulse/m*direct;
+                s.pux[i]-=dv*normal[0]; s.puy[i]-=dv*normal[1]; s.puz[i]-=dv*normal[2];
+                s.puxOld[i]-=dv*normal[0]; s.puyOld[i]-=dv*normal[1]; s.puzOld[i]-=dv*normal[2];
+                changed=true;
+            }
+            wave.sync();
+            if constexpr(!Pressure)
+            {
+                if(resetTrial)
                 {
                     auto& b=r.bed[target];
-                    b.predictor[0]=b.predictor[1]=b.predictor[2]=0;
                     b.trial[0]=b.trial[1]=b.trial[2]=b.trialNorm=b.trialWork=0;
                 }
             }
@@ -195,47 +563,45 @@ __global__ void solvePackingBedKernel(DeviceState* sp)
                 auto& bed=r.bed[target];
                 auto& source=r.bed[donor];
                 const double total=bed.mobile+bed.fixed;
-                if (r.bucket[1+k]>=0)
-                {
-                    r.bucket[1+k]=~i;
-                    atomicAdd(&bed.incidentMass,m);
-                }
-                for (int a=0;a<3;++a)
-                {
-                    const double j=impulse*normal[a];
-                    if (j==0) continue;
-                    atomicAdd(&bed.impulse[a],j);
-                    atomicAdd(&bed.momentum[a],j*(bed.mobile/total));
-                    if (source.incoming>0) atomicAdd(&source.momentum[a],-j);
-                }
-                if constexpr (Pressure) invalidatePackingPrediction(s,i,donor);
-                const double dv=impulse/m;
-                s.pux[i]-=dv*normal[0]; s.puy[i]-=dv*normal[1]; s.puz[i]-=dv*normal[2];
-                s.puxOld[i]-=dv*normal[0]; s.puyOld[i]-=dv*normal[1]; s.puzOld[i]-=dv*normal[2];
-                changed=true;
-            }
-            __syncthreads();
-            if (impulse>0)
-            {
-                auto& bed=r.bed[target];
-                auto& source=r.bed[donor];
-                const double total=bed.mobile+bed.fixed;
-                const double bedShift=(packingNormalImpulse(bed,normal)-priorBed)*bed.mobile/(total*total);
                 const double halfKick=0.5*impulse/m;
-                double work=approach-halfKick-0.5*bedShift;
+                double shift=0,shared=0;
                 if (source.incoming>0)
                 {
-                    const double shift=(packingNormalImpulse(source,normal)-priorSource)/(source.mobile+source.fixed);
-                    const double shared=fmin(0.,shift+halfKick);
-                    if (shared<0) atomicAdd(&source.fluctuationEnergy,impulse*shared);
-                    work+=shift-shared;
+                    shift=(packingNormalImpulse(source,normal)-priorSource)/(source.mobile+source.fixed);
+                    shared=fmin(0.,shift+halfKick);
+                    if (shared<0)
+                    {
+                        double y[1]={impulse*shared};
+                        if (!wave.wide || reducePackingRecipients(Pressure ? donor : face,y))
+                        {
+                            atomicAdd(&source.fluctuationEnergy,y[0]);
+                            if constexpr (!Pressure) atomicAdd(&bed.fluctuationEnergy,-y[0]);
+                        }
+                    }
                 }
-                atomicAdd(&bed.fluctuationEnergy,impulse*work);
+                if constexpr (Pressure)
+                {
+                    const double bedShift=(packingNormalImpulse(bed,normal)-priorBed)*bed.mobile/(total*total);
+                    double x[1]={impulse*(approach-halfKick-0.5*bedShift+shift-shared)};
+                    if (!wave.wide || reducePackingRecipients(target,x)) atomicAdd(&bed.fluctuationEnergy,x[0]);
+                }
+                else if (outgoing>0 && shift!=0) atomicAdd(&bed.fluctuationEnergy,outgoing*shift);
+            }
+            if constexpr (Pressure) if(corners)
+            {
+                wave.sync();
+                if (count==1)
+                {
+                    if (joint) solveJointPackingPressure(s,i,ugkwp::particleResidentStepDt(s,requestedDt));
+                }
+                else solveJointPackingComponents(s,i,joint,requestedDt,wave);
+                wave.sync();
             }
         }
-        if (!__syncthreads_or(changed)) break;
+        if constexpr (!Pressure) { if (!wave.any(changed,r.bedSweep,sweep+1)) break; }
+        else wave.sync();
     }
-    for (int k=threadIdx.x;k<count;k+=blockDim.x)
+    for (int k=tid;k<count;k+=stride)
     {
         const int entry=r.bucket[1+k];
         if (entry>=0) continue;
@@ -262,10 +628,13 @@ __global__ void applyPackingBedKernel(DeviceState* sp)
         const int c=s.pCellId[i];
         if (c<0 || c>=s.nCells) continue;
         const auto& b=r.bed[c];
-        if (!(b.incidentMass>0)) continue;
+        if (!((Pressure ? b.incoming : b.incidentMass)>0)) continue;
         s.pTheta[i]+=packingBedThetaIncrement(b);
         const double total=b.mobile+b.fixed;
-        const double dx=b.impulse[0]/total, dy=b.impulse[1]/total, dz=b.impulse[2]/total;
+        const bool applied=Pressure && b.trialNorm==double(i)+1;
+        const double dx=(b.impulse[0]-(applied ? b.predictor[0] : 0.))/total;
+        const double dy=(b.impulse[1]-(applied ? b.predictor[1] : 0.))/total;
+        const double dz=(b.impulse[2]-(applied ? b.predictor[2] : 0.))/total;
         if (dx==0 && dy==0 && dz==0) continue;
         if constexpr (Pressure) invalidatePackingPrediction(s,i,c);
         s.pux[i]+=dx; s.puy[i]+=dy; s.puz[i]+=dz;
@@ -322,15 +691,16 @@ __global__ void closePackingBedKernel(DeviceState* sp)
 }
 
 template<bool Pressure=false>
-inline cudaError_t settlePackingBed(DeviceState* s,cudaStream_t stream)
+inline cudaError_t settlePackingBed(DeviceState* s,cudaStream_t stream,GpuTime requestedDt=0)
 {
     if (!s->reception.bedActive || s->particleWorkGrid<=0) return cudaSuccess;
     const int block=s->particleBlockThreads, cellGrid=(s->nCells+block-1)/block;
     measurePackingBedKernel<<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
     auto e=cudaGetLastError();
     if (e!=cudaSuccess) return e;
-    solvePackingBedKernel<Pressure><<<1,256,0,stream>>>(s->deviceState);
-    e=cudaGetLastError();
+    void* args[]={&s->deviceState,&requestedDt};
+    e=cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(solvePackingBedKernel<Pressure>),
+        dim3(s->reception.bedGrid[Pressure]),dim3(packingBedThreads),args,0,stream);
     if (e!=cudaSuccess) return e;
     applyPackingBedKernel<Pressure><<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
     e=cudaGetLastError();
@@ -358,8 +728,6 @@ __device__ inline void cancelPackingInlet(DeviceState& s,int c,double mass)
     if (s.reception.mass) modifyPackingMass(s.reception.mass+c,-mass,std::numeric_limits<double>::infinity());
 }
 
-#include "GpuPackingMassGrid.cuh"
-
 template<bool Project>
 __global__ void clearPackingReception(DeviceState* sp)
 {
@@ -383,7 +751,14 @@ __global__ void clearPackingReception(DeviceState* sp)
             s.reception.credit[c]=0;
             if (c==0)
             {
+                s.reception.largestReceiver=0;
                 s.reception.queue[0]=0;
+                if constexpr (splitPackingFlightPreview)
+                {
+                    auto& r=s.reception;
+                    r.pendingTracking=r.exactFlightMassReady && !r.flightInventoryRequired
+                        && !r.deferInteriorFlight ? r.crossings[0] : -1;
+                }
                 s.reception.crossings[0]=0;
                 s.reception.bucket[0]=0;
             }
@@ -406,13 +781,19 @@ __global__ void markPackingInlets(DeviceState* sp)
     if (j<s.nBoundarySources)
     {
         const int c=s.sourceCell[j];
-        if (c>=0 && c<s.nCells) atomicExch(s.reception.arrivals+c,1);
+        if (c>=0 && c<s.nCells) atomicExch(s.reception.arrivals+c,j+1);
     }
 }
 
 // Native FP64 scatter avoids serial CAS retries at dense receivers. Each
 // downward rounding loses less than one ulp of the final positive sum.
 // Count only those additions and seal the upper bound before any decisions.
+__device__ __forceinline__ void addPackingUpperBound(DeviceState& s,int c,double sum)
+{
+    const double old=atomicAdd(s.reception.mass+c,sum);
+    if (__dadd_ru(old,sum)!=__dadd_rn(old,sum)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
+}
+
 __device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact,bool alreadyCounted)
 {
     const double m=packingMassAsDouble(s.pm[i]);
@@ -426,8 +807,9 @@ __device__ inline void addPackingInventory(DeviceState& s,int i,int c,bool exact
     // Unchanged flights still undergo the same physical-mass validation.
     if (alreadyCounted) return;
     if (exact) { addCertifiedPackingMass(s.reception.mass,c,s.pm[i],s.reception.massGridLow); return; }
-    const double old=atomicAdd(s.reception.mass+c,m);
-    if (__dadd_ru(old,m)!=__dadd_rn(old,m)) atomicAdd(s.reception.queue+1+s.nCells+c,1);
+    const double sum=groupedPackingMass(c,s.pm[i]);
+    if (!(sum>0)) return;
+    addPackingUpperBound(s,c,sum);
 }
 
 __device__ inline void admitPackingCrossing(ugkp::PackingReception& r,int i,int destination)
@@ -435,19 +817,66 @@ __device__ inline void admitPackingCrossing(ugkp::PackingReception& r,int i,int 
     r.next[i]=destination;
     const unsigned active=__activemask();
     const unsigned peers=__match_any_sync(active,destination);
-    const int lane=threadIdx.x%warpSize, leader=__ffs(active)-1;
-    if (lane==__ffs(peers)-1) atomicAdd(r.arrivals+destination,__popc(peers));
-    int base=0;
-    if (lane==leader) base=atomicAdd(r.crossings,__popc(active));
-    base=__shfl_sync(active,base,leader);
-    r.crossings[1+base+__popc(active&((1u<<lane)-1u))]=i;
+    if (int(threadIdx.x%warpSize)==__ffs(peers)-1) atomicAdd(r.arrivals+destination,__popc(peers));
+    appendPackingFlight(r.crossings,i);
+}
+
+__device__ __forceinline__ void inventoryPackingInletCells(DeviceState& s)
+{
+    const unsigned sources=s.nBoundarySources;
+    const unsigned first=blockIdx.x%sources;
+    const unsigned stripe=blockIdx.x/sources;
+    const unsigned blocks=gridDim.x/sources+unsigned(first<gridDim.x%sources);
+    for (unsigned j=first;j<sources;j+=gridDim.x)
+    {
+        const int c=s.sourceCell[j];
+        if (c<0 || c>=s.nCells || s.reception.arrivals[c]!=int(j+1)) continue;
+        const unsigned begin=s.preBaseCellOffset[c],end=s.preBaseCellOffset[c+1];
+        const unsigned offset=begin+stripe*blockDim.x+threadIdx.x;
+        if (offset>=end) continue;
+        double sum=0.;
+        for (unsigned pos=offset;pos<end;pos+=blocks*blockDim.x)
+        {
+            const int i=ugkp::particleBaseSlot(s,int(pos));
+            const double m=packingMassAsDouble(s.pm[i]);
+            if (!(m>0) || !isfinite(m))
+            {
+                addPackingInventory(s,i,c,false,false);
+                continue;
+            }
+            sum=__dadd_ru(sum,m);
+        }
+        const unsigned active=__activemask();
+        const int lane=threadIdx.x%warpSize, first=__ffs(active)-1;
+        if (((active>>first)&((active>>first)+1u))==0)
+        {
+            const int size=__popc(active);
+            for (int step=1;step<size;step*=2)
+            {
+                const double other=__shfl_down_sync(active,sum,step);
+                if (lane-first+step<size) sum=__dadd_ru(sum,other);
+            }
+            if (lane!=first) continue;
+        }
+        if (sum>0) addPackingUpperBound(s,c,sum);
+    }
 }
 
 template<bool Project>
 __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME requestedDt)
 {
     auto& s=*sp;
+    if constexpr (Project)
+        if (s.reception.exactFlightMassReady && !s.reception.flightInventoryRequired) return;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    if constexpr (!Project)
+    {
+        if (s.csrCellLocalPathEnabled && s.preBaseDirectoryReady && *s.preBaseParticleCountDevice==n)
+        {
+            inventoryPackingInletCells(s);
+            return;
+        }
+    }
     const bool exact=Project && packingMassGridExact(s.reception.massGridLow,s.reception.massGridHigh,n);
     const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
@@ -468,7 +897,8 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
                 ? trackOneParticleLocalFaceWalk<false,true>(s,i,dt) : cached;
             const bool inside=flight==ugkp::PackingReception::insideDonor;
             destination=inside ? c : flight;
-            s.reception.next[i]=inside ? ugkp::PackingReception::insideDonor : -1;
+            if (cached!=ugkp::PackingReception::insideDonor)
+                s.reception.next[i]=inside ? ugkp::PackingReception::insideDonor : -1;
             if (destination<0) continue;
             if (destination!=c) admitPackingCrossing(s.reception,i,destination);
         }
@@ -503,8 +933,10 @@ __global__ void sealPackingInventory(DeviceState* sp)
     auto& s=*sp;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c>=s.nCells) return;
+    int arriving=0;
     if constexpr (Project)
     {
+        arriving=s.reception.arrivals[c];
         reservePackingArrivals(s,c);
         if (!c) { s.reception.massGridLow=2048; s.reception.massGridHigh=-2048; }
     }
@@ -524,6 +956,7 @@ __global__ void sealPackingInventory(DeviceState* sp)
     flag=0;
     if constexpr (!Project) return;
     if (!s.reception.bucketEnd[c] || s.reception.mass[c]<=packingMassLimit(s,c)) return;
+    atomicMax(&s.reception.largestReceiver,arriving);
     s.reception.queue[1+s.nCells+c]=1;
     s.reception.queue[1+atomicAdd(s.reception.queue,1)]=c;
 }
@@ -532,8 +965,7 @@ __global__ void sealPackingInventory(DeviceState* sp)
 // between full cells. A veto returns the whole parcel to its original cell,
 // which can in turn require another veto. Only queued receivers are visited;
 // each flight can be revoked once, providing a finite bound without a cutoff.
-constexpr int packingResolveThreads=1024;
-constexpr int packingSelectBits=8;
+constexpr int packingSelectBits=ugkp::PackingReception::selectBits;
 constexpr int packingSelectBins=1<<packingSelectBits;
 
 __global__ void bucketPackingArrivals(DeviceState* sp)
@@ -588,6 +1020,7 @@ __device__ inline bool packingReceiverFits(double mass,unsigned long long units,
 
 __device__ inline void addPackingSelectBin(unsigned long long* bins,int bin,unsigned long long units)
 {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     const unsigned peers=__match_any_sync(__activemask(),bin);
     const unsigned low=__reduce_add_sync(peers,unsigned(units&0x1fffffu));
     const unsigned middle=__reduce_add_sync(peers,unsigned((units>>21)&0x1fffffu));
@@ -595,6 +1028,9 @@ __device__ inline void addPackingSelectBin(unsigned long long* bins,int bin,unsi
     if (int(threadIdx.x%warpSize)==__ffs(peers)-1)
         atomicAdd(bins+bin,(static_cast<unsigned long long>(high)<<42)
             +(static_cast<unsigned long long>(middle)<<21)+low);
+#else
+    atomicAdd(bins+bin,units);
+#endif
 }
 
 __device__ inline void creditPackingDonor(DeviceState& s,int donor,double credit,int* pending,int* onQueue,int& count)
@@ -609,119 +1045,132 @@ __device__ inline void creditPackingDonor(DeviceState& s,int donor,double credit
 // between full cells. A veto returns the whole parcel to its original cell,
 // which can in turn require another veto. Only queued receivers are visited;
 // each flight can be revoked once, providing a finite bound without a cutoff.
-__global__ void __launch_bounds__(packingResolveThreads) resolvePackingReceivers(DeviceState* sp)
+__global__ void resolvePackingReceivers(DeviceState* sp)
 {
     auto& s=*sp;
     auto& r=s.reception;
-    if (threadIdx.x==0)
+    const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+    if (!tid)
     {
         r.freeFlightsReady=false;
         r.exactFlightMassReady=false;
     }
     if (!r.queue[0]) return;
-
+    const PackingWave wave{gridDim.x>1 && r.largestReceiver>int(blockDim.x)*warpSize};
+    if (!wave.wide && blockIdx.x) return;
+    const int stride=wave.wide ? int(gridDim.x*blockDim.x) : int(blockDim.x);
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     const int top=((n>1 ? 31-__clz(unsigned(n-1)) : 0)/packingSelectBits)*packingSelectBits;
     const int lane=threadIdx.x%warpSize;
-    __shared__ unsigned long long bins[packingSelectBins], warpSums[packingSelectBins/32], above, chosen;
-    __shared__ int count, receiver, threshold;
-    __shared__ double held;
-    if (threadIdx.x==0) count=r.queue[0];
+    __shared__ unsigned long long warpSums[packingSelectBins/32],local[packingSelectBins];
+    __shared__ ugkp::PackingSelection single;
+    auto& q=wave.wide ? r.selection : single;
+    auto* bins=wave.wide ? r.credit : local;
+    if (!tid) q.count=r.queue[0];
+    if (wave.wide && tid<packingSelectBins && tid>=s.nCells) bins[tid]=0;
     for (;;)
     {
-        if (threadIdx.x==0)
+        if (!tid)
         {
-            receiver=count ? pending[--count] : -1;
-            if (receiver>=0)
+            q.receiver=q.count ? pending[--q.count] : -1;
+            if (q.receiver>=0)
             {
-                onQueue[receiver]=0;
-                held=__longlong_as_double(
-                    atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+receiver),0ULL,0ULL));
+                onQueue[q.receiver]=0;
+                q.held=__longlong_as_double(atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+q.receiver),0ULL,0ULL));
             }
-            above=0;
-            threshold=0;
+            q.above=0;
+            q.threshold=0;
         }
-        __syncthreads();
-        const int c=receiver;
+        wave.sync();
+        const int c=q.receiver;
         if (c<0) return;
-        const int begin=r.arrivals[c], end=r.bucketEnd[c];
-        const double mass=held, limit=packingMassLimit(s,c);
+        const int begin=r.arrivals[c],end=r.bucketEnd[c];
+        const double mass=q.held,limit=packingMassLimit(s,c);
         if (!(mass>limit) || begin==end)
         {
-            __syncthreads();
+            wave.sync();
             continue;
         }
         const int scale=ilogb(mass)-61;
         const double unit=ldexp(1.0,scale);
         for (int shift=top;;shift-=packingSelectBits)
         {
-            for (int b=threadIdx.x;b<packingSelectBins;b+=blockDim.x) bins[b]=0;
-            __syncthreads();
-            const unsigned long long range=static_cast<unsigned long long>(threshold)>>(shift+packingSelectBits);
-            for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+            if (!wave.wide)
+            {
+                if (tid<packingSelectBins) bins[tid]=0;
+                __syncthreads();
+            }
+            const auto range=static_cast<unsigned long long>(q.threshold)>>(shift+packingSelectBits);
+            for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
             {
                 const int i=r.bucket[k];
                 if (r.next[i]==ugkp::PackingReception::denied
                     || static_cast<unsigned long long>(i)>>(shift+packingSelectBits)!=range) continue;
                 addPackingSelectBin(bins,(i>>shift)&(packingSelectBins-1),packingMassUnits(s.pm[i],scale));
             }
-            __syncthreads();
-            unsigned long long suffix=0;
-            if (threadIdx.x<packingSelectBins)
+            wave.sync();
+            if (!blockIdx.x)
             {
-                suffix=bins[threadIdx.x];
-                for (int step=1;step<warpSize;step*=2)
+                unsigned long long item=0,suffix=0;
+                if (tid<packingSelectBins)
                 {
-                    const unsigned long long other=__shfl_down_sync(0xffffffffu,suffix,step);
-                    if (lane+step<warpSize) suffix+=other;
+                    item=suffix=bins[tid];
+                    if (wave.wide) bins[tid]=0;
+                    for (int step=1;step<warpSize;step*=2)
+                    {
+                        const unsigned long long other=__shfl_down_sync(0xffffffffu,suffix,step);
+                        if (lane+step<warpSize) suffix+=other;
+                    }
+                    if (!lane) warpSums[tid/warpSize]=suffix;
                 }
-                if (!lane) warpSums[threadIdx.x/warpSize]=suffix;
-            }
-            __syncthreads();
-            bool fits=false;
-            if (threadIdx.x<packingSelectBins)
-            {
-                for (int w=threadIdx.x/warpSize+1;w<packingSelectBins/warpSize;++w) suffix+=warpSums[w];
-                fits=packingReceiverFits(mass,above+suffix,unit,limit);
-            }
-            const int accepted=__syncthreads_count(fits);
-            if (threadIdx.x==max(accepted,1)-1)
-            {
-                chosen=above+suffix;
-                if (accepted)
+                __syncthreads();
+                bool fits=false;
+                if (tid<packingSelectBins)
                 {
-                    threshold|=(accepted-1)<<shift;
-                    above+=suffix-bins[threadIdx.x];
+                    for (int w=tid/warpSize+1;w<packingSelectBins/warpSize;++w) suffix+=warpSums[w];
+                    fits=packingReceiverFits(mass,q.above+suffix,unit,limit);
+                }
+                const int accepted=__syncthreads_count(fits);
+                if (tid==max(accepted,1)-1)
+                {
+                    q.chosen=q.above+suffix;
+                    q.done=!accepted;
+                    if (accepted)
+                    {
+                        q.threshold|=(accepted-1)<<shift;
+                        q.above+=suffix-item;
+                    }
                 }
             }
-            __syncthreads();
-            if (!accepted || !shift) break;
+            wave.sync();
+            if (q.done || !shift) break;
         }
-        const int cut=threshold;
-        for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+        const int cut=q.threshold;
+        for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
         {
             const int i=r.bucket[k];
             if (i<cut || r.next[i]==ugkp::PackingReception::denied) continue;
             r.crossings[1+i]=c;
             r.next[i]=ugkp::PackingReception::denied;
-            atomicAdd(r.credit+s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
+            addPackingSelectBin(r.credit,s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
         }
-        __syncthreads();
-        for (int k=begin+threadIdx.x;k<end;k+=blockDim.x)
+        wave.sync();
+        for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
         {
             const int i=r.bucket[k];
             if (i<cut) continue;
             const int donor=s.pCellId[i];
+            if (!particleGroupLeader(donor)) continue;
             const unsigned long long units=atomicExch(r.credit+donor,0ULL);
             if (units)
-                creditPackingDonor(s,donor,__dmul_ru(__ull2double_ru(units),unit),pending,onQueue,count);
+                creditPackingDonor(s,donor,__dmul_ru(__ull2double_ru(units),unit),pending,onQueue,q.count);
         }
-        if (threadIdx.x==0)
-            modifyPackingMass(r.mass+c,-__dmul_rd(__ull2double_rd(chosen),unit),
+        if (!tid)
+            modifyPackingMass(r.mass+c,-__dmul_rd(__ull2double_rd(q.chosen),unit),
                 std::numeric_limits<double>::infinity());
-        __syncthreads();
+        wave.sync();
     }
 }
 
@@ -753,8 +1202,9 @@ inline cudaError_t preparePackingReception(DeviceState* s,GPU_OPERATOR_TIME dt,c
         bucketPackingArrivals<<<s->particleWorkGrid,block,0,stream>>>(s->deviceState);
         e=cudaGetLastError();
         if (e!=cudaSuccess) return e;
-        resolvePackingReceivers<<<1,packingResolveThreads,0,stream>>>(s->deviceState);
-        e=cudaGetLastError();
+        void* args[]={&s->deviceState};
+        e=cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(resolvePackingReceivers),
+            dim3(s->reception.resolveGrid),dim3(packingSelectBins),args,0,stream);
     }
     return e;
 }

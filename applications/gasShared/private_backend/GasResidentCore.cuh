@@ -6,6 +6,7 @@
 #include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "GpuParticlePhaseGraph.cuh"
+#include "gpu/KernelResources.cuh"
 #include "gpu/ParticleRestartHistory.H"
 #include "ParticleResidentInterval.H"
 #include "gpu/AdvanceState.cuh"
@@ -52,6 +53,7 @@ using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #include "../../../common/GpuOperatorContract.cuh"
 #include "GpuPackingParcelKick.H"
 #include "PackingReception.H"
+#include "GpuPackingPreviewPlanes.cuh"
 #include <cuda_runtime.h>
 #include "GpuGasOperatorDependencies.cuh"
 
@@ -1517,7 +1519,7 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.queue, 2*nc+1, "cudaMalloc oversubscribed receivers");
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
-        rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
+        rc |= allocate(s->reception.credit, std::max(nc,size_t(ugkp::PackingReception::selectBins)), "cudaMalloc returned parcel units");
         rc |= allocate(s->reception.bed, nc, "cudaMalloc packed-bed state");
         rc |= allocate(s->reception.bedRemaining, np, "cudaMalloc packed-bed remaining time");
         rc |= allocate(s->reception.bedWallImpulse, 3*nc, "cudaMalloc packed-bed support impulse");
@@ -2190,15 +2192,6 @@ __global__ void correctPoissonThermalizedParticlesKernel
 #include "GpuParticleBufferCommit.cuh"
 #include "GpuDenseParticlePrefix.cuh"
 
-
-
-
-
-void swapParticleBufferPointersHost(DeviceState* s)
-{
-    swapParticleBuffersDevice(*s);
-}
-
 #include "operators/clearParticleMomentsAndCountsAtomicKernel.cuh"
 
 #include "operators/accumulateParticleMomentsAtomicKernel.cuh"
@@ -2299,7 +2292,7 @@ __device__ __forceinline__ int csrReductionTileParticles
         totalParticles = s.cellParticleOffset[s.nCells];
     }
 
-    const int threshold = hardwareReductionTile(totalParticles, s.reductionBlockThreads,
+    const int threshold = particleReductionTile(totalParticles, s.reductionBlockThreads,
         s.multiprocessorCount, s.lightBlocksPerSm);
     if (threshold == 0) asm("trap;");
     return threshold;
@@ -3289,7 +3282,7 @@ int configureParticleLaunchGeometry(DeviceState* s)
             (
                 heavyMomentBlocks,
                 "occupancy query segmented moment worker kernel",
-                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload>,
+                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload,!postTransportFusePayload>,
                 reductionBlock,
                 componentSharedBytes
             ) != 0
@@ -4393,7 +4386,8 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
 
-    if (prepareParticleGasExchange(s,grid,block,stream)) return 1;
+    ParticleWallProfileLaunch wallProfile;
+    if (prepareParticleGasExchange(s,grid,block,stream,wallProfile)) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeEulerianCoupling);
 
     UGKP_DEV_PROBE_ENTER(ProbeInjection);
@@ -4431,6 +4425,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     }
     UGKP_DEV_PROBE_LEAVE_IF(ProbeBinPre, runBinPre);
 
+    if (wallProfile.join(stream)) return 1;
     UGKP_DEV_PROBE_ENTER(ProbePressurePre);
     if
     (
@@ -4629,7 +4624,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
             return 1;
         }
     }
-    if (s->csrCellLocalPathEnabled == 0) swapParticleBufferPointersHost(s);
+    swapParticleBufferPointersHost(s);
     s->preBaseDirectoryReady = s->csrCellLocalPathEnabled != 0 ? 1 : 0;
     s->useSplitPreDirectory = 0;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
@@ -5069,6 +5064,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     rc |= copyToDevice(s->pStatus, pStatus, n, "cudaMemcpy strict restart pStatus");
     rc |= copyToDevice(s->pRng, pRng, n, "cudaMemcpy strict restart pRng");
     rc |= copyToDevice(s->pOrigId, pOrigId, n, "cudaMemcpy strict restart pOrigId");
+    rc |= clearParticleEddySamples(s,n);
 
     if (rc != 0)
     {

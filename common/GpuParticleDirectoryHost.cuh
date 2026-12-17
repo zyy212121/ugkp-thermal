@@ -52,7 +52,20 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
         return 1;
     }
 
-    scatterRankedParticlesByCellKernel
+    if (survivorsOnly)
+    {
+        static_assert(!postTransportFusePayload);
+        prepareDenseParticlePrefixKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
+        err = cudaGetLastError();
+        if (err != cudaSuccess)
+        {
+            setLastError("prepare dense particle prefix",err);
+            return 1;
+        }
+        scatterRankedParticlesByCellKernel<true>
+            <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
+    }
+    else scatterRankedParticlesByCellKernel<false>
         <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
     err = cudaGetLastError();
     if (err != cudaSuccess)
@@ -69,7 +82,9 @@ int binParticlesByCell(DeviceState* s,const int block,const bool survivorsOnly=f
     s->csrTasksReady=0;
     if(submitParticleDirectoryGraph(s,survivorsOnly?1:0,block,
         [&](cudaStream_t stream){return submitFullParticleDirectory(s,block,survivorsOnly,stream);}))return 1;
-    return prepareParticleDirectoryTasks(s,block,fullParticleDirectoryKind());
+    const auto source=survivorsOnly ? CsrReductionTaskSource::splitBaseDirect
+                                    : CsrReductionTaskSource::fullIndexed;
+    return prepareParticleDirectoryTasks(s,block,fullParticleDirectoryKind(),source);
 }
 
 #if GPU_DIRECTORY_HAS_BASE_ONLY

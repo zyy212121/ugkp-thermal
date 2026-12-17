@@ -199,15 +199,12 @@ struct ParticleEddyDispersion
     {
         const double intensity = s.particleDynamics.cellEddy[c].x;
         if (!(intensity > 0.0)) return gas;
-        const unsigned long long id = s.pOrigId[i] ^ particleDispersionMix(s.rngSeed);
-        const double phase = particleDispersionUnit(particleDispersionMix(id ^ 0x6a09e667f3bcc909ULL));
-        const unsigned long long eddy = static_cast<unsigned long long>(floor(s.particleDynamics.eddyClock[i] + phase));
-        const auto sample = particleEddySample
-            (s.particleDynamics.eddySample+i, s.particleCapacity, id ^ particleDispersionMix(eddy));
+        const auto sample=particleEddySample(s.particleDynamics.eddySample+i,s.particleCapacity,
+            s.particleDynamics.eddyClock[i],s.pOrigId+i,s.rngSeed);
         const double sigma = intensity*double(particleNearWallMomentumFraction(s, hit));
-        gas.ux += GpuReal(sigma*sample.radius1*sample.cosine1);
-        gas.uy += GpuReal(sigma*sample.radius1*sample.sine1);
-        gas.uz += GpuReal(sigma*sample.radius2*sample.cosine2);
+        gas.ux += GpuReal(sigma*sample.x);
+        gas.uy += GpuReal(sigma*sample.y);
+        gas.uz += GpuReal(sigma*sample.z);
         return gas;
     }
 };
@@ -347,5 +344,9 @@ __device__ __forceinline__ void advanceParticleEddyClock
 (const DeviceState& s, int i, int c)
 {
     const double step = s.particleDynamics.cellEddy[c].y;
-    if (step > 0.0) s.particleDynamics.eddyClock[i] += step;
+    if (step>0.0)
+    {
+        auto* clock=s.particleDynamics.eddyClock+i;
+        __stcs(clock,*clock+step);
+    }
 }

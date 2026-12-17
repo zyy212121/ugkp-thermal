@@ -20,7 +20,7 @@ int configureLaunchOccupancy(DeviceState* s)
             err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
             (
                 &segmentedMoment,
-                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload>,
+                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload,!postTransportFusePayload>,
                 block,
                 momentSharedBytes
             );

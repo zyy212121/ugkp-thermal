@@ -286,36 +286,86 @@ __device__ void reconstructMobilePackingVelocityCorrectionDevice
 
 #include "GpuPackingFaceResponse.cuh"
 
+// A flux budget bounds the normal impulse. It cannot pay for an
+// unopposed velocity change. A complemented plane denotes a reaction
+// against the parcel's own bed, with the contact normal reversed.
 __device__ inline void queuePackingPressureImpulse
 (
-    DeviceState& s, const PackingParcelKick<GpuReal>& kick, int c, GpuTime dt, GpuReal gain
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, int c, GpuTime dt,
+    GpuReal approved, GpuReal realized=GPU_R(0.0), int contact=0
 )
 {
     auto& r=s.reception;
     const int i=kick.particle;
-    if (!(gain>0) || !r.next || r.next[i]<0 || r.next[i]==c) return;
-    const int target=r.next[i];
-    const auto endpoint=packingEndpoint(s,kick,dt,0);
-    int p=-1;
-    GPU_OPERATOR_GEOMETRY hit=1;
-    if (segmentEndpointInside(s,c,s.px[i],s.py[i],s.pz[i],endpoint.x,endpoint.y,endpoint.z,p,hit)
-        || p<0 || s.cellFaceNeighbor[p]!=target || s.cellFaceKind[p]!=0) return;
-    const int f=s.cellFaceId[p];
-    const auto flux=s.faceOwner[f]==c ? s.solidPressurePhiMomX[f] : -s.solidPressurePhiMomX[f];
-    if (!(flux<0)) return;
-    const double limit=-double(gain)*(kick.dx*s.planeNx[p]+kick.dy*s.planeNy[p]+kick.dz*s.planeNz[p]);
-    if (!(limit>0) || !isfinite(limit)) return;
-    const double excess=facePlaneDistance(s,p,endpoint.x,endpoint.y,endpoint.z)-cellClassificationTolerance(s,c);
-    if (!(excess>limit*dt)) return;
-    r.crossings[1+i]=p;
+    if (!(approved>0) || !r.next) return;
+    const bool changed=realized>0;
+    const bool local=changed && contact<0;
+    int p=local ? ~contact : contact;
+    double excess=0;
+    if (!changed)
+    {
+        const int target=r.next[i];
+        if (target<0 || target==c) return;
+        const auto endpoint=packingEndpoint(s,kick,dt,0);
+        p=-1;
+        GPU_OPERATOR_GEOMETRY hit=1;
+        if (segmentEndpointInside(s,c,s.px[i],s.py[i],s.pz[i],endpoint.x,endpoint.y,endpoint.z,p,hit)
+            || p<0 || s.cellFaceNeighbor[p]!=target || s.cellFaceKind[p]!=0) return;
+        const int f=s.cellFaceId[p];
+        const auto flux=s.faceOwner[f]==c ? s.solidPressurePhiMomX[f] : -s.solidPressurePhiMomX[f];
+        if (!(flux<0)) return;
+        excess=facePlaneDistance(s,p,endpoint.x,endpoint.y,endpoint.z)-cellClassificationTolerance(s,c);
+    }
+    const int target=local ? c : s.cellFaceNeighbor[p];
+    if (target<0 || target>=s.nCells) return;
+    const double normal=kick.dx*s.planeNx[p]+kick.dy*s.planeNy[p]+kick.dz*s.planeNz[p];
+    const double limit=double(changed ? realized : approved)*(local ? normal : -normal);
+    if (!(limit>0) || !isfinite(limit) || (!changed && !(excess>limit*dt))) return;
+    r.crossings[1+i]=local ? ~p : p;
     r.bedRemaining[i]=limit;
+    // Mark partial braking until the single pressure sweep consumes it.
+    // This trial did not buy even a change on the braking plane.
+    r.bucket[1+atomicAdd(r.bedActive,1)]=changed ? i : ~i;
+    addPackingMassGroup(&r.bed[target].incoming,target,s.pm[i]);
+}
+
+// A negative remaining limit tags a joint trial. Keep its kick slot alive
+// until pressure settlement instead of allocating another per-parcel array.
+__device__ __noinline__ void queueJointPackingPressure
+(DeviceState& s,int slot,int c,GpuTime dt,GpuReal gain)
+{
+    auto& r=s.reception;
+    if (!r.next) return;
+    const auto kick=s.packingParcelKicks[slot];
+    const int i=kick.particle;
+    const auto faces=packingPressureFaces(s,kick,c,dt,gain);
+    const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
+    const double m=packingMassAsDouble(s.pm[i]);
+    bool local=false;
+    for (int p=begin;p<end;++p)
+    {
+        const int target=faces.target(s,c,p);
+        if (target==c) local=true;
+        else if (target>=0 && target<s.nCells)
+        {
+            // A parcel contributes its mass once per receiving bed, even
+            // when the bed is reached along several distinct normals.
+            bool seen=false;
+            for (int q=begin;q<p;++q)
+                if (s.cellFaceNeighbor[q]==target && faces.target(s,c,q)==target)
+                { seen=true; break; }
+            if (!seen) atomicAdd(&r.bed[target].incoming,m);
+        }
+    }
+    if (local) atomicAdd(&r.bed[c].incoming,m);
+    r.crossings[1+i]=slot;
+    r.bedRemaining[i]=-double(gain);
     r.bucket[1+atomicAdd(r.bedActive,1)]=i;
-    atomicAdd(&r.bed[target].incoming,packingMassAsDouble(s.pm[i]));
 }
 
 __device__ void applyMobilePackingCorrectionToParticleDevice
 (
-    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt, int slot
 )
 {
     if (kick.dx == 0 && kick.dy == 0 && kick.dz == 0) return;
@@ -336,23 +386,15 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
         if ((outwardFlux > 0 && normalKick > 0) || (outwardFlux < 0 && normalKick < 0))
             gain = faceGain;
     }
-    const auto approved = gain;
-    gain = packingRealizedParcelGain(s,kick,c,dt,gain);
-    if (!(gain > 0))
+    int contact=0;
+    bool joint=false;
+    const auto realized=packingRealizedParcelGain(s,kick,c,dt,gain,contact,joint);
+    if (joint)
     {
-        queuePackingPressureImpulse(s,kick,c,dt,approved);
+        queueJointPackingPressure(s,slot,c,dt,realized);
         return;
     }
-    invalidatePackingPrediction(s,i,c);
-    const GpuReal dux = gain*kick.dx;
-    const GpuReal duy = gain*kick.dy;
-    const GpuReal duz = gain*kick.dz;
-    s.pux[i] = finiteOr(s.pux[i], GPU_R(0.0)) + dux;
-    s.puy[i] = finiteOr(s.puy[i], GPU_R(0.0)) + duy;
-    s.puz[i] = finiteOr(s.puz[i], GPU_R(0.0)) + duz;
-    s.puxOld[i] = finiteOr(s.puxOld[i], GPU_R(0.0)) + dux;
-    s.puyOld[i] = finiteOr(s.puyOld[i], GPU_R(0.0)) + duy;
-    s.puzOld[i] = finiteOr(s.puzOld[i], GPU_R(0.0)) + duz;
+    queuePackingPressureImpulse(s,kick,c,dt,gain,realized,contact);
 }
 
 // Predict the full Jacobi history with zero off-diagonal pressure. Accept it
@@ -536,6 +578,22 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     const int globalStride = blockDim.x*gridDim.x;
     const int seedCount =
         checkedMobilePackingCount(s, s.mobilePackingActiveCellCount);
+    if constexpr (splitPackingFlightPreview)
+    {
+        if (!s.reception.deferInteriorFlight && s.reception.exactFlightMassReady &&
+            (seedCount || s.reception.flightInventoryRequired))
+        {
+            const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+            for (int i=globalThread;i<n;i+=globalStride)
+            {
+                if (s.pStatus[i]!=1 || s.reception.next[i]!=ugkp::PackingReception::advancedInside) continue;
+                s.px[i]=__dsub_rn(s.px[i],interiorDisplacement(s.puxOld[i]+s.pux[i],dt));
+                s.py[i]=__dsub_rn(s.py[i],interiorDisplacement(s.puyOld[i]+s.puy[i],dt));
+                s.pz[i]=__dsub_rn(s.pz[i],interiorDisplacement(s.puzOld[i]+s.puz[i],dt));
+                s.reception.next[i]=ugkp::PackingReception::insideDonor;
+            }
+        }
+    }
     if (seedCount == 0)
     {
         return;
@@ -739,12 +797,15 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
 
     const int faceCount = s.packingWorkCounts[1];
     {
-        const int tile = packingGridTile(s.packingWorkCounts[4]);
+        const int sections=s.packingSectionCapacity-2*faceCount;
+        if (sections<=0 || s.packingWorkCounts[4]<0) asm("trap;");
+        const int minTile=hardwareReductionTile(s.packingWorkCounts[4],blockDim.x,sections,1);
         for (int q = globalThread; q < faceCount; q += globalStride)
         {
             PackingFaceWork<GpuReal>& w = s.packingFaceWork[q];
             const int count0 = packingSideRange(s, w.face, 0, directory);
             const int count1 = packingSideRange(s, w.face, 1, directory);
+            const int tile=max(minTile,packingGridTile(count0+count1));
             const int tiles0 = reductionTileCount(count0, tile);
             w.taskCount = tiles0 + reductionTileCount(count1, tile);
             w.taskBegin = reservePackingTasks(s, s.packingWorkCounts + 2, w.taskCount);
@@ -853,7 +914,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
         {
             const auto kick = s.packingParcelKicks[k];
-            if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt);
+            if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt, k);
         }
     }
 }

@@ -1,5 +1,7 @@
 #pragma once
+#include "GpuParticleCellReduction.cuh"
 #include "ParticleExchangeHeat.H"
+#include "swapParticlePointerDevice.cuh"
 #include "particleExternalAcceleration.cuh"
 #include "ParticleResidentInterval.H"
 #include "particleGasReservoir.cuh"
@@ -110,26 +112,37 @@ struct MobileExchangeView
     GpuReal* slot;
     std::size_t stride;
 
-    __device__ void store(const ExchangeResponse& p) const
+    __device__ void store(const ExchangeResponse& p, const DeviceState& s, int c) const
     {
         slot[lambda*stride]=p.lambda;
         *dx=p.dx;
         *dy=p.dy;
         *dz=p.dz;
-        slot[decay*stride]=p.decay;
         slot[heat*stride]=p.heat;
-        slot[seenT*stride]=p.seenT;
+        if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
+        {
+            slot[decay*stride]=p.decay;
+            slot[seenT*stride]=p.seenT;
+        }
     }
 
-    __device__ void load(ExchangeResponse& p) const
+    __device__ void load(ExchangeResponse& p, const DeviceState& s, int c) const
     {
         p.lambda=slot[lambda*stride];
         p.dx=*dx;
         p.dy=*dy;
         p.dz=*dz;
-        p.decay=slot[decay*stride];
         p.heat=slot[heat*stride];
-        p.seenT=slot[seenT*stride];
+        if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
+        {
+            p.decay=slot[decay*stride];
+            p.seenT=slot[seenT*stride];
+        }
+        else
+        {
+            p.decay=p.lambda*(GpuReal(2)-p.lambda);
+            p.seenT=particleCouplingGas(s,c).T;
+        }
     }
 };
 
@@ -141,28 +154,8 @@ __device__ __forceinline__ MobileExchangeView mobileExchangeView(const DeviceSta
 template<class Combine>
 __device__ __forceinline__ bool combineExchangeByCell(int c, Combine combine)
 {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
     if constexpr (sizeof(GpuReal)!=sizeof(float)) return true;
-    constexpr unsigned width=8;
-    const unsigned active=__activemask();
-    const unsigned peers=__match_any_sync(active,c);
-    const unsigned lane=threadIdx.x%warpSize;
-    const unsigned self=1u<<lane;
-    unsigned group=self;
-    #pragma unroll
-    for (unsigned size=2;size<=width;size*=2)
-    {
-        const unsigned tile=((1u<<size)-1u)<<(lane&~(size-1));
-        const unsigned joined=tile&peers;
-        const unsigned other=joined&~group;
-        const unsigned mask=__ballot_sync(active,other!=0);
-        if (other) combine(mask,__ffs(other)-1);
-        group=joined;
-    }
-    return !(group&(self-1));
-#else
-    return true;
-#endif
+    return combineParticleCell<32>(c,combine);
 }
 
 template<class DragModel,class Seen>
@@ -180,10 +173,16 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
         if (c<0 || c>=s.nCells) continue;
         const auto p=particleExchangeResponse<DragModel,Seen>(s,i,c,dt,model,mobile);
         if constexpr (Seen::wallScan)
-            if (mobile) mobileExchangeView(s,i).store(p);
+        {
+            if (mobile)
+            {
+                mobileExchangeView(s,i).store(p,s,c);
+                if constexpr (Seen::dispersion) advanceParticleEddyClock(s,i,c);
+            }
+        }
         const GpuReal m=s.pm[i];
         auto* a=s.particleExchange+ugkp::exchange::stride*c;
-        GpuReal sums[8]={};
+        GpuReal sums[9]={};
         GpuReal span=0;
         constexpr bool grouped=sizeof(GpuReal)==sizeof(float);
         const auto add=[&](int field,GpuReal value)
@@ -204,7 +203,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
                 const GpuReal l=p.drag-p.lambda;
                 const GpuReal work=(m/p.decay)*sqr3(cx,cy,cz);
                 if (work>0) add(7,work);
-                if (l!=0) atomicAdd(a+8,(m/p.decay)*l*l);
+                if (l!=0) add(8,(m/p.decay)*l*l);
             }
         }
         if (p.heat>0)
@@ -226,7 +225,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
             const bool leader=combineExchangeByCell(c,[&](unsigned mask,int other)
             {
                 #pragma unroll
-                for (int field=0;field<8;++field)
+                for (int field=0;field<9;++field)
                     sums[field]+=__shfl_sync(mask,sums[field],other);
                 span=max(span,__shfl_sync(mask,span,other));
             });
@@ -236,6 +235,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
                 atomicAdd(a,sums[0]);
                 atomicAdd(a+1,sums[1]); atomicAdd(a+2,sums[2]); atomicAdd(a+3,sums[3]);
                 if (sums[7]>0) atomicAdd(a+7,sums[7]);
+                if (sums[8]>0) atomicAdd(a+8,sums[8]);
             }
             if (sums[4]>0)
             {
@@ -284,14 +284,14 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     s.rhoUz[c]+=rho*(scale*z);
 }
 
-template<class DragModel,bool Cached,bool Dispersion>
+template<class DragModel,bool Cached>
 __device__ __forceinline__ void advanceMobileExchange
 (DeviceState& s,int i,int c,GpuTime dt,const DragModel& model)
 {
     ExchangeResponse p{};
     if constexpr (Cached)
     {
-        mobileExchangeView(s,i).load(p);
+        mobileExchangeView(s,i).load(p,s,c);
         const auto acceleration=particleExternalAcceleration(s,c);
         p.ex=GpuReal(dt)*acceleration.x;
         p.ey=GpuReal(dt)*acceleration.y;
@@ -303,15 +303,23 @@ __device__ __forceinline__ void advanceMobileExchange
     const auto* a=s.particleExchange+ugkp::exchange::stride*c;
     const GpuReal scale=a[4];
     const GpuReal ux=s.pux[i],uy=s.puy[i],uz=s.puz[i];
-    s.puxOld[i]=ux; s.puyOld[i]=uy; s.puzOld[i]=uz;
     const GpuReal dx=scale*(p.dx+p.lambda*a[0]);
     const GpuReal dy=scale*(p.dy+p.lambda*a[1]);
     const GpuReal dz=scale*(p.dz+p.lambda*a[2]);
-    s.pux[i]=(ux+p.ex)+dx; s.puy[i]=(uy+p.ey)+dy; s.puz[i]=(uz+p.ez)+dz;
+    const GpuReal vx=(ux+p.ex)+dx, vy=(uy+p.ey)+dy, vz=(uz+p.ez)+dz;
+    if (s.csrCellLocalPathEnabled)
+    {
+        s.puxOld[i]=vx; s.puyOld[i]=vy; s.puzOld[i]=vz;
+    }
+    else
+    {
+        s.puxOld[i]=ux; s.puyOld[i]=uy; s.puzOld[i]=uz;
+        s.pux[i]=vx; s.puy[i]=vy; s.puz[i]=vz;
+    }
     const GpuReal theta=s.pTheta[i];
     s.pTheta[i]=theta*clampMin(GpuReal(1)-scale*p.decay,GpuReal(0));
-    GpuReal energy=GPU_R(0.5)*((s.pux[i]+ux)*(s.pux[i]-(ux+p.ex))
-        +(s.puy[i]+uy)*(s.puy[i]-(uy+p.ey))+(s.puz[i]+uz)*(s.puz[i]-(uz+p.ez)))
+    GpuReal energy=GPU_R(0.5)*((vx+ux)*(vx-(ux+p.ex))
+        +(vy+uy)*(vy-(uy+p.ey))+(vz+uz)*(vz-(uz+p.ez)))
         +GPU_R(1.5)*(s.pTheta[i]-theta);
     if (p.heat>0)
     {
@@ -353,7 +361,6 @@ __device__ __forceinline__ void advanceMobileExchange
         });
         if (leader) atomicAdd(s.particleExchangeEnergy+c,transferred);
     }
-    if constexpr (Dispersion) advanceParticleEddyClock(s,i,c);
 }
 
 __global__ void settleParticleGasExchangeEnergyKernel(DeviceState* sp)
@@ -361,6 +368,7 @@ __global__ void settleParticleGasExchangeEnergyKernel(DeviceState* sp)
     DeviceState& s=*sp;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if (c>=s.nCells) return;
+    if (!c && s.csrCellLocalPathEnabled) swapParticleVelocityLevels(s);
     const GpuEnergy q=s.particleExchangeEnergy[c];
     s.rhoE[c]-=q/pairedGasPhysicalVolume(s,c);
     recoverGasPrimitiveCell(s,c);
