@@ -36,6 +36,22 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
             return 1;
         }
     }
+    const bool layer=ugkwp::gasBoundaryLayerEnabled(*s);
+    const auto updateMirrors=[&]() -> int
+    {
+        if (boundaryGrid > 0 && !preparedBoundaryLayer)
+        {
+            updateRiemannBoundaryMirrorKernel<<<boundaryGrid, faceBlock, 0, s->gasCaptureStream>>>(s->deviceState,stageTime);
+            err = cudaGetLastError();
+            if (err != cudaSuccess)
+            {
+                setLastError("updateRiemannBoundaryMirrorKernel gas stage", err);
+                return 1;
+            }
+        }
+        return 0;
+    };
+    if(!layer && updateMirrors())return 1;
     if (s->hostTurbulenceModel == 3)
     {
         recoverSstPrimitivesKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
@@ -46,17 +62,8 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
             return 1;
         }
     }
-    if (boundaryGrid > 0 && !preparedBoundaryLayer)
-    {
-        updateRiemannBoundaryMirrorKernel<<<boundaryGrid, faceBlock, 0, s->gasCaptureStream>>>(s->deviceState,stageTime);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("updateRiemannBoundaryMirrorKernel gas stage", err);
-            return 1;
-        }
-    }
-    if(ugkwp::gasBoundaryLayerEnabled(*s) && !preparedBoundaryLayer)
+    if(layer && updateMirrors())return 1;
+    if(layer && !preparedBoundaryLayer)
     {
         computeGasPrimitiveGradientsKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err=cudaGetLastError();
@@ -64,7 +71,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
     }
     if(ugkwp::prepareGasBoundaryLayerStage<GasHostPolicy>(s,dt,stageTime,false)!=0)
     {setLastErrorText("boundaryLayer stage preparation failed");return 1;}
-    if (s->hostTurbulenceModel == 3 && !preparedBoundaryLayer)
+    if (s->hostTurbulenceModel == 3 && layer && !preparedBoundaryLayer)
     {
         applySstWallFunctionStateKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err = cudaGetLastError();

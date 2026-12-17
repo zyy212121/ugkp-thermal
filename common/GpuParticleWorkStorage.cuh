@@ -19,7 +19,7 @@ inline int independentParticleThreads(const DeviceState* s,int tasks,int threads
     return threads;
 }
 
-inline int allocatePackingTasks(DeviceState* s, size_t nc, size_t nf)
+inline int configureParticleWorkStorage(DeviceState* s)
 {
     int device = 0, multiprocessors = 0, residentThreads = 0;
     cudaError_t attribute = cudaGetDevice(&device);
@@ -27,13 +27,27 @@ inline int allocatePackingTasks(DeviceState* s, size_t nc, size_t nf)
         attribute = cudaDeviceGetAttribute(&multiprocessors, cudaDevAttrMultiProcessorCount, device);
     if (attribute == cudaSuccess)
         attribute = cudaDeviceGetAttribute(&residentThreads, cudaDevAttrMaxThreadsPerMultiProcessor, device);
-    const size_t residentGrid = static_cast<size_t>(multiprocessors)
-        *static_cast<size_t>(residentThreads/s->reductionBlockThreads);
+    if (attribute != cudaSuccess || multiprocessors <= 0 || residentThreads <= 0)
+    {
+        setLastError("particle device limits", attribute != cudaSuccess ? attribute : cudaErrorInvalidValue);
+        return 1;
+    }
+    s->multiprocessorCount = multiprocessors;
+    s->reception.maxThreadsPerMultiprocessor = residentThreads;
+    s->particleWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads, multiprocessors);
+    s->csrHeavyWorkerGrid = multiprocessors;
+    return 0;
+}
+
+inline int allocatePackingTasks(DeviceState* s, size_t nc, size_t nf)
+{
+    const size_t residentGrid = static_cast<size_t>(s->multiprocessorCount)
+        *static_cast<size_t>(s->reception.maxThreadsPerMultiprocessor/s->reductionBlockThreads);
     const size_t sectionCapacity = residentGrid + 2u*nf;
     const size_t taskCapacity = residentGrid + nc + sectionCapacity;
-    if (attribute != cudaSuccess || residentGrid == 0 || taskCapacity > 2147483647u)
+    if (residentGrid == 0 || taskCapacity > 2147483647u)
     {
-        setLastError("packing tile capacity", attribute != cudaSuccess ? attribute : cudaErrorInvalidValue);
+        setLastError("packing tile capacity", cudaErrorInvalidValue);
         return 1;
     }
     s->packingTaskCapacity = static_cast<int>(taskCapacity);

@@ -80,14 +80,14 @@ __global__ void rebuildParticleCellLayout(DeviceState* sp)
             int words[2] = {};
             const T value = field[s.preBaseParticleIndex[i]];
             memcpy(words, &value, sizeof(T));
-            s.compactPStatus[i] = words[0];
+            ugkp::particleSlotScratch(s)[i] = words[0];
             if constexpr (sizeof(T) > sizeof(int)) s.compactPCellId[i] = words[1];
         }
         grid.sync();
         for (unsigned i = first; i < count; i += stride)
         {
             int words[2] = {};
-            words[0] = s.compactPStatus[i];
+            words[0] = ugkp::particleSlotScratch(s)[i];
             if constexpr (sizeof(T) > sizeof(int)) words[1] = s.compactPCellId[i];
             T value;
             memcpy(&value, words, sizeof(T));

@@ -19,7 +19,7 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
-    measurePackingMassGrid(s.pm,s.pStatus,n,&s.reception.massGridLow,&s.reception.massGridHigh);
+    measurePackingMassGrid(s,n);
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
     if (c >= s.nCells)
     {

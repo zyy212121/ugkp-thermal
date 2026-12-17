@@ -5,8 +5,8 @@ struct AnalyticPressureLaunch
 {
     static cudaError_t limit(DeviceState* s,PressureTime dt,int grid,int block)
     {
-        accumulateCollisionalPressureKickByCellKernel<<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>(s->deviceState,dt,1);
-        return cudaGetLastError();
+        return launchPressureKickScale<AnalyticPressureScratch>
+            (s,dt,grid,block,false);
     }
     static cudaError_t project(DeviceState* s,PressureTime dt,int,int,int threads,bool split,bool compact)
     {

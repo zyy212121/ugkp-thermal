@@ -86,6 +86,7 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles,
     for(int i=0;i<count;++i) {
         const auto& p=particles[i];
         if(!p.thermal.initialized || p.state<0 || p.state>3 ||
+           static_cast<unsigned char>(p.thermal.status)!=p.thermal.status ||
            (p.thermal.status && (p.cell<0 || p.cell>=s->nCells)) ||
            (p.state && (p.face<0 || p.face>=s->nFaces))) {
             setLastErrorText("complete particle state requires initialized history and valid mesh association");return 1;

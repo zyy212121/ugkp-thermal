@@ -6,10 +6,8 @@ struct ConstrainedPressureLaunch
 {
     static cudaError_t limit(DeviceState* s,PressureTime dt,int grid,int block)
     {
-        const int scratch=s->csrCellLocalPathEnabled==0;
-        accumulateCollisionalPressureKickByCellKernel<FullMoments><<<grid,block,0,ugkp::gpu::particleRecordingStream(s)>>>
-            (s->deviceState,dt,1,scratch);
-        return cudaGetLastError();
+        return launchPressureKickScale<ConstrainedPressureScratch<FullMoments>>
+            (s,dt,grid,block,!s->csrCellLocalPathEnabled);
     }
     static cudaError_t project(DeviceState* s,PressureTime dt,int grid,int block,int threads,bool split,bool compact)
     {

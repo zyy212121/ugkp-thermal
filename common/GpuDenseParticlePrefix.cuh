@@ -26,7 +26,7 @@ __device__ __forceinline__ void indexDenseParticleSlot(DeviceState& s,int i,int 
 {
     if (pos < 0)
     {
-        if (i < count) s.compactPStatus[atomicAdd(s.compactCountDevice,1)] = i;
+        if (i < count) ugkp::particleSlotScratch(s)[atomicAdd(s.compactCountDevice,1)] = i;
         return;
     }
     s.preBaseParticleIndex[pos] = i;
@@ -35,7 +35,7 @@ __device__ __forceinline__ void indexDenseParticleSlot(DeviceState& s,int i,int 
         atomicExch(s.pressureCellHasContact+s.pCellId[i],1);
 #endif
     if (i < count) ParticleFieldExtension::publish<true>(s,i);
-    else s.compactPStatus[count + atomicAdd(s.compactCountDevice+1,1)] = pos;
+    else ugkp::particleSlotScratch(s)[count + atomicAdd(s.compactCountDevice+1,1)] = pos;
 }
 
 __global__ void fillDenseParticleHolesKernel(DeviceState* sp)
@@ -49,8 +49,8 @@ __global__ void fillDenseParticleHolesKernel(DeviceState* sp)
     for (unsigned k = blockIdx.x*blockDim.x + threadIdx.x;
          k < static_cast<unsigned>(holes); k += gridDim.x*blockDim.x)
     {
-        const int dst = s.compactPStatus[k];
-        const int logical = s.compactPStatus[count + k];
+        const int dst = ugkp::particleSlotScratch(s)[k];
+        const int logical = ugkp::particleSlotScratch(s)[count + k];
         const int source = s.preBaseParticleIndex[logical];
         copyCellLocalParticle<true>(s, source, s.pCellId[source], dst);
         s.preBaseParticleIndex[logical] = dst;

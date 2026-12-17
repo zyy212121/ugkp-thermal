@@ -1,5 +1,16 @@
 #pragma once
 
+inline int validateParticleStatus(const int* status, int count)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        if (static_cast<unsigned char>(status[i]) == status[i]) continue;
+        setLastErrorText("particle restart status exceeds resident range");
+        return 1;
+    }
+    return 0;
+}
+
 template<class T>
 int allocate(T*& ptr, const size_t n, const char* name)
 {

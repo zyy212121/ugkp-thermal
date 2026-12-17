@@ -16,5 +16,5 @@ __device__ void appendSelectedStuckParticleIndex
     {
         asm("trap;");
     }
-    s.compactPStatus[slot] = i;
+    ugkp::particleSlotScratch(s)[slot] = i;
 }

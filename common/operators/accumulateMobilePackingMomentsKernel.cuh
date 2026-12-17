@@ -28,7 +28,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState&, int, GPU_OPERATOR_TIM
 
 __device__ __forceinline__ GPU_OPERATOR_REAL mobilePackingParcelMass(const DeviceState& s, int i)
 {
-    const GPU_OPERATOR_REAL raw = s.pm[i];
+    const GPU_OPERATOR_REAL raw = ugkp::particleMass(s,i);
     if constexpr (sizeof(GPU_OPERATOR_REAL) == sizeof(float))
         return __float_as_uint(raw) < 0x7f800000u ? raw : GPU_OPERATOR_R(0);
     else

@@ -49,15 +49,36 @@ __device__ inline double packingMassLimit(const State& s,int c)
     return __dmul_rd(__dmul_rd(double(s.rhoSolid),double(s.packingFraction)),double(s.V[c]));
 }
 
-template<class Real>
-__device__ inline void measurePackingMassGrid(const Real* masses,const int* status,int n,
-    int* gridLow,int* gridHigh)
+template<class State>
+__device__ inline void measurePackingMassGrid(State& s,int n)
 {
+    auto& r=s.reception;
     int low=2048,high=-2048;
+    if (r.injectionMassOnly && s.csrCellLocalPathEnabled)
+    {
+        if (!blockIdx.x && !threadIdx.x && n>0)
+        {
+            packingMassBitRange(s.injectionParcelMass,low,high);
+            r.massGridLow=low;
+            r.massGridHigh=high;
+        }
+        return;
+    }
+    const bool check=s.csrCellLocalPathEnabled && !r.massPatternChecked;
+    bool mismatch=false;
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
-        if (status[i]==1) packingMassBitRange(masses[i],low,high);
+        if (s.pStatus[i]==1)
+        {
+            const auto m=s.pm[i];
+            packingMassBitRange(m,low,high);
+            if (check && m!=s.injectionParcelMass) mismatch=true;
+        }
+        else if (check) mismatch=true;
     }
+    if (check && __syncthreads_or(mismatch) && !threadIdx.x) atomicExch(&r.massMismatch,1);
+    int* gridLow=&r.massGridLow;
+    int* gridHigh=&r.massGridHigh;
     const int lane=threadIdx.x%warpSize;
     const int valid=min(warpSize,int(blockDim.x)-int(threadIdx.x)+lane);
     const unsigned mask=0xffffffffu>>(warpSize-valid);

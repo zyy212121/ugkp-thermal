@@ -1,11 +1,12 @@
 #pragma once
 #include "GpuPressureUnsortedAlgebra.cuh"
 #include "GpuPressureConvexAlgebra.cuh"
+#include "GpuParticleExecutionContext.H"
+#include "ParticleResidentInterval.H"
 
-
-
-
-__device__ inline PressureReal pressureLocalConvexScale(DeviceState& s,int c,PressureTime dt)
+template<int Width>
+__device__ __forceinline__ PressureReal pressureLocalConvexScale
+(const DeviceState& s,int c,PressureTime dt,int lane)
 {
     const PressureReal rho=s.momRhoP[c],px=s.momRhoUPx[c],py=s.momRhoUPy[c],pz=s.momRhoUPz[c],e=s.momRhoEP[c];
     if(!finiteDevice(rho)||rho<0||!finiteDevice(px)||!finiteDevice(py)||!finiteDevice(pz)||!finiteDevice(e)||e<0
@@ -27,7 +28,7 @@ __device__ inline PressureReal pressureLocalConvexScale(DeviceState& s,int c,Pre
     const PressureReal factor=PressureReal(dt)/PressureReal(s.V[c]);
     if(!finiteDevice(maxDU)||!finiteDevice(factor)){return 0;}
     PressureReal lambda=1;
-    for(int j=0;j<count;++j)
+    for(int j=lane;j<count;j+=Width)
     {
         const int f=s.cellFaceId[start+j];
         if(f<0||f>=s.nFaces||(s.faceOwner[f]!=c&&s.faceNeighbour[f]!=c))
@@ -44,20 +45,46 @@ __device__ inline PressureReal pressureLocalConvexScale(DeviceState& s,int c,Pre
     }
     return lambda;
 }
-template<class Scratch>
-__device__ __forceinline__ void runPressureKickAccumulation
-(DeviceState* sp,const PressureTime kickDt,const int computeScale,const int initialiseMoments)
+
+template<class Scratch,int Width>
+__global__ void accumulateCollisionalPressureKickByCellKernel
+(DeviceState* sp,PressureTime requestedKickDt,bool initialiseMoments)
 {
-    DeviceState& s=*sp;const int c=blockIdx.x*blockDim.x+threadIdx.x;
+    static_assert(Width>0 && Width<32 && (Width&(Width-1))==0);
+    const int lane=threadIdx.x%Width;
+    const int c=blockIdx.x*(blockDim.x/Width)+threadIdx.x/Width;
+    DeviceState& s=*sp;
     if(c>=s.nCells)return;
-    if(initialiseMoments!=0)Scratch::initialise(s,c);
-    if(computeScale!=0)
+    if(!lane && initialiseMoments)Scratch::initialise(s,c);
+    const auto dt=ugkwp::particleResidentStepDt(s,requestedKickDt);
+    PressureReal scale=pressureLocalConvexScale<Width>(s,c,dt,lane);
+    if constexpr(Width>1)
     {
-        s.pressureKickScale[c]=pressureLocalConvexScale(s,c,kickDt);
-        return;
+        const unsigned mask=((1u<<Width)-1)<<(threadIdx.x%warpSize-lane);
+        #pragma unroll
+        for(int offset=Width/2;offset;offset/=2)
+            scale=fmin(scale,__shfl_down_sync(mask,scale,offset,Width));
     }
-    PressureReal dx,dy,dz,de;
-    accumulatePressureFaceDelta(s,c,kickDt,dx,dy,dz,de);
-    s.pressureDeltaMomX[c]=dx;s.pressureDeltaMomY[c]=dy;
-    s.pressureDeltaMomZ[c]=dz;s.pressureDeltaEnergy[c]=de;
+    if(!lane)s.pressureKickScale[c]=scale;
+}
+
+template<class Scratch>
+inline cudaError_t launchPressureKickScale
+(DeviceState* s,PressureTime dt,int grid,int block,bool initialiseMoments)
+{
+    constexpr int width=8;
+    const auto stream=ugkp::gpu::particleRecordingStream(s);
+    const int groupsPerSM=s->reception.maxThreadsPerMultiprocessor/width;
+    if(grid<=s->multiprocessorCount && block>0 && block%width==0
+       && s->nCells>0 && s->nCells<=groupsPerSM*s->multiprocessorCount)
+    {
+        const int cellsPerBlock=block/width;
+        const int groups=(s->nCells-1)/cellsPerBlock+1;
+        accumulateCollisionalPressureKickByCellKernel<Scratch,width>
+            <<<groups,block,0,stream>>>(s->deviceState,dt,initialiseMoments);
+    }
+    else
+        accumulateCollisionalPressureKickByCellKernel<Scratch,1>
+            <<<grid,block,0,stream>>>(s->deviceState,dt,initialiseMoments);
+    return cudaGetLastError();
 }

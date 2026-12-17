@@ -23,7 +23,7 @@ __device__ __forceinline__ void accumulateOnePoolParticle
 #ifdef UGKP_PRESELECT_POISSON_POOL
     if constexpr (PoissonMode)
     {
-        const auto mask=reinterpret_cast<const unsigned*>(s.compactPStatus)[i/warpSize];
+        const auto mask=reinterpret_cast<const unsigned*>(ugkp::particleSlotScratch(s))[i/warpSize];
         if (!(mask&(1u<<(i%warpSize))) || s.pCellId[i]!=c) return;
     }
     else

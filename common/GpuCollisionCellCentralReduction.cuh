@@ -20,7 +20,7 @@ __device__ __forceinline__ void mergeCollisionCentralParticle(DeviceState& s,int
     if (i<0 || i>=s.particleCapacity) return;
     if constexpr (!IndexedActive)
         if (s.pCellId[i]!=c || (SelectedPool?s.pStatus[i]!=2:s.pStatus[i]==0)) return;
-    const GpuReal m=clampMin(finiteOr(s.pm[i],0.0f),0.0f);
+    const GpuReal m=clampMin(finiteOr(ugkp::particleMass(s,i),0.0f),0.0f);
     const GpuReal ux=finiteOr(s.pux[i],0.0f),uy=finiteOr(s.puy[i],0.0f),uz=finiteOr(s.puz[i],0.0f);
     const GpuReal theta=GPU_POOL_PARTICLE_THETA(s,i);
     GpuReal one[components] = {m, ux, uy, uz, 1.5f*m*theta};

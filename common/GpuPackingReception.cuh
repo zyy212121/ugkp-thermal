@@ -770,7 +770,7 @@ __global__ void clearPackingReception(DeviceState* sp)
         // Projection only changes velocities. Its mass-grid certificate is
         // still valid when the actual receiving inventory is constructed.
         if (!s.reception.freeFlightsReady)
-            measurePackingMassGrid(s.pm,s.pStatus,n,&s.reception.massGridLow,&s.reception.massGridHigh);
+            measurePackingMassGrid(s,n);
     }
 }
 
@@ -938,7 +938,18 @@ __global__ void sealPackingInventory(DeviceState* sp)
     {
         arriving=s.reception.arrivals[c];
         reservePackingArrivals(s,c);
-        if (!c) { s.reception.massGridLow=2048; s.reception.massGridHigh=-2048; }
+        if (!c)
+        {
+            auto& r=s.reception;
+            r.massGridLow=2048;
+            r.massGridHigh=-2048;
+            if (s.csrCellLocalPathEnabled && !r.massPatternChecked)
+            {
+                r.injectionMassOnly=!r.massMismatch && s.injectionParcelMass>=std::numeric_limits<GPU_OPERATOR_REAL>::min()
+                    && isfinite(s.injectionParcelMass);
+                r.massPatternChecked=true;
+            }
+        }
     }
     int& flag=s.reception.queue[1+s.nCells+c];
     const double sum=s.reception.mass[c];

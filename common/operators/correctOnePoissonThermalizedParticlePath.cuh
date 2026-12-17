@@ -109,7 +109,7 @@ __global__ void correctPoissonThermalizedStuckParticlesKernel
         pos += blockDim.x*gridDim.x
     )
     {
-        const int i = s.compactPStatus[pos];
+        const int i = ugkp::particleSlotScratch(s)[pos];
         if (i < 0 || i >= s.particleCapacity)
         {
             asm("trap;");

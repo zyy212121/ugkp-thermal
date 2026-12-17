@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #if defined(__CUDACC__)
 #define UGKP_BASE_SLOT_HD __host__ __device__
 #else
@@ -24,6 +25,19 @@ UGKP_BASE_SLOT_HD inline const int* index(const State&, long)
 {
     return nullptr;
 }
+}
+template<class State>
+UGKP_BASE_SLOT_HD inline int* particleSlotScratch(const State& s)
+{
+    if constexpr (std::is_same_v<decltype(s.compactPStatus),int*>)
+        return s.compactPStatus;
+    else
+        return s.particleSlotScratch;
+}
+template<class State>
+UGKP_BASE_SLOT_HD inline auto particleMass(const State& s,int slot)
+{
+    return s.reception.injectionMassOnly ? s.injectionParcelMass : s.pm[slot];
 }
 template<class State>
 UGKP_BASE_SLOT_HD inline int particleBaseSlot(const State& state, int position)

@@ -547,7 +547,7 @@ struct DeviceState
     GpuReal* pd = nullptr;
     GpuReal* pm = nullptr;
     int* pCellId = nullptr;
-    int* pStatus = nullptr;
+    unsigned char* pStatus = nullptr;
     unsigned long long* pRng = nullptr;
     unsigned long long* pOrigId = nullptr;
     int* sortedParticleIndex = nullptr;
@@ -628,7 +628,8 @@ struct DeviceState
     GpuReal* compactPd = nullptr;
     GpuReal* compactPm = nullptr;
     int* compactPCellId = nullptr;
-    int* compactPStatus = nullptr;
+    unsigned char* compactPStatus = nullptr;
+    int* particleSlotScratch = nullptr;
     unsigned long long* compactPRng = nullptr;
     unsigned long long* compactPOrigId = nullptr;
     GpuReal* poissonCellCollisionProbability = nullptr;
@@ -1307,6 +1308,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->compactPm);
     release(s->compactPCellId);
     release(s->compactPStatus);
+    release(s->particleSlotScratch);
     release(s->compactPRng);
     release(s->compactPOrigId);
 
@@ -1327,6 +1329,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
 
 int allocateFields(DeviceState* s)
 {
+    if (configureParticleWorkStorage(s))
+    {
+        releaseState(s);
+        return 1;
+    }
     const size_t nc = static_cast<size_t>(s->nCells);
     const size_t nf = static_cast<size_t>(s->nFaces);
     const size_t nPlanes = static_cast<size_t>(s->nCellPlanes);
@@ -1631,6 +1638,7 @@ int allocateFields(DeviceState* s)
     }
     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
     rc |= allocate(s->compactPStatus, np, "cudaMalloc strict compact particle status");
+    rc |= allocate(s->particleSlotScratch, np, "cudaMalloc particle slot scratch");
     if (s->csrCellLocalPathEnabled != 0)
     {
         rc |= allocate(s->preBaseParticleIndex, np, "cudaMalloc persistent base particle indices");
@@ -1659,23 +1667,6 @@ int allocateFields(DeviceState* s)
         releaseState(s);
         return 1;
     }
-
-    int multiprocessorCount = 1;
-    cudaError_t attrErr = cudaDeviceGetAttribute
-    (
-        &multiprocessorCount,
-        cudaDevAttrMultiProcessorCount,
-        0
-    );
-    if (attrErr != cudaSuccess)
-    {
-        setLastError("cudaDeviceGetAttribute multiprocessor count", attrErr);
-        releaseState(s);
-        return 1;
-    }
-    s->multiprocessorCount = multiprocessorCount;
-    s->particleWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads, multiprocessorCount);
-    s->csrHeavyWorkerGrid = multiprocessorCount;
 
     cudaError_t scanErr = cub::DeviceScan::ExclusiveSum
     (
@@ -1967,12 +1958,6 @@ struct AnalyticPressureScratch
 {
     __device__ static __forceinline__ void initialise(DeviceState&,int) {}
 };
-__global__ void accumulateCollisionalPressureKickByCellKernel
-(DeviceState* sp,const double requestedInterval,const int computeScale)
-{
-    const auto kickDt=ugkwp::particleResidentStepDt(*sp,requestedInterval);
-    runPressureKickAccumulation<AnalyticPressureScratch>(sp,kickDt,computeScale,0);
-}
 
 #include "GpuPressureLimiter.cuh"
 
@@ -5015,9 +5000,10 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         setLastErrorText("null particle restart mirror upload array");
         return 1;
     }
+    if (validateParticleStatus(pStatus, nParticles)) return 1;
 
     cudaError_t err =
-        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(int));
+        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(*s->pStatus));
     if (err != cudaSuccess)
     {
         setLastError("cudaMemset strict particle restart status", err);

@@ -25,6 +25,7 @@ struct PackingReception
     static constexpr int selectBits=8;
     static constexpr int selectBins=1<<selectBits;
     int resolveGrid=0,largestReceiver=0;
+    int maxThreadsPerMultiprocessor=0;
     PackingSelection selection{};
     double* mass = nullptr;
     particleTracking::InteriorBounds* donorStorage = nullptr;
@@ -42,6 +43,9 @@ struct PackingReception
     int* bedActive = nullptr;
     int bedGrid[2]={};
     int bedWave=0,bedSweep=0;
+    int massMismatch = 0;
+    bool injectionMassOnly = false;
+    bool massPatternChecked = false;
     int massGridLow = 2048;
     int massGridHigh = -2048;
     bool freeFlightsReady = false;

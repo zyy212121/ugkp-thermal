@@ -598,7 +598,7 @@ struct DeviceState
     GpuReal* pd = nullptr;
     GpuReal* pm = nullptr;
     int* pCellId = nullptr;
-    int* pStatus = nullptr;
+    unsigned char* pStatus = nullptr;
     unsigned char* pStuck = nullptr;
     int* pStuckFaceId = nullptr;
     GpuReal* pDepositionArea = nullptr;
@@ -694,7 +694,8 @@ struct DeviceState
     GpuReal* compactPd = nullptr;
     GpuReal* compactPm = nullptr;
     int* compactPCellId = nullptr;
-    int* compactPStatus = nullptr;
+    unsigned char* compactPStatus = nullptr;
+    int* particleSlotScratch = nullptr;
     unsigned char* compactPStuck = nullptr;
     int* compactPStuckFaceId = nullptr;
     GpuReal* compactPDepositionArea = nullptr;
@@ -1435,6 +1436,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->compactPm);
     release(s->compactPCellId);
     release(s->compactPStatus);
+    release(s->particleSlotScratch);
     release(s->compactPStuck);
     release(s->compactPStuckFaceId);
     release(s->compactPDepositionArea);
@@ -1469,6 +1471,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
 
 int allocateFields(DeviceState* s)
 {
+    if (configureParticleWorkStorage(s))
+    {
+        releaseState(s);
+        return 1;
+    }
     const size_t nc = static_cast<size_t>(s->nCells);
     const size_t nf = static_cast<size_t>(s->nFaces);
     const size_t nPlanes = static_cast<size_t>(s->nCellPlanes);
@@ -1787,6 +1794,7 @@ int allocateFields(DeviceState* s)
     }
     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
     rc |= allocate(s->compactPStatus, np, "cudaMalloc strict compact particle status");
+    rc |= allocate(s->particleSlotScratch, np, "cudaMalloc particle slot scratch");
     if (s->csrCellLocalPathEnabled != 0)
     {
         rc |= allocate(s->preBaseParticleIndex, np, "cudaMalloc persistent base particle indices");
@@ -1825,27 +1833,6 @@ int allocateFields(DeviceState* s)
         releaseState(s);
         return 1;
     }
-
-    int multiprocessorCount = 1;
-    cudaError_t attrErr = cudaDeviceGetAttribute
-    (
-        &multiprocessorCount,
-        cudaDevAttrMultiProcessorCount,
-        0
-    );
-    if (attrErr != cudaSuccess)
-    {
-        setLastError("cudaDeviceGetAttribute multiprocessor count", attrErr);
-        releaseState(s);
-        return 1;
-    }
-
-
-
-
-    s->particleWorkGrid = particleWorkBlocks(s->particleCapacity, s->particleBlockThreads, multiprocessorCount);
-    s->multiprocessorCount = multiprocessorCount;
-    s->csrHeavyWorkerGrid = multiprocessorCount;
 
     cudaError_t scanErr = cub::DeviceScan::ExclusiveSum
     (
@@ -2520,7 +2507,7 @@ __global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
             }
         }
         const unsigned mask=__ballot_sync(0xffffffffu>>(warpSize-valid),selected);
-        if (!lane) reinterpret_cast<unsigned*>(s.compactPStatus)[i/warpSize]=mask;
+        if (!lane) reinterpret_cast<unsigned*>(ugkp::particleSlotScratch(s))[i/warpSize]=mask;
     }
 }
 
@@ -5170,10 +5157,10 @@ extern "C" int ugkwpGpuResidentStrictApplyParticleRadiationDeviceEnergy(void* ha
         if(observed==cudaSuccess)observed=cudaMemcpy(actual.data(),s->radiationMobileTemperatureMass,s->nCells*sizeof(GpuReal),cudaMemcpyDeviceToHost);
         if(observed==cudaSuccess)observed=cudaMemcpy(request.data(),s->particleRadiationAffineUpdate,s->nCells*sizeof(request[0]),cudaMemcpyDeviceToHost);
         if(observed==cudaSuccess && count>=0) {
-            std::vector<int> status(count),cell(count),eligible(s->nCells,0);
-            std::vector<unsigned char> wall(count);
+            std::vector<int> cell(count),eligible(s->nCells,0);
+            std::vector<unsigned char> status(count),wall(count);
             if(count) {
-                observed=cudaMemcpy(status.data(),s->pStatus,count*sizeof(int),cudaMemcpyDeviceToHost);
+                observed=cudaMemcpy(status.data(),s->pStatus,count*sizeof(*s->pStatus),cudaMemcpyDeviceToHost);
                 if(observed==cudaSuccess)observed=cudaMemcpy(cell.data(),s->pCellId,count*sizeof(int),cudaMemcpyDeviceToHost);
                 if(observed==cudaSuccess)observed=cudaMemcpy(wall.data(),s->pStuck,count*sizeof(unsigned char),cudaMemcpyDeviceToHost);
             }
@@ -6012,6 +5999,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         setLastErrorText("null particle restart mirror upload array");
         return 1;
     }
+    if (validateParticleStatus(pStatus, nParticles)) return 1;
 
 
 
@@ -6032,7 +6020,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     }
 
     cudaError_t err =
-        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(int));
+        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(*s->pStatus));
     if (err != cudaSuccess)
     {
         setLastError("cudaMemset strict particle restart status", err);

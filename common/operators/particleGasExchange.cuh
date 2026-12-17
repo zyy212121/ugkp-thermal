@@ -180,7 +180,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
                 if constexpr (Seen::dispersion) advanceParticleEddyClock(s,i,c);
             }
         }
-        const GpuReal m=s.pm[i];
+        const GpuReal m=ugkp::particleMass(s,i);
         auto* a=s.particleExchange+ugkp::exchange::stride*c;
         GpuReal sums[9]={};
         GpuReal span=0;
@@ -354,7 +354,7 @@ __device__ __forceinline__ void advanceMobileExchange
     }
     if (energy!=0)
     {
-        GpuEnergy transferred=GpuEnergy(s.pm[i])*energy;
+        GpuEnergy transferred=GpuEnergy(ugkp::particleMass(s,i))*energy;
         const bool leader=combineExchangeByCell(c,[&](unsigned mask,int other)
         {
             transferred+=__shfl_sync(mask,transferred,other);

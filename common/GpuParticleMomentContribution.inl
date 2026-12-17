@@ -1,4 +1,4 @@
-const GPU_MOMENT_REAL m = clampMin(finiteOr(s.pm[i], GPU_MOMENT_R(0.0)), GPU_MOMENT_R(0.0));
+const GPU_MOMENT_REAL m = clampMin(finiteOr(ugkp::particleMass(s,i), GPU_MOMENT_R(0.0)), GPU_MOMENT_R(0.0));
 const GPU_MOMENT_REAL ux = finiteOr(s.pux[i], GPU_MOMENT_R(0.0));
 const GPU_MOMENT_REAL uy = finiteOr(s.puy[i], GPU_MOMENT_R(0.0));
 const GPU_MOMENT_REAL uz = finiteOr(s.puz[i], GPU_MOMENT_R(0.0));
