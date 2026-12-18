@@ -1,15 +1,11 @@
 #pragma once
+#include <algorithm>
 #include "ParticleBaseSlot.H"
 #include "GpuPoolMomentOperations.cuh"
 #include "GpuCollisionProbability.cuh"
 
-#if GPU_POOL_STATIC_DIRECTORY
 template<bool DirectParticleIndex, bool AddToExistingPool, bool HeavyReductionEnabled>
 __global__ void accumulatePoissonPoolSplitSegmentByCellKernel
-#else
-template<bool DirectParticleIndex, bool AddToExistingPool>
-__global__ void accumulatePoissonPoolSplitSegmentKernel
-#endif
 (
     DeviceState* sp,
     const GPU_OPERATOR_TIME dt
@@ -28,11 +24,7 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
     const int end = DirectParticleIndex
       ? s.preBaseCellOffset[c + 1] : s.cellParticleOffset[c + 1];
     if (start >= end) return;
-#if GPU_POOL_STATIC_DIRECTORY
     if constexpr (HeavyReductionEnabled) return;
-#else
-    if (s.csrHeavyReductionEnabled != 0) return;
-#endif
 #ifdef UGKP_PRESELECT_POISSON_POOL
     if (!s.poissonPoolSampleTargetCount[c]) return;
 #endif
@@ -51,6 +43,49 @@ __global__ void accumulatePoissonPoolSplitSegmentKernel
     }
 
     extern __shared__ GpuReal energyScratch[];
-    reducePoolMoments<GPU_POOL_SPLIT_REDUCTION_TOPOLOGY>(sums, energyScratch,end-start);
+    reducePoolMoments<PoolReductionTopology::sharedTree>(sums, energyScratch,end-start);
     if (threadIdx.x == 0) publishPoolCell<AddToExistingPool>(s, c, sums);
+}
+
+int launchSplitPrePoissonPoolLightReduction
+(
+    DeviceState* s,
+    const GPU_OPERATOR_TIME dt,
+    const int block,
+    const size_t sharedBytes,
+    cudaStream_t stream
+)
+{
+    accumulatePoissonPoolSplitSegmentByCellKernel<true, false, false>
+        <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess)
+    {
+        setLastError("split-Dpre Base collision-pool launch", err);
+        return 1;
+    }
+
+    if (s->preInjectionSegmentActive != 0)
+    {
+        accumulatePoissonPoolSplitSegmentByCellKernel<false, true, false>
+            <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
+        err = cudaGetLastError();
+        if (err != cudaSuccess)
+        {
+            setLastError("split-Dpre Injection collision-pool launch", err);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+inline cudaError_t lightPoolBlocksPerSm(int* count,const int block,const size_t sharedBytes)
+{
+    int full=0,split=0;
+    cudaError_t err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&full,
+        accumulatePoissonPoolParticlesByCellKernel<false>,block,sharedBytes);
+    if(err==cudaSuccess)err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&split,
+        accumulatePoissonPoolSplitSegmentByCellKernel<true,false,false>,block,sharedBytes);
+    *count=std::min(full,split);
+    return err;
 }

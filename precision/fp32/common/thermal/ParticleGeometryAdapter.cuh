@@ -1,10 +1,11 @@
 #pragma once
 #include "ParticleGeometryApi.H"
+#include "../ParticleSplitDirectory.cuh"
 namespace {
 __global__ void invalidateParticleGeometryDirectory(DeviceState* sp,bool planesChanged=false){
     if(threadIdx.x||blockIdx.x)return;
     if(planesChanged) sp->reception.donorBounds=nullptr;
-    sp->preBaseDirectoryReady=0;sp->splitPreDirectoryActive=0;
+    sp->preBaseDirectoryReady=0;resetParticleSplitDirectory(*sp);
     sp->csrTasksReady=0;sp->csrPreparedDirectoryKind=-1;
 }
 
@@ -83,7 +84,7 @@ int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryVi
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
     s->reception.donorBounds=nullptr;
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 int relocateMobileParticles(void* owner,cudaStream_t stream) {
@@ -97,7 +98,7 @@ int relocateMobileParticles(void* owner,cudaStream_t stream) {
     invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState);
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 int mapAttachedParticles(void* owner,const ParticleSurfaceGeometry& previous,
@@ -118,7 +119,7 @@ int mapAttachedParticles(void* owner,const ParticleSurfaceGeometry& previous,
     invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState);
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 gpu::ExecutionGraphNode appendParticleGeometryMoments(void* owner,gpu::ExecutionGraph graph,
@@ -129,7 +130,7 @@ gpu::ExecutionGraphNode appendParticleGeometryMoments(void* owner,gpu::Execution
     const DeviceState saved=*state;
     try{
         state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
-        state->preBaseDirectoryReady=0;state->splitPreDirectoryActive=0;
+        state->preBaseDirectoryReady=0;resetParticleSplitDirectory(*state);
         state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
         const auto node=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
             invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(state->deviceState);

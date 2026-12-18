@@ -55,12 +55,20 @@ __device__ __forceinline__ bool reducePackingRecipients(int c,double (&v)[N])
     });
 }
 
+__device__ inline void addPackingBedMoments(ugkp::PackingBedCell& bed,const double* x)
+{
+    atomicAdd(&bed.mobile,x[0]);
+    for(int a=0;a<3;++a) atomicAdd(&bed.momentum[a],x[a+1]);
+}
+
 __global__ void measurePackingBedKernel(DeviceState* sp)
 {
     auto& s=*sp;
     auto& r=s.reception;
     if (!*r.bedActive) return;
     if (!threadIdx.x && !blockIdx.x) r.bedWave=r.bedSweep=0;
+    __shared__ BlockKeySums<4> sums;
+    sums.clear();
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
@@ -77,12 +85,9 @@ __global__ void measurePackingBedKernel(DeviceState* sp)
         }
 #endif
         double x[4]={m,m*s.pux[i],m*s.puy[i],m*s.puz[i]};
-        if(reducePackingRecipients(c,x))
-        {
-            atomicAdd(&bed.mobile,x[0]);
-            for(int a=0;a<3;++a) atomicAdd(&bed.momentum[a],x[a+1]);
-        }
+        if(reducePackingRecipients(c,x) && !sums.add(c,x)) addPackingBedMoments(bed,x);
     }
+    sums.flush([&](int c,const double* x) { addPackingBedMoments(r.bed[c],x); });
 }
 
 __device__ inline double packingBedThetaIncrement(const ugkp::PackingBedCell& bed)
@@ -618,6 +623,8 @@ __global__ void applyPackingBedKernel(DeviceState* sp)
     auto& s=*sp;
     auto& r=s.reception;
     if (!*r.bedActive) return;
+    __shared__ BlockKeySums<1> removed;
+    if constexpr (Pressure) removed.clear();
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
@@ -636,10 +643,16 @@ __global__ void applyPackingBedKernel(DeviceState* sp)
         const double dy=(b.impulse[1]-(applied ? b.predictor[1] : 0.))/total;
         const double dz=(b.impulse[2]-(applied ? b.predictor[2] : 0.))/total;
         if (dx==0 && dy==0 && dz==0) continue;
-        if constexpr (Pressure) invalidatePackingPrediction(s,i,c);
+        if constexpr (Pressure)
+            invalidatePackingPrediction(s,i,c,[&](int cell,double m)
+            {
+                double x[1]={m};
+                if (reducePackingRecipients(cell,x) && !removed.add(cell,x)) atomicAdd(r.mass+cell,x[0]);
+            });
         s.pux[i]+=dx; s.puy[i]+=dy; s.puz[i]+=dz;
         s.puxOld[i]+=dx; s.puyOld[i]+=dy; s.puzOld[i]+=dz;
     }
+    if constexpr (Pressure) removed.flush([&](int c,const double* x) { atomicAdd(r.mass+c,x[0]); });
 }
 
 __global__ void advancePackingBedKernel(DeviceState* sp)

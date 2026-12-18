@@ -1,5 +1,6 @@
 #pragma once
 #include "../gpu/WorkPlan.H"
+#include "../ParticleSplitDirectory.cuh"
 #include "../gpu/FrozenReadback.cuh"
 #include "ParticleStateApi.H"
 namespace {
@@ -131,7 +132,7 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles,
         begin+=n;
     }
     if(publishRestartParticleCount(s,count))return 1;
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);
     err=cudaMemset(s->wallBoundParticleCountDevice,0,sizeof(int));
     if(err!=cudaSuccess){setLastError("particle wall directory reset",err);return 1;}
     if(count)rebuildWallBoundParticleDirectoryKernel<<<s->particleWorkGrid,s->particleBlockThreads>>>(s->deviceState);

@@ -14,7 +14,7 @@ int configureLaunchOccupancy(DeviceState* s)
     {
         int segmentedPool = 0;
         int segmentedMoment = 0;
-        err = thermalPoolLaunchOccupancy(&segmentedPool, block, momentSharedBytes);
+        err = segmentedPoolBlocksPerSm(&segmentedPool, block, momentSharedBytes);
         if (err == cudaSuccess)
         {
             err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
@@ -39,7 +39,7 @@ int configureLaunchOccupancy(DeviceState* s)
         }
         s->heavyResidentBlocksPerSm =
             segmentedPool < segmentedMoment ? segmentedPool : segmentedMoment;
-        s->lightResidentBlocksPerSm = s->heavyResidentBlocksPerSm;
+        s->lightBlocksPerSm = s->heavyResidentBlocksPerSm;
         s->csrHeavyWorkerGrid =
             s->multiprocessorCount*s->heavyResidentBlocksPerSm;
     }
@@ -47,13 +47,7 @@ int configureLaunchOccupancy(DeviceState* s)
     {
         int lightPool = 0;
         int lightMoment = 0;
-        err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-        (
-            &lightPool,
-            accumulatePoissonPoolParticlesByCellKernel,
-            block,
-            poolSharedBytes
-        );
+        err = lightPoolBlocksPerSm(&lightPool, block, poolSharedBytes);
         if (err == cudaSuccess)
         {
             err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
@@ -76,7 +70,7 @@ int configureLaunchOccupancy(DeviceState* s)
             }
             return 1;
         }
-        s->lightResidentBlocksPerSm =
+        s->lightBlocksPerSm =
             lightPool < lightMoment ? lightPool : lightMoment;
         s->heavyResidentBlocksPerSm = 0;
         s->csrHeavyWorkerGrid = 0;
@@ -102,7 +96,7 @@ int configureLaunchOccupancy(DeviceState* s)
         s->particleBlockThreads,
         s->reductionBlockThreads,
         s->multiprocessorCount,
-        s->lightResidentBlocksPerSm,
+        s->lightBlocksPerSm,
         s->heavyResidentBlocksPerSm
     );
     return syncDeviceState(s, "sync occupancy-derived launch geometry");

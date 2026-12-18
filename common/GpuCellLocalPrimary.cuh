@@ -6,8 +6,12 @@ using ParticleFieldExtension = GPU_PARTICLE_EXTRA_FIELDS;
 #else
 struct ParticleFieldExtension
 {
+    template<class State, class Pair>
+    static __host__ __device__ __forceinline__ void forEachColumn(State&, Pair) {}
     template<class State>
-    static __host__ __device__ __forceinline__ void swap(State&) {}
+    static constexpr bool relocatable() { return true; }
+    template<class State>
+    static __device__ __forceinline__ void remapPublished(State&, const int*, unsigned, unsigned) {}
     template<bool InPlace, class State>
     static __device__ __forceinline__ void publish(State&, int) {}
     template<class State>

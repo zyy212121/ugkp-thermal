@@ -26,18 +26,6 @@
 #define GPU_POOL_THETA_AFTER_REJECTION 1
 #define GPU_POOL_PARTICLE_THETA(s, i) clampMin(finiteOr(s.pTheta[i], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0))
 #define GPU_POOL_MASS_FALLBACK GPU_OPERATOR_R(0.0)
-#define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::sharedTree
-#define GPU_POOL_STATIC_DIRECTORY 1
-#define GPU_POOL_SPLIT_DIRECTORY (DirectoryKind == HeavyDirectoryKind::splitBaseAndInjection)
-#define GPU_POOL_DIRECT_PARTICLE_INDEX (DirectoryKind == HeavyDirectoryKind::baseOnly)
-#define GPU_POOL_SAMPLING_READY(s, c) preparePoissonPoolSamplingCell(s, c);
-#define GPU_POOL_END_TASK(s, c, first) first + s.csrCellTaskCount[c]
-#define GPU_DIRECTORY_PARAMETER_TYPE HeavyDirectoryKind
-#define GPU_DIRECTORY_ARGUMENT static_cast<int>(directoryKind)
-#define GPU_DIRECTORY_HAS_BASE_ONLY 1
-#define GPU_DIRECTORY_OWNS_TILE_POLICY 1
-#define GPU_DIRECTORY_SELECTOR directoryKind
-#define GPU_DIRECTORY_FULL static_cast<int>(HeavyDirectoryKind::full)
 #define GPU_OPERATOR_TINY(x) GPU_TINY(x)
 #define GPU_OPERATOR_THERMAL 0
 #define GPU_RECOVERY_INLINE __forceinline__
@@ -130,12 +118,7 @@ static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
 
 #include "GpuParticleTasks.cuh"
 
-enum class HeavyDirectoryKind : int
-{
-    full = 0,
-    splitBaseAndInjection = 1,
-    baseOnly = 2
-};
+#include "../../../common/HeavyDirectoryKind.H"
 
 #include "GpuPressureProjectionTypes.H"
 
@@ -560,6 +543,8 @@ struct DeviceState
     int* preBaseParticleIndex = nullptr;
     int* preBaseParticleCountDevice = nullptr;
     int preBaseDirectoryReady = 0;
+    bool particleLayoutDue = false;
+    std::uint64_t lastParticleLayoutStep = 0;
     int useSplitPreDirectory = 0;
     int preInjectionSegmentActive = 0;
     int* compactCellOffset = nullptr;
@@ -2036,61 +2021,12 @@ using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithoutWallEnergy<double,do
 #undef GPU_POOL_REPORT_PRETRANSPORT_COUNT
 
 
+#define UGKP_PRESELECT_POISSON_POOL 1
 #include "GpuCollisionPoolParticle.cuh"
 
 #include "../../../common/GpuCollisionPoolCell.cuh"
 
 #include "../../../common/GpuCollisionPoolSplitCell.cuh"
-
-int launchSplitPrePoissonPoolLightReduction
-(
-    DeviceState* s,
-    const double dt,
-    const int block,
-    const size_t sharedBytes,
-    cudaStream_t stream=nullptr,bool heavy=false
-)
-{
-    cudaError_t err = cudaSuccess;
-
-    if (heavy)
-    {
-        accumulatePoissonPoolSplitSegmentByCellKernel<true, false, true>
-            <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-    }
-    else
-    {
-        accumulatePoissonPoolSplitSegmentByCellKernel<true, false, false>
-            <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-    }
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("split-Dpre Base collision-pool launch", err);
-        return 1;
-    }
-
-    if (s->preInjectionSegmentActive != 0)
-    {
-        if (heavy)
-        {
-            accumulatePoissonPoolSplitSegmentByCellKernel<false, true, true>
-                <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-        }
-        else
-        {
-            accumulatePoissonPoolSplitSegmentByCellKernel<false, true, false>
-                <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-        }
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("split-Dpre Injection collision-pool launch", err);
-            return 1;
-        }
-    }
-    return 0;
-}
 
 #include "../../../common/GpuCollisionPoolAtomic.cuh"
 
@@ -2114,20 +2050,8 @@ int launchSplitPrePoissonPoolLightReduction
 #include "CsrPersistentQueue.cuh"
 
 #include "GpuSegmentedPoolWorkers.cuh"
-
-int launchCsrHeavyPoolReduction
-(
-    DeviceState* s,
-    const double dt,
-    const bool poissonMode,
-    const int block,
-    const int useSplitPreDirectory,
-    cudaStream_t stream=nullptr
-)
-{
-    return launchCsrSegmentedPoolReduction(s, dt, poissonMode, block,stream);
-
-}
+#include "../../../common/GpuPoissonPoolPreselect.cuh"
+#undef UGKP_PRESELECT_POISSON_POOL
 
 #include "operators/preparePoissonPoolSamplingKernel.cuh"
 
@@ -2251,37 +2175,6 @@ __global__ void captureCompactedPreBaseOffsetsKernel(DeviceState* sp)
 
 
 #include "GpuHardwareReductionTile.cuh"
-__device__ __forceinline__ int csrReductionTileParticles
-(
-    const DeviceState& s,
-    const int directoryKind
-)
-{
-    long long totalParticles = 0;
-    if (directoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
-    {
-        totalParticles = s.preBaseCellOffset[s.nCells];
-    }
-    else if
-    (
-        directoryKind
-     == static_cast<int>(HeavyDirectoryKind::splitBaseAndInjection)
-    )
-    {
-        totalParticles =
-            static_cast<long long>(s.preBaseCellOffset[s.nCells])
-          + static_cast<long long>(s.cellParticleOffset[s.nCells]);
-    }
-    else
-    {
-        totalParticles = s.cellParticleOffset[s.nCells];
-    }
-
-    const int threshold = particleReductionTile(totalParticles, s.reductionBlockThreads,
-        s.multiprocessorCount, s.lightBlocksPerSm);
-    if (threshold == 0) asm("trap;");
-    return threshold;
-}
 
 #include "GpuReductionTaskCount.cuh"
 
@@ -2294,24 +2187,6 @@ __device__ __forceinline__ int csrReductionTileParticles
 #include "GpuReductionTaskPipeline.cuh"
 
 
-
-int prepareCsrHeavyBaseReductionTasks(DeviceState* s, const int block)
-{
-    return prepareCsrSegmentedReductionTasks
-    (
-        s, block, HeavyDirectoryKind::baseOnly
-    );
-}
-
-
-
-int prepareSplitPreCsrHeavyReductionTasks(DeviceState* s, const int block)
-{
-    return prepareCsrSegmentedReductionTasks
-    (
-        s, block, HeavyDirectoryKind::splitBaseAndInjection
-    );
-}
 
 #include "../../../common/GpuParticleDirectoryHost.cuh"
 
@@ -3234,36 +3109,21 @@ int configureParticleLaunchGeometry(DeviceState* s)
     if (s->csrHeavyReductionEnabled != 0)
     {
         int heavyPoolBlocks = 0;
-        int heavyPoolBaseBlocks = 0;
-        int heavyPoolSplitBlocks = 0;
         int heavyMomentBlocks = 0;
+        const cudaError_t poolErr = segmentedPoolBlocksPerSm(&heavyPoolBlocks, reductionBlock, componentSharedBytes);
+        if (poolErr != cudaSuccess)
+        {
+            setLastError("occupancy query segmented pool worker kernels", poolErr);
+            return 1;
+        }
+        if (heavyPoolBlocks <= 0)
+        {
+            setLastErrorText("segmented pool worker kernels cannot launch with the selected B3");
+            return 1;
+        }
         if
         (
             queryKernelBlocksPerSm
-            (
-                heavyPoolBlocks,
-                "occupancy query segmented pool worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::full>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                heavyPoolBaseBlocks,
-                "occupancy query segmented pool baseOnly worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::baseOnly>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                heavyPoolSplitBlocks,
-                "occupancy query segmented pool splitBaseAndInjection worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::splitBaseAndInjection>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
             (
                 heavyMomentBlocks,
                 "occupancy query segmented moment worker kernel",
@@ -3275,7 +3135,6 @@ int configureParticleLaunchGeometry(DeviceState* s)
         {
             return 1;
         }
-        heavyPoolBlocks = std::min(heavyPoolBlocks, std::min(heavyPoolBaseBlocks, heavyPoolSplitBlocks));
         s->heavyBlocksPerSm =
             heavyPoolBlocks < heavyMomentBlocks
           ? heavyPoolBlocks
@@ -3286,28 +3145,22 @@ int configureParticleLaunchGeometry(DeviceState* s)
     }
     else
     {
-        int lightPoolFull = 0;
-        int lightPoolSplit = 0;
+        int lightPool = 0;
         int lightMoments = 0;
+        const cudaError_t poolErr = lightPoolBlocksPerSm(&lightPool, reductionBlock, poolSharedBytes);
+        if (poolErr != cudaSuccess)
+        {
+            setLastError("occupancy query light pool kernels", poolErr);
+            return 1;
+        }
+        if (lightPool <= 0)
+        {
+            setLastErrorText("light pool kernels cannot launch with the selected B3");
+            return 1;
+        }
         if
         (
             queryKernelBlocksPerSm
-            (
-                lightPoolFull,
-                "occupancy query full light pool kernel",
-                accumulatePoissonPoolParticlesByCellKernel<false>,
-                reductionBlock,
-                poolSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                lightPoolSplit,
-                "occupancy query split light pool kernel",
-                accumulatePoissonPoolSplitSegmentByCellKernel<true, false, false>,
-                reductionBlock,
-                poolSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
             (
                 lightMoments,
                 "occupancy query light moment kernel",
@@ -3319,11 +3172,7 @@ int configureParticleLaunchGeometry(DeviceState* s)
         {
             return 1;
         }
-        s->lightBlocksPerSm = lightPoolFull;
-        if (lightPoolSplit < s->lightBlocksPerSm)
-        {
-            s->lightBlocksPerSm = lightPoolSplit;
-        }
+        s->lightBlocksPerSm = lightPool;
         if (lightMoments < s->lightBlocksPerSm)
         {
             s->lightBlocksPerSm = lightMoments;
@@ -4254,6 +4103,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureSst
 using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
 
+#include "../../../common/GpuCollisionStep.cuh"
+
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
     void* handle,
@@ -4442,50 +4293,11 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 
 
 
-    if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
-    const int centralDirectory=s->csrCellLocalPathEnabled ? static_cast<int>(currentPreTransportDirectoryKind(s)) : 0;
-    const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
-    if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    launchClearPoissonThermalPool(s,grid,block,stream,dt,centralDirectory);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("clearPoissonThermalPoolKernel launch", err);
-        return 1;
-    }
-    const size_t poolReduceSharedBytes =
-        6u*static_cast<size_t>((block+31)/32)*sizeof(GpuReal);
+    if(launchResidentCollisionPool(s,grid,block,particleGrid,dt,stream,
+        [](cudaStream_t){return 0;}))return 1;
 
     if (particleGrid > 0)
     {
-        if(s->csrCellLocalPathEnabled!=0) {
-            const double poolInterval=dt;
-            if(launchCsrConditional(s,[&](cudaStream_t stream,bool heavy){
-                if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,s->useSplitPreDirectory,stream);
-                if(s->useSplitPreDirectory) {
-                    if(launchSplitPrePoissonPoolLightReduction(s,poolInterval,block,poolReduceSharedBytes,stream,false))return 1;
-                }else{
-                    accumulatePoissonPoolParticlesByCellKernel<false><<<s->nCells,block,poolReduceSharedBytes,stream>>>(s->deviceState,poolInterval);
-                    const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("accumulatePoissonPoolParticlesByCellKernel launch",error);return 1;}
-                }
-                preparePoissonPoolSamplingKernel<<<grid,block,0,stream>>>(s->deviceState);
-                const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("preparePoissonPoolSamplingKernel launch",error);return 1;}
-                return 0;
-            }))return 1;
-        }else{
-            accumulateParticlePoolAtomicKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("accumulateParticlePoolAtomicKernel<true> launch",err);return 1;}
-            reduceCollisionCellCentralKernel<true><<<s->nCells,block,centralSharedBytes,stream>>>
-                (s->deviceState,0);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("selected pool central reduction",err);return 1;}
-            preparePoissonPoolSamplingKernel<<<grid,block,0,stream>>>(s->deviceState);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("preparePoissonPoolSamplingKernel launch",err);return 1;}
-        }
-
-        if(launchPoissonPoolSampling(s,block,particleGrid,
-            static_cast<int>(currentPreTransportDirectoryKind(s)),stream))return 1;
-
         correctPoissonThermalizedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>
         (
             s->deviceState,

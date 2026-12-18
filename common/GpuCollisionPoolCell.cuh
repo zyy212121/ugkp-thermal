@@ -2,9 +2,7 @@
 #include "GpuPoolMomentOperations.cuh"
 #include "GpuCollisionProbability.cuh"
 
-#if GPU_POOL_STATIC_DIRECTORY
 template<bool HeavyReductionEnabled>
-#endif
 __global__ void accumulatePoissonPoolParticlesByCellKernel
 (
     DeviceState* sp,
@@ -22,18 +20,10 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
     const int start = s.cellParticleOffset[c];
     const int end = s.cellParticleOffset[c + 1];
     if (start >= end) return;
-#if GPU_POOL_STATIC_DIRECTORY
     if constexpr (HeavyReductionEnabled)
     {
         return;
     }
-#else
-    if (s.csrHeavyReductionEnabled != 0)
-    {
-        return;
-    }
-
-#endif
 #ifdef UGKP_PRESELECT_POISSON_POOL
     if (!s.poissonPoolSampleTargetCount[c]) return;
 #endif

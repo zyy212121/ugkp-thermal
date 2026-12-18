@@ -20,20 +20,15 @@ struct ParticlePhaseGraph {
     unsigned long long epoch=0;
     int tasksReady=0,preparedKind=0,baseReady=0,splitActive=0,injectionActive=0;
 };
-template<class State,class=void>struct HasThermalSplitDirectory:std::false_type{};
-template<class State>struct HasThermalSplitDirectory<State,std::void_t<
-    decltype(std::declval<State>().splitPreDirectoryActive)>>:std::true_type{};
 template<class State>void saveParticleDirectoryMirror(const State& state,ParticlePhaseGraph& entry){
     entry.tasksReady=state.csrTasksReady;entry.preparedKind=state.csrPreparedDirectoryKind;
     entry.baseReady=state.preBaseDirectoryReady;
-    if constexpr(HasThermalSplitDirectory<State>::value)entry.splitActive=state.splitPreDirectoryActive;
-    else{entry.splitActive=state.useSplitPreDirectory;entry.injectionActive=state.preInjectionSegmentActive;}
+    entry.splitActive=state.useSplitPreDirectory;entry.injectionActive=state.preInjectionSegmentActive;
 }
 template<class State>void restoreParticleDirectoryMirror(State& state,const ParticlePhaseGraph& entry){
     state.csrTasksReady=entry.tasksReady;state.csrPreparedDirectoryKind=entry.preparedKind;
     state.preBaseDirectoryReady=entry.baseReady;
-    if constexpr(HasThermalSplitDirectory<State>::value)state.splitPreDirectoryActive=entry.splitActive;
-    else{state.useSplitPreDirectory=entry.splitActive;state.preInjectionSegmentActive=entry.injectionActive;}
+    state.useSplitPreDirectory=entry.splitActive;state.preInjectionSegmentActive=entry.injectionActive;
 }
 struct ParticlePhaseGraphs {
     ParticlePhaseGraph entry[4]{};

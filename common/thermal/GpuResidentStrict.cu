@@ -2,6 +2,7 @@
 #define UGKP_COUPLED_PARTICLE_SOLID_PORT 1
 #include "../gpu/AdvanceApi.H"
 #include "../gpu/AdvanceState.cuh"
+#include "../ParticleSplitDirectory.cuh"
 #include "ThermalEventApi.H"
 #include "../gpu/ExecutionGraph.cuh"
 #ifdef UGKP_RADIATION_PUBLICATION_OBSERVE
@@ -52,18 +53,6 @@
 #define GPU_POOL_THETA_AFTER_REJECTION 1
 #define GPU_POOL_PARTICLE_THETA(s, i) particleMomentThetaDevice(s, i)
 #define GPU_POOL_MASS_FALLBACK s.injectionParcelMass
-#define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::warpComponents
-#define GPU_POOL_STATIC_DIRECTORY 0
-#define GPU_POOL_SPLIT_DIRECTORY (descriptor.source == CsrReductionTaskSource::splitLogical)
-#define GPU_POOL_DIRECT_PARTICLE_INDEX (descriptor.source == CsrReductionTaskSource::splitBaseDirect)
-#define GPU_POOL_SAMPLING_READY(s, c)
-#define GPU_POOL_END_TASK(s, c, first) s.csrCellTaskOffset[c + 1]
-#define GPU_DIRECTORY_PARAMETER_TYPE bool
-#define GPU_DIRECTORY_ARGUMENT (splitDirectory ? 1 : 0)
-#define GPU_DIRECTORY_HAS_BASE_ONLY 0
-#define GPU_DIRECTORY_OWNS_TILE_POLICY 0
-#define GPU_DIRECTORY_SELECTOR splitDirectory
-#define GPU_DIRECTORY_FULL 0
 #define GPU_CONTACT_AGE(s, i) s.pContactAge[i]
 #define GPU_CONTACT_TIME_ZERO GpuTime(0)
 #define GPU_OPERATOR_TINY(x) GPU_TINY(x)
@@ -310,9 +299,12 @@ struct DeviceState
     int particleBlockThreads = 128;
     int reductionBlockThreads = 128;
     int multiprocessorCount = 1;
-    int lightResidentBlocksPerSm = 1;
+    int lightBlocksPerSm = 1;
     int heavyResidentBlocksPerSm = 1;
+    int csrHeavyCellThreshold = 0;
+    int csrSplitPreDirectoryEnabled = 1;
     int csrHeavyTileParticles = 256;
+    int csrReductionDirectoryKind = 0;
     int csrHeavyTaskCapacity = 0;
     int csrHeavyWorkerGrid = 0;
     int mobilePackingCooperativeGrid = 0;
@@ -632,7 +624,8 @@ struct DeviceState
     int preBaseDirectoryReady = 0;
     bool particleLayoutDue = false;
     std::uint64_t lastParticleLayoutStep = 0;
-    int splitPreDirectoryActive = 0;
+    int useSplitPreDirectory = 0;
+    int preInjectionSegmentActive = 0;
     unsigned char* cellScanTempStorage = nullptr;
     size_t cellScanTempBytes = 0;
     int* compactCountDevice = nullptr;
@@ -2205,7 +2198,7 @@ int applyCollisionalPressureKick(DeviceState* s,const GpuTime dt,const int block
     const bool compact=false)
 {
     return launchCommonPressureKick<ContactAwarePressureLaunch<FullMoments>>
-        (s,dt,block,128,s->splitPreDirectoryActive!=0,compact);
+        (s,dt,block,128,s->useSplitPreDirectory!=0,compact);
 }
 
 
@@ -2485,54 +2478,15 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
 #define UGKP_PRESELECT_POISSON_POOL 1
 #include "operators/accumulatePoissonPoolParticlesByCellKernel.cuh"
 
-__global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
-{
-    DeviceState& s = *sp;
-    const int count = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    const unsigned threads=blockDim.x;
-    for (unsigned i=blockIdx.x*threads+threadIdx.x;i<unsigned(count);i+=threads*gridDim.x)
-    {
-        const unsigned lane=threadIdx.x%warpSize;
-        const unsigned valid=min(unsigned(warpSize),unsigned(count)-(i-lane));
-        const int c = s.pCellId[i];
-        bool selected=false;
-        if (s.pStatus[i] != 0 && c >= 0 && c < s.nCells)
-        {
-            const GpuReal probability = s.poissonCellCollisionProbability[c];
-            unsigned long long rng;
-            if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, probability, rng))
-            {
-                selected=true;
-                if (particleGroupLeader(c)) atomicExch(s.poissonPoolSampleTargetCount + c, 1);
-            }
-        }
-        const unsigned mask=__ballot_sync(0xffffffffu>>(warpSize-valid),selected);
-        if (!lane) reinterpret_cast<unsigned*>(ugkp::particleSlotScratch(s))[i/warpSize]=mask;
-    }
-}
+#include "../GpuPoissonPoolPreselect.cuh"
 
 #include "operators/accumulateCsrSplitLogicalPoolTask.cuh"
 
 
 
 
-#include "../../gpu/thermal/CsrSegmentedPoolWorkers.cuh"
+#include "../GpuSegmentedPoolWorkers.cuh"
 #undef UGKP_PRESELECT_POISSON_POOL
-
-int launchCsrHeavyPoolReduction
-(
-    DeviceState* s,
-    const GpuTime dt,
-    const bool poissonMode,
-    const int block,
-    cudaStream_t stream=nullptr
-)
-{
-    return launchCsrSegmentedPoolReduction(s, dt, poissonMode, block,stream);
-}
-
-
-
 
 #include "operators/preparePoissonPoolSamplingKernel.cuh"
 #include "operators/appendSelectedStuckParticleIndex.cuh"
@@ -2612,7 +2566,7 @@ __global__ void solidRecoveryFromParticleMomentsKernel(DeviceState* sp);
 
 #include "operators/clearParticleCellBinsKernel.cuh"
 
-#include "operators/clearSplitPreInjectionBinsKernel.cuh"
+#include "../GpuInjectionDirectory.cuh"
 
 #include "operators/countParticlesByCellKernel.cuh"
 
@@ -2653,29 +2607,6 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
 }
 
 #include "GpuThermalLaunchOccupancy.cuh"
-
-#include "operators/updateDynamicHeavyPolicyKernel.cuh"
-
-int updateDynamicHeavyPolicy(DeviceState* s)
-{
-    if (!s->csrHeavyReductionEnabled)
-    {
-        return 0;
-    }
-    updateDynamicHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
-    (
-        s->deviceState,
-        s->splitPreDirectoryActive
-    );
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("update dynamic heavy policy launch", err);
-        return 1;
-    }
-    return 0;
-}
-
 
 #include "../GpuParticleDirectoryHost.cuh"
 
@@ -4241,6 +4172,8 @@ namespace { int refreshParticleGeometryMoments(DeviceState*); }
 
 
 
+#include "../GpuCollisionStep.cuh"
+
 int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTime
 #ifdef UGKP_DEVELOPMENT_PROBES
     ,DevelopmentAdvanceProbe* probe=nullptr
@@ -4334,65 +4267,14 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
 
 
 
-    if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
-    const int centralDirectory=s->csrCellLocalPathEnabled ? (s->splitPreDirectoryActive?1:0) : 0;
-    const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
-    if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    launchClearPoissonThermalPool(s,grid,block,stream,dt,centralDirectory);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("clearPoissonThermalPoolKernel launch", err);
-        return 1;
-    }
-    const size_t poolReduceSharedBytes =
-        6u*static_cast<size_t>((block+31)/32)*sizeof(GpuReal);
+    if(launchResidentCollisionPool(s,grid,block,particleGrid,dt,stream,[&](cudaStream_t queue){
+        const cudaError_t error=cudaMemsetAsync(s->compactCountDevice,0,sizeof(int),queue);
+        if(error!=cudaSuccess){setLastError("clear selected stuck collision count",error);return 1;}
+        return 0;
+    }))return 1;
 
     if (particleGrid > 0)
     {
-        if(s->csrCellLocalPathEnabled!=0) {
-            const GpuTime poolInterval=dt;
-            const int width=std::max(32,s->particleBlockThreads/32*32);
-            selectResidentPoissonPoolKernel<<<particleStreamingBlocks(s,particleGrid),width,0,stream>>>(s->deviceState);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("select resident Poisson pool",err);return 1;}
-            if(launchCsrConditional(s,[&](cudaStream_t stream,bool heavy){
-                if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
-                if(s->splitPreDirectoryActive) {
-                    const size_t sharedBytes=6u*static_cast<size_t>((block+31)/32)*sizeof(GpuEnergy);
-                    accumulatePoissonPoolSplitSegmentKernel<true,false><<<s->nCells,block,sharedBytes,stream>>>(s->deviceState,poolInterval);
-                    if(s->nBoundarySources>0)
-                        accumulatePoissonPoolSplitSegmentKernel<false,true><<<s->nCells,block,sharedBytes,stream>>>(s->deviceState,poolInterval);
-                }else accumulatePoissonPoolParticlesByCellKernel<<<s->nCells,block,poolReduceSharedBytes,stream>>>(s->deviceState,poolInterval);
-                const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("accumulate split/full Poisson pool by cell launch",error);return 1;}
-                return 0;
-            }))return 1;
-        }else{
-            accumulateParticlePoolAtomicKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("accumulateParticlePoolAtomicKernel<true> launch",err);return 1;}
-            reduceCollisionCellCentralKernel<true><<<s->nCells,block,centralSharedBytes,stream>>>
-                (s->deviceState,0);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("selected pool central reduction",err);return 1;}
-        }
-        preparePoissonPoolSamplingKernel<<<grid, block,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("preparePoissonPoolSamplingKernel launch", err);
-            return 1;
-        }
-
-        err = cudaMemsetAsync(s->compactCountDevice, 0, sizeof(int),stream);
-        if (err != cudaSuccess)
-        {
-            setLastError("clear selected stuck collision count", err);
-            return 1;
-        }
-
-        if(launchPoissonPoolSampling(s,block,particleGrid,
-            s->splitPreDirectoryActive?1:0,stream))return 1;
-
         if (s->particleWallHeatTransferEnabled)
         {
             err = cudaMemsetAsync(s->particleWallLensArea,0,std::size_t(s->nFaces)*sizeof(GpuReal),stream);
@@ -4600,6 +4482,8 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     if (s->csrCellLocalPathEnabled != 0)
     {
         if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
+        if (s->nBoundarySources == 0 && prepareCsrHeavyBaseReductionTasks(s, block) != 0)
+            return 1;
         s->preBaseDirectoryReady = 1;
     }
     else
@@ -4640,7 +4524,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         s->preBaseDirectoryReady = 0;
     }
     swapParticleBufferPointersHost(s);
-    s->splitPreDirectoryActive = 0;
+    resetParticleSplitDirectory(*s);
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
     }
     else
@@ -6096,7 +5980,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     int rc = 0;
     rc |= publishRestartParticleCount(s, nParticles);
     s->preBaseDirectoryReady = 0;
-    s->splitPreDirectoryActive = 0;
+    resetParticleSplitDirectory(*s);
 
     if (rc != 0)
     {

@@ -63,14 +63,12 @@ struct CsrCollisionMomentTask
     __device__ bool prepare(DeviceState& s,int task)
     {
         *current=s.csrReductionTasks[task];
-#if GPU_OPERATOR_THERMAL
         if (sizeof(GpuReal)==sizeof(float) && policy.skipEmpty)
         {
             if (s.csrCellTaskCount[current->cell] == 1)
                 return s.poolThermalCount[current->cell] != 0;
             return collisionCountFromWord(s.csrCollisionPartials[8u*size_t(task)+5]) != 0;
         }
-#endif
         return true;
     }
     __device__ void execute(DeviceState& s,int task)
@@ -92,10 +90,8 @@ struct CsrCollisionMomentFold
     GpuReal* scratch;Policy policy;
     __device__ bool prepare(DeviceState& s,int index)
     {
-#if GPU_OPERATOR_THERMAL
         if (sizeof(GpuReal)==sizeof(float) && policy.skipEmpty)
             return s.poolThermalCount[s.csrMultiTaskCellList[index]] != 0;
-#endif
         return true;
     }
     __device__ void execute(DeviceState& s,int index)

@@ -1,6 +1,6 @@
 #pragma once
-#include "../GpuParticleFields.cuh"
-#include "../gpu/AdvanceState.cuh"
+#include "GpuParticleBufferCommit.cuh"
+#include "gpu/AdvanceState.cuh"
 #include <algorithm>
 #include <cooperative_groups.h>
 #include <cstring>
@@ -8,19 +8,12 @@
 
 namespace {
 
+static_assert(ParticleFieldExtension::relocatable<DeviceState>());
+
 template<class Visit>
 __host__ __device__ __forceinline__ void visitResidentParticleColumns(DeviceState& s, Visit visit)
 {
-#define UGKP_VISIT_COLUMN(field, compact, value) visit(s.field);
-    GPU_PARTICLE_FIELDS_PRIMARY_BEFORE_CONTACT(UGKP_VISIT_COLUMN)
-    GPU_PARTICLE_FIELDS_PRIMARY_AFTER_CONTACT(UGKP_VISIT_COLUMN)
-    GPU_PARTICLE_FIELDS_CONTACT_SCALAR(UGKP_VISIT_COLUMN)
-    GPU_PARTICLE_FIELDS_SEPARATE_AGE(UGKP_VISIT_COLUMN)
-    GPU_PARTICLE_FIELDS_IDENTITY(UGKP_VISIT_COLUMN)
-#undef UGKP_VISIT_COLUMN
-    if (s.pThermalEnthalpyResidual) visit(s.pThermalEnthalpyResidual);
-    if (s.pColdHandle) visit(s.pColdHandle);
-    if (s.particleDynamics.eddyClock) visit(s.particleDynamics.eddyClock);
+    forEachParticleColumn(s, [&](auto*& field, auto*&) { visit(field); });
 }
 
 __global__ void selectParticleCellLayout
@@ -103,9 +96,7 @@ __global__ void rebuildParticleCellLayout(DeviceState* sp)
         s.preBaseParticleIndex[i] = i;
     }
     grid.sync();
-    const unsigned bound = *s.wallBoundParticleCountDevice;
-    for (unsigned i = first; i < bound; i += stride)
-        s.wallBoundParticleIndex[i] = s.compactPCellId[s.wallBoundParticleIndex[i]];
+    ParticleFieldExtension::remapPublished(s, s.compactPCellId, first, stride);
 }
 
 cudaGraphNode_t appendParticleCellLayout

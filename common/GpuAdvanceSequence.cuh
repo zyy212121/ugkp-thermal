@@ -3,8 +3,9 @@
 
 
 #include "gpu/AdvanceState.cuh"
-#if GPU_OPERATOR_THERMAL
-#include "thermal/GpuParticleCellLayout.cuh"
+#include "ParticleSplitDirectory.cuh"
+#ifndef UGKWP_STEADY_APPLICATION
+#include "GpuParticleCellLayout.cuh"
 #endif
 
 #ifndef UGKP_ADVANCE_TRIAL_POLICY
@@ -13,21 +14,13 @@
 namespace {
 template<class State> void prepareAdvanceDirectoryMirror(State& state,int base){
     state.preBaseDirectoryReady=base;
-#if GPU_DIRECTORY_HAS_BASE_ONLY
     state.csrTasksReady=base?1:0;
     state.csrPreparedDirectoryKind=base?int(HeavyDirectoryKind::baseOnly):-1;
-#else
-
-
-    state.csrTasksReady=0;state.csrPreparedDirectoryKind=-1;
-#endif
-    if constexpr(ugkp::gpu::HasThermalSplitDirectory<State>::value)state.splitPreDirectoryActive=0;
-    else{state.useSplitPreDirectory=0;state.preInjectionSegmentActive=0;}
+    resetParticleSplitDirectory(state);
 }
 template<class State> void collectAdvanceDirectoryMirror(State& state,const ugkp::gpu::AdvanceGraphStorage& owner){
     state.csrTasksReady=owner.tasksReady;state.csrPreparedDirectoryKind=owner.preparedKind;
-    if constexpr(ugkp::gpu::HasThermalSplitDirectory<State>::value)state.splitPreDirectoryActive=owner.splitActive;
-    else{state.useSplitPreDirectory=owner.splitActive;state.preInjectionSegmentActive=owner.injectionActive;}
+    state.useSplitPreDirectory=owner.splitActive;state.preInjectionSegmentActive=owner.injectionActive;
 }
 void releaseAdvanceSequence(DeviceState* state){delete state->advanceGraph;state->advanceGraph=nullptr;}
 void buildAdvanceSequence(DeviceState* state,bool withCourant){
@@ -108,9 +101,7 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
 #ifdef UGKWP_STEADY_APPLICATION
     appendSteadyAcceptance(state,owner,body,physicalDone,loop);
 #else
-#if GPU_OPERATOR_THERMAL
     if(split)physicalDone=appendParticleCellLayout(state,owner,body,physicalDone);
-#endif
     if(owner.extension)physicalDone=owner.extension->appendTo(body,physicalDone,owner.state,owner.request,owner.stream);
     appendRecorded(body,{physicalDone},owner.stream,[&]{
         completeThermalSegment<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,loop,owner.deviceProgress);

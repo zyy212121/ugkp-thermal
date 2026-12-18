@@ -1,4 +1,5 @@
 #pragma once
+#include "HeavyDirectoryKind.H"
 #include "ParticleBaseSlot.H"
 #include "CsrPersistentQueue.cuh"
 #include "GpuCollisionCellCentralReduction.cuh"
@@ -11,9 +12,7 @@ __device__ __forceinline__ void publishPoissonSampleMoments
     s.poolThermalSumUz[c]=q[3];s.poolThermalSumU2[c]=q[4];
 }
 struct PoissonSamplePolicy {
-#if GPU_OPERATOR_THERMAL
     bool skipEmpty = false;
-#endif
     __device__ void visit(DeviceState& s,int,int i,GpuReal (&q)[5]) const {
         sampleOnePoissonPoolParticle<false>(s,i,false,q);
     }
@@ -48,9 +47,7 @@ int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int dire
         if (heavy)
         {
             PoissonSamplePolicy policy{};
-#if GPU_OPERATOR_THERMAL
-            policy.skipEmpty = directory==1;
-#endif
+            policy.skipEmpty = directory==static_cast<int>(HeavyDirectoryKind::splitBaseAndInjection);
             error=launchCollisionMomentTasks(s,block,policy,queue);
         }
         else {

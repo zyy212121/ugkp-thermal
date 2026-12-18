@@ -109,7 +109,6 @@ int binParticlesByCell(DeviceState* s,const int block,const bool survivorsOnly=f
     return prepareParticleDirectoryTasks(s,block,fullParticleDirectoryKind(),source);
 }
 
-#if GPU_DIRECTORY_HAS_BASE_ONLY
 int prepareSourceFreeSplitPreDirectory(DeviceState* s)
 {
     cudaError_t err = cudaMemsetAsync
@@ -128,7 +127,6 @@ int prepareSourceFreeSplitPreDirectory(DeviceState* s)
     s->useSplitPreDirectory = 1;
     return 0;
 }
-#endif
 
 int submitSplitParticleDirectory(DeviceState* s,const int block,cudaStream_t stream)
 {
@@ -204,11 +202,9 @@ int preparePreTransportParticleDirectory(DeviceState* s, const int block)
         return binParticlesByCell(s, block);
     }
 
-#if GPU_DIRECTORY_HAS_BASE_ONLY
 
 
     if (s->nBoundarySources == 0) return prepareSourceFreeSplitPreDirectory(s);
-#endif
     selectParticleDirectory(s, true);
     s->csrTasksReady = 0;
 

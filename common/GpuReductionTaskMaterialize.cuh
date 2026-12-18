@@ -2,7 +2,7 @@
 __global__ void materializeCsrReductionTasksKernel
 (
     DeviceState* sp,
-    const int GPU_DIRECTORY_SELECTOR,
+    const int directoryKind,
     CsrReductionTaskSource source
 )
 {
@@ -24,20 +24,18 @@ __global__ void materializeCsrReductionTasksKernel
         const int c=lo,local=task-s.csrCellTaskOffset[c],tile=s.csrHeavyTileParticles;
         if(local<0||local>=s.csrCellTaskCount[c]||tile<=0)asm("trap;");
         const int begin = s.cellParticleOffset[c], end = s.cellParticleOffset[c+1];
-        if (GPU_DIRECTORY_SELECTOR == GPU_DIRECTORY_FULL)
+        if (directoryKind == static_cast<int>(HeavyDirectoryKind::full))
         {
             writeCsrReductionTask(s,task,c,reductionTileRange(begin,end,local,tile),source);
             continue;
         }
         const int base = s.preBaseCellOffset[c], baseEnd = s.preBaseCellOffset[c+1];
-#if GPU_DIRECTORY_HAS_BASE_ONLY
-        if (GPU_DIRECTORY_SELECTOR == static_cast<int>(HeavyDirectoryKind::baseOnly))
+        if (directoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
         {
             writeCsrReductionTask(s, task, c, reductionTileRange(base, baseEnd, local, tile),
                 CsrReductionTaskSource::splitBaseDirect);
             continue;
         }
-#endif
         const int count = (baseEnd - base) + (end - begin);
         writeCsrReductionTask(s, task, c, reductionTileRange(0, count, local, tile),
             CsrReductionTaskSource::splitLogical);

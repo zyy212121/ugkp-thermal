@@ -5807,3 +5807,65 @@ D+P 在十对推进计时中均快于 B。相对 D+C，两处 0.73 分别再减�
 - 随边权计算，在同一连续分配内为每个点补一个双精度对角倒数，供同一几何上所有独立方向的 PCG 重复使用。配对点仍按两行对角之和计算。坐标改变时与边权一起刷新。原除法运算就是乘倒数。比较局部位移的模长平方后再开方，保持原长度判据。没有新增核或回读。尝试过展开邻接访问、全束归约和组合。单独展开没有稳定收益，全束特化反而变慢。保留倒数及局部平方最大值两处改动。
 - 实际 14190 点、70118 邻接、264 方向隔离回放，300.69 → 267.33 ms，迭代 90354。另换线程块、方向数和重复网格，共 7 组。状态、迭代和逐点位移均逐位一致。另 315 个矩阵和 92 个几何及代数对照的误差与第 141 节一致。隔离回放有后台编译，不作整程提速承诺。
 - 小型谐和位移图测试中，初始化和内存检查通过。Compute Sanitizer 的 synccheck 在 solveSweepMotionBatch 块归约报线程分歧，racecheck 进程异常，不能记为通过。用第 140 节前的几何对象、仅 QR 版以及加倒数版分别重放，同样复现。另换 13.5 工具、改变同步写法、取消强制内联，仍有相同类别的错误。未据此判断是工具误报或已找到求解错误。此问题与第 140 节单独 QR 的同步检查范围不同。
+
+## 2026-12-18　一百四十五、堆积床同址累加与 gas/CHT 碰撞步统一
+
+- 基线 A 为 80003b3a，FP32、L2/B2、4 MPa 全模型，安装程序 gasUGKP 散列前 16 位 6283276013b68284，CHT 84159662ead60740。gas 热态取 bent-collisions/4MPa-free-full 的 0.001 帧（第 24428 步），44 个文件散列与原件一致，在独立副本中按 latestTime 续算到 0.00174，writeInterval 0.00174，logInterval 500，maxCo 0.7。服务器 RTX 4090 独占，计时时无编译。日志每行前加单调时钟，ms/step 取同一组 UGKP_REPRO 步号首尾时钟差。分段为常规前段 25000–28500、激活段 28500–30500、常规后段 30500–33000，整窗 25000–33000。同时记录完整进程墙钟和 250 ms 一次的 NVML 采样。以下数字都是整步吞吐，不是单独的输运核吞吐。
+- 重编基线时，默认的 `--Ofast-compile=min` 比安装程序慢 8.7%，改用 `UGKWP_CUDA_FAST_COMPILE=ptxas-min` 后与安装程序一致（1.8720 / 1.8696 ms）。之后的候选都按 ptxas-min 编译。
+- CUPTI 注入采集器原先只设设备缓冲区，图内核执行记录在 349582 条（128 MiB）处中断。补设 `CUPTI_ACTIVITY_ATTR_DEVICE_BUFFER_SIZE_DEVICE_GRAPHS` 后，整窗记录 865673 条，丢失 0。跟踪运行不参与计时。ncu 不能分析含条件节点的图内核节点。两次构建的匿名命名空间哈希不同，逐核对比前先把核名中的哈希规范化。
+- 基线跟踪：8655 步中有 876 步激活堆积床，集中在约 28690–30060 步。激活步每步约 3884 µs，未激活步约 1873 µs。激活时合作投影约 790 µs，measurePackingBed 两次共约 432 µs，applyPackingBed<true> 335 µs、<false> 186 µs。另编计数诊断版（不进入候选）：每次激活只有 1 个种子单元，都走独立路径，无耦合迭代；1 个活动床单元约 24.6 万个颗粒通过 measure，约 21.6 万个在 apply 中被改写，即一个极稠密单元内大量线程向同一地址做 double 原子加。
+
+### 本节改动（单一候选）
+
+- 堆积床同址累加：GpuParticleCellReduction.cuh 加入 `BlockKeySums<N,Slots=8>`（块共享内存键槽，满槽回退全局原子）。measurePackingBedKernel 的床质量与动量、applyPackingBedKernel<true> 的预测质量撤销，先用 `reducePackingRecipients` 在束内按单元合并，再进块槽，块末每个键只发一次全局原子。`invalidatePackingPrediction` 只保留一份实现，回收方式作为参数传入，原全局原子写法是它的默认重载。物理公式、判据和执行次序不变，只改浮点累加顺序。
+- 只做这一项时（记作 B1）的 ABBA×2 作为单项证据：整窗 1.8767 → 1.8345 ms（−2.24%），激活段 2.5626 → 2.3955 ms（−6.52%），常规段 +0.02% / −0.08%；跟踪中 measure 432 → 145 µs，apply<true> 335 → 249 µs。束首广播床增量（B2）初筛无收益，已撤销。
+- 颗粒字段清单统一：`forEachParticleColumn` 成为唯一的颗粒列清单，换缓冲和低频整理都从它遍历。`ParticleFieldExtension` 改为 `forEachColumn / relocatable / remapPublished`，CHT 的冷壁句柄在整理后由 `remapPublished` 重映射 `wallBoundParticleIndex`。删除不再使用的 `swapParticleThermalEnthalpyResidual`。
+- 原先只在 CHT 生效的性能路径改为两边共用：
+  - 低频颗粒整理（第 62 节）由 common/thermal 移到 common/GpuParticleCellLayout.cuh，去掉 GPU_OPERATOR_THERMAL 分支，gas 首次启用；
+  - Poisson 池预抽签核及发射移到 common/GpuPoissonPoolPreselect.cuh，gas 接入；每颗粒每步仍只抽一次随机数，累加时用掩码不再重抽；
+  - 空池跳过的判据改为按 `HeavyDirectoryKind::splitBaseAndInjection` 决定，两边都生效；
+  - 碰撞矩块归约的提前退出与强制内联不再限定 CHT。
+- 目录与碰撞步按“gas 架构、CHT 算法”收为一份：
+  - 目录类型统一为 common/HeavyDirectoryKind.H（full=0、splitBaseAndInjection=1、baseOnly=2），删除 GPU_DIRECTORY_PARAMETER_TYPE / SELECTOR / ARGUMENT / FULL / HAS_BASE_ONLY / OWNS_TILE_POLICY 六个宏；
+  - 目录状态字段统一为 `useSplitPreDirectory` 和 `preInjectionSegmentActive`，CHT 的 `splitPreDirectoryActive` 及其类型探测删除，清零统一用 common/ParticleSplitDirectory.cuh；
+  - 重载 tile 策略统一由任务计数核按目录类型计算，删除 CHT 的 `updateDynamicHeavyPolicyKernel`，`lightResidentBlocksPerSm` 改名为 `lightBlocksPerSm`；
+  - CHT 接入 gas 的 baseOnly 路径：无边界颗粒源时，后输运压实后预备 baseOnly 任务，下一步预输运直接复用；注入桶清零改用 gas 的核，删除 clearSplitPreInjectionBinsKernel.cuh；
+  - 碰撞池删除 GPU_POOL_STATIC_DIRECTORY / SPLIT_DIRECTORY / DIRECT_PARTICLE_INDEX / SAMPLING_READY / END_TASK / SPLIT_REDUCTION_TOPOLOGY 六个宏，两边都按目录类型模板分派，重载路径在发布单元时融合抽样准备，轻量分段归约用 sharedTree 拓扑；轻量分段发射和池占用率查询移入公共头；
+  - 碰撞步抽成 common/GpuCollisionStep.cuh 的 `launchResidentCollisionPool`：目录判定、中心归约、清池、预抽签、重载/轻量归约、抽样准备和抽样发射两边共用；CHT 只在抽样前传入清零卡住颗粒计数的钩子，有限接触、沉积和配对传热修正仍在各自调用点之后。
+- FP32 覆盖目录 precision/fp32/common/thermal/ParticleGeometryAdapter.cuh 同步做了相同的字段替换。删除的文件：common/operators/updateDynamicHeavyPolicyKernel.cuh、common/operators/clearSplitPreInjectionBinsKernel.cuh。新增源码没有注释。
+
+### 结果
+
+- 构建：gasUGKP 9714ca609bc4f5f1，CHT 38ead5a8f359b089，均为 ptxas-min，与本地工作树的代码差异逐字节一致。
+- gas ABBA×2（共 8 次，A B B A 两轮），四次平均：
+
+  | 版本 | 常规前段 | 激活段 | 常规后段 | 整窗 | 墙钟 | 功率 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | A | 1.5889 | 2.5633 | 1.7281 | 1.8760 | 17.08 s | 249.9 W |
+  | 候选 | 1.0390 | 1.5061 | 1.0517 | 1.1598 | 10.98 s | 246.8 W |
+
+  - 各段单位为 ms/step。常规前段 −34.6%，激活段 −41.2%，常规后段 −39.1%，整窗 −38.2%，墙钟 −35.7%。
+  - 每次运行都分得开：整窗 A 1.8690–1.8816，候选 1.1544–1.1644；激活段 A 2.5546–2.5748，候选 1.4970–1.5200。
+  - 电耗估算 4267 → 2710 J。
+  - 每步能耗：A 249.9 W × 1.8760 ms ≈ 0.469 J，候选 246.8 W × 1.1598 ms ≈ 0.286 J，约 −39%。功率几乎不变而耗时降 38%，说明此前瓶颈主要是访存局部性而不是算力占用；提高功耗不应作为单独的优化目标。
+  - 跟踪：激活仍为 876 次。激活步 3884 → 2292 µs，未激活步 1873 → 1232 µs。激活步内 measure 432 → 53 µs，apply<true> 335 → 63 µs，apply<false> 187 → 52 µs，合作投影 791 → 686 µs。
+- 逐核来源（整窗每步平均，核忙时 1943.7 → 1204.3 µs）：颗粒–气相交换累加 459.8 → 172.5，弛豫 242.7 → 137.7，按单元散射 125.6 → 30.1，分段池任务 117.0 → 22.4，Poisson 抽样归约 82.6 → 31.2，碰撞中心归约 56.9 → 37.1。新增预抽签核 26.0，低频整理分摊 0.7。降幅最大的几项与预抽签无关，都是按单元遍历颗粒的核，主要收益应来自 gas 启用低频整理后的访存局部性；碰撞池部分是预抽签、空池跳过与局部性的叠加，未做分项消融，不能拆开。
+- gas 一致性（8 个 0.00174 帧）：
+  - 气相质量、总能、rhoDs 相对 A0 的差，A 组内在 1e−5 量级，候选组同量级（最大 1.7e−5）；颗粒数、θ、固相动量的波动与 A 组内同量级。
+  - 逐颗粒核对：无非法状态、单元越界、非有限值、负 θ、非正质量或重复编号；按单元重建的颗粒质量、x/y 动量、质量×粒径与场的相对 L1 差 3.5e−8 至 6.8e−8，两组无系统差别。
+  - epsilonS 最大值 0.5905–0.5937，没有单元超过 0.6，满足 0.63 上限。平动能 0.480–0.483 J，脉动能 2.94e−6 J，两组相同。
+  - 全程 CUDA Graph 捕获正常，返回 0。
+- CHT 回归（4 MPa、mr0p43、Sommerfeld 7.5、Cadh 30000，0.34 → 0.34156 s，ABBA×2，共同步段 4232000–4251000）：
+  - A 1.2045、候选 1.2047 ms/step（+0.01%），墙钟 32.53 / 32.59 s。该时段无激活段，CHT 本来已有整理和预抽签，这次统一不带来 CHT 收益，也没有回归。
+  - 8 次都是 7 次传热、1 次辐射，完成于 0.34156 s；DOM 收敛，源迭代 9 次；固体能量收敛，残差 ≤ 2.5e−9（限值 1e−7）。
+  - 界面五类壁面热流总和：A 组内两两相差最大 0.91%，候选相对 A0 为 0.34%–0.63%；固体局部温差最大值 A 组内 1.27–1.86 K，候选相对 A0 为 1.15–2.07 K、相对 A3 为 1.05–1.24 K；颗粒反射分量本身在 A 组内就有约 2 倍波动。判断为统计波动。
+- 编译中的问题：一处共用头文件在 CHT 中用到尚未声明的枚举，已在头文件内自行包含；目录清零函数被 CHT 设备核调用，改为 `__host__ __device__`。两处都在重编前修正，最终二进制来自同一份工作树。
+
+### 遗留风险
+
+- 38% 的 gas 整窗收益只在这一份 4 MPa 热态上证实，收益大小依赖颗粒数和单元内颗粒分布。逐核数据支持访存局部性是主要来源，低频整理与预抽签各自的贡献比例未验证，分项消融留作可选研究。
+- CHT 回归算例可能有边界颗粒源，baseOnly 复用路径在 CHT 中是否被走到，本节没有单独计数。
+- 固定床支撑冲量和移动床反作用没有单独输出，只用颗粒–场一致性和全域积分间接核对，没有逐步收支。
+- 多床单元并发时，8 个块槽可能不够，会回退到全局原子，不会出错，但收益可能下降。
+- 占用率配置（gas 的 heavyBlocksPerSm 与 CHT 的 heavyResidentBlocksPerSm 两套写法）和后输运压实仍是两份代码，本节只统一了池核的占用率查询。
+- legacy/applications/FSH 仍引用已删除的 updateDynamicHeavyPolicyKernel.cuh，该目录不参与构建，未改动。

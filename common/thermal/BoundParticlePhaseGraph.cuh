@@ -1,5 +1,6 @@
 #pragma once
 #include "gpu/ExecutionGraph.cuh"
+#include "ParticleSplitDirectory.cuh"
 
 namespace ugkp { namespace thermal {
 namespace bound_particle_detail {
@@ -42,12 +43,8 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
         try{
             state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
             state->preBaseDirectoryReady=base;
-#if GPU_DIRECTORY_HAS_BASE_ONLY
             state->csrTasksReady=base;state->csrPreparedDirectoryKind=base?int(HeavyDirectoryKind::baseOnly):-1;
-#else
-            state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
-#endif
-            state->splitPreDirectoryActive=0;
+            resetParticleSplitDirectory(*state);
             appendRecorded(physical,{},stream,[&]{
                 if(submitResidentThermalParticles(state,1.,1.))throw std::runtime_error(lastError);
                 finishParticlePhaseInterval<<<1,1,0,stream>>>(state->deviceState);
@@ -70,15 +67,11 @@ int acceptBoundParticleMirror(void* handle,const BoundParticleMirror& mirror){
     if(!state){setLastErrorText("missing bound particle mirror owner");return 1;}
     if(mirror.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
     state->preBaseDirectoryReady=mirror.baseReady;
-    state->splitPreDirectoryActive=0;
+    resetParticleSplitDirectory(*state);
 
 
-#if GPU_DIRECTORY_HAS_BASE_ONLY
     state->csrTasksReady=mirror.baseReady;
     state->csrPreparedDirectoryKind=mirror.baseReady?int(HeavyDirectoryKind::baseOnly):-1;
-#else
-    state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
-#endif
     state->particleGeometryDirty=false;state->particlePhaseGraphs.submitted=false;return 0;
 }
 }}

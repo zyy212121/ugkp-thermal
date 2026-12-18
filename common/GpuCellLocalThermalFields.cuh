@@ -2,31 +2,39 @@
 #include <type_traits>
 #include "wall/GpuColdWall1DHandles.cuh"
 #include "GpuParticleFields.cuh"
-#include "operators/swapParticlePointerDevice.cuh"
 
 
 template<bool HasContactAge, bool PackedCold1D>
 struct CellLocalThermalExtraFields
 {
-    template<class State>
-    static __host__ __device__ __forceinline__ void swap(State& s)
+    template<class State, class Pair>
+    static __host__ __device__ __forceinline__ void forEachColumn(State& s, Pair pair)
     {
-#define GPU_SWAP_FIELD(src, dest, unused) swapParticlePointerDevice(s.src, s.dest);
+#define GPU_PAIR_FIELD(src, dest, unused) pair(s.src, s.dest);
         if constexpr (HasContactAge)
         {
-            GPU_PARTICLE_FIELDS_SEPARATE_AGE(GPU_SWAP_FIELD)
+            GPU_PARTICLE_FIELDS_SEPARATE_AGE(GPU_PAIR_FIELD)
         }
-        GPU_PARTICLE_FIELDS_CONTACT_SCALAR(GPU_SWAP_FIELD)
+        GPU_PARTICLE_FIELDS_CONTACT_SCALAR(GPU_PAIR_FIELD)
         if (s.coldWallSolidificationEnabled != 0)
         {
             if constexpr (Foam::gpuWall::HasColdHandles<State>::value)
-                swapParticlePointerDevice(s.pColdHandle,s.compactPColdHandle);
+                pair(s.pColdHandle,s.compactPColdHandle);
             else {
-                GPU_PARTICLE_FIELDS_COLD1D_ARRAY(GPU_SWAP_FIELD)
-                GPU_PARTICLE_FIELDS_COLD1D_SCALAR(GPU_SWAP_FIELD)
+                GPU_PARTICLE_FIELDS_COLD1D_ARRAY(GPU_PAIR_FIELD)
+                GPU_PARTICLE_FIELDS_COLD1D_SCALAR(GPU_PAIR_FIELD)
             }
         }
-#undef GPU_SWAP_FIELD
+#undef GPU_PAIR_FIELD
+    }
+    template<class State>
+    static constexpr bool relocatable() { return Foam::gpuWall::HasColdHandles<State>::value; }
+    template<class State>
+    static __device__ __forceinline__ void remapPublished(State& s, const int* slot, unsigned first, unsigned stride)
+    {
+        const unsigned bound = *s.wallBoundParticleCountDevice;
+        for (unsigned i = first; i < bound; i += stride)
+            s.wallBoundParticleIndex[i] = slot[s.wallBoundParticleIndex[i]];
     }
     template<int Width, bool Packed, class Scalar>
     static __device__ __forceinline__ void copyArray

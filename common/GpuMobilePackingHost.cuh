@@ -117,11 +117,7 @@ int applyMobilePackingProjection
     GasHostPolicy::Time kernelDt = dt;
     // Capture the directory selected for this pre-transport graph branch.
     // Initial/rebuilt steps can use full bins even when other steps use split bins.
-#if GPU_DIRECTORY_HAS_BASE_ONLY
     const bool split = s->useSplitPreDirectory != 0;
-#else
-    const bool split = s->splitPreDirectoryActive != 0;
-#endif
     auto directory = !s->csrCellLocalPathEnabled ? PackingKickDirectory::scan
         : split ? PackingKickDirectory::split : PackingKickDirectory::full;
     void* cooperativeArguments[] = {&s->deviceState, &kernelDt, &directory};

@@ -10,6 +10,47 @@ __device__ __forceinline__ bool particleGroupLeader(int key)
 #endif
 }
 
+template<int N,int Slots=8>
+struct BlockKeySums
+{
+    int key[Slots];
+    double value[Slots][N];
+    __device__ __forceinline__ void clear()
+    {
+        for (int j=threadIdx.x;j<Slots;j+=blockDim.x)
+        {
+            key[j]=-1;
+            for (int n=0;n<N;++n) value[j][n]=0;
+        }
+        __syncthreads();
+    }
+    __device__ __forceinline__ bool add(int k,const double (&x)[N])
+    {
+        for (int j=0;j<Slots;++j)
+        {
+            int owner=*static_cast<volatile int*>(key+j);
+            if (owner<0)
+            {
+                owner=atomicCAS(key+j,-1,k);
+                if (owner<0) owner=k;
+            }
+            if (owner==k)
+            {
+                for (int n=0;n<N;++n) atomicAdd(&value[j][n],x[n]);
+                return true;
+            }
+        }
+        return false;
+    }
+    template<class Flush>
+    __device__ __forceinline__ void flush(Flush f)
+    {
+        __syncthreads();
+        for (int j=threadIdx.x;j<Slots;j+=blockDim.x)
+            if (key[j]>=0) f(key[j],value[j]);
+    }
+};
+
 template<unsigned Width,class Combine>
 __device__ __forceinline__ bool combineParticleCell(int c, Combine combine)
 {

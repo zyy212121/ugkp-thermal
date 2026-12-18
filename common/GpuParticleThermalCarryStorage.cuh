@@ -21,11 +21,3 @@ __device__ __forceinline__ void copyParticleThermalEnthalpyResidual(State& s,int
         out[dst]=s.pThermalEnthalpyResidual[i];
     }
 }
-template<class State>
-__host__ __device__ __forceinline__ void swapParticleThermalEnthalpyResidual(State& s,int){
-    if constexpr(sizeof(GpuReal)==sizeof(float)){
-        auto* tmp=s.pThermalEnthalpyResidual;
-        s.pThermalEnthalpyResidual=s.compactPThermalEnthalpyResidual;
-        s.compactPThermalEnthalpyResidual=tmp;
-    }
-}
