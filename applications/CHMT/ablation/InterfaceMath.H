@@ -278,7 +278,7 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
         input.suctionReference=suctionReference;
         input.suctionDiffusiveLoss=suctionDiffusiveLoss;
         auto config=p.wallModel;config.enableSst=p.enableSst;
-        if(thermalTrial)input.heatBalanceTarget=surfaceRelativeEnergyTolerance(p);
+        if(thermalTrial)input.heatBalanceTarget=EnergyReal(.5)*surfaceRelativeEnergyTolerance(p);
         config.turbulentPrandtl=p.sst.turbulentPrandtl;config.turbulentSchmidt=p.sst.turbulentSchmidt;
         ugkwp::gaswall::WallStatus status;
         ugkwp::gaswall::WallOutput<EnergyReal,Ns> localLayer;
