@@ -5,6 +5,8 @@
 #include <cstddef>
 
 namespace chmt { namespace dry {
+using PhysicalReal=double;
+using ThermalReal=double;
 
 
 

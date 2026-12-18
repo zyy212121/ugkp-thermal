@@ -1,11 +1,9 @@
 #ifndef CHMT_GPU_MATERIALSURFACEKERNELS_CUH
 #define CHMT_GPU_MATERIALSURFACEKERNELS_CUH
-#include "gpu/OrderedBisectionCuda.cuh"
 #include "ablation/DrySurfaceInterfaceMath.H"
 #include "../../../common/gasWall/WallCudaTeam.cuh"
 #include "../../../common/gpu/DeviceValue.cuh"
 namespace chmt {
-template<int Depth> using MaterialSurfaceRootTeam=ugkp::gpu::OrderedBisectionTeam<Depth,ugkwp::gaswall::detail::CudaWallWarpGroup>;
 struct MaterialSurfaceStatus {
     bool success=false,numericalFailure=true;
     DeviceStatus device{};
@@ -26,7 +24,7 @@ struct MaterialSurfaceView {
     WallFaceSample* wallOut=nullptr;
     MaterialSurfaceStatus* status=nullptr;
     void* wallWorkspaces=nullptr;
-    ugkwp::gaswall::WallOutput<Real,Ns>* wallTeamOutput=nullptr;
+    ugkwp::gaswall::WallOutput<PhysicalReal,Ns>* wallTeamOutput=nullptr;
     const PhysicsConfig* quietPhysics=nullptr;
     std::size_t workspaceStride=0;
     int workspaceCapacity=0,workers=0;
@@ -65,14 +63,13 @@ __global__ void evaluateMaterialSurfaceKernel(View binding,const PhysicsConfig* 
 
 
 
-template<class View,class Team=ugkwp::gaswall::detail::CudaWallTeam>
-__global__ __launch_bounds__(Team::width)
+template<class View>
+__global__ __launch_bounds__(ugkwp::gaswall::detail::CudaWallTeam::width)
 void evaluateMaterialSurfaceTeamKernel(View binding,const PhysicsConfig* physics) {
     const MaterialSurfaceView view=binding;
     const int worker=blockIdx.x;
     if(worker>=view.workers)return;
-    const Team team{};
-    if constexpr(SurfaceProbeExecution<Team>::count>1)team.template initialize<SurfacePhysicsResult>(view.workspaceStride);
+    const ugkwp::gaswall::detail::CudaWallTeam team{};
     for(std::size_t face=worker;face<std::size_t(view.count);face+=view.workers){
         MaterialSurfaceStatus status;
         if(view.active&&!view.active[face]){
@@ -88,10 +85,10 @@ void evaluateMaterialSurfaceTeamKernel(View binding,const PhysicsConfig* physics
             input.solid=input.solidBase=view.solid[cell];input.solidVolume=view.volumes[cell];
             input.solidLocalRate=view.materialRate?view.materialRate[cell]:SolidQ{};
         }
-        input.wallContext.workspace=static_cast<unsigned char*>(view.wallWorkspaces)+std::size_t(worker)*view.workspaceStride*SurfaceProbeExecution<Team>::count;
+        input.wallContext.workspace=static_cast<unsigned char*>(view.wallWorkspaces)+std::size_t(worker)*view.workspaceStride;
         input.wallContext.workspaceCapacity=view.workspaceCapacity;
         input.wallContext.failureStatus=&status.wall;
-        input.wallContext.teamOutput=view.wallTeamOutput+std::size_t(worker)*SurfaceProbeExecution<Team>::count;
+        input.wallContext.teamOutput=view.wallTeamOutput+std::size_t(worker);
         input.wallContext.teamDiagnostics=physics->diagnostics;
         input.wallContext.quietPhysics=view.quietPhysics;
         SurfacePhysicsResult result;

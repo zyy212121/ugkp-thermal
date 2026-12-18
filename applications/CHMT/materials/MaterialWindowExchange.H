@@ -2,21 +2,21 @@
 #include "core/HostState.H"
 #include "coupling/ExchangeLedger.H"
 #include "../../../common/gpu/ExtendedAccumulator.H"
+#include "../../../common/gpu/CompensatedArithmetic.H"
 #include <array>
 #include <type_traits>
 
 namespace chmt {
 template<class Number>
 class MaterialWindowSum {
-    using Storage=std::conditional_t<std::is_same_v<Number,float>,Number,ugkp::numerics::ExtendedAccumulator>;
+    using Storage=std::conditional_t<std::is_same_v<Number,float>,ugkp::gpu::CompensatedValue<Number>,ugkp::numerics::ExtendedAccumulator>;
     Storage sum_{};
 public:
     CHMT_HD void add(Number value){
-        if constexpr(std::is_same_v<Storage,Number>)sum_+=value;
-        else sum_.add(value);
+        sum_.add(value);
     }
     CHMT_HD Number value()const{
-        if constexpr(std::is_same_v<Storage,Number>)return sum_;
+        if constexpr(std::is_same_v<Number,float>)return sum_.high;
         else return Number(sum_.value());
     }
 };

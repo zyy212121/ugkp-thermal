@@ -32,13 +32,20 @@ CHMT_HD inline bool poreCorrections(const PhysicsConfig& p,PhysicalReal permeabi
     bool leftDonor,Amount& correction,PoreResponse& response) {
     const PhysicalReal donorVolume=leftDonor?leftVolume:rightVolume;
     const PhysicalReal donorDensity=leftDonor?left.poreDensity:right.poreDensity;
-    const PhysicalReal conductance=permeability>0&&spacing>0?permeability*area/(p.poreViscosity*spacing):0;
-    const PhysicalReal orthogonalAdvection=donorVolume>0?dt*conductance*absValue(PhysicalReal(left.pressure)-right.pressure)/donorVolume:0;
+    const Real conductance=permeability>0&&spacing>0
+        ?Real(permeability)*area/(Real(p.poreViscosity)*spacing):0;
+    const Real integratedConductance=Real(dt)*conductance;
+    const PhysicalReal orthogonalAdvection=donorVolume>0
+        ?PhysicalReal(integratedConductance*absValue(PhysicalReal(left.pressure)-right.pressure)/donorVolume):0;
     response.velocityDiagonal=orthogonalAdvection;
     const PhysicalReal baseDiagonal=PhysicalReal(1)+aleSensitivity+orthogonalAdvection;
     const PhysicalReal compositionDiagonal=baseDiagonal+dt*diffusionLoss;
-    const PhysicalReal pressureResponse=dt*conductance*donorDensity
-        *((leftVolume>0?left.temperature/leftVolume:0)+(rightVolume>0?right.temperature/rightVolume:0));
+    PhysicalReal pressureResponse=0;
+    if(integratedConductance!=0&&donorDensity!=0){
+        const Real weight=integratedConductance*donorDensity;
+        pressureResponse=PhysicalReal((leftVolume>0?weight*left.temperature/leftVolume:0)
+            +(rightVolume>0?weight*right.temperature/rightVolume:0));
+    }
     if(!(baseDiagonal>0)||!(compositionDiagonal>0)||!finite(compositionDiagonal)
         ||!finite(pressureResponse)||pressureResponse<0)return false;
 
@@ -114,7 +121,8 @@ CHMT_HD inline void applyFaceEnergy(const Face& face,EnergyReal flux,EnergyReal*
 struct CellThermal {EnergyReal anchor,minimum,capacity;};
 
 CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,PhysicalReal temperature,
-    Real volume,Real baseVolume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive){
+    Real volume,Real baseVolume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive,
+    int cell,const MaterialInventoryCarry* before=nullptr,const MaterialInventoryCarry* after=nullptr){
     for(int k=0;k<components;++k){
         if(!finite(mass[k])||mass[k]<-maxValue(p.tolerances.absoluteMass,
             PhysicalReal(32)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(initial[k]))){
@@ -133,8 +141,10 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
                 if(base.condensed[k]==0 && q.condensed[k]==0)continue;
                 const Real density=p.condensed[k].rho;
                 if(!(density>0))return "invalid condensed reference density";
-                occupied+=Real(base.condensed[k])/density;
-                change+=(Real(q.condensed[k])-Real(base.condensed[k]))/density;
+                const Real initialLow=before?Real(before->low[k]):0;
+                const Real deltaLow=after?Real(after->low[k])-initialLow:0;
+                occupied+=(Real(base.condensed[k])+initialLow)/density;
+                change+=((Real(q.condensed[k])-Real(base.condensed[k]))+deltaLow)/density;
             }
             if(!(occupied>0 && baseVolume>0 && volume>0))return "invalid initial condensed or mesh volume";
             const Real dilation=(volume-baseVolume)/baseVolume;
@@ -149,7 +159,7 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
         return "invalid coupled material temperature";
     }
     q.energy=EnergyReal(caloric.energy(PhysicalReal(temperature)));
-    if(!recoverMaterial(q,volume,p,primitive)){
+    if(!recoverMaterial(q,volume,p,primitive,nullptr,cell)){
         return "inadmissible implicit material constitutive state";
     }
     q.porosity=primitive.porosity;
@@ -182,7 +192,7 @@ CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const R
             right?maxValue(left[k],(*right)[k]):left[k],p.tolerances));
     }
     PoreResponse response;
-    if(right){
+    if(right&&(darcy||diffusion)){
         const auto& a=primitive[f.left];const auto& b=primitive[f.right];
         const bool leftDonor=darcy?f.darcyFromLeft:f.sweptFromLeft;
         if(!poreCorrections(p,split.permeability,a,b,a.porosity*PhysicalReal(volumes[f.left]),b.porosity*PhysicalReal(volumes[f.right]),

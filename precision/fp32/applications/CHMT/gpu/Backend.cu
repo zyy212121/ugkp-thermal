@@ -451,11 +451,15 @@ __global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real
     using Field=typename std::remove_reference<decltype(s.rho[c])>::type;
     using Energy=typename std::remove_reference<decltype(s.rhoE[c])>::type;
     const Field oldV=Field(oldVolume[c]),newV=Field(newVolume[c]);
-    s.rho[c]=(s.rho[c]*oldV)/newV;
+    const Field previous=s.rho[c];
+    s.rho[c]=(previous*oldV)/newV;
     s.rhoUx[c]=(s.rhoUx[c]*oldV)/newV;s.rhoUy[c]=(s.rhoUy[c]*oldV)/newV;s.rhoUz[c]=(s.rhoUz[c]*oldV)/newV;
     s.rhoE[c]=(s.rhoE[c]*Energy(oldVolume[c]))/Energy(newVolume[c]);
-    if(s.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy)
-        for(int j=0;j<Ns;++j){const int i=j*s.nCells+c;s.gasSpecies.rho[i]=(s.gasSpecies.rho[i]*oldV)/newV;}
+    if(s.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy){
+        auto* partial=s.gasSpecies.rho+c;
+        ugkwp::rescaleSpeciesInventory<Ns>(previous,s.rho[c],partial,s.nCells,partial,s.nCells,
+            [=](Field value){return (value*oldV)/newV;});
+    }
     if(s.sstConfigured){s.rhoK[c]=(s.rhoK[c]*Energy(oldVolume[c]))/Energy(newVolume[c]);s.rhoOmega[c]=(s.rhoOmega[c]*oldV)/newV;}
 }
 bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error){
@@ -573,6 +577,8 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     }
     b->hostTurbulenceModel=options.turbulenceModel;b->hostGasFluxScheme=options.fluxScheme;b->hostGasTimeIntegrator=options.timeIntegrator;
     for(auto kind:state.gasMesh.boundaryKind)if(kind==BoundaryKind::Periodic)b->hasPeriodicFaces=1;
+    b->host.residentParticles=b->particles.active();
+    b->residentAcceptedEndpoint=true;
     error.clear();return b.release();
 }
 void destroyBackend(Backend* backend)noexcept{delete backend;}

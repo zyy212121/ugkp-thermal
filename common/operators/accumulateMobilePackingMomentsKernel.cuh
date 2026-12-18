@@ -119,7 +119,7 @@ struct PackingMomentPass
         const auto dx = interiorDisplacement(s.puxOld[i] + s.pux[i],dt);
         const auto dy = interiorDisplacement(s.puyOld[i] + s.puy[i],dt);
         const auto dz = interiorDisplacement(s.puzOld[i] + s.puz[i],dt);
-        const double x=s.px[i],y=s.py[i],z=s.pz[i];
+        const double x=__ldcs(s.px+i),y=__ldcs(s.py+i),z=__ldcs(s.pz+i);
         const double x1=x+0.5*(s.puxOld[i]+s.pux[i])*dt;
         const double y1=y+0.5*(s.puyOld[i]+s.puy[i])*dt;
         const double z1=z+0.5*(s.puzOld[i]+s.puz[i])*dt;

@@ -37,10 +37,6 @@ __global__ void splitRecessionRows(RecessionFit fit,const HarmonicSweepDevicePro
     }
 }
 
-__device__ inline double sweepWarpSum(double v){
-    for(int step=16;step;step/=2)v+=__shfl_down_sync(0xffffffffu,v,step);
-    return __shfl_sync(0xffffffffu,v,0);
-}
 
 // Form B = sqrt(W) A (I - Q^T Q) without a dense null-space basis.
 // Q contains the orthonormal rows of the hard system in pivot order.
@@ -54,19 +50,19 @@ __global__ void projectRecessionRows(RecessionFit fit,const HarmonicSweepDeviceP
     double base=0,norm=0;
     for(int j=lane;j<n;j+=32){base+=row[j]*hard.delta[j];norm+=row[j]*row[j];}
     const double weight=::sqrt(input->scales[fit.ids[i]]);
-    base=sweepWarpSum(base);norm=sweepWarpSum(norm);
+    base=fullWarpSum(base);norm=fullWarpSum(norm);
     if(!lane)fit.rhs[i]=weight*(fit.rhs[i]-base);
     for(int pass=0;pass<2;++pass)for(int k=0;k<hard.status->rank;++k){
         const int p=hard.order[k];
         double a=0;
         for(int j=lane;j<n;j+=32)a+=hard.basis[q.index(p,j)]*row[j];
-        a=sweepWarpSum(a);
+        a=fullWarpSum(a);
         for(int j=lane;j<n;j+=32)row[j]-=a*hard.basis[q.index(p,j)];
     }
     double left=0;
     for(int j=lane;j<n;j+=32)left+=row[j]*row[j];
     const double eps=fmax(input->rankTolerance,64*std::numeric_limits<double>::epsilon());
-    const double gain=sweepWarpSum(left)>norm*eps*eps?weight:0;
+    const double gain=fullWarpSum(left)>norm*eps*eps?weight:0;
     for(int j=lane;j<n;j+=32){
         const double x=gain*row[j];
         row[j]=x;transpose[bt.index(j,i)]=x;
@@ -82,10 +78,10 @@ __global__ void bindRecessionTranspose(RecessionFit fit,const HarmonicSweepDevic
 __device__ inline double sweepBlockSum(double v){
     __shared__ double sums[32];
     const int lane=threadIdx.x%32;
-    v=sweepWarpSum(v);
+    v=fullWarpSum(v);
     if(!lane)sums[threadIdx.x/32]=v;
     __syncthreads();
-    double result=sweepWarpSum(lane<blockDim.x/32?sums[lane]:0.);
+    double result=fullWarpSum(lane<blockDim.x/32?sums[lane]:0.);
     __syncthreads();
     return result;
 }

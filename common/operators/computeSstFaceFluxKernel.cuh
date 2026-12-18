@@ -839,7 +839,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             {gasCellResidualDiagnostic(s,c,28,!ugkwp::gasFinite(beforeSum)?beforeSum:afterSum,rhoAfter);repairable=false;}
             if(fabs(afterSum-rhoAfter)>s.gasSpecies.densityClosureTolerance*fabs(rhoAfter))
                 gasCellResidualDiagnostic(s,c,28,afterSum,rhoAfter);
-            const GPU_OPERATOR_REAL targetSum=rhoAfter+(beforeSum-rhoBefore)*densityRatio;
+            const GPU_OPERATOR_REAL targetSum=rhoAfter+ugkwp::speciesMassDefect<Ns>(beforeSum,rhoBefore)*densityRatio;
             if(!ugkwp::gasFinite(targetSum)){gasCellResidualDiagnostic(s,c,28,targetSum,rhoAfter);repairable=false;}
             if(afterSum!=targetSum&&(!repairable||fabs(afterSum-targetSum)>bound))
                 gasCellResidualDiagnostic(s,c,28,afterSum,targetSum);
@@ -953,7 +953,9 @@ __global__ void blendGasConservativeStateKernel
 
 
         if(fabs(sumBlend-blendedDensity)>tol*fabs(blendedDensity))gasCellResidualDiagnostic(s,c,29,sumBlend,blendedDensity);
-        const GPU_OPERATOR_REAL target=blendedDensity+initialWeight*(sumInitial-s.rhoNext[c])+stageWeight*(sumStage-s.rho[c]);
+        const GPU_OPERATOR_REAL target=blendedDensity
+            +initialWeight*ugkwp::speciesMassDefect<reviewNs>(sumInitial,s.rhoNext[c])
+            +stageWeight*ugkwp::speciesMassDefect<reviewNs>(sumStage,s.rho[c]);
         constexpr GPU_OPERATOR_REAL eps=GPU_OPERATOR_REAL(0x1p-52);
         const GPU_OPERATOR_REAL bound=GPU_OPERATOR_R(8*reviewNs)*eps*(fabs(initialWeight*s.rhoNext[c])+fabs(stageWeight*s.rho[c]));
         if(!ugkwp::gasFinite(target)){gasCellResidualDiagnostic(s,c,29,target,blendedDensity);repairable=false;}

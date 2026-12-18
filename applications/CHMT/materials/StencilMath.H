@@ -70,10 +70,11 @@ namespace chmt {
         }
         return solution;
     }
-    CHMT_HD inline Real barthJespersen(Real value, Real lower, Real upper, Real increment) {
-        if (increment>0)return minValue(1, maxValue(0, (upper-value)/increment));
-        if (increment<0)return minValue(1, maxValue(0, (lower-value)/increment));
-        return 1;
+    template<class R>
+    CHMT_HD inline R barthJespersen(R value,R lower,R upper,R increment){
+        if(increment>0)return minValue(R(1),maxValue(R(0),(upper-value)/increment));
+        if(increment<0)return minValue(R(1),maxValue(R(0),(lower-value)/increment));
+        return R(1);
     }
 }
 #endif

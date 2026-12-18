@@ -349,7 +349,9 @@ static void buildGasWindowBatch(Backend& b,Backend::WindowGraph& graph){
     checked(cudaGraphCreate(&next.graph,0));
     appendGasWindowBatchImpl(b,next.graph,nullptr,true);
     bool updated=false;
-    if(graph.executable){
+    if(graph.executable&&bool(graph.radiationOwner)==bool(b.windowTransport)
+        &&bool(graph.implicitOwner)==bool(b.windowImplicit)&&graph.implicitSolve==b.windowImplicitSolve
+        &&graph.retainsHistory==b.historyArchive->retainsHistory()){
         cudaGraphExecUpdateResultInfo info{};
         const auto status=cudaGraphExecUpdate(graph.executable,next.graph,&info);
         if(status==cudaSuccess)updated=info.result==cudaGraphExecUpdateSuccess;

@@ -29,7 +29,7 @@ inline ParticleGasFlow particleGasFlow(const Gas& gas)
     return {gas.gradUzY,gas.gradUyZ,gas.gradUxZ,gas.gradUzX,gas.gradUyX,gas.gradUxY,
         gas.riemannBoundaryKind,gas.riemannBoundaryUFix,gas.riemannBoundaryTFix,
         gas.riemannBoundaryUx,gas.riemannBoundaryUy,gas.riemannBoundaryUz,gas.riemannBoundaryT,
-        layer.faceSlot,model.acceptedHistory,model.acceptedFrame,
+        layer.faceSlot,model.candidateHistory,model.candidateFrame,
         layer.enabled?layer.count:0,gas.sstWallTreatment};
 }
 }

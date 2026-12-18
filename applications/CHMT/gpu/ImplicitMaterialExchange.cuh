@@ -2,9 +2,9 @@ namespace implicitWindowGpu {
 using ugkp::diagnostics::DeviceContext;
 using ugkp::diagnostics::EntityKind;
 
-__device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,int index,Real value=0){
+__device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,int index,Real value=0,int component=-1){
     using namespace ugkp::diagnostics;
-    recordFatal(diagnostics,makeRecord(Code::InvalidPhysicalState,site,4,0,kind,index,-1,value));
+    recordFatal(diagnostics,makeRecord(Code::InvalidPhysicalState,site,4,0,kind,index,component,value));
 }
 
 __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const GasWindowProgress* progress,

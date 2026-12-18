@@ -1,6 +1,7 @@
 #pragma once
 #include "../GpuPrecisionTypes.H"
 #include "WallExecution.H"
+#include "../gpu/WarpReduction.cuh"
 namespace ugkwp { namespace gaswall { namespace detail {
 
 
@@ -20,8 +21,7 @@ struct CudaWallTeam {
         sync();return __shfl_sync(mask,int(value),0)!=0;
     }
     __device__ GpuReal sum(GpuReal value)const{
-        for(int offset=16;offset;offset/=2)value+=__shfl_down_sync(mask,value,offset);
-        return __shfl_sync(mask,value,0);
+        return ugkp::gpu::fullWarpSum(value);
     }
     __device__ GpuReal maximum(GpuReal value)const{
         for(int offset=16;offset;offset/=2){GpuReal other=__shfl_down_sync(mask,value,offset);value=value>other?value:other;}
@@ -32,8 +32,4 @@ struct CudaWallTeam {
     }
 };
 
-struct CudaWallWarpGroup:CudaWallTeam {
-    __device__ int rank()const{return int(threadIdx.x)&(wallWarpWidth-1);}
-    __device__ bool leader()const{return rank()==0;}
-};
 }}}

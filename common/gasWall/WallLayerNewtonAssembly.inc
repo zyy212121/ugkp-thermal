@@ -1,5 +1,11 @@
-template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool assembleJacobianNode(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N> UGKWP_GAS_HD inline void copyJacobianFlux(const LayerFlux<R,N>& flux,R* values){
+    for(int k=0;k<N;++k)values[k]=flux.species[k];
+    values[N]=flux.momentum[0];values[N+1]=flux.momentum[1];
+    values[N+2]=flux.energy;values[N+3]=flux.energyLow;
+}
+
+template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool assembleJacobianNode(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  WallWorkspace<R,N,M>& w,int j,int firstPass=0,int lastPass=N+4,bool sharedIntervals=false){
     constexpr int B=N+4;PerturbedLayerState<R,N> perturbed(w.state,j);
     CachedLayerRows<R,N,PerturbedLayerState<R,N>> cached(perturbed,j);
@@ -19,7 +25,7 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
     R sum=0;for(int k=3;k<N+2;++k)sum+=perturbed.row[k];
     R donorMass=R(1)-sum;int donor=-1;
     for(int k=3;k<N+2;++k)if(perturbed.row[k]>donorMass){donorMass=perturbed.row[k];donor=k;}
-    const bool algebraicSst=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst;
+    const bool algebraicSst=c.model==BoundaryLayerModel::EquilibriumOde&&!ctx.useSst(c);
     if(algebraicSst&&firstPass==0){w.diagonal[j][N+2][N+2]=R(1);w.diagonal[j][N+3][N+3]=R(1);}
     const int columns=algebraicSst?N+2:B;
     for(int pass=firstPass;pass<columns&&pass<lastPass;++pass){const int col=donor>=3?(pass==3?donor:(pass==donor?3:pass)):pass;
@@ -27,8 +33,8 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
         const R old=perturbed.row[col],oldDonor=transfer?perturbed.row[donor]:R(0);
         const R rootEpsilon=std::sqrt(std::numeric_limits<R>::epsilon());
         R variableScale=col==2?R(100):R(1);
-        if(c.enableSst&&col==N+2)variableScale=std::sqrt(max(R(1),in.matching.k))*rootEpsilon;
-        if(c.enableSst&&col==N+3)variableScale=rootEpsilon/std::sqrt(in.matching.omega);
+        if(ctx.useSst(c)&&col==N+2)variableScale=std::sqrt(max(R(1),in.matching.k))*rootEpsilon;
+        if(ctx.useSst(c)&&col==N+3)variableScale=rootEpsilon/std::sqrt(in.matching.omega);
         R h=rootEpsilon*max(abs(old),variableScale);
         if(species){h=min(h,donorMass/R(4));if(col==donor)h=-h;}
         bool valid=false;R rows[3][B]{};const int start=j>0?j-1:0,end=j+1<c.nodes?j+1:c.nodes-1;
@@ -50,7 +56,7 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
         perturbed.row[col]=old;if(transfer)perturbed.row[donor]=oldDonor;
         if(!valid)return false;
         if(actualStep==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,2418,actualStep,0,col);
-        bool zeroSignal=c.enableSst&&col==N+2&&old!=R(0);
+        bool zeroSignal=ctx.useSst(c)&&col==N+2&&old!=R(0);
         if(zeroSignal)for(int i=start;i<=end;++i)
             if(rows[i-start][N+2]!=w.residual[i][N+2])zeroSignal=false;
         R opposite[3][B]{};R denominator=actualStep;
@@ -75,17 +81,22 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
     return true;
 }
 
-template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
+template<class R,int N,int M,class TableReal,class Team=SerialWallTeam,bool AllowSst>
 UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,WallWorkspace<R,N,M>& w,const Team& team=Team{}){
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,const Team& team=Team{},bool hasFluxes=false){
     constexpr int B=N+4;
-    for(int entry=team.rank();entry<c.nodes*B*B;entry+=team.size()) {
-        const int column=entry%B;
-        const int row=(entry/B)%B;
-        const int node=entry/(B*B);
-        if(column==0) w.delta[node][row]=-w.residual[node][row];
-        w.lower[node][row][column]=w.diagonal[node][row][column]=w.upper[node][row][column]=R(0);
+    if(hasFluxes){
+        for(int i=team.rank();i+1<c.nodes;i+=team.size()){
+            LayerFlux<R,N> flux;
+            loadIntervalFlux(w.upper[i],flux);
+            copyJacobianFlux(flux,w.trial[i]);
+        }
+        team.sync();
     }
+    for(int entry=team.rank();entry<c.nodes*B;entry+=team.size())
+        w.delta[entry/B][entry%B]=-w.residual[entry/B][entry%B];
+    for(int entry=team.rank();entry<B*B;entry+=team.size())
+        w.upper[c.nodes-1][entry/B][entry%B]=R(0);
     team.sync();bool valid=true;
     if constexpr(std::is_same<Team,SerialWallTeam>::value){
         for(int j=0;j<c.nodes;++j)if(!assembleJacobianNode(in,c,ctx,w,j)){valid=false;break;}
@@ -95,9 +106,9 @@ UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
             if(!assembleJacobianNode(in,c,ctx,w,j)){valid=false;break;}
         if(!team.all(valid))return false;
     }else{
-        const int columns=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst?N+2:B;
-        bool share=false;
-        if(!c.enableSst){
+        const int columns=c.model==BoundaryLayerModel::EquilibriumOde&&!ctx.useSst(c)?N+2:B;
+        bool share=hasFluxes;
+        if(!share&&!ctx.useSst(c)){
             const int face=team.rank();
             if(face+1<c.nodes){
                 auto base=in;
@@ -105,14 +116,7 @@ UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
                 base.model.thermo.diagnostics=nullptr;
                 LayerFlux<R,N> flux;
                 valid=intervalFlux(base,c,ctx,w.state[face],w.state[face+1],w.y[face],w.y[face+1],flux);
-                if(valid){
-                    R* values=w.trial[face];
-                    for(int k=0;k<N;++k)values[k]=flux.species[k];
-                    values[N]=flux.momentum[0];
-                    values[N+1]=flux.momentum[1];
-                    values[N+2]=flux.energy;
-                    values[N+3]=flux.energyLow;
-                }
+                if(valid)copyJacobianFlux(flux,w.trial[face]);
             }
             team.sync();
             share=team.all(valid);

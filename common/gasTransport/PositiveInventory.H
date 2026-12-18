@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <cstddef>
 #include <type_traits>
 #include <limits>
 #if defined(__CUDACC__)
@@ -12,6 +13,44 @@ namespace ugkwp {
 
 
 
+
+template<int Species,class R>
+UGKP_INVENTORY_HD inline R speciesMassDefect(R sum,R density)
+{
+    const R difference=sum-density;
+    constexpr R tolerance=R(Species)*std::numeric_limits<R>::epsilon();
+    return std::abs(difference)<=tolerance*density?R(0):difference;
+}
+
+template<int Species,class R,class Scale>
+UGKP_INVENTORY_HD inline void rescaleSpeciesInventory(
+    R before,R after,const R* source,std::size_t inStride,R* result,std::size_t outStride,Scale scale)
+{
+    R oldSum=0,newSum=0;
+    bool admissible=before>R(0)&&after>R(0);
+    for(int j=0;j<Species;++j)
+    {
+        const R a=source[j*inStride],b=scale(a);
+        result[j*outStride]=b;
+        admissible=admissible&&a>=R(0)&&b>=R(0);
+        oldSum+=a;
+        newSum+=b;
+    }
+    if(!admissible||speciesMassDefect<Species>(newSum,after)==R(0)
+        ||speciesMassDefect<Species>(oldSum,before)!=R(0))return;
+    constexpr R bound=R(2*Species+4)*std::numeric_limits<R>::epsilon();
+    if(!(std::abs(newSum-after)<=bound*after))return;
+    R largest=0,independent=0;
+    std::size_t dependent=0;
+    for(int j=0;j<Species;++j)
+    {
+        const R x=result[j*outStride];
+        if(x>largest){independent+=largest;largest=x;dependent=j*outStride;}
+        else independent+=x;
+    }
+    const R replacement=after-independent;
+    if(replacement>=R(0)&&std::abs(replacement-largest)<=bound*after)result[dependent]=replacement;
+}
 
 template<class R,class Volume,class Time>
 UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt,R outflow)

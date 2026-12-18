@@ -122,9 +122,11 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
     const bool wallFunction = s->hostTurbulenceModel == 3
         && ugkwp::gaswall::usesAlgebraicWallFunction(k.flow.wallTreatment);
     const bool layerProfile = k.flow.layerProfile();
-    k.faces = wallFunction
-      ? reinterpret_cast<const void*>(publishParticleNearWallFaceKernel<true>)
-      : reinterpret_cast<const void*>(publishParticleNearWallFaceKernel<false>);
+    k.faces = layerProfile
+      ? reinterpret_cast<const void*>(publishParticleNearWallFaceKernel<false, true>)
+      : wallFunction
+      ? reinterpret_cast<const void*>(publishParticleNearWallFaceKernel<true, false>)
+      : reinterpret_cast<const void*>(publishParticleNearWallFaceKernel<false, false>);
     if (k.mode == 0)
     {
         bindParticleGasCouplingDispersion<ParticleCellMeanGas, false>(s);

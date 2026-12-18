@@ -1,5 +1,7 @@
 #include "PolyhedralGeometry.H"
+#include "HarmonicSweepCorrection.H"
 #include "WorkPlan.H"
+#include "WarpReduction.cuh"
 #include "ResidentStageGeometry.H"
 #include "StageGeometryMath.H"
 #include "ResidentSurfaceGeometry.H"
@@ -150,11 +152,12 @@ __device__ bool usableWallBox(Point p,const WallBox& box){
     const double safe=maximumDistance/8;
     return box.safe&&finite(p)&&fabs(p.x)<=safe&&fabs(p.y)<=safe&&fabs(p.z)<=safe;
 }
-__device__ double wallBoxLowerBound(Point p,const WallBox& box){
+__device__ double wallBoxLowerBound(Point p,const WallBox& box,double* squared=nullptr){
     if(!usableWallBox(p,box))return -1;
     const double x=fmax(0.,fmax(box.lo.x-p.x,p.x-box.hi.x));
     const double y=fmax(0.,fmax(box.lo.y-p.y,p.y-box.hi.y));
     const double z=fmax(0.,fmax(box.lo.z-p.z,p.z-box.hi.z));
+    if(squared)*squared=x*x+y*y+z*z;
     return nextafter(fmax(x,fmax(y,z)),0.);
 }
 
@@ -232,6 +235,52 @@ __device__ bool wallTriangleBeyond(Point p,Point a,Point b,Point c,double best){
     return std::isfinite(estimate)&&std::isfinite(scale)&&estimate-1e-7*scale>best;
 }
 
+__global__ void findWallSeeds(int count,const Point* centres,int wallCount,const WallBox* boxes,
+    WallDistanceResult* output,const int* coordinatesDiffer){
+    const int cell=blockIdx.x;
+    if(cell>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
+    const Point centre=centres[cell];
+    const double ceiling=wallSeedCeiling(centre,boxes,wallCount);
+    double nearest=maximumDistance,lower=maximumDistance;
+    int seed=INT_MAX,previous=INT_MAX;
+    bool regular=true;
+    visitWallCandidates(centre,boxes,wallCount,ceiling,[&](int i){
+        double squared=0;
+        const double bound=wallBoxLowerBound(centre,boxes[i],&squared);
+        regular=regular&&bound>=0&&std::isfinite(squared);
+        if(bound>=0&&bound<lower){lower=bound;previous=i;}
+        if(squared<nearest){nearest=squared;seed=i;}
+        return false;
+    });
+    constexpr unsigned mask=0xffffffffu;
+    if(!__all_sync(mask,regular)){nearest=lower;seed=previous;}
+    for(int step=warpSize/2;step;step/=2){
+        const double other=__shfl_down_sync(mask,nearest,step);
+        const int index=__shfl_down_sync(mask,seed,step);
+        if(other<nearest||(other==nearest&&index<seed)){nearest=other;seed=index;}
+    }
+    if(!threadIdx.x)output[cell].invalidFace=seed;
+}
+__global__ void boundWallSeeds(int count,TopologyView t,const Point* points,const Point* centres,
+    const int* walls,WallDistanceResult* output,const int* coordinatesDiffer){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if(cell>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
+    const int seed=output[cell].invalidFace;
+    double upper=maximumDistance;
+    bool invalid=false;
+    if(seed!=INT_MAX){
+        const int face=walls[seed],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
+        const Point centre=centres[cell];
+        for(int j=begin+1;j+1<end;++j){
+            const double q=extended::triangleDistance(centre,points[t.facePoints[begin]],
+                points[t.facePoints[j]],points[t.facePoints[j+1]]);
+            if(!std::isfinite(q))invalid=true;
+            else if(q<upper)upper=q;
+        }
+    }
+    output[cell].distance=upper;
+    if(invalid)output[cell].invalidFace=~seed;
+}
 __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,const Point* centres,
     int wallCount,const int* walls,const WallBox* boxes,WallDistanceResult* output,CoincidentWallDistance reuse={}){
     const int cell=blockIdx.x;if(cell>=count)return;
@@ -239,31 +288,15 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
         if(!threadIdx.x)output[cell]=reuse.previous[cell];
         return;
     }
-    __shared__ int seedWall,seedInvalid;
     extern __shared__ double distance[];int* invalid=reinterpret_cast<int*>(distance+blockDim.x);
 
 
-    double lower=maximumDistance;int seed=INT_MAX;
     const Point centre=centres[cell];
-    const double seedCeiling=wallSeedCeiling(centre,boxes,wallCount);
-    visitWallCandidates(centre,boxes,wallCount,seedCeiling,[&](int i){
-        const double bound=wallBoxLowerBound(centre,boxes[i]);
-        if(bound>=0&&bound<lower){lower=bound;seed=i;}
-        return false;
-    });
-    distance[threadIdx.x]=lower;invalid[threadIdx.x]=seed;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){const int half=(active+1)/2;if(threadIdx.x<active-half&&
-        (distance[threadIdx.x+half]<distance[threadIdx.x]||
-         (distance[threadIdx.x+half]==distance[threadIdx.x]&&invalid[threadIdx.x+half]<invalid[threadIdx.x]))){
-        distance[threadIdx.x]=distance[threadIdx.x+half];invalid[threadIdx.x]=invalid[threadIdx.x+half];}__syncthreads();}
-    if(!threadIdx.x){double upper=maximumDistance;
-        seedWall=invalid[0];seedInvalid=0;
-        if(invalid[0]!=INT_MAX){const int face=walls[invalid[0]],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
-            for(int j=begin+1;j+1<end;++j){const double q=extended::triangleDistance(centres[cell],points[t.facePoints[begin]],points[t.facePoints[j]],points[t.facePoints[j+1]]);
-                if(!std::isfinite(q))seedInvalid=1;else if(q<upper)upper=q;}}
-        distance[0]=upper;
-    }
-    __syncthreads();double best=distance[0];__syncthreads();int firstInvalid=INT_MAX;
+    const int prepared=output[cell].invalidFace;
+    const bool seedInvalid=prepared<0;
+    const int seedWall=seedInvalid?~prepared:prepared;
+    double best=output[cell].distance;
+    int firstInvalid=INT_MAX;
     visitWallCandidates(centre,boxes,wallCount,nextafter(best,maximumDistance),[&](int i){
         if(wallBoxOutsideRadius(centre,boxes[i],nextafter(best,maximumDistance)))return false;
         // Visit surviving groups in the original order for this lane, including
@@ -288,6 +321,29 @@ __global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,
         if(invalid[threadIdx.x+half]<invalid[threadIdx.x])invalid[threadIdx.x]=invalid[threadIdx.x+half];}__syncthreads();}
     if(!threadIdx.x){WallDistanceResult result;result.distance=wallCount?distance[0]:0;
         if(invalid[0]!=INT_MAX)result.invalidFace=walls[invalid[0]];output[cell]=result;}
+}
+__global__ void emptyWallDistances(int count,WallDistanceResult* output,CoincidentWallDistance reuse){
+    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
+    if(cell<count)output[cell]=(reuse.coordinatesDiffer&&!*reuse.coordinatesDiffer)
+        ?reuse.previous[cell]:WallDistanceResult{};
+}
+void evaluateWallDistances(int count,TopologyView t,const Point* points,const Point* centres,int wallCount,
+    const int* walls,const WallBox* boxes,WallDistanceResult* output,cudaStream_t stream,CoincidentWallDistance reuse={}){
+    if(!count)return;
+    const int width=workPlan().cellBlockThreads,reduce=workPlan().reductionBlockThreads;
+    const int blocks=1+(count-1)/width;
+    if(!wallCount){
+        emptyWallDistances<<<blocks,width,0,stream>>>(count,output,reuse);
+        checked(cudaGetLastError());
+        return;
+    }
+    findWallSeeds<<<count,wallGroupSize,0,stream>>>(count,centres,wallCount,boxes,output,reuse.coordinatesDiffer);
+    checked(cudaGetLastError());
+    boundWallSeeds<<<blocks,width,0,stream>>>(count,t,points,centres,walls,output,reuse.coordinatesDiffer);
+    checked(cudaGetLastError());
+    wallDistanceKernel<<<count,reduce,reduce*(sizeof(double)+sizeof(int)),stream>>>(count,t,points,centres,
+        wallCount,walls,boxes,output,reuse);
+    checked(cudaGetLastError());
 }
 struct MotionControl {double residual=0,tolerance=0;int iterations=0,maximumIterations=0,active=0,errorPoint=INT_MAX;};
 template<class Points>
@@ -382,8 +438,9 @@ __device__ __forceinline__ void gatherMotion(const double* partial,double* aggre
     sum=aggregate[0];
     if constexpr(WithMaximum)maximum=aggregate[1];
 }
-__global__ void solveMotion(int count,const int* offsets,const int* neighbours,const double* weights,const double* total,
-    const unsigned char* fixed,const PointSlide* slide,Point* displacement,Point* residual,Point* direction,Point* product,double* partial,int* errors,MotionControl* control){
+template<bool Multi>
+__device__ __forceinline__ void motionIterations(int count,const int* offsets,const int* neighbours,const double* weights,const double* total,
+    const unsigned char* fixed,const PointSlide* slide,Point* displacement,Point* residual,Point* direction,Point* product,double* partial,int* errors,MotionControl* control,int* remaining){
     auto grid=cooperative_groups::this_grid();const int index=blockIdx.x*blockDim.x+threadIdx.x,stride=blockDim.x*gridDim.x;
     extern __shared__ double shared[];
     __shared__ double aggregate[2];
@@ -414,38 +471,107 @@ __global__ void solveMotion(int count,const int* offsets,const int* neighbours,c
     gatherMotion<true>(second,aggregate,rz,metric);
     int iterations=0;
     bool active=*(volatile int*)&control->errorPoint==INT_MAX&&maximumIterations>0&&!(metric<=tolerance);
-    while(active){
+    if constexpr(Multi){
+        if(!index&&!active)atomicSub(remaining,1);
+        grid.sync();
+    }
+    const volatile int* pending=remaining;
+    while(Multi?*pending>0:active){
         double local=0;
-        for(int p=index;p<count;p+=stride){
+        if(active)for(int p=index;p<count;p+=stride){
             if(fixed[p])continue;
             Point sum;for(int k=offsets[p];k<offsets[p+1];++k)sum+=direction[neighbours[k]]*weights[k];
             const Point d=direction[p],q=d*total[p]-sum;product[p]=q;local+=motionDot(d,q);
         }
-        reduceMotion<false>(shared,local,0,first);grid.sync();
-        double dq=0,unused=0;gatherMotion<false>(first,aggregate,dq,unused);
-        const double alpha=rz/dq;
+        if(active)reduceMotion<false>(shared,local,0,first);
+        grid.sync();
         double next=0,largest=0;
-        for(int p=index;p<count;p+=stride){
-            if(fixed[p])continue;
-            const int mate=motionMate(slide,p);
-            Point step=slideMotion(product[p],slide,p);if(mate>=0)step=step+slideMotion(product[mate],slide,mate);
-            const Point u=displacement[p]+direction[p]*alpha,r=residual[p]-step*alpha,z=r/motionDiagonal(total,slide,p);
-            displacement[p]=u;residual[p]=r;
-            if(!finite(u)||!finite(z)){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
-            if(mate<0||p<mate)next+=motionDot(r,z);const double size=magnitude(z);if(largest<size)largest=size;
-        }
-        reduceMotion<true>(shared,next,largest,second);grid.sync();
-        double rzNext=0;gatherMotion<true>(second,aggregate,rzNext,metric);
-        ++iterations;
-        active=*(volatile int*)&control->errorPoint==INT_MAX&&!(metric<=tolerance)&&iterations<maximumIterations;
         if(active){
-            const double beta=rzNext/rz;
-            for(int p=index;p<count;p+=stride)if(!fixed[p])direction[p]=residual[p]/motionDiagonal(total,slide,p)+direction[p]*beta;
-            grid.sync();
+            double dq=0,unused=0;gatherMotion<false>(first,aggregate,dq,unused);
+            const double alpha=rz/dq;
+            for(int p=index;p<count;p+=stride){
+                if(fixed[p])continue;
+                const int mate=motionMate(slide,p);
+                Point step=slideMotion(product[p],slide,p);if(mate>=0)step=step+slideMotion(product[mate],slide,mate);
+                const Point u=displacement[p]+direction[p]*alpha,r=residual[p]-step*alpha,z=r/motionDiagonal(total,slide,p);
+                displacement[p]=u;residual[p]=r;
+                if(!finite(u)||!finite(z)){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
+                if(mate<0||p<mate)next+=motionDot(r,z);const double size=magnitude(z);if(largest<size)largest=size;
+            }
+            reduceMotion<true>(shared,next,largest,second);
         }
-        rz=rzNext;
+        grid.sync();
+        if(active){
+            double rzNext=0;gatherMotion<true>(second,aggregate,rzNext,metric);
+            ++iterations;
+            active=*(volatile int*)&control->errorPoint==INT_MAX&&!(metric<=tolerance)&&iterations<maximumIterations;
+            if(active){
+                const double beta=rzNext/rz;
+                for(int p=index;p<count;p+=stride)if(!fixed[p])direction[p]=residual[p]/motionDiagonal(total,slide,p)+direction[p]*beta;
+            }
+            rz=rzNext;
+            if constexpr(Multi){
+                if(!index&&!active)atomicSub(remaining,1);
+            }
+        }
+        if(Multi||active)grid.sync();
     }
     if(!index){control->residual=metric;control->iterations=iterations;control->active=0;}
+}
+__global__ void solveMotion(int count,const int* offsets,const int* neighbours,const double* weights,const double* total,
+    const unsigned char* fixed,const PointSlide* slide,Point* displacement,Point* residual,Point* direction,Point* product,double* partial,int* errors,MotionControl* control){
+    motionIterations<false>(count,offsets,neighbours,weights,total,fixed,slide,displacement,residual,direction,product,partial,errors,control,nullptr);
+}
+
+struct SweepMotionBatch {
+    const HarmonicSweepDeviceProblem* input;
+    const HarmonicSweepStatus* state;
+    int* remaining;
+    int first;
+    int width;
+    __device__ int lane()const{return (state->mode-first)%width;}
+};
+__global__ void prepareSweepMotionBatch(int count,SweepMotionBatch batch,const int* preErrors,const unsigned char* fixed,
+    Point* displacement,int* errors,MotionControl* control,int limit){
+    if(batch.lane()||batch.state->error)return;
+    const int group=blockIdx.y,col=batch.state->mode+group,p=blockDim.x*blockIdx.x+threadIdx.x;
+    if(p==0){
+        if(!group)*batch.remaining=batch.width;
+        auto& progress=control[group];progress={};
+        progress.tolerance=batch.input->harmonicTolerance;
+        progress.maximumIterations=col<batch.input->columns?limit:0;
+    }
+    if(p<count){
+        const int at=group*count+p;errors[at]=preErrors[p];
+        Point value{};
+        if(fixed[p]&&col<batch.input->columns){
+            const auto mode=batch.input->modes[col];
+            if(p==mode.point||p==mode.partner)value=mode.displacement;
+        }
+        displacement[at]=value;
+    }
+}
+__global__ void solveSweepMotionBatch(int count,const int* offsets,const int* neighbours,const double* weights,const double* total,
+    const unsigned char* fixed,const PointSlide* slide,Point* displacement,Point* residual,Point* direction,Point* product,double* partial,int* errors,MotionControl* control,SweepMotionBatch batch){
+    if(batch.lane()||batch.state->error)return;
+    const int group=blockIdx.y,base=count*group;
+    motionIterations<true>(count,offsets,neighbours,weights,total,fixed,slide,displacement+base,residual+base,
+        direction+base,product+base,partial+4*gridDim.x*group,errors+base,control+group,batch.remaining);
+}
+__global__ void publishSweepMotion(int count,SweepMotionBatch batch,const unsigned char* fixed,const Point* displacement,
+    const MotionControl* control,const int* errors,const Point* old,Point* result,HarmonicDeviceStatus* status){
+    if(batch.state->error)return;
+    const int lane=batch.lane(),p=blockIdx.x*blockDim.x+threadIdx.x,off=count*lane;
+    const auto c=control[lane];
+    if(!p){
+        HarmonicDeviceStatus report;report.residual=c.residual;report.iterations=c.iterations;
+        if(c.errorPoint!=INT_MAX){report.errorPoint=c.errorPoint;report.errorKind=errors[off+c.errorPoint];}
+        *status=report;
+    }
+    if(p<count){
+        const auto original=old[p],u=displacement[off+p];
+        result[p]=c.errorPoint!=INT_MAX?original:fixed[p]?u:(original+u)-original;
+    }
 }
 template<class Kernel> int cooperativeBlocks(Kernel kernel,int requested,int threads,std::size_t shared=0){
     int perSm=0,device=0,sms=0;checked(cudaGetDevice(&device));checked(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device));
@@ -539,9 +665,8 @@ void ResidentPolyhedralGeometry::rebuild(const Point* points,void* streamHandle,
         }
         rebuildCellsKernel<<<(d.cells+workPlan().cellBlockThreads-1)/workPlan().cellBlockThreads,workPlan().cellBlockThreads,0,stream>>>(d.cells,t,points,d.area.pointer,d.cell.pointer,d.centre.pointer);
         checked(cudaGetLastError());
-        wallDistanceKernel<<<d.cells,workPlan().reductionBlockThreads,workPlan().reductionBlockThreads*(sizeof(double)+sizeof(int)),stream>>>(d.cells,t,points,d.centre.pointer,d.wallCount,
-            d.wallFaces,d.boxes.pointer,d.distance.pointer,reuse);
-        checked(cudaGetLastError());
+        evaluateWallDistances(d.cells,t,points,d.centre.pointer,d.wallCount,
+            d.wallFaces,d.boxes.pointer,d.distance.pointer,stream,reuse);
     }
 }
 void ResidentPolyhedralGeometry::sweep(const Point* old,const Point* endpoint,void* streamHandle){
@@ -765,7 +890,8 @@ std::vector<WallDistanceResult> PolyhedralGeometry::wallDistance(const Topology&
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfer);d.topology(t);d.points.upload(p,d.transfer);
     d.centres.upload(centres,d.transfer);d.walls.upload(walls,d.transfer);const int count=centres.size();d.distance.reserve(count);
     if(count)d.prepareWallBoxes(walls.size());
-    if(count)wallDistanceKernel<<<count,workPlan().reductionBlockThreads,workPlan().reductionBlockThreads*(sizeof(double)+sizeof(int)),d.stream>>>(count,d.view(),d.points.pointer,d.centres.pointer,walls.size(),d.walls.pointer,d.wallBoxes.pointer,d.distance.pointer);
+    evaluateWallDistances(count,d.view(),d.points.pointer,d.centres.pointer,walls.size(),
+        d.walls.pointer,d.wallBoxes.pointer,d.distance.pointer,d.stream);
     std::vector<WallDistanceResult> result;d.distance.download(result,count,d.transfer);d.transfer.finish();return result;
 }
 std::vector<SweepResult> PolyhedralGeometry::sweep(const Topology& t,const std::vector<Point>& p,const std::vector<Point>& endpoint){
@@ -782,7 +908,8 @@ std::vector<EdgeResult> PolyhedralGeometry::surfaceEdges(const Topology& t,const
     std::vector<EdgeResult> out;d.edgeResult.download(out,count,d.transfer);d.transfer.finish();return out;
 }
 struct HarmonicPointMotion::Implementation {
-    int count,blocks,maximumIterations;double tolerance;bool externalGeometryUsed=false;
+    int count,blocks,maximumIterations,width=1;double tolerance;bool externalGeometryUsed=false;
+    Array<int> remaining;
     cudaStream_t stream=nullptr;PinnedTransferQueue transfer;
     Array<Point> points,boundary,displacement,residual,direction,product,result;Array<int> offsets,neighbours,preErrors,errors;Array<unsigned char> fixed;Array<PointSlide> slide;
     Array<double> weights,total,partial,wallStiffness;Array<MotionControl> control;Array<HarmonicDeviceStatus> status;
@@ -792,16 +919,52 @@ struct HarmonicPointMotion::Implementation {
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);}
     ~Implementation(){transfer.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
     void initialize(const std::vector<Point>& p,const std::vector<int>& row,const std::vector<int>& adjacent,
-        const std::vector<unsigned char>& mask,const std::vector<PointSlide>& constraints,const std::vector<double>& stiffness){
+        const std::vector<unsigned char>& mask,const std::vector<PointSlide>& constraints,const std::vector<double>& stiffness,
+        int columns=1){
+        if(!stiffness.empty()&&stiffness.size()!=p.size())throw std::invalid_argument("wall stiffness shape mismatch");
+        if(mask.size()!=p.size()||row.size()!=p.size()+1||row.front()!=0||std::size_t(row.back())!=adjacent.size())
+            throw std::invalid_argument("harmonic motion CSR shape mismatch");
+        if(!constraints.empty()&&constraints.size()!=p.size())throw std::invalid_argument("harmonic motion slide shape mismatch");
+        if(columns>1&&count){
+            const int threads=workPlan().reductionBlockThreads;
+            const int resident=cooperativeBlocks(solveSweepMotionBatch,INT_MAX,threads,motionSharedBytes(threads));
+            constexpr int rowsPerThread=8;
+            const int full=1+(count-1)/threads;
+            const int balanced=std::max(1+(full-1)/rowsPerThread,resident/columns);
+            const int capacity=std::min({columns,INT_MAX/count,65535});
+            const int batch=std::min(capacity,resident/balanced);
+            width=std::max(1,std::min(capacity,resident/blocks));
+            if(batch>width){blocks=balanced;width=batch;}
+        }
         PinnedTransferQueue::Operation operation(transfer);
         slide.upload(constraints,transfer);wallStiffness.upload(stiffness,transfer);
         points.upload(p,transfer);offsets.upload(row,transfer);neighbours.upload(adjacent,transfer);fixed.upload(mask,transfer);
-        for(auto* array:{&boundary,&displacement,&residual,&direction,&product,&result})array->reserve(count);
-        for(auto* array:{&preErrors,&errors})array->reserve(count);
-        total.reserve(count);weights.reserve(adjacent.size());partial.reserve(4*blocks);control.reserve(1);status.reserve(1);
+        if(columns==1)boundary.reserve(count);
+        if(width>1)remaining.reserve(1);
+        for(auto* array:{&displacement,&residual,&direction,&product})array->reserve(count*width);
+        result.reserve(count);preErrors.reserve(count);errors.reserve(count*width);
+        total.reserve(count);weights.reserve(adjacent.size());partial.reserve(std::size_t(4)*blocks*width);
+        control.reserve(width);status.reserve(1);
         if(count)weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(count,points.pointer,offsets.pointer,neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallStiffness.pointer);
         transfer.finish();
 
+    }
+
+    HarmonicDeviceView batchModes(const HarmonicSweepDeviceProblem* input,const HarmonicSweepStatus* state,
+        const Point* old,int first,cudaStream_t s){
+        SweepMotionBatch batch{input,state,remaining.pointer,first,width};
+        const int threads=workPlan().reductionBlockThreads,n=(count-1)/threads+1;
+        prepareSweepMotionBatch<<<dim3(n,width),threads,0,s>>>(count,batch,preErrors.pointer,fixed.pointer,
+            displacement.pointer,errors.pointer,control.pointer,maximumIterations);
+        checked(cudaGetLastError());
+        void* arguments[]={&count,&offsets.pointer,&neighbours.pointer,&weights.pointer,&total.pointer,
+            &fixed.pointer,&slide.pointer,&displacement.pointer,&residual.pointer,&direction.pointer,&product.pointer,&partial.pointer,&errors.pointer,&control.pointer,&batch};
+        checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveSweepMotionBatch),dim3(blocks,width),threads,
+            arguments,motionSharedBytes(threads),s));
+        publishSweepMotion<<<n,threads,0,s>>>(count,batch,fixed.pointer,displacement.pointer,control.pointer,errors.pointer,
+            old,result.pointer,status.pointer);
+        checked(cudaGetLastError());
+        return {result.pointer,status.pointer};
     }
     HarmonicDeviceView enqueue(const Point* inputPoints,const Point* inputBoundary,
         const double* inputTolerance,bool represented,
@@ -832,11 +995,11 @@ struct HarmonicPointMotion::Implementation {
 HarmonicPointMotion::HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,const std::vector<int>& neighbours,
     const std::vector<unsigned char>& fixed,double tolerance,int maximumIterations,const std::vector<PointSlide>& slide,
     const std::vector<double>& wallStiffness):data_(new Implementation(points.size(),tolerance,maximumIterations)){
-    if(!wallStiffness.empty()&&wallStiffness.size()!=points.size())throw std::invalid_argument("wall stiffness shape mismatch");
-    if(fixed.size()!=points.size()||offsets.size()!=points.size()+1||offsets.front()!=0||std::size_t(offsets.back())!=neighbours.size())
-        throw std::invalid_argument("harmonic motion CSR shape mismatch");
-    if(!slide.empty()&&slide.size()!=points.size())throw std::invalid_argument("harmonic motion slide shape mismatch");
     data_->initialize(points,offsets,neighbours,fixed,slide,wallStiffness);
+}
+HarmonicPointMotion::HarmonicPointMotion(const HarmonicSweepDefinition& problem)
+    :data_(new Implementation(problem.points.size(),problem.harmonicTolerance,problem.harmonicMaximumIterations)){
+    data_->initialize(problem.points,problem.offsets,problem.neighbours,problem.fixed,problem.slide,{},int(problem.modes.size()));
 }
 HarmonicPointMotion::~HarmonicPointMotion()=default;
 HarmonicDeviceView HarmonicPointMotion::solveDevice(const Point* points,const Point* boundary,
@@ -887,11 +1050,17 @@ HarmonicResult HarmonicPointMotion::solve(const std::vector<Point>& boundary,boo
 
 namespace {
 using QrControl=MinimumNormDeviceStatus;
-// Independent matrix timings favour row parallelism once there are at least
-// twice as many rows as columns. Keep the column team for near-square and
-// wide systems. A graph replay can change this shape within its capacity.
 __host__ __device__ bool qrParallelRows(int rows,int columns){
     return columns>0&&rows/2>=columns;
+}
+
+constexpr int qrLaneColumns=16;
+__host__ __device__ bool qrWarpRows(int rows,int columns){
+    return columns>=32&&columns<=32*qrLaneColumns&&rows>=32;
+}
+
+__device__ bool qrColumnMajor(int rows,int columns){
+    return qrParallelRows(rows,columns)&&!qrWarpRows(rows,columns);
 }
 
 struct QrLayout {
@@ -902,7 +1071,7 @@ struct QrLayout {
 };
 template<bool Resident>
 __device__ QrLayout qrLayout(int rows,int columns){
-    if(Resident&&qrParallelRows(rows,columns))return {1,std::size_t(rows)};
+    if(Resident&&qrColumnMajor(rows,columns))return {1,std::size_t(rows)};
     return {std::size_t(columns),1};
 }
 __device__ double qrDot(const double* a,const double* b,int columns,std::size_t step){
@@ -924,26 +1093,68 @@ __device__ void updateQrRows(int nr,int nc,QrLayout layout,double* matrix,
     const double pivotRhs=rhs[rank];
     for(std::size_t i=std::size_t(rank)+1+worker;i<std::size_t(nr);i+=workers){
         double* row=matrix+layout.index(order[i],0);
-        double lengthSquared=0;
+        double projection=0;
+        if(!lane)projection=qrDot(row,pivot,nc,step);
         for(int pass=0;pass<2;++pass){
-            double projection=0;
-            if(!lane)projection=qrDot(row,pivot,nc,step);
             if constexpr(Team){
                 if(!lane)sharedProjection=projection;
                 __syncthreads();projection=sharedProjection;
             }
+            double dot=0;
             for(int j=lane;j<nc;j+=lanes){
                 const auto col=j*step;
-                row[col]-=projection*pivot[col];
-                if constexpr(!Team){if(pass==1)lengthSquared+=row[col]*row[col];}
+                const double x=pivot[col],v=row[col]-projection*x;
+                row[col]=v;
+                if constexpr(!Team)dot+=v*(pass?v:x);
             }
             if(!lane)rhs[i]-=projection*pivotRhs;
-            if constexpr(Team){__syncthreads();}
+            if constexpr(Team){
+                __syncthreads();
+                if(!lane)projection=qrDot(row,pass?row:pivot,nc,step);
+            }else projection=dot;
         }
-        if constexpr(Team){
-            if(!lane)norm[i]=qrDot(row,row,nc,step);
-            __syncthreads();
-        }else norm[i]=lengthSquared;
+        if(!lane)norm[i]=projection;
+        if constexpr(Team)__syncthreads();
+    }
+}
+template<int Items>
+__device__ __forceinline__ void projectQrWarps(int nr,int nc,double* matrix,
+    const int* order,double* rhs,double* norm,int rank){
+    const int lane=threadIdx.x&31;
+    const int worker=(blockIdx.x*blockDim.x+threadIdx.x)/32;
+    const int workers=gridDim.x*(blockDim.x/32);
+    const double* pivot=matrix+std::size_t(order[rank])*nc;
+    const double pivotRhs=rhs[rank];
+    for(std::size_t i=std::size_t(rank)+1+worker;i<std::size_t(nr);i+=workers){
+        double* row=matrix+std::size_t(order[i])*nc;
+        double values[Items];
+        double dot=0;
+        #pragma unroll
+        for(int k=0;k<Items;++k){
+            const int col=k*32+lane;
+            values[k]=col<nc?row[col]:0;
+            if(col<nc)dot+=values[k]*pivot[col];
+        }
+        double right=lane?0:rhs[i];
+        #pragma unroll
+        for(int pass=0;pass<2;++pass){
+            const double projection=fullWarpSum(dot);
+            right-=projection*pivotRhs;
+            dot=0;
+            #pragma unroll
+            for(int k=0;k<Items;++k){
+                const int col=k*32+lane;
+                if(col<nc){
+                    const double x=pivot[col];
+                    values[k]-=projection*x;
+                    dot+=values[k]*(pass?values[k]:x);
+                }
+            }
+        }
+        #pragma unroll
+        for(int k=0;k<Items;++k)if(k*32+lane<nc)row[k*32+lane]=values[k];
+        const double length=fullWarpSum(dot);
+        if(!lane){rhs[i]=right;norm[i]=length;}
     }
 }
 template<bool Resident,class Rows,class Columns>
@@ -954,13 +1165,6 @@ __global__ void qrNorms(Rows rows,Columns columns,const double* matrix,double* n
     for(int j=0;j<nc;++j){const double x=matrix[layout.index(i,j)];
         if(!isfinite(x)){invalid[i]=1;break;}sum+=x*x;}
     norm[i]=sum;if(!isfinite(sum))invalid[i]=1;
-}
-template<class Rows,class Columns>
-__global__ void qrInitialize(Rows rows,Columns columns,const double* norm,const int* invalid,QrControl* c){
-    const int nr=rows,nc=columns;
-    *c={};for(int i=0;i<nr;++i){if(invalid[i]){c->error=1;return;}
-        const double length=sqrt(norm[i]);if(c->largest<length)c->largest=length;}
-    c->active=nr>0&&nc>0;
 }
 // The serial scan keeps rank when norm[rank] is NaN and takes the first
 // row on equal norms. Seed every lane with rank and merge with that tie rule.
@@ -993,8 +1197,28 @@ __device__ int qrPivotRow(int rank,int rows,const double* norm,int* warpWinner){
     }
     return row;
 }
+template<class Rows,class Columns>
+__global__ void qrInitialize(Rows rows,Columns columns,const double* norm,const int* invalid,QrControl* c){
+    const int nr=rows,nc=columns;
+    __shared__ int warpWinner[32];
+    bool bad=false;
+    for(int i=threadIdx.x;i<nr;i+=blockDim.x)bad|=invalid[i]!=0;
+    const int error=__syncthreads_or(bad);
+    if(error||!nr){
+        if(!threadIdx.x){
+            *c={};
+            for(int i=0;i<nr;++i){
+                if(invalid[i]){c->error=1;return;}
+                c->largest=fmax(c->largest,sqrt(norm[i]));
+            }
+        }
+        return;
+    }
+    const int row=qrPivotRow(0,nr,norm,warpWinner);
+    if(!threadIdx.x){*c={};c->largest=sqrt(norm[row]);c->active=nc>0;}
+}
 template<bool Resident,class Rows,class Columns,class Tolerance>
-__global__ void __maxnreg__(40) solveQr(Rows rows,Columns columns,Tolerance rankTolerance,double* matrix,double* norm,int* order,double* rhs,double* delta,QrControl* c){
+__global__ void solveQr(Rows rows,Columns columns,Tolerance rankTolerance,double* matrix,double* norm,int* order,double* rhs,double* delta,QrControl* c){
     const int nr=rows,nc=columns;const double tolerance=rankTolerance;
     const auto layout=qrLayout<Resident>(nr,nc);
     __shared__ double projection;
@@ -1020,7 +1244,14 @@ __global__ void __maxnreg__(40) solveQr(Rows rows,Columns columns,Tolerance rank
         grid.sync();if(!c->active)break;
         for(int j=index;j<nc;j+=stride){double& x=matrix[layout.index(order[c->rank],j)];x/=c->length;delta[j]+=x*rhs[c->rank];}
         grid.sync();
-        if(qrParallelRows(nr,nc))updateQrRows<false>(nr,nc,layout,matrix,order,rhs,norm,c->rank,projection);
+        if(qrWarpRows(nr,nc)&&blockDim.x%32==0)
+        {
+            if(nc<=32*4)projectQrWarps<4>(nr,nc,matrix,order,rhs,norm,c->rank);
+            else if(nc<=32*8)projectQrWarps<8>(nr,nc,matrix,order,rhs,norm,c->rank);
+            else if(nc<=32*12)projectQrWarps<12>(nr,nc,matrix,order,rhs,norm,c->rank);
+            else projectQrWarps<qrLaneColumns>(nr,nc,matrix,order,rhs,norm,c->rank);
+        }
+        else if(qrParallelRows(nr,nc))updateQrRows<false>(nr,nc,layout,matrix,order,rhs,norm,c->rank,projection);
         else updateQrRows<true>(nr,nc,layout,matrix,order,rhs,norm,c->rank,projection);
         grid.sync();if(!index){++c->rank;c->active=c->rank<nr&&c->rank<nc;}grid.sync();
     }
@@ -1041,7 +1272,7 @@ __global__ void copyQrProblem(const MinimumNormDeviceProblem* operation,double* 
     const auto problem=*operation;const std::size_t entries=std::size_t(problem.rows)*problem.columns;
     const auto index=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x,stride=std::size_t(blockDim.x)*gridDim.x;
     if(problem.matrix!=matrix){
-        if(qrParallelRows(problem.rows,problem.columns)){
+        if(qrColumnMajor(problem.rows,problem.columns)){
             const auto layout=qrLayout<true>(problem.rows,problem.columns);
             for(std::size_t i=index;i<entries;i+=stride){
                 const int row=int(i/problem.columns),column=int(i%problem.columns);
@@ -1055,13 +1286,13 @@ __global__ void copyQrProblem(const MinimumNormDeviceProblem* operation,double* 
 __global__ void qrShapeStatus(const int* invalid,QrControl* control){if(*invalid){control->error=1;control->active=0;}}
 }
 struct ResidentDenseMinimumNorm::Implementation {
-    int rows=0,columns=0,blocks=1;
+    int rows=0,columns=0,blocks=1,threads=workPlan().sparseBlockThreads;
     Array<double> matrix,rhs,norm,delta;Array<int> order,invalid,shapeInvalid;
     Array<QrControl> control;Array<MinimumNormDeviceProblem> operation;
     Implementation(int nr,int nc):rows(nr),columns(nc){
         if(nr<0||nc<0||(nc&&std::size_t(nr)>std::numeric_limits<std::size_t>::max()/sizeof(double)/std::size_t(nc)))
             throw std::invalid_argument("resident minimum-norm capacity is not representable");
-        const int threads=workPlan().sparseBlockThreads;
+        fitWorkBlock("gpuSparseBlockThreads",threads,solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>);
         const int rowBlocks=1+(std::max(1,nr)-1)/threads;
         const int teamBlocks=nc?int(std::min<std::int64_t>(nr,2LL*nc-1)):0;
         blocks=cooperativeBlocks(solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>,
@@ -1079,14 +1310,14 @@ MinimumNormDeviceView ResidentDenseMinimumNorm::view()const{
 void ResidentDenseMinimumNorm::solve(const MinimumNormDeviceProblem* input,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);
     prepareQrProblem<<<1,1,0,stream>>>(input,d.rows,d.columns,d.operation.pointer,d.shapeInvalid.pointer);
-    copyQrProblem<<<d.blocks,workPlan().sparseBlockThreads,0,stream>>>(d.operation.pointer,d.matrix.pointer,d.rhs.pointer,d.delta.pointer);
+    copyQrProblem<<<d.blocks,d.threads,0,stream>>>(d.operation.pointer,d.matrix.pointer,d.rhs.pointer,d.delta.pointer);
     DeviceValue<int> nr{&d.operation.pointer->rows},nc{&d.operation.pointer->columns};
     DeviceValue<double> tolerance{&d.operation.pointer->rankTolerance};
     if(d.rows)qrNorms<true><<<(d.rows-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(nr,nc,d.matrix.pointer,d.norm.pointer,d.order.pointer,d.invalid.pointer);
-    qrInitialize<<<1,1,0,stream>>>(nr,nc,d.norm.pointer,d.invalid.pointer,d.control.pointer);
+    qrInitialize<<<1,d.threads,0,stream>>>(nr,nc,d.norm.pointer,d.invalid.pointer,d.control.pointer);
     qrShapeStatus<<<1,1,0,stream>>>(d.shapeInvalid.pointer,d.control.pointer);
     void* arguments[]={&nr,&nc,&tolerance,&d.matrix.pointer,&d.norm.pointer,&d.order.pointer,&d.rhs.pointer,&d.delta.pointer,&d.control.pointer};
-    checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>),d.blocks,workPlan().sparseBlockThreads,arguments,0,stream));
+    checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>),d.blocks,d.threads,arguments,0,stream));
     checked(cudaGetLastError());
 }
 namespace {
@@ -1097,15 +1328,18 @@ __global__ void planarValues(int count,Input input,Polynomial* out){
     if(p.planarCount>=0)count=p.planarCount;
     if(i<count)out[i]=planarPolynomial(p.old,p.endpoint,p.planar[i]);
 }
+__device__ inline void linearizeSweepRow(int i,int faceCount,int planarCount,TopologyView t,
+    const SweepLinearizationDeviceInput& p,const int* faces,double* out,std::size_t stride){
+    if(i<faceCount)out[i*stride]=sweepDerivative(t,p.old,p.endpoint,p.mode,faces[i])/p.scales[i];
+    else if(i<faceCount+(p.planarCount<0?planarCount:p.planarCount)){const int j=i-faceCount;if(j>=planarCount)return;const auto plane=p.planar[j];
+        const auto polynomial=planarPolynomial(p.old,p.endpoint,plane,p.mode);
+        for(int k=0;k<3;++k)out[(faceCount+3*j+k)*stride]=polynomial.value[k]/plane.scale;}
+}
 template<class Input>
 __global__ void linearizationColumn(int faceCount,int planarCount,TopologyView t,Input input,
     const int* faces,double* out){
     const SweepLinearizationDeviceInput p=input;if(!p.active||p.planarCount< -1||p.planarCount>planarCount)return;
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;
-    if(i<faceCount)out[i]=sweepDerivative(t,p.old,p.endpoint,p.mode,faces[i])/p.scales[i];
-    else if(i<faceCount+(p.planarCount<0?planarCount:p.planarCount)){const int j=i-faceCount;if(j>=planarCount)return;const auto plane=p.planar[j];
-        const auto polynomial=planarPolynomial(p.old,p.endpoint,plane,p.mode);
-        for(int k=0;k<3;++k)out[faceCount+3*j+k]=polynomial.value[k]/plane.scale;}
+    linearizeSweepRow(blockIdx.x*blockDim.x+threadIdx.x,faceCount,planarCount,t,p,faces,out,1);
 }
 template<class Input>
 __global__ void accumulateMode(int count,Input input,Point* correction){
@@ -1229,6 +1463,8 @@ std::vector<Point> SweepLinearization::correction(){auto& d=*data_;PinnedTransfe
 
 namespace ugkp { namespace gpu {
 void fitGeometryBlocks(WorkPlan& work){
+    fitWorkBlock("gpuCellBlockThreads",work.cellBlockThreads,geometry::boundWallSeeds);
+    fitWorkBlock("gpuReductionBlockThreads",work.reductionBlockThreads,geometry::wallDistanceKernel,sizeof(double)+sizeof(int));
     fitWorkBlock("gpuCellBlockThreads",work.cellBlockThreads,geometry::certifyTrajectory);
     fitWorkBlock("gpuFaceBlockThreads",work.faceBlockThreads,geometry::surfaceEdgesKernel);
     fitWorkBlock("gpuFaceBlockThreads",work.faceBlockThreads,geometry::surfaceEdgeMetrics);

@@ -1,6 +1,6 @@
 #ifndef CHMT_MATERIALS_ENERGY_STENCIL_MATH_H
 #define CHMT_MATERIALS_ENERGY_STENCIL_MATH_H
-#include "core/Types.H"
+#include "materials/StencilMath.H"
 namespace chmt { namespace materialEnergyStencil {
 using Scalar=EnergyReal;
 struct Vec3 {Scalar x=0,y=0,z=0;};
@@ -83,12 +83,7 @@ CHMT_HD inline Vec3 localVector(chmt::Vec3 v){return {Scalar(v.x),Scalar(v.y),Sc
         }
         return solution;
     }
-    CHMT_HD inline Scalar barthJespersen(Scalar value, Scalar lower, Scalar upper, Scalar increment) {
-        if (increment>0)return minValue(1, maxValue(0, (upper-value)/increment));
-        if (increment<0)return minValue(1, maxValue(0, (lower-value)/increment));
-        return 1;
-    }
-
+    using chmt::barthJespersen;
 CHMT_HD inline Scalar limiter(Scalar value,Scalar lower,Scalar upper,Scalar increment){
     const Scalar scale=maxValue(absValue(value),maxValue(absValue(lower),absValue(upper)));
     const Scalar roundoff=64*std::numeric_limits<Scalar>::epsilon()*scale;

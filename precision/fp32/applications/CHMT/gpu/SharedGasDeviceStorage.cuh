@@ -722,7 +722,11 @@ public:
             const bool inlet=mesh.gasBoundary?ugkp::boundary::prescribesInflow(mesh.gasBoundary->faces[f]):b==BoundaryKind::Inlet;
             if(boundaryRebound)fixedY[f]=mesh.gasBoundary&&mesh.gasBoundary->faces[f].compositionMode>=0?mesh.gasBoundary->faces[f].compositionMode:inlet;
             if(boundaryRebound)for(int s=0;s<Ns;++s)Y[s*nf+f]=w.Y[s];
-            kMode[f]=omegaMode[f]=inlet?1:0;
+            if(!mesh.sstPatchModes.empty()&&n<0&&mesh.gasBoundary
+                &&mesh.gasBoundary->faces[f].geometry==int(ugkp::boundary::Geometry::Standard)){
+                const auto modes=mesh.sstPatchModes.at(mesh.boundaryPatch.at(f));
+                kMode[f]=modes[0];omegaMode[f]=modes[1];
+            }else kMode[f]=omegaMode[f]=inlet?1:0;
             if(mesh.boundarySst.size()==nf){kBoundary[f]=mesh.boundarySst[f].k;omegaBoundary[f]=mesh.boundarySst[f].omega;}
         }
 #define PUT(Name,Source) if(!upload(view_.Name,Source))return false
@@ -756,7 +760,8 @@ public:
         if(!state.gasVoidFraction.empty()&&state.gasVoidFraction.size()!=n){error="gas phase fraction count differs from gas cells";return false;}
         if(!state.gasTemperature.empty()&&state.gasTemperature.size()!=n){error="missing supplied gas temperature backing";return false;}if(view_.sstConfigured&&n&&state.sst.empty()){error="missing supplied SST inventory";return false;}std::vector<GpuReal> rho(n),px(n),py(n),pz(n),energy(n),species(Ns*n),k(n),omega(n);
         for(std::size_t c=0;c<n;++c){const auto& q=state.gas[c];const PhysicalReal v=PhysicalReal(gasPhaseVolume(state,c));
-            for(int s=0;s<Ns;++s)species[s*n+c]=q.species[s]/v;
+            ugkwp::rescaleSpeciesInventory<Ns>(q.mass,q.mass/v,q.species,1,species.data()+c,n,
+                [v](auto value){return value/v;});
             rho[c]=q.mass/v;px[c]=q.momentum.x/v;py[c]=q.momentum.y/v;pz[c]=q.momentum.z/v;energy[c]=q.energy/GpuReal(v);
             if(view_.sstConfigured){k[c]=state.sst[c].rhoK/EnergyReal(v);omega[c]=state.sst[c].rhoOmega/v;}
         }
@@ -792,7 +797,10 @@ public:
         if(view_.gasVolumeFraction)state.gasVoidFraction=std::move(fraction);
         auto candidate=state.gas;candidate.resize(n);
         for(std::size_t c=0;c<n;++c){auto& q=candidate[c];const PhysicalReal v=PhysicalReal(gasPhaseVolume(state,c));q.mass=rho[c]*v;q.momentum={px[c]*v,py[c]*v,pz[c]*v};q.energy=energy[c]*GpuReal(v);
-            for(int s=0;s<Ns;++s)q.species[s]=view_.gasSpecies.mode==ugkwp::GasMode::SingleLegacy?(s==activeSpecies_?q.mass:0):species[s*n+c]*v;
+            if(view_.gasSpecies.mode==ugkwp::GasMode::SingleLegacy){
+                for(int s=0;s<Ns;++s)q.species[s]=s==activeSpecies_?q.mass:0;
+            }else ugkwp::rescaleSpeciesInventory<Ns>(rho[c],q.mass,species.data()+c,n,q.species,1,
+                [v](auto value){return value*v;});
         }
         auto sst=state.sst;
         if(view_.sstConfigured){

@@ -45,7 +45,7 @@ __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
     const auto& v=*state;const int index=blockIdx.x*blockDim.x+threadIdx.x;
     if(index>=cellCount)return;const int cell=cells[index];
     PhysicalReal demand[Ns]{},other[Ns]{},demandMass=0,otherMass=0;
-    const PhysicalReal phase=v.gasVolumeFraction?v.gasVolumeFraction[cell]:1;
+    const PhysicalReal phase=ugkwp::gasCellAperture(v,cell);
     const PhysicalReal volume=v.gasGeometry.enabled?PhysicalReal(v.gasGeometry.oldVolume[cell]):v.V[cell];
     for(int j=0;j<v.cellPlaneCount[cell];++j){
         const int f=v.cellFaceId[v.cellPlaneStart[cell]+j];const int slot=faceSlot[f];
@@ -120,7 +120,7 @@ __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const in
         dirty=dirty||in.velocity[0]!=velocity.x||in.velocity[1]!=velocity.y||in.velocity[2]!=velocity.z;
         in.velocity[0]=velocity.x;in.velocity[1]=velocity.y;in.velocity[2]=velocity.z;
         const Real ratio=geometry[slot].area/v.magSf[face];
-        for(int k=0;k<Ns;++k){const Real flux=(w.speciesRate[k]+w.poreRate[k])*ratio;
+        for(int k=0;k<Ns;++k){const PhysicalReal flux=PhysicalReal((w.speciesRate[k]+w.poreRate[k])*ratio);
             dirty=dirty||in.massFlux[k]!=flux;in.massFlux[k]=flux;}
         if(changed)changed[wallSlot]=dirty;
     }
@@ -189,7 +189,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     record.raw.energy=-(a.energy+c.energy)/EnergyReal(dt);
 
 
-    const PhysicalReal phase=v.gasVolumeFraction?v.gasVolumeFraction[v.faceOwner[face]]:1;
+    const PhysicalReal phase=ugkwp::gasCellAperture(v,v.faceOwner[face]);
     auto flux=record.raw*(PhysicalReal(1)/phase);
     flux.energy=record.raw.energy/EnergyReal(phase);
     v.gasPhiRho[face]=flux.mass;v.gasPhiRhoUx[face]=flux.momentum.x;v.gasPhiRhoUy[face]=flux.momentum.y;
@@ -215,13 +215,14 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     EnergyReal denominator=raw.energy,numerator=now.energy;
     if(absValue(raw.mass)>absValue(denominator)){denominator=raw.mass;numerator=now.mass;}
     for(int s=0;s<Ns;++s)if(absValue(raw.species[s])>absValue(denominator)){denominator=raw.species[s];numerator=now.species[s];}
-    const PhysicalReal phase=state->gasVolumeFraction?state->gasVolumeFraction[state->faceOwner[faces[slot]]]:1;
+    const PhysicalReal phase=ugkwp::gasCellAperture(*state,state->faceOwner[faces[slot]]);
     const EnergyReal scale=denominator==0?EnergyReal(1):numerator*EnergyReal(phase)/denominator;
     auto primary=scaledIntervalPacket(record.rates.primary,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);primary.consumerMask=ConsumeGas;
     auto pore=scaledIntervalPacket(record.rates.pore,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);pore.consumerMask=ConsumeGas;
     addIntervalPacket(record.primary,primary);addIntervalPacket(record.pore,pore);
     const auto& motion=physics->meshMotion;
     const int f=faces[slot];
+    ugkwp::balanceFullAreaWallPressure(*state,f,phase);
     const PhysicalVec3 sf={state->Sfx[f],state->Sfy[f],state->Sfz[f]};
     const PhysicalReal area=state->magSf[f];
     const bool erode=motion.gasShear.rate>0&&record.ablating;

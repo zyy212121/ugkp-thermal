@@ -17,6 +17,7 @@ struct HostMesh {
 
 
     std::vector<ThermalBoundaryKind> thermalBoundary{};
+    std::vector<std::array<unsigned char,2>> sstPatchModes{};
     std::vector<SstPrimitive> boundarySst{};std::vector<std::uint64_t> faceIds{};
     std::uint64_t geometryVersion=0,topologyHash=0;
 };
@@ -52,11 +53,10 @@ struct GasSstIntegralAudit {
 
 
 
-struct HostDynamicState {
+struct HostFieldState {
     Real nextDt=0,lastAcceptedDt=0;
     int stepsSinceCourant=-1;
     Real radiationTime=0;
-    ugkp::exchange::ParticleEddyHistory particleEddies;
     std::vector<int> particleSourceFaces;
     std::vector<Real> particleSourceResidualMass;
     SurfaceMesh surface{};
@@ -64,7 +64,7 @@ struct HostDynamicState {
     std::vector<GasQ> gas{};std::vector<SolidQ> solid{};
     std::vector<MaterialInventoryCarry> checkpointCarry{};
     std::vector<Real> gasTemperature{};
-    std::vector<SurfaceFront> surfaceFront{};std::vector<ParticleQ> particles{};std::vector<SstQ> sst{};
+    std::vector<SurfaceFront> surfaceFront{};std::vector<SstQ> sst{};
 
 
 
@@ -79,6 +79,10 @@ struct HostDynamicState {
 
     GasSstIntegralAudit gasSstAudit{};
     Real time=0;std::uint64_t acceptedSteps=0,rejectedSteps=0,commitSequence=0;Budget budget{};
+};
+struct HostDynamicState : HostFieldState {
+    ugkp::exchange::ParticleEddyHistory particleEddies;
+    std::vector<ParticleQ> particles{};
 };
 struct HostState : HostDynamicState {
     std::array<HostStageGeometry,2> gasStages{},solidStages{};

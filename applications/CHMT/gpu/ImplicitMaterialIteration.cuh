@@ -56,7 +56,7 @@ __global__ void startCells(IterationView v){
         auto received=exchange.mass[k];received.add(before);const PhysicalReal after=received.value();
         const PhysicalReal roundoff=PhysicalReal(8)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(before);
         if(!finite(after)||after<-maxValue(roundoff,PhysicalReal(v.physics->tolerances.absoluteMass))){
-            fail(v.diagnostics,38521,EntityKind::Cell,c,after);return;
+            fail(v.diagnostics,38521,EntityKind::Cell,c,after,k);return;
         }
         fixed[k]=maxValue(PhysicalReal(0),after);
     }
@@ -143,7 +143,8 @@ __global__ void prepareState(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     if constexpr(CorrectDry)reconstructDryInventory(v,c,transport,reactions);
     if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
-        v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c])){
+        v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c],c,
+        CorrectDry?v.committedCarry+c:nullptr,CorrectDry?v.trialCarry+c:nullptr)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
     }
     auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];

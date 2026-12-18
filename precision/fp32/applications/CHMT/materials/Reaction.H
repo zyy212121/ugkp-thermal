@@ -48,10 +48,10 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const 
     if (hasThermalExpansion(p.meshMotion.policy) && occupied>0) {
         // The material follows its moving control volume; dilation preserves its pore fraction.
         phi=q.porosity;
-        conductivity*=((1-phi)*volume)/occupied;
     }
     if (!(occupied>0)||!clipPhysicsMassFraction(p,phi,3822,index))
         return failStatus(status,ErrorCode::Inventory,index,phi,ErrorLocation::Cell);
+    if(hasThermalExpansion(p.meshMotion.policy))conductivity*=((1-phi)*volume)/occupied;
     if(phi<p.material.minimumPorosity||phi>=p.material.maximumPorosity)
         reportPhysicsWarning(p,ugkp::diagnostics::Code::AccuracyResidual,3823,phi,phi<p.material.minimumPorosity?p.material.minimumPorosity:p.material.maximumPorosity);
     SolidQ thermal=q;
@@ -70,7 +70,7 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const 
     next.porosity=phi;
     next.poreDensity=phi>0 ? poreMass/(phi*volume) : 0;
     next.pressure=phi>0 ? poreR*next.temperature/(EnergyReal(phi)*EnergyReal(volume)) : EnergyReal(0);
-    next.permeability=PhysicalReal(p.permeability*permeabilityRatio(p.constitutive,q));
+    next.permeability=PhysicalReal(p.permeability*permeabilityRatio(p.constitutive,thermal));
     if(p.constitutive.conductivityTemperatureCoefficient!=0)
         conductivity*=thermalConductivityRatio(p.constitutive,
             (Real(next.temperature)-p.meshMotion.referenceTemperature)+Real(next.temperatureLow));

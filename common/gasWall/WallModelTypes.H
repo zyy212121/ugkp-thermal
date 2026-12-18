@@ -5,17 +5,18 @@
 #include "WallIterationControls.H"
 #include "../Diagnostics.H"
 #include <type_traits>
+#include <cmath>
 #include "../gasTransport/MixtureThermo.H"
 #include "../gasTransport/MolecularViscosity.H"
 #include "../chemistry/GasRates.H"
 #include "../gasNumerics/GpuSstAlgebra.cuh"
 
 namespace ugkwp { namespace gaswall {
-using WallReal=double;
+using WallReal=GpuReal;
 enum class BoundaryLayerModel : int { ConstantTransport=0, ReactingSst=1, FiniteRate=ReactingSst, EquilibriumOde=2 };
 enum class WallCode : int { Success=0, InvalidInput, InvalidThermodynamics, Unsupported,
     InvalidGeometry, ChemistryFailure, NonConvergence, SingularJacobian, InadmissibleState };
-struct WallStatus { WallCode code=WallCode::Success; int node=-1,iteration=0; double residual=std::numeric_limits<double>::quiet_NaN(); };
+struct WallStatus { WallCode code=WallCode::Success; int node=-1,iteration=0; GpuReal residual=std::numeric_limits<GpuReal>::quiet_NaN(); };
 template<class R> struct WallModelConfig {
     WallIterationControls<R> numerics;
     WallFamily family=WallFamily::BoundaryLayer;
@@ -70,8 +71,11 @@ template<class R,int N,class TableReal=R> struct WallInput {
 
 
     const TableReal* coarseReactionIntegral=nullptr;
+    const TableReal* suctionReference=nullptr;
     // Temperatures in the wall state are offsets from temperature (the high part).
     R prescribedTemperatureLow=0;
+    R heatBalanceTarget=0;
+    R suctionDiffusiveLoss=0;
 };
 template<class R,int N> struct WallExchangeOutput {
     R traceTemperature=0,traceDensity=0,traceMassFraction[N]{},traceVelocity[3]{};
@@ -144,22 +148,22 @@ template<class R> UGKWP_GAS_HD inline bool wallTangentBasis(const R* normal,R ta
     int axis=0;if(abs(normal[1])<abs(normal[axis]))axis=1;if(abs(normal[2])<abs(normal[axis]))axis=2;
     R norm=0;for(int d=0;d<3;++d){tangent[0][d]=(d==axis?R(1):R(0))-normal[axis]*normal[d];norm+=tangent[0][d]*tangent[0][d];}
     if(!gasFinite(norm)||norm==0)return false;
-    for(int d=0;d<3;++d)tangent[0][d]/=::sqrt(norm);
+    for(int d=0;d<3;++d)tangent[0][d]/=std::sqrt(norm);
     tangent[1][0]=normal[1]*tangent[0][2]-normal[2]*tangent[0][1];
     tangent[1][1]=normal[2]*tangent[0][0]-normal[0]*tangent[0][2];
     tangent[1][2]=normal[0]*tangent[0][1]-normal[1]*tangent[0][0];return true;
 }
-template<class R> UGKWP_GAS_HD inline R expRatio(R x){return abs(x)<R(1e-5)?R(1)-x/R(2)+x*x/R(12)-x*x*x*x/R(720):(x>R(50)?x*::exp(-x)/(-::expm1(-x)):x/::expm1(x));}
+template<class R> UGKWP_GAS_HD inline R expRatio(R x){return abs(x)<R(1e-5)?R(1)-x/R(2)+x*x/R(12)-x*x*x*x/R(720):(x>R(50)?x*std::exp(-x)/(-std::expm1(-x)):x/std::expm1(x));}
 
 
 template<class R,int N,class T> UGKWP_GAS_HD inline bool wallFatal(const WallInput<R,N,T>& in,
- ugkp::diagnostics::Code code,unsigned site,double value=0,unsigned quantity=0,int component=-1){
+ ugkp::diagnostics::Code code,unsigned site,GpuReal value=0,unsigned quantity=0,int component=-1){
     if(in.diagnostics)ugkp::diagnostics::recordFatal(in.diagnostics,ugkp::diagnostics::makeRecord(code,site,23,in.diagnosticNode,
         ugkp::diagnostics::EntityKind::Face,in.diagnosticEntity,component,value,0,0,quantity));
     return false;
 }
 template<class R,int N,class T> UGKWP_GAS_HD inline void wallWarning(const WallInput<R,N,T>& in,
- ugkp::diagnostics::Code code,unsigned site,double value,double bound,double corrected=0,int component=-1){
+ ugkp::diagnostics::Code code,unsigned site,GpuReal value,GpuReal bound,GpuReal corrected=0,int component=-1){
     ugkp::diagnostics::recordWarning(in.diagnostics,ugkp::diagnostics::makeRecord(code,site,23,in.diagnosticNode,
         ugkp::diagnostics::EntityKind::Face,in.diagnosticEntity,component,value,bound,corrected,
         code==ugkp::diagnostics::Code::FiniteYClip?ugkp::diagnostics::Quantity::MassFraction:(code==ugkp::diagnostics::Code::ConservationResidual?ugkp::diagnostics::Quantity::Conservation:ugkp::diagnostics::Quantity::Accuracy)));

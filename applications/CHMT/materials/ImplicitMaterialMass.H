@@ -68,7 +68,7 @@ public:
         std::vector<MaterialPrimitive>& primitive,std::string& error) const {
         for(std::size_t i=0;i<masses_.size();++i)
             if(const auto* failure=implicitMaterial::prepareCell(masses_[i],initial_[i],temperatures[i],
-                volumes[i],base.solidMesh.volumes[i],p,base.solid[i],state[i],caloric[i],primitive[i])){
+                volumes[i],base.solidMesh.volumes[i],p,base.solid[i],state[i],caloric[i],primitive[i],int(i))){
                 error=std::string(failure)+" in cell "+std::to_string(i);return false;
             }
         return true;

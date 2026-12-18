@@ -123,4 +123,10 @@ namespace composition_detail {
         return productFinite(scale,sum,result);
     }
 }
+namespace surfaceEnergyArithmetic {
+    using chmt::auditAdd;
+    using chmt::auditProduct;
+    using chmt::auditQuotientProduct;
+    using chmt::auditTolerance;
+}
 #endif

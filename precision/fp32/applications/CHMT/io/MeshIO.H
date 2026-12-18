@@ -10,6 +10,7 @@
 #include "core/ThermalBoundary.H"
 #include "materials/MaterialCaloric.H"
 #include "io/CoupledSurface.H"
+#include "io/SstBoundary.H"
 namespace chmt {
     namespace io {
         inline void initializeDryInterfaceAux(HostState& state) {
@@ -109,16 +110,7 @@ namespace chmt {
                 state.sst.resize(mesh.nCells());
                 for (int c = 0; c<mesh.nCells(); ++c)state.sst[c] = {state.gas[c].mass*PhysicalReal(k[c]),
                     state.gas[c].mass*PhysicalReal(omega[c])};
-                for (int p = 0; p<mesh.boundaryMesh().size(); ++p)for (int f = 0; f<mesh.boundaryMesh()[p].size(); ++f) {
-                    const int face=mesh.boundaryMesh()[p].start()+f;
-                    auto& w = state.gasMesh.boundarySst[face];
-                    if(state.gasMesh.boundaryKind[face]==BoundaryKind::Empty) {
-                        const int owner=state.gasMesh.owner[face];w.k=k[owner];w.omega=omega[owner];
-                    } else {
-                        w.k = k.boundaryField()[p][f];
-                        w.omega = omega.boundaryField()[p][f];
-                    }
-                }
+                importSstPatches(mesh,k,omega,state.gasMesh);
             }
         }
         inline void importParticles(const Foam::dictionary& d, const ModelConfig& model, HostState& state) {

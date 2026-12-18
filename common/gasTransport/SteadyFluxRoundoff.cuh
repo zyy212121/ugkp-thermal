@@ -1,6 +1,7 @@
 #pragma once
 #include "../gpu/CompensatedArithmetic.H"
 #include <cstddef>
+#include "PositiveInventory.H"
 #include <type_traits>
 #include <utility>
 

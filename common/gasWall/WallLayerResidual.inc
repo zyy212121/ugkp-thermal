@@ -1,18 +1,20 @@
-template<class R,int N,int M,class TableReal,class Team=SerialWallTeam>
+template<class R,int N,int M,class TableReal,class Team=SerialWallTeam,bool AllowSst>
 UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const R (&x)[M][N+4],const R* y,
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,const R (&x)[M][N+4],const R* y,
  R (&f)[M][N+4],R& norm,const Team& team=Team{},
  const WallInput<R,N,TableReal>* storageOwner=nullptr,bool* storageAvailable=nullptr,bool initialValid=true,R (*intervals)[N+4][N+4]=nullptr){
     if(storageAvailable)*storageAvailable=true;
 
 
-    const bool reuseFlux=intervals&&!in.diagnostics&&!in.model.thermo.diagnostics&&!storageOwner;
+    const bool reuseFlux=intervals&&!storageOwner&&((!in.diagnostics&&!in.model.thermo.diagnostics)
+        ||c.model==BoundaryLayerModel::EquilibriumOde);
     if(reuseFlux){
         if(!team.all(initialValid))return false;
         bool valid=true;
         for(int i=team.rank();i<c.nodes-1;i+=team.size()){
             LayerFlux<R,N> flux;
-            if(!intervalFlux(in,c,ctx,x[i],x[i+1],y[i],y[i+1],flux)){valid=false;break;}
+            auto interval=in;interval.diagnosticNode=i;
+            if(!intervalFlux(interval,c,ctx,x[i],x[i+1],y[i],y[i+1],flux)){valid=false;break;}
             storeIntervalFlux(flux,intervals[i]);
         }
         if(!team.all(valid))return false;

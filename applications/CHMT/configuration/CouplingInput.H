@@ -158,6 +158,20 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE),*candidate.gasMesh,
         Foam::dimensionedScalar("epsilonS",Foam::dimless,0));
     importGasFields(*candidate.gasMesh,candidate.model,state);
+    const auto* prescribed=solidProperties.subDictPtr("boundaries");
+    for(const auto& patch:candidate.gasMesh->boundaryMesh()){
+        if(prescribed&&prescribed->found(patch.name()))continue;
+        for(int i=0;i<patch.size();++i){
+            const int face=patch.start()+i;
+            auto& kind=state.gasMesh.boundaryKind[face];
+            const auto& bc=state.gasMesh.gasBoundary->faces[face];
+            if(kind!=BoundaryKind::Slip||bc.geometry!=int(ugkp::boundary::Geometry::Standard))continue;
+            const bool suppliesState=bc.rhoMode||bc.tMode||bc.pMode==int(ugkp::boundary::Scalar::Total)
+                ||bc.uMode==int(ugkp::boundary::Velocity::Fixed)||bc.uMode==int(ugkp::boundary::Velocity::CharacteristicTotal)
+                ||bc.solidMode==1;
+            kind=suppliesState?BoundaryKind::Inlet:BoundaryKind::Outlet;
+        }
+    }
     importSolidFields(*candidate.solidMesh,candidate.model,state);
     state.surface=importSurface(*candidate.solidMesh,state.solidMesh,surface,solidPatchIds);
     initializeDryInterfaceAux(state);

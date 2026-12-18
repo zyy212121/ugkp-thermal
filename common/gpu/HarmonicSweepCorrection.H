@@ -59,6 +59,9 @@ struct HarmonicSweepResult {
 class HarmonicSweepCorrection {
     friend class SweepResidualEvaluation;
     struct Implementation;std::unique_ptr<Implementation> data_;
+    ExecutionGraphNode appendFit(ExecutionGraph,ExecutionGraphNode,const HarmonicSweepDeviceProblem*,bool,const int*);
+    ExecutionGraphNode appendNewtonStep(ExecutionGraph,ExecutionGraphNode,const Point*,const double*,
+        const double*,double,SweepPlanarityView,const int*);
 public:
     explicit HarmonicSweepCorrection(const HarmonicSweepDefinition&);
     HarmonicSweepCorrection(const HarmonicSweepDefinition&,int planarCapacity);

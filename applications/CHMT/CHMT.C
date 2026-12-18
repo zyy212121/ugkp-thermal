@@ -51,6 +51,7 @@ int main(int argc,char** argv) {
             restart=chmt::io::text(time.controlDict(),"restartDirectory");
             if(!restart.isAbsolute())restart=time.path()/restart;
             chmt::io::require(chmt::readCheckpoint(restart,input.model,input.state,error),error);
+            chmt::io::require(chmt::validateRuntimeState(input.model,input.state,error),error);
 
             for(auto& particle:input.state.particles)
                 ugkp::thermal::normalizeParticleContactMechanicalEnergy(particle);
@@ -68,7 +69,11 @@ int main(int argc,char** argv) {
         std::unique_ptr<chmt::Backend,void(*)(chmt::Backend*)> backend(
             chmt::createBackend(input.model,input.gasModel,input.gasMechanism,options,input.state,error),chmt::destroyBackend);
         chmt::io::require(bool(backend),error);
-        chmt::setDiagnosticsSink(*backend,ugkp::diagnostics::makeFoamSink());
+        auto backendSink=ugkp::diagnostics::makeFoamSink();
+        backendSink.fatal=[](void*,const ugkp::diagnostics::Record& record,const ugkp::diagnostics::SourceDescriptor* site) {
+            throw std::runtime_error(ugkp::diagnostics::formatRecord(record,site));
+        };
+        chmt::setDiagnosticsSink(*backend,backendSink);
 
 
         const auto& erosion=input.model.physics.meshMotion.particleErosion;

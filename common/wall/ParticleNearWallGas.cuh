@@ -122,6 +122,24 @@ struct ParticleWallSublayerGas
     }
 };
 
+struct ParticleLayerCoordinate
+{
+    int node;
+    GpuReal weight;
+};
+
+__device__ __forceinline__ ParticleLayerCoordinate particleLayerCoordinate
+(
+    const GpuReal height, const GpuReal distance, const GpuReal stretch, const int nodes
+)
+{
+    const GpuReal intervals = GpuReal(nodes - 1);
+    const int k = min(int(pow(height/distance, GpuReal(1)/stretch)*intervals), nodes - 2);
+    const GpuReal y0 = distance*pow(GpuReal(k)/intervals, stretch);
+    const GpuReal y1 = distance*pow(GpuReal(k + 1)/intervals, stretch);
+    return {k, y1 > y0 ? clampRange((height - y0)/(y1 - y0), GpuReal(0), GpuReal(1)) : GpuReal(0)};
+}
+
 struct ParticleWallLayerProfileGas
 {
     template<bool Drag>
@@ -143,15 +161,15 @@ struct ParticleWallLayerProfileGas
             return particleSublayerGas<Drag>(fallback, hit.height, gas);
         if (hit.height >= distance) return gas;
         constexpr int B = ugkwp::compiledGasSpecies + 4;
-        const GpuReal intervals = GpuReal(nodes - 1);
-        const int k = min(int(pow(hit.height/distance, GpuReal(1)/stretch)*intervals), nodes - 2);
-        const GpuReal y0 = distance*pow(GpuReal(k)/intervals, stretch);
-        const GpuReal y1 = distance*pow(GpuReal(k + 1)/intervals, stretch);
-        const GpuReal w = y1 > y0 ? clampRange((hit.height - y0)/(y1 - y0), GpuReal(0), GpuReal(1)) : GpuReal(0);
+        const auto pos = particleLayerCoordinate(hit.height, distance, stretch, nodes);
+        const int k = pos.node;
+        const GpuReal w = pos.weight;
         const GpuReal* lower = layer.history + (std::size_t(slot)*nodes + k)*B;
         const GpuReal* upper = lower + B;
         ParticleSeenGas seen = gas;
         seen.T = GpuReal(frame.temperature) + lower[2] + w*(upper[2] - lower[2]);
+        const GpuReal weight = fmin(hit.height*fallback[2], (distance - hit.height)*fallback[1]);
+        seen.T = clampRange(seen.T + weight*fallback[6], fmin(seen.T, gas.T), fmax(seen.T, gas.T));
         if constexpr (Drag)
         {
             const GpuReal nx = GpuReal(frame.normal[0]), ny = GpuReal(frame.normal[1]), nz = GpuReal(frame.normal[2]);
@@ -296,7 +314,7 @@ struct ParticleGasCoupling
 
 };
 
-template<bool WallFunction>
+template<bool WallFunction, bool LayerProfile>
 __global__ void publishParticleNearWallFaceKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
@@ -331,6 +349,25 @@ __global__ void publishParticleNearWallFaceKernel(DeviceState* sp)
         out[6]=fmax(GpuReal(0),cellT-wallT+GpuReal(wall.recoveryRise));
         gradient = fixedT ? GpuReal(wall.heatFlux)/GpuReal(wall.molecularConductivity) : GpuReal(0);
         inverseLength = delta*(muWall + GpuReal(wall.dynamicViscosity))/muWall;
+    }
+    else if constexpr (LayerProfile)
+    {
+        const int slot = flow.faceSlot[f];
+        if (slot >= 0 && slot < flow.layers && delta > GpuReal(0))
+        {
+            const auto& frame = flow.frame[slot];
+            const GpuReal height = GpuReal(1)/delta;
+            const GpuReal extent = GpuReal(frame.distance) - height;
+            if (frame.valid && frame.nodes >= 2 && extent > GpuReal(0) && frame.stretch > GpuReal(0))
+            {
+                const auto pos = particleLayerCoordinate(height, frame.distance, frame.stretch, frame.nodes);
+                constexpr int B = ugkwp::compiledGasSpecies + 4;
+                const auto* row = flow.history + (std::size_t(slot)*frame.nodes + pos.node)*B;
+                const GpuReal centre = GpuReal(frame.temperature) + row[2] + pos.weight*(row[B+2]-row[2]);
+                out[6] = cellT - centre;
+                gradient = GpuReal(1)/extent;
+            }
+        }
     }
     out[0] = wallT;
     out[1] = gradient;

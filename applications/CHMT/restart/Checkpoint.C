@@ -727,11 +727,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             for(auto ch:marker)if(decoder.integer(1)!=ch)throw std::runtime_error("invalid gas numerical field marker");
         }
         if(decoder.offset!=stateEnd)throw std::runtime_error("checkpoint state length mismatch");
-        if(output.gasMesh.gasBoundary) {
-            if(output.gasMesh.gasBoundary->faces.size()!=candidate.gasMesh.owner.size())
-                throw std::runtime_error("checkpoint boundary topology differs from configured input");
-            candidate.gasMesh.gasBoundary=output.gasMesh.gasBoundary;
-        }
+        bindConfiguredGasPatches(candidate.gasMesh,output.gasMesh);
         if(!output.surface.ablating.empty()){
             if(output.surface.ablating.size()!=candidate.surface.solidFace.size())
                 throw std::runtime_error("ablation selection does not cover checkpoint surface faces");

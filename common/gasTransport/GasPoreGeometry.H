@@ -58,4 +58,15 @@ UGKWP_GAS_HD inline PoreReal<State> gasFaceAperture(const State& s, int f)
     const R w=s.faceWeight[f];
     return w*a[own]+(R(1)-w)*a[nei];
 }
+
+template<class State>
+UGKWP_GAS_HD inline void balanceFullAreaWallPressure(const State& s,int f,PoreReal<State> opening)
+{
+    using R=PoreReal<State>;
+    if (opening==R(1)) return;
+    const R correction=(R(1)-opening)*s.p[s.faceOwner[f]]/opening;
+    s.gasPhiRhoUx[f]-=correction*s.Sfx[f];
+    s.gasPhiRhoUy[f]-=correction*s.Sfy[f];
+    s.gasPhiRhoUz[f]-=correction*s.Sfz[f];
+}
 }

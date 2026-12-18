@@ -250,8 +250,11 @@ struct HarmonicMotionDeviceInput {
 };
 
 
+struct HarmonicSweepDefinition;
 class HarmonicPointMotion {
+    explicit HarmonicPointMotion(const HarmonicSweepDefinition&);
     friend class SweepResidualEvaluation;
+    friend class HarmonicSweepCorrection;
     struct Implementation;std::unique_ptr<Implementation> data_;
 public:
     HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,

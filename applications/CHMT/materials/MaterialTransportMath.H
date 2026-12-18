@@ -6,6 +6,12 @@
 #include "materials/MaterialReconstruction.H"
 #include "coupling/Coordinator.H"
 namespace chmt {
+namespace materialPhysicalStencil {
+using ::chmt::Symmetric3;
+using ::chmt::addLeastSquares;
+using ::chmt::solveLeastSquares;
+}
+
 
 struct MaterialMeshView {
     int cells=0,faces=0;

@@ -128,15 +128,15 @@ struct MobileExchangeView
 
     __device__ void load(ExchangeResponse& p, const DeviceState& s, int c) const
     {
-        p.lambda=slot[lambda*stride];
-        p.dx=*dx;
-        p.dy=*dy;
-        p.dz=*dz;
-        p.heat=slot[heat*stride];
+        p.lambda=__ldcs(slot+lambda*stride);
+        p.dx=__ldcs(dx);
+        p.dy=__ldcs(dy);
+        p.dz=__ldcs(dz);
+        p.heat=__ldcs(slot+heat*stride);
         if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
         {
-            p.decay=slot[decay*stride];
-            p.seenT=slot[seenT*stride];
+            p.decay=__ldcs(slot+decay*stride);
+            p.seenT=__ldcs(slot+seenT*stride);
         }
         else
         {
