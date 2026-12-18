@@ -139,7 +139,8 @@ int launchCsrSegmentedPoolReduction
     const GPU_OPERATOR_TIME dt,
     const bool poissonMode,
     const int block,
-    cudaStream_t stream=nullptr
+    const int directory,
+    cudaStream_t stream
 )
 {
     if (s->csrHeavyReductionEnabled == 0 || s->particleCapacity <= 0)
@@ -158,12 +159,12 @@ int launchCsrSegmentedPoolReduction
         6u*static_cast<size_t>(warpCount)*sizeof(GpuReal);
     if (poissonMode)
     {
-        if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::full))
+        if (directory == static_cast<int>(HeavyDirectoryKind::full))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::full>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-        else if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
+        else if (directory == static_cast<int>(HeavyDirectoryKind::baseOnly))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::baseOnly>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
@@ -176,12 +177,12 @@ int launchCsrSegmentedPoolReduction
     }
     else
     {
-        if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::full))
+        if (directory == static_cast<int>(HeavyDirectoryKind::full))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<false, HeavyDirectoryKind::full>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-        else if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
+        else if (directory == static_cast<int>(HeavyDirectoryKind::baseOnly))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<false, HeavyDirectoryKind::baseOnly>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);

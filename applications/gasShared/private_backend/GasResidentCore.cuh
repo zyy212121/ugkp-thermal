@@ -2,6 +2,7 @@
 #include "../../../common/gpu/WorkPlan.H"
 #include "GpuPrecisionTypes.H"
 #include "../../../common/GpuCollisionCentralMoment.H"
+#include "../../../common/wall/GpuColdWall1DHandles.cuh"
 #include "BoundaryInjectionApi.H"
 #include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
@@ -268,7 +269,6 @@ struct DeviceState
     int heavyBlocksPerSm = 1;
     int csrHeavyCellThreshold = 0;
     int csrHeavyTileParticles = 0;
-    int csrReductionDirectoryKind = 0;
     int csrWarpAggregatedBinning = 0;
     int csrSplitPreDirectoryEnabled = 1;
     int csrHeavyTaskCapacity = 0;
@@ -625,28 +625,7 @@ struct DeviceState
 #include "GpuContactAgeStorage.cuh"
 
 
-struct ActiveParticleIndexPredicate
-{
-    DeviceState* state;
-
-    __device__ bool operator()(const int i) const
-    {
-        const DeviceState& s = *state;
-        const int activeCount = *s.particleCountDevice;
-        if
-        (
-            i < 0
-         || i >= activeCount
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
-        )
-        {
-            return false;
-        }
-        const int c = s.pCellId[i];
-        return c >= 0 && c < s.nCells;
-    }
-};
+#include "../../../common/GpuActiveParticlePredicate.cuh"
 
 #ifdef UGKP_DEVELOPMENT_PROBES
 
@@ -3011,201 +2990,12 @@ extern "C" const char* ugkwpGpuResidentStrictLastError()
 
 #include "../../../common/GpuGasAdvance.cuh"
 
-template<class Kernel>
-int queryKernelBlocksPerSm
-(
-    int& blocksPerSm,
-    const char* label,
-    Kernel kernel,
-    const int blockThreads,
-    const size_t dynamicSharedBytes
-)
-{
-    blocksPerSm = 0;
-    const cudaError_t err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-    (
-        &blocksPerSm,
-        kernel,
-        blockThreads,
-        dynamicSharedBytes
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError(label, err);
-        return 1;
-    }
-    if (blocksPerSm <= 0)
-    {
-        std::snprintf
-        (
-            lastError,
-            sizeof(lastError),
-            "%s cannot launch with B=%d",
-            label,
-            blockThreads
-        );
-        return 1;
-    }
-    return 0;
-}
-
-
 #include "../../../common/GpuWorkPlanPublish.cuh"
 
 
 #include "GpuParticleLaunchConfiguration.cuh"
 
-int configureParticleLaunchGeometry(DeviceState* s)
-{
-    const int particleBlock = s->particleBlockThreads;
-    const int reductionBlock = s->reductionBlockThreads;
-    cudaError_t err = cudaDeviceGetAttribute
-    (
-        &s->hardwareMaxThreadsPerBlock,
-        cudaDevAttrMaxThreadsPerBlock,
-        0
-    );
-    if (err == cudaSuccess)
-    {
-        err = cudaDeviceGetAttribute
-        (
-            &s->hardwareMaxBlocksPerSm,
-            cudaDevAttrMaxBlocksPerMultiprocessor,
-            0
-        );
-    }
-    if (err != cudaSuccess)
-    {
-        setLastError("query UGKP hardware launch limits", err);
-        return 1;
-    }
-    if
-    (
-        particleBlock > s->hardwareMaxThreadsPerBlock
-     || reductionBlock > s->hardwareMaxThreadsPerBlock
-    )
-    {
-        setLastErrorText("B2 or B3 exceeds the device thread-block limit");
-        return 1;
-    }
-    const int warpCount = (reductionBlock + 31)/32;
-    const size_t poolSharedBytes =
-        6u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
-    const size_t componentSharedBytes =
-        8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
-
-    int gasBlocks = 0;
-    if (queryKernelBlocksPerSm(gasBlocks,
-        "occupancy query gas internal-face kernel",
-        computeGasInternalFaceFluxKernel<true, DeviceState>, s->fixedFaceBlockThreads, 0) != 0)
-    {
-        return 1;
-    }
-
-    (void)gasBlocks;
-    s->lightBlocksPerSm = 0;
-    s->heavyBlocksPerSm = 0;
-    s->csrHeavyWorkerGrid = 0;
-    if (s->csrHeavyReductionEnabled != 0)
-    {
-        int heavyPoolBlocks = 0;
-        int heavyMomentBlocks = 0;
-        const cudaError_t poolErr = segmentedPoolBlocksPerSm(&heavyPoolBlocks, reductionBlock, componentSharedBytes);
-        if (poolErr != cudaSuccess)
-        {
-            setLastError("occupancy query segmented pool worker kernels", poolErr);
-            return 1;
-        }
-        if (heavyPoolBlocks <= 0)
-        {
-            setLastErrorText("segmented pool worker kernels cannot launch with the selected B3");
-            return 1;
-        }
-        if
-        (
-            queryKernelBlocksPerSm
-            (
-                heavyMomentBlocks,
-                "occupancy query segmented moment worker kernel",
-                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload,!postTransportFusePayload>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-        )
-        {
-            return 1;
-        }
-        s->heavyBlocksPerSm =
-            heavyPoolBlocks < heavyMomentBlocks
-          ? heavyPoolBlocks
-          : heavyMomentBlocks;
-        s->lightBlocksPerSm = s->heavyBlocksPerSm;
-        s->csrHeavyWorkerGrid =
-            s->multiprocessorCount*s->heavyBlocksPerSm;
-    }
-    else
-    {
-        int lightPool = 0;
-        int lightMoments = 0;
-        const cudaError_t poolErr = lightPoolBlocksPerSm(&lightPool, reductionBlock, poolSharedBytes);
-        if (poolErr != cudaSuccess)
-        {
-            setLastError("occupancy query light pool kernels", poolErr);
-            return 1;
-        }
-        if (lightPool <= 0)
-        {
-            setLastErrorText("light pool kernels cannot launch with the selected B3");
-            return 1;
-        }
-        if
-        (
-            queryKernelBlocksPerSm
-            (
-                lightMoments,
-                "occupancy query light moment kernel",
-                accumulateParticleMomentsSegmentedKernel<false>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-        )
-        {
-            return 1;
-        }
-        s->lightBlocksPerSm = lightPool;
-        if (lightMoments < s->lightBlocksPerSm)
-        {
-            s->lightBlocksPerSm = lightMoments;
-        }
-    }
-
-    if (configureMobilePackingGrid(s) != 0) return 1;
-
-    if (queryParticleKernelResidency(s, countParticlesByCellKernel<true>, s->particleBlocksPerSm) != 0) return 1;
-    setParticleWorkGridFromResidency(s, s->particleBlocksPerSm);
-    if (configureTrackingWorkGrid(s) != 0) return 1;
-
-    std::fprintf
-    (
-        stderr,
-        "Launch geometry: B1cell=%d B1face=%d (startup WorkPlan) "
-        "B2=%d B3=%d SM=%d "
-        "hardwareMaxThreadsPerBlock=%d hardwareMaxBlocksPerSM=%d "
-        "particleBlocksPerSM=%d lightBlocksPerSM=%d "
-        "heavyBlocksPerSM=%d\n",
-        s->fixedCellBlockThreads,
-        s->fixedFaceBlockThreads,
-        s->particleBlockThreads,
-        s->reductionBlockThreads,
-        s->multiprocessorCount,
-        s->hardwareMaxThreadsPerBlock,
-        s->hardwareMaxBlocksPerSm,
-        s->particleBlocksPerSm,
-        s->lightBlocksPerSm,
-        s->heavyBlocksPerSm
-    );
-    return syncDeviceState(s, "sync Particle launch geometry");
-}
+#include "GpuLaunchOccupancy.cuh"
 
 extern "C" int ugkwpGpuResidentStrictCreate
 (
@@ -3422,7 +3212,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         return 1;
     }
 
-    if (configureParticleLaunchGeometry(s) != 0)
+    if (configureLaunchOccupancy(s) != 0)
     {
         releaseState(s);
         return 1;
@@ -4104,6 +3894,7 @@ using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
 
 #include "../../../common/GpuCollisionStep.cuh"
+#include "../../../common/GpuParticleCompaction.cuh"
 
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
@@ -4378,52 +4169,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     UGKP_DEV_PROBE_LEAVE(ProbePressurePost);
 
     UGKP_DEV_PROBE_ENTER(ProbeCompaction);
-    if (s->csrCellLocalPathEnabled != 0)
-    {
-        if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
-        if (s->nBoundarySources == 0 && prepareCsrHeavyBaseReductionTasks(s, block) != 0)
-            return 1;
-        s->preBaseDirectoryReady = 1;
-    }
-    else
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        err = cub::DeviceSelect::If
-        (
-            s->compactSelectTempStorage,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate,stream
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("CUB DeviceSelect active particle indices", err);
-            return 1;
-        }
-
-        gatherSelectedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("gatherSelectedParticlesKernel launch", err);
-            return 1;
-        }
-
-        commitSelectedParticleBuffersKernel<<<1, 1,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("commitSelectedParticleBuffersKernel launch", err);
-            return 1;
-        }
-    }
-    swapParticleBufferPointersHost(s);
-    s->preBaseDirectoryReady = s->csrCellLocalPathEnabled != 0 ? 1 : 0;
-    s->useSplitPreDirectory = 0;
+    if (compactResidentParticles(s, block, particleGrid, stream) != 0) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
 
     }

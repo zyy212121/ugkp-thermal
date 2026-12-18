@@ -31,7 +31,7 @@ int launchResidentCollisionPool
         if (launchResidentPoissonPoolPreselect(s, particleGrid, stream)) return 1;
         const int rc = launchCsrConditional(s, [&](cudaStream_t queue, const bool heavy)
         {
-            if (heavy) return launchCsrSegmentedPoolReduction(s, dt, true, block, queue);
+            if (heavy) return launchCsrSegmentedPoolReduction(s, dt, true, block, directory, queue);
             if (s->useSplitPreDirectory)
             {
                 if (launchSplitPrePoissonPoolLightReduction(s, dt, block, poolSharedBytes, queue)) return 1;

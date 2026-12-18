@@ -45,7 +45,6 @@ __global__ void countCsrReductionTasksKernel(DeviceState* sp, const int director
     {
         s.csrHeavyCellThreshold = tile;
         s.csrHeavyTileParticles = tile;
-        s.csrReductionDirectoryKind = directoryKind;
     }
     if (c == 0)
     {

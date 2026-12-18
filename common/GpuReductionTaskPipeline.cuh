@@ -23,7 +23,6 @@ int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
 {
     s->csrTasksReady=0;
     if(s->csrHeavyReductionEnabled==0||s->particleCapacity<=0)return 0;
-    s->csrReductionDirectoryKind=static_cast<int>(directoryKind);
     const int result=submitCsrSegmentedReductionTasks(s,block,directoryKind,
         ugkp::gpu::particleRecordingStream(s),source);
     if(result)return result;

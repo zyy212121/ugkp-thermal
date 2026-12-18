@@ -300,11 +300,13 @@ struct DeviceState
     int reductionBlockThreads = 128;
     int multiprocessorCount = 1;
     int lightBlocksPerSm = 1;
-    int heavyResidentBlocksPerSm = 1;
+    int heavyBlocksPerSm = 1;
+    int hardwareMaxThreadsPerBlock = 0;
+    int hardwareMaxBlocksPerSm = 0;
+    int particleBlocksPerSm = 1;
     int csrHeavyCellThreshold = 0;
     int csrSplitPreDirectoryEnabled = 1;
     int csrHeavyTileParticles = 256;
-    int csrReductionDirectoryKind = 0;
     int csrHeavyTaskCapacity = 0;
     int csrHeavyWorkerGrid = 0;
     int mobilePackingCooperativeGrid = 0;
@@ -710,32 +712,7 @@ struct DeviceState
 #include "GpuContactAgeStorage.cuh"
 
 
-struct ActiveParticleIndexPredicate
-{
-    DeviceState* state;
-
-    __device__ bool operator()(const int i) const
-    {
-        const DeviceState& s = *state;
-        const int activeCount = *s.particleCountDevice;
-        if
-        (
-            i < 0
-         || i >= activeCount
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
-        )
-        {
-            if(i>=0 && i<activeCount && i<s.particleCapacity)
-                Foam::gpuWall::releaseColdWall1DHandle(s,i);
-            return false;
-        }
-        const int c = s.pCellId[i];
-        const bool keep=c>=0 && c<s.nCells;
-        if(!keep)Foam::gpuWall::releaseColdWall1DHandle(s,i);
-        return keep;
-    }
-};
+#include "../GpuActiveParticlePredicate.cuh"
 
 #ifdef UGKP_DEVELOPMENT_PROBES
 
@@ -2606,7 +2583,6 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
     return 0;
 }
 
-#include "GpuThermalLaunchOccupancy.cuh"
 
 #include "../GpuParticleDirectoryHost.cuh"
 
@@ -3069,6 +3045,7 @@ extern "C" const char* ugkwpGpuResidentStrictLastError
 }
 
 #include "../GpuGasAdvance.cuh"
+#include "GpuLaunchOccupancy.cuh"
 #include "gasTransport/ResidentWallHistory.inl"
 struct ChtSpeciesTrialPolicy {
     static int beginInterval(DeviceState* s){return s->gasModelPoisoned||!s->gasSpeciesUploaded;}
@@ -4173,6 +4150,7 @@ namespace { int refreshParticleGeometryMoments(DeviceState*); }
 
 
 #include "../GpuCollisionStep.cuh"
+#include "../GpuParticleCompaction.cuh"
 
 int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTime
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -4470,61 +4448,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     UGKP_DEV_PROBE_LEAVE(ProbePressurePost);
 
     UGKP_DEV_PROBE_ENTER(ProbeCompaction);
-    if (s->csrCellLocalPathEnabled == 0)
-    {
-    err = cudaMemsetAsync(s->wallBoundParticleCountDevice, 0, sizeof(int),stream);
-    if (err != cudaSuccess)
-    {
-        setLastError("reset wall-bound particle directory count", err);
-        return 1;
-    }
-    }
-    if (s->csrCellLocalPathEnabled != 0)
-    {
-        if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
-        if (s->nBoundarySources == 0 && prepareCsrHeavyBaseReductionTasks(s, block) != 0)
-            return 1;
-        s->preBaseDirectoryReady = 1;
-    }
-    else
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        err = cub::DeviceSelect::If
-        (
-            s->compactSelectTempStorage,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate,stream
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("CUB DeviceSelect active particle indices", err);
-            return 1;
-        }
-
-        gatherSelectedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("gatherSelectedParticlesKernel launch", err);
-            return 1;
-        }
-
-        commitSelectedParticleBuffersKernel<<<1, 1,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("commitSelectedParticleBuffersKernel launch", err);
-            return 1;
-        }
-        s->preBaseDirectoryReady = 0;
-    }
-    swapParticleBufferPointersHost(s);
-    resetParticleSplitDirectory(*s);
+    if (compactResidentParticles(s, block, particleGrid, stream) != 0) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
     }
     else

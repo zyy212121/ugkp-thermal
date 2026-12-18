@@ -5864,8 +5864,99 @@ D+P 在十对推进计时中均快于 B。相对 D+C，两处 0.73 分别再减�
 ### 遗留风险
 
 - 38% 的 gas 整窗收益只在这一份 4 MPa 热态上证实，收益大小依赖颗粒数和单元内颗粒分布。逐核数据支持访存局部性是主要来源，低频整理与预抽签各自的贡献比例未验证，分项消融留作可选研究。
-- CHT 回归算例可能有边界颗粒源，baseOnly 复用路径在 CHT 中是否被走到，本节没有单独计数。
+- CHT 回归算例可能有边界颗粒源，baseOnly 复用路径在 CHT 中是否被走到，本节没有单独计数。（第 146 节已核查并修正）
 - 固定床支撑冲量和移动床反作用没有单独输出，只用颗粒–场一致性和全域积分间接核对，没有逐步收支。
 - 多床单元并发时，8 个块槽可能不够，会回退到全局原子，不会出错，但收益可能下降。
-- 占用率配置（gas 的 heavyBlocksPerSm 与 CHT 的 heavyResidentBlocksPerSm 两套写法）和后输运压实仍是两份代码，本节只统一了池核的占用率查询。
+- 占用率配置（gas 的 heavyBlocksPerSm 与 CHT 的 heavyResidentBlocksPerSm 两套写法）和后输运压实仍是两份代码，本节只统一了池核的占用率查询。（第 146 节已统一）
 - legacy/applications/FSH 仍引用已删除的 updateDynamicHeavyPolicyKernel.cuh，该目录不参与构建，未改动。
+
+## 2026-12-19　一百四十六、baseOnly 目录核选择修正、压实与占用率统一、接收裁决检查
+
+- 基线为第 145 节提交 f0e11fe2，服务器上冻结为 binC（gasUGKP 9714ca609bc4f5f1，CHT 38ead5a8f359b089）。本节候选 gasUGKP 5ca1e6cdfc9e14c4，CHT edb0444af4e37a49，均为 ptxas-min。计时方法、热态与第 145 节相同。
+
+### baseOnly 路径的覆盖检查与修正
+
+- CHT 回归算例有入口源，生产跟踪中 baseOnly 分段池核执行 0 次，第 145 节接入的 CHT baseOnly 路径没有被覆盖。
+- 另建无源副本：0.34 帧的 inlet、outlet 改为 wall，相应边界条件改为 zeroGradient、noSlip 和壁函数；源残量镜像写为 0 行；颗粒文件涡历史尾段的 56 个入口注入序号删去（448 字节），颗粒本身不变。A 与候选都从这份副本续算到 0.34156 s。
+- 修正前（binC）：重载池核按 full 目录模板执行 18455 次，而任务按 baseOnly 预备。原因是池核目录类型读主机字段 `csrReductionDirectoryKind`，图捕获 retained 分支时该字段是旧值，与本步目录不一致。热流总和相对 A 偏 4.6%–5.0%（A 组内 0.19%），固体温差最大 3.85–4.40 K（A 组内 2.15 K）。
+- 修正：分段池核的目录类型改由碰撞步当步判定的 `directory` 传入，删去 `csrReductionDirectoryKind` 字段（两边 DeviceState、任务计数核与任务预备中的写入）。
+- 修正后：baseOnly 模板每步执行（18513 次），full 仅首步 1 次。热流总和相对两次 A 为 0.16%–0.59%，候选两次之间 0.24%；固体温差最大 1.30–1.99 K。判为统计波动。
+- A 版 gas 同样从该主机字段选模板。gas 生产算例有入口源，不走 baseOnly；无源 gas 算例未实测。
+
+### 后输运压实与占用率配置统一
+
+- 存活颗粒谓词合为 common/GpuActiveParticlePredicate.cuh。CHT 的冷壁句柄释放保留，gas 中该函数为空操作。后输运压实合为 common/GpuParticleCompaction.cuh 的 `compactResidentParticles`，两边压实后都调用 `resetParticleSplitDirectory`。
+- 占用率配置合为 common/GpuLaunchOccupancy.cuh 的 `configureLaunchOccupancy`（由 GpuThermalLaunchOccupancy.cuh 改名）。CHT 的 `heavyResidentBlocksPerSm` 改为 `heavyBlocksPerSm`，并补上 hardwareMaxThreadsPerBlock、hardwareMaxBlocksPerSm、particleBlocksPerSm 三个字段。gas 顶部与 CHT 一样直接包含冷壁句柄头文件。
+- 共享内存按实际发射值查询：池核 6×束数×GpuReal，矩核 8×束数×GpuEnergy。CHT 原先轻量池按 8×线程数估算，只在关闭重载归约时生效。颗粒工作网格取两种计数核驻留数的较小值。
+- 两份生产算例打印的占用率不变：particleBlocksPerSM 12、light 9、heavy 9。
+- 构建中两处错误在重编前修正：`GPU_PIPELINE_REAL` 是局部宏，改用 GpuEnergy；压实头文件自行包含 ParticleSplitDirectory.cuh。
+
+### 低频整理对接收裁决的影响（诊断构建，不进入候选）
+
+- 诊断构建在候选上加两处改动：`resolvePackingReceivers` 之后逐桶统计，并用环境变量关闭低频整理。同一程序整理开（DL）、关（DN）各两次，只统计同时有接收和拒绝的目的单元桶，量为质量加权平均。
+
+  | 运行 | 部分接收桶 | 拒绝次数 | 桶内接收数 | 接收 ux | 拒绝 ux | 接收比动能 | 拒绝比动能 | 接收来自高编号单元 | 拒绝来自高编号单元 | 接收槽位秩 | 拒绝槽位秩 |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | DL1 | 880 | 802216 | 23238 | 2.00 | 2.65 | 2.89 | 4.21 | 0.39 | 0.069 | 0.38 | 0.57 |
+  | DL2 | 861 | 769515 | 19780 | 2.16 | 2.66 | 3.23 | 4.21 | 0.31 | 0.067 | 0.39 | 0.57 |
+  | DN1 | 875 | 809606 | 67971 | 1.23 | 2.77 | 1.24 | 4.46 | 0.79 | 0.010 | 0.42 | 0.90 |
+  | DN2 | 872 | 781321 | 65466 | 1.23 | 2.76 | 1.24 | 4.43 | 0.79 | 0.010 | 0.42 | 0.90 |
+
+  - 速度单位为 m/s，比动能单位为 J/kg。
+  - “高编号单元”指来源单元编号大于目的单元的质量比例。
+  - 槽位秩是桶内按槽号的归一化位置。
+  - gas 颗粒温度恒为 3500 K，不存在焓偏差。
+- 结论：裁决按存储槽排序，结果随整理系统性改变，两次重复一致。
+  - 不整理时，拒绝几乎全部来自编号较低的来源单元（99%），A 版本身就有方向性。
+  - 整理后：
+    - 部分接收桶内的接收数约为原来的 1/3；
+    - 被接收的颗粒更快，ux 从 1.23 升至 2.0–2.2 m/s，比动能从 1.24 升至 2.9–3.2 J/kg；
+    - 来源方向的偏向也改变。
+- 0.00174 s 窗末的全域量（气相质量、总能、rhoDs、θ、动量、epsMax、颗粒数）开关之间的差与同组重复同量级，窗口内看不出全域影响。CHT 的温度偏差见第 62 节 2.70/2.71 s 的诊断，接收与拒绝温度差在 1 K 以内。
+- 根源是裁决键取存储槽号，与物理无关。整理只是换了一种排列，不整理时同样有方向偏向。改用与存储顺序无关的裁决键属于物理规则变更，本节未改。
+
+### 结果
+
+- gas ABBA×2（binC 对候选，四次平均，ms/step）：
+
+  | 版本 | 常规前段 | 激活段 | 常规后段 | 整窗 | 墙钟 |
+  |---|---:|---:|---:|---:|---:|
+  | binC | 1.0390 | 1.5024 | 1.0539 | 1.1595 | 10.99 s |
+  | 候选 | 1.0382 | 1.4995 | 1.0546 | 1.1587 | 11.04 s |
+
+  整窗 −0.07%，激活段 −0.19%，属于重构，性能持平。
+- gas 一致性：气相质量、总能、rhoDs 相对 A0 的差与 binC 组内同量级（1e−5）。逐颗粒无非法状态，颗粒与场的 L1 差 4.9e−8 至 6.8e−8。epsMax 0.5907–0.5942，平动能 0.482–0.484 J，图捕获正常。
+- CHT ABBA×2：binC 1.2034、候选 1.2023 ms/step（−0.09%）。8 次都是 7 次传热、1 次辐射，完成于 0.34156 s。热流总和与 A 的差为 0.11%–0.81%（binC 组内 0.34%），固体温差最大 1.05–1.46 K（binC 组内 1.71 K）。
+- 跟踪（记录无丢失）：核忙时 1204.3 → 1202.3 µs/step，没有单核变化超过 1.5 µs。
+
+### 新版本热点（整窗每步平均，核忙时 1202.3 µs；激活步 868 个，2141.6 µs，非激活步 1097.6 µs）
+
+| 核 | µs/步 | 占比 | 激活步 | 非激活步 |
+|---|---:|---:|---:|---:|
+| accumulateParticleGasExchangeKernel | 172.9 | 14.4% | 167.8 | 173.5 |
+| relaxMobileParticlesToResidentGasKernelStatic | 137.7 | 11.5% | 109.8 | 140.8 |
+| completeMobilePackingProjectionCooperativeKernel | 69.6 | 5.8% | 678.0 | 1.8 |
+| reduceCollisionMomentTasksKernel | 68.4 | 5.7% | 67.6 | 68.5 |
+| accumulateCsrSegmentedMomentTasksPersistentKernel | 68.0 | 5.7% | 69.7 | 67.8 |
+| applyCachedPressureProjectionParticlesKernel | 47.9 | 4.0% | 48.0 | 47.9 |
+| computeGasInternalFaceFluxKernel | 44.0 | 3.7% | 41.6 | 44.3 |
+| trackParticlesLocalFaceWalkKernel | 37.9 | 3.2% | 137.7 | 26.8 |
+| inventoryPackingFlights | 36.2 | 3.0% | 33.6 | 36.5 |
+| scatterRankedParticlesByCellKernel | 30.6 | 2.5% | 30.8 | 30.6 |
+
+- 颗粒与气相的交换累加和弛豫合计 26%，仍是最大项，两者都逐颗粒读同一单元的气相状态。
+- 激活步比非激活步多约 1044 µs，其中约 676 µs 来自合作投影、约 111 µs 来自跟踪。
+- 接收清点 inventoryPackingFlights 在非激活步也每步约 36 µs。
+- 碰撞矩归约与分段矩任务合计约 11%。
+
+### 运行事故
+
+- 服务器磁盘写满（197G），计时段输出全部为 0 字节。已清理本人测试目录中的场和颗粒文件（39G），保留各次运行的文本记录及 Ct、A0t 跟踪。
+- 按用户授权（各算例本机已有备份）对 /home/linux/ugkp-of10 下帧数不少于 10 的 4 个算例每 5 帧保留 1 帧，并保留首末帧及 0.001、0.34。共删 198 帧，约 54 GiB，可用空间升至 81G。claude-chmt-20261208 未触碰。
+
+### 遗留风险
+
+- 堆积接收裁决依赖存储槽顺序，整理会系统性改变收拒结果；是否改为与存储无关的裁决键，待用户决定。
+- 无源 gas 算例未运行，baseOnly 修正在 gas 上只有静态核对。
+- 初始化时压实临时存储的查询与分配仍在两个初始化函数中各写一份，只共享了谓词。
+- legacy/applications/FSH 仍引用已删除的 updateDynamicHeavyPolicyKernel.cuh 和 GpuThermalLaunchOccupancy.cuh，该目录不参与构建。
