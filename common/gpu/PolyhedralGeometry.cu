@@ -1056,7 +1056,7 @@ __host__ __device__ bool qrParallelRows(int rows,int columns){
 
 constexpr int qrLaneColumns=16;
 __host__ __device__ bool qrWarpRows(int rows,int columns){
-    return columns>=32&&columns<=32*qrLaneColumns&&rows>=32;
+    return columns>=32&&rows>=32;
 }
 
 __device__ bool qrColumnMajor(int rows,int columns){
@@ -1119,21 +1119,26 @@ __device__ void updateQrRows(int nr,int nc,QrLayout layout,double* matrix,
 }
 template<int Items>
 __device__ __forceinline__ void projectQrWarps(int nr,int nc,double* matrix,
-    const int* order,double* rhs,double* norm,int rank){
+    const int* order,double* rhs,double* norm,int rank,const int* deferred){
     const int lane=threadIdx.x&31;
     const int worker=(blockIdx.x*blockDim.x+threadIdx.x)/32;
     const int workers=gridDim.x*(blockDim.x/32);
     const double* pivot=matrix+std::size_t(order[rank])*nc;
     const double pivotRhs=rhs[rank];
     for(std::size_t i=std::size_t(rank)+1+worker;i<std::size_t(nr);i+=workers){
+        if(deferred&&deferred[i])continue;
         double* row=matrix+std::size_t(order[i])*nc;
-        double values[Items];
+        double values[Items?Items:1];
+        const int count=Items?Items:1+(nc-1)/32;
         double dot=0;
-        #pragma unroll
-        for(int k=0;k<Items;++k){
+        #pragma unroll (Items?Items:8)
+        for(int k=0;k<count;++k){
             const int col=k*32+lane;
-            values[k]=col<nc?row[col]:0;
-            if(col<nc)dot+=values[k]*pivot[col];
+            if(col<nc){
+                const double x=row[col];
+                if constexpr(Items>0)values[k]=x;
+                dot+=x*pivot[col];
+            }
         }
         double right=lane?0:rhs[i];
         #pragma unroll
@@ -1141,18 +1146,22 @@ __device__ __forceinline__ void projectQrWarps(int nr,int nc,double* matrix,
             const double projection=fullWarpSum(dot);
             right-=projection*pivotRhs;
             dot=0;
-            #pragma unroll
-            for(int k=0;k<Items;++k){
+            #pragma unroll (Items?Items:8)
+            for(int k=0;k<count;++k){
                 const int col=k*32+lane;
                 if(col<nc){
                     const double x=pivot[col];
-                    values[k]-=projection*x;
-                    dot+=values[k]*(pass?values[k]:x);
+                    const double v=(Items?values[k]:row[col])-projection*x;
+                    if constexpr(Items>0)values[k]=v;
+                    else row[col]=v;
+                    dot+=v*(pass?v:x);
                 }
             }
         }
-        #pragma unroll
-        for(int k=0;k<Items;++k)if(k*32+lane<nc)row[k*32+lane]=values[k];
+        if constexpr(Items>0){
+            #pragma unroll
+            for(int k=0;k<Items;++k)if(k*32+lane<nc)row[k*32+lane]=values[k];
+        }
         const double length=fullWarpSum(dot);
         if(!lane){rhs[i]=right;norm[i]=length;}
     }
@@ -1217,44 +1226,70 @@ __global__ void qrInitialize(Rows rows,Columns columns,const double* norm,const 
     const int row=qrPivotRow(0,nr,norm,warpWinner);
     if(!threadIdx.x){*c={};c->largest=sqrt(norm[row]);c->active=nc>0;}
 }
+__device__ inline void finishDeferredQrRows(int nr,int nc,const int* deferred,const int* order,
+    const double* matrix,const double* delta,double* rhs,int rank){
+    const int lane=threadIdx.x&31;
+    const int worker=(blockIdx.x*blockDim.x+threadIdx.x)/32;
+    const int workers=gridDim.x*(blockDim.x/32);
+    for(std::size_t i=std::size_t(rank)+worker;i<std::size_t(nr);i+=workers){
+        if(!deferred[i])continue;
+        const int row=order[i];
+        const double* a=matrix+std::size_t(row)*nc;
+        double dot=0;
+        for(int j=lane;j<nc;j+=32)dot+=a[j]*delta[j];
+        const double change=fullWarpSum(dot);
+        if(!lane)rhs[i]-=change;
+    }
+}
 template<bool Resident,class Rows,class Columns,class Tolerance>
-__global__ void solveQr(Rows rows,Columns columns,Tolerance rankTolerance,double* matrix,double* norm,int* order,double* rhs,double* delta,QrControl* c){
+__global__ void solveQr(Rows rows,Columns columns,Tolerance rankTolerance,double* matrix,double* norm,int* order,double* rhs,double* delta,QrControl* c,int* flags){
     const int nr=rows,nc=columns;const double tolerance=rankTolerance;
     const auto layout=qrLayout<Resident>(nr,nc);
     __shared__ double projection;
     __shared__ int warpWinner[32];
     auto grid=cooperative_groups::this_grid();const int index=blockIdx.x*blockDim.x+threadIdx.x,stride=blockDim.x*gridDim.x;
-    for(;;){
-
-
-
-        const bool active=c->active;grid.sync();if(!active)break;
+    const bool warpRows=qrWarpRows(nr,nc)&&blockDim.x%32==0;
+    const bool defer=warpRows&&qrParallelRows(nr,nc)&&tolerance>0&&tolerance<1;
+    if(!c->active)return;
+    if(defer){
+        const double cutoff=(0.5*tolerance)*c->largest;
+        for(std::size_t i=index;i<std::size_t(nr);i+=stride)flags[i]=norm[i]<cutoff*cutoff;
+    }
+    const int* deferred=defer?flags:nullptr;
+    grid.sync();
+    const int limit=nr<nc?nr:nc;
+    for(int rank=0;rank<limit;++rank){
         if(!blockIdx.x){
-            const int rank=c->rank;
             const int pivot=qrPivotRow(rank,nr,norm,warpWinner);
             if(!threadIdx.x){
                 const double length=sqrt(norm[pivot]);
                 if(!(length>tolerance*c->largest))c->active=0;
                 else{const int p=order[rank];order[rank]=order[pivot];order[pivot]=p;
+                    if(deferred){const int flag=flags[rank];flags[rank]=flags[pivot];flags[pivot]=flag;}
                     const double n=norm[rank];norm[rank]=norm[pivot];norm[pivot]=n;
                     const double r=rhs[rank];rhs[rank]=rhs[pivot];rhs[pivot]=r;
-                    rhs[rank]/=length;c->length=length;if(!isfinite(rhs[rank])){c->error=2;c->active=0;}}
+                    rhs[rank]/=length;c->length=length;
+                    if(!isfinite(rhs[rank])){c->error=2;c->active=0;}
+                    else c->rank=rank+1;}
             }
         }
         grid.sync();if(!c->active)break;
-        for(int j=index;j<nc;j+=stride){double& x=matrix[layout.index(order[c->rank],j)];x/=c->length;delta[j]+=x*rhs[c->rank];}
+        for(int j=index;j<nc;j+=stride){double& x=matrix[layout.index(order[rank],j)];x/=c->length;delta[j]+=x*rhs[rank];}
         grid.sync();
-        if(qrWarpRows(nr,nc)&&blockDim.x%32==0)
+        if(warpRows)
         {
-            if(nc<=32*4)projectQrWarps<4>(nr,nc,matrix,order,rhs,norm,c->rank);
-            else if(nc<=32*8)projectQrWarps<8>(nr,nc,matrix,order,rhs,norm,c->rank);
-            else if(nc<=32*12)projectQrWarps<12>(nr,nc,matrix,order,rhs,norm,c->rank);
-            else projectQrWarps<qrLaneColumns>(nr,nc,matrix,order,rhs,norm,c->rank);
+            if(nc<=32*4)projectQrWarps<4>(nr,nc,matrix,order,rhs,norm,rank,deferred);
+            else if(nc<=32*8)projectQrWarps<8>(nr,nc,matrix,order,rhs,norm,rank,deferred);
+            else if(nc<=32*12)projectQrWarps<12>(nr,nc,matrix,order,rhs,norm,rank,deferred);
+            else if(nc<=32*qrLaneColumns)projectQrWarps<qrLaneColumns>(nr,nc,matrix,order,rhs,norm,rank,deferred);
+            else projectQrWarps<0>(nr,nc,matrix,order,rhs,norm,rank,deferred);
         }
-        else if(qrParallelRows(nr,nc))updateQrRows<false>(nr,nc,layout,matrix,order,rhs,norm,c->rank,projection);
-        else updateQrRows<true>(nr,nc,layout,matrix,order,rhs,norm,c->rank,projection);
-        grid.sync();if(!index){++c->rank;c->active=c->rank<nr&&c->rank<nc;}grid.sync();
+        else if(qrParallelRows(nr,nc))updateQrRows<false>(nr,nc,layout,matrix,order,rhs,norm,rank,projection);
+        else updateQrRows<true>(nr,nc,layout,matrix,order,rhs,norm,rank,projection);
+        grid.sync();
     }
+    if(!index&&c->rank==limit)c->active=0;
+    if(deferred&&c->rank)finishDeferredQrRows(nr,nc,deferred,order,matrix,delta,rhs,c->rank);
 }
 
 }
@@ -1295,8 +1330,10 @@ struct ResidentDenseMinimumNorm::Implementation {
         fitWorkBlock("gpuSparseBlockThreads",threads,solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>);
         const int rowBlocks=1+(std::max(1,nr)-1)/threads;
         const int teamBlocks=nc?int(std::min<std::int64_t>(nr,2LL*nc-1)):0;
+        const int groups=qrWarpRows(nr,nc)&&threads%32==0
+            ?1+(nr-1)/(threads/32):std::max(rowBlocks,teamBlocks);
         blocks=cooperativeBlocks(solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>,
-            std::max(rowBlocks,teamBlocks),threads);
+            groups,threads);
         matrix.reserve(std::size_t(nr)*nc);rhs.reserve(nr);norm.reserve(nr);delta.reserve(nc);
         order.reserve(nr);invalid.reserve(nr);control.reserve(1);shapeInvalid.reserve(1);operation.reserve(1);
     }
@@ -1316,7 +1353,7 @@ void ResidentDenseMinimumNorm::solve(const MinimumNormDeviceProblem* input,void*
     if(d.rows)qrNorms<true><<<(d.rows-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(nr,nc,d.matrix.pointer,d.norm.pointer,d.order.pointer,d.invalid.pointer);
     qrInitialize<<<1,d.threads,0,stream>>>(nr,nc,d.norm.pointer,d.invalid.pointer,d.control.pointer);
     qrShapeStatus<<<1,1,0,stream>>>(d.shapeInvalid.pointer,d.control.pointer);
-    void* arguments[]={&nr,&nc,&tolerance,&d.matrix.pointer,&d.norm.pointer,&d.order.pointer,&d.rhs.pointer,&d.delta.pointer,&d.control.pointer};
+    void* arguments[]={&nr,&nc,&tolerance,&d.matrix.pointer,&d.norm.pointer,&d.order.pointer,&d.rhs.pointer,&d.delta.pointer,&d.control.pointer,&d.invalid.pointer};
     checked(cudaLaunchCooperativeKernel(reinterpret_cast<void*>(solveQr<true,DeviceValue<int>,DeviceValue<int>,DeviceValue<double>>),d.blocks,d.threads,arguments,0,stream));
     checked(cudaGetLastError());
 }

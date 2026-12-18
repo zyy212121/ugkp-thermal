@@ -97,11 +97,19 @@ __global__ void bindHarmonicQr(int rows,const HarmonicSweepDeviceProblem* input,
 __global__ void acceptHarmonicQr(const HarmonicSweepDeviceProblem* input,HarmonicSweepStatus* state,
     MinimumNormDeviceView qr){
     // A failed factorization has not started the correction pass.
-    state->mode=0;
-    if(state->error)return;state->rank=qr.status->rank;state->linearInitialized=qr.status->error!=1;
-    if(qr.status->error){state->error=3;return;}
-    for(int r=state->rank;r<state->rows;++r)if(!isfinite(qr.rhs[r])){state->error=3;return;}
-    for(int c=0;c<input->columns;++c)if(!isfinite(qr.delta[c])){state->error=3;return;}
+    if(state->error){if(!threadIdx.x)state->mode=0;return;}
+    const int rank=qr.status->rank,error=qr.status->error;
+    bool invalid=error!=0;
+    if(!invalid){
+        for(std::size_t r=std::size_t(rank)+threadIdx.x;r<std::size_t(state->rows);r+=blockDim.x)
+            invalid|=!isfinite(qr.rhs[r]);
+        for(std::size_t c=threadIdx.x;c<std::size_t(input->columns);c+=blockDim.x)
+            invalid|=!isfinite(qr.delta[c]);
+    }
+    const bool rejected=__syncthreads_or(invalid);
+    if(threadIdx.x)return;
+    state->rank=rank;state->linearInitialized=error!=1;
+    if(rejected){state->error=3;state->mode=0;return;}
     state->linearValid=1;state->mode=input->columns;
 }
 __global__ void bindBorrowedHarmonicProblem(HarmonicSweepDeviceProblem definition,const Point* endpoint,
@@ -220,7 +228,7 @@ ExecutionGraphNode HarmonicSweepCorrection::appendFit(ExecutionGraph graph,Execu
                     solveRecessionFit<<<1,width,0,d.stream>>>(work,d.operation.pointer,d.state.pointer,d.qr->view(),fit->dual->view());
                     publishRecessionFit<<<work.bodies,width,0,d.stream>>>(work,d.operation.pointer,d.state.pointer);
                 }
-                acceptHarmonicQr<<<1,1,0,d.stream>>>(d.operation.pointer,d.state.pointer,d.qr->view());
+                acceptHarmonicQr<<<1,workPlan().reductionBlockThreads,0,d.stream>>>(d.operation.pointer,d.state.pointer,d.qr->view());
                 if(d.retainedColumns){
                     const int block=workPlan().faceBlockThreads;
                     applyRetainedHarmonicModes<<<(d.points-1)/block+1,block,0,d.stream>>>(
