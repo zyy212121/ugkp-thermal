@@ -31,58 +31,7 @@ __global__ void publishParticleMaterialSurfaceKernel(int count,const int* faces,
     temperature[f]=wall.temperature;effusivity[f]=wall.materialEffusivity;const auto velocity=geometry[slot].particleMaterialVelocity;
     ux[f]=velocity.x;uy[f]=velocity.y;uz[f]=velocity.z;
 }
-
-
-
-
-__global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
-    const int* cells,int cellCount,const int* faceSlot,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
-    int count,GasWallProgramPosition position,Real dt,bool transportReady,Real* progress,
-    const CoupledGasInterval* interval=nullptr,int stage=0){
-    if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-    position=coupledGasPosition(interval,stage,position);
-    dt=ugkwp::gasResidentStepDt(*state,dt);
-    const auto& v=*state;const int index=blockIdx.x*blockDim.x+threadIdx.x;
-    if(index>=cellCount)return;const int cell=cells[index];
-    Real demand[Ns]{},other[Ns]{},demandMass=0,otherMass=0;
-    const Real phase=ugkwp::gasCellAperture(v,cell);
-    const Real volume=v.gasGeometry.enabled?v.gasGeometry.oldVolume[cell]:v.V[cell];
-    for(int j=0;j<v.cellPlaneCount[cell];++j){
-        const int f=v.cellFaceId[v.cellPlaneStart[cell]+j];const int slot=faceSlot[f];
-        if(slot>=0){
-            const auto w=sampleResidentGasWallFace(program,count,position,slot);
-            Real primaryMass=0,darcyMass=0,sweepMass=0;
-            for(int k=0;k<Ns;++k){
-                primaryMass+=w.speciesRate[k];darcyMass+=w.poreRate[k]-w.poreSweepRate[k];sweepMass+=w.poreSweepRate[k];
-
-
-                demand[k]+=geometry[slot].area*(maxValue(0,-w.speciesRate[k])
-                    +maxValue(0,-(w.poreRate[k]-w.poreSweepRate[k])));
-                other[k]+=geometry[slot].area*maxValue(0,-w.poreSweepRate[k]);
-            }
-            demandMass+=geometry[slot].area*(maxValue(0,-primaryMass)+maxValue(0,-darcyMass));
-            otherMass+=geometry[slot].area*maxValue(0,-sweepMass);
-        }else if(transportReady){
-            const Real sign=v.faceOwner[f]==cell?1:-1;
-            const Real opening=ugkwp::gasFaceAperture(v,f);
-            otherMass+=opening*maxValue(0,sign*v.gasPhiRho[f]);
-            for(int k=0;k<Ns;++k)other[k]+=opening*maxValue(0,sign*v.gasSpecies.flux[k*v.nFaces+f]);
-        }
-    }
-    Real factor=1;
-    for(int k=0;k<Ns;++k)if(demand[k]>0&&dt>0){
-        const Real inventory=phase*v.gasSpecies.rho[k*v.nCells+cell]*volume;
-
-        const Real available=maxValue(0,inventory*(1-64*2.2204460492503131e-16)-dt*other[k]);
-        factor=minValue(factor,maxValue(0,minValue(1,available/(dt*demand[k]))));
-    }
-    if(demandMass>0&&dt>0){
-        const Real inventory=phase*maxValue(0,v.rho[cell]-v.rhoMin)*volume;
-        const Real available=maxValue(0,inventory*(1-64*2.2204460492503131e-16)-dt*otherMass);
-        factor=minValue(factor,maxValue(0,minValue(1,available/(dt*demandMass))));
-    }
-    progress[cell]=factor;
-}
+#include "gpu/CoupledSurfaceProgress.inc"
 __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const int* faces,
     int count,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
     GasWallProgramPosition position,const Real* progress,WallFaceSample* bounded,unsigned char* changed=nullptr,

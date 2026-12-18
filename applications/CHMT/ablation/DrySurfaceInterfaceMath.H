@@ -28,6 +28,24 @@ CHMT_HD inline dry::SurfaceProduction<Nc,Ns> drySurfaceProduction(const SurfaceP
 
 
 
+CHMT_HD inline PhysicalReal surfaceDarcyVelocity(const SurfacePhysicsInput& in,
+    const PhysicsConfig& p,const MaterialPrimitive& material,EnergyReal topT) {
+    if(in.useAcceptedFlux||!in.hasSolid||!in.ablating||!p.material.enablePoreOutflow||p.permeability<=0)return 0;
+    const PhysicalReal permeability=p.constitutive.variablePermeability()?material.permeability:p.permeability;
+    PhysicalReal velocity=dry::darcyVelocity(permeability,p.poreViscosity,
+        (in.bulk.pressure-material.pressure)/in.solidDistance,material.poreDensity,
+        dot(p.gravity,physicalVectorInput(in.solidNormal)));
+    if(in.dt>0&&velocity!=0){
+        const Real donorPressure=velocity<0
+            ? Real(in.bulk.pressure)*material.temperature/topT : Real(material.pressure);
+        const Real area=maxValue(in.poreBoundaryArea,in.solidArea);
+        const Real response=Real(permeability)*area*in.dt*donorPressure;
+        const Real storage=Real(p.poreViscosity)*in.solidDistance*material.porosity*in.solidVolume;
+        if(response>storage)velocity*=PhysicalReal(storage/response);
+    }
+    return velocity;
+}
+
 template<class Team=ugkwp::gaswall::detail::SerialWallTeam>
 CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     const PhysicsConfig& p, const MaterialPrimitive& material, EnergyReal topT,
@@ -41,7 +59,6 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     (void)birth;
     const PhysicalVec3 normal=physicalVectorInput(in.normal);
     const PhysicalVec3 gasNormal=physicalVectorInput(in.gasNormal);
-    const PhysicalVec3 solidNormal=physicalVectorInput(in.solidNormal);
     const EnergyReal gasRatio=EnergyReal(in.gasArea)/EnergyReal(in.area);
     const EnergyReal solidRatio=in.hasSolid ? EnergyReal(in.solidArea)/EnergyReal(in.area) : 0;
     result.topTemperature=topT;
@@ -64,6 +81,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     bool wallClosureReady=false;
     PhysicalReal wallClosureSpecies[Ns]{},wallClosureSpeed=0;
     PhysicalVec3 wallClosureVelocity{};
+    const PhysicalReal superficial=surfaceDarcyVelocity(in,p,material,topT);
     for (int iteration=0; iteration<p.numerics.surface.compositionMaximumIterations; ++iteration) {
         SurfacePhysicsResult trial;
         PhysicalReal poreConductance=0;
@@ -105,13 +123,6 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         trial.solidWallSpeed=in.hasSolid && in.useSweptGeometry
             ? PhysicalReal(in.solidSweptRate)/in.solidArea : trial.solidSpeed;
         if (!in.useAcceptedFlux && in.hasSolid) {
-            PhysicalReal superficial=0;
-            if (in.ablating && p.material.enablePoreOutflow && p.permeability>0) {
-                const auto permeability=p.constitutive.variablePermeability()?material.permeability:p.permeability;
-                superficial=permeability/p.poreViscosity
-                    *((material.pressure-in.bulk.pressure)/in.solidDistance
-                        +material.poreDensity*dot(p.gravity,solidNormal));
-            }
             auto inside=dryAdapter::poreState(in.solid,material);
             dry::PoreFaceState<Ns> outside;
             outside.density=provisional.rho;outside.temperature=topT;

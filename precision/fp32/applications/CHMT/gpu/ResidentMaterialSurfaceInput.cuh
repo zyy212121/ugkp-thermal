@@ -80,7 +80,8 @@ __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding 
         if(in.hasSolid){
             if(sc>=solid.cells){error=MaterialSurfaceInputError::SolidCell;continue;}
             const int sf=binding.solidFaces[f];if(sf<0||sf>=solid.faces){error=MaterialSurfaceInputError::SolidFace;continue;}
-            setMaterialSurfaceSolidGeometry(in,metric.solidDistance,solid.areaVectors[sf]);
+            setMaterialSurfaceSolidGeometry(in,metric.solidDistance,sc,sf,solid.areaVectors,
+                solid.cellFaceOffsets,solid.cellFaces,solid.boundaryKind,physics->material.enablePoreOutflow);
         }
         if(binding.sideVolume)in.sideMeshVolumeRate=binding.sideVolume[f];
         binding.inputs[i]=in;

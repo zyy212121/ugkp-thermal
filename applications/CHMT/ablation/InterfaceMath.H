@@ -327,7 +327,7 @@ struct SurfacePhysicsInput {
     PhysicalReal solidVolume=0, area=0, gasDistance=0, solidDistance=0;Real dt=0;
     Vec3 normal{};
     PhysicalVec3 baseVelocity{};
-    PhysicalReal gasArea=0, solidArea=0;
+    PhysicalReal gasArea=0, solidArea=0, poreBoundaryArea=0;
     Vec3 gasNormal{}, solidNormal{};
     bool useSweptGeometry=false;
     Real gasSweptRate=0, solidSweptRate=0;

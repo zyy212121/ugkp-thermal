@@ -1560,7 +1560,9 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 }
                 const int sf=s.solidFace[f];
                 if(sf<0||std::size_t(sf)>=h.solidMesh.areaVectors.size()){error="CPU interface solid face invalid";return false;}
-                setMaterialSurfaceSolidGeometry(in,s.solidDistance[f],h.solidMesh.areaVectors[sf]);
+                const auto& mesh=h.solidMesh;
+                setMaterialSurfaceSolidGeometry(in,s.solidDistance[f],sc,sf,mesh.areaVectors.data(),
+                    mesh.cellFaceOffsets.data(),mesh.cellFaces.data(),mesh.boundaryKind.data(),p.material.enablePoreOutflow);
             }
             if(sideVolume){
                 if(sideVolume->size()!=nf){numerical=sideVolume->size()>=nf;error="surface side sweep layout mismatch";return false;}
