@@ -77,7 +77,7 @@ struct Backend {
     Buffer<EnergyReal> windowRadiation;
     Buffer<WallHeatIntegral> windowWallHeat;
     bool wallHeatReady=false;
-    Buffer<PhysicalReal> interfaceProgress;
+    Buffer<SurfaceProgress> interfaceProgress;
     Buffer<unsigned char> interfaceWallChanged;
     Buffer<WallFaceSample> interfaceStageWall;
     Buffer<CoupledSurfaceInput> interfaceInputs;
@@ -547,7 +547,7 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         ||!b->storage.write(b->interfaceCells.data(),cells)
         ||!b->interfaceFaceSlots.resize(faceSlots.size(),b->surfaceTransferFault)
         ||!b->storage.write(b->interfaceFaceSlots.data(),faceSlots)
-        ||!b->interfaceProgress.resize(state.gasMesh.volumes.size(),b->surfaceTransferFault)
+        ||!b->interfaceProgress.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceStageWall.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceWallChanged.resize(b->storage.hostView().gasBoundaryLayer.count,b->surfaceTransferFault)
         ||!b->interfaceFaces.resize(state.surface.gasFace.size(),b->surfaceTransferFault)

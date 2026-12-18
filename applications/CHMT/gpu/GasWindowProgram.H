@@ -33,6 +33,7 @@ CHMT_HD inline WallFaceSample interpolateGasWallFace(const WallFaceSample& x,con
     for(int s=0;s<Ns;++s){
         q.speciesRate[s]=interpolateGasWallValue(x.speciesRate[s],y.speciesRate[s],alpha);
         q.poreRate[s]=interpolateGasWallValue(x.poreRate[s],y.poreRate[s],alpha);
+        q.poreReference[s]=interpolateGasWallValue(x.poreReference[s],y.poreReference[s],alpha);
         q.poreSweepRate[s]=interpolateGasWallValue(x.poreSweepRate[s],y.poreSweepRate[s],alpha);
     }
     for(int c=0;c<Nc;++c)q.condensedRate[c]=interpolateGasWallValue(x.condensedRate[c],y.condensedRate[c],alpha);

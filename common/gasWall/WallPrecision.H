@@ -16,6 +16,7 @@ template<class S,int N> UGKWP_GAS_HD inline WallInput<WallReal,N,S> wallComputat
     dst.model.viscosity=src.model.viscosity;dst.model.conductivity=src.model.conductivity;dst.model.molecularPrandtl=src.model.molecularPrandtl;
     dst.model.sstCoefficients=src.model.sstCoefficients;dst.quadrature=src.quadrature;dst.coarseReactionIntegral=src.coarseReactionIntegral;
     dst.suctionReference=src.suctionReference;
+    dst.suctionCapacity=src.suctionCapacity;
     dst.suctionDiffusiveLoss=src.suctionDiffusiveLoss;
     dst.heatBalanceTarget=src.heatBalanceTarget;
     dst.adiabatic=src.adiabatic;dst.integrateOwnerKSource=src.integrateOwnerKSource;dst.volumeSstClosure=src.volumeSstClosure;

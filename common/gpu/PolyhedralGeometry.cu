@@ -359,6 +359,7 @@ __global__ void weightsKernel(int count,Points inputPoints,const int* offsets,co
         if(!(length>0)){weights[k]=0;errors[p]=1;continue;}
         const double stiffness=wallStiffness&&fixed[neighbours[k]]?wallStiffness[neighbours[k]]:1;
         weights[k]=stiffness/(length*length);total[p]+=weights[k];}
+    total[std::size_t(count)+p]=total[p]>0?1/total[p]:0;
 }
 template<class Boundary,class Tolerance>
 __global__ void initializeMotion(int count,Boundary inputBoundary,const unsigned char* fixed,Point* displacement,
@@ -378,6 +379,9 @@ __device__ inline Point slideMotion(Point v,const PointSlide* slide,int p){
 __device__ inline int motionMate(const PointSlide* slide,int p){return slide?slide[p].mate:-1;}
 __device__ inline double motionDiagonal(const double* total,const PointSlide* slide,int p){
     const int mate=motionMate(slide,p);return mate<0?total[p]:total[p]+total[mate];
+}
+__device__ inline double inverseMotionDiagonal(int count,const double* total,const PointSlide* slide,int p){
+    return motionMate(slide,p)<0?total[std::size_t(count)+p]:1/motionDiagonal(total,slide,p);
 }
 __device__ inline Point motionRow(int p,const int* offsets,const int* neighbours,const double* weights,const double* total,
     const PointSlide* slide,const Point* displacement){
@@ -463,9 +467,9 @@ __device__ __forceinline__ void motionIterations(int count,const int* offsets,co
             const Point z=r/diagonal;
             if(!finite(z)){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
             residual[p]=r;direction[p]=z;if(mate<0||p<mate)local+=motionDot(r,z);
-            const double size=magnitude(z);if(largest<size)largest=size;
+            const double squared=motionDot(z,z);if(largest<squared)largest=squared;
         }
-        reduceMotion<true>(shared,local,largest,second);
+        reduceMotion<true>(shared,local,::sqrt(largest),second);
     }
     grid.sync();
     gatherMotion<true>(second,aggregate,rz,metric);
@@ -493,12 +497,12 @@ __device__ __forceinline__ void motionIterations(int count,const int* offsets,co
                 if(fixed[p])continue;
                 const int mate=motionMate(slide,p);
                 Point step=slideMotion(product[p],slide,p);if(mate>=0)step=step+slideMotion(product[mate],slide,mate);
-                const Point u=displacement[p]+direction[p]*alpha,r=residual[p]-step*alpha,z=r/motionDiagonal(total,slide,p);
+                const Point u=displacement[p]+direction[p]*alpha,r=residual[p]-step*alpha,z=r*inverseMotionDiagonal(count,total,slide,p);
                 displacement[p]=u;residual[p]=r;
                 if(!finite(u)||!finite(z)){errors[p]=2;atomicMin(&control->errorPoint,p);continue;}
-                if(mate<0||p<mate)next+=motionDot(r,z);const double size=magnitude(z);if(largest<size)largest=size;
+                if(mate<0||p<mate)next+=motionDot(r,z);const double squared=motionDot(z,z);if(largest<squared)largest=squared;
             }
-            reduceMotion<true>(shared,next,largest,second);
+            reduceMotion<true>(shared,next,::sqrt(largest),second);
         }
         grid.sync();
         if(active){
@@ -507,7 +511,7 @@ __device__ __forceinline__ void motionIterations(int count,const int* offsets,co
             active=*(volatile int*)&control->errorPoint==INT_MAX&&!(metric<=tolerance)&&iterations<maximumIterations;
             if(active){
                 const double beta=rzNext/rz;
-                for(int p=index;p<count;p+=stride)if(!fixed[p])direction[p]=residual[p]/motionDiagonal(total,slide,p)+direction[p]*beta;
+                for(int p=index;p<count;p+=stride)if(!fixed[p])direction[p]=residual[p]*inverseMotionDiagonal(count,total,slide,p)+direction[p]*beta;
             }
             rz=rzNext;
             if constexpr(Multi){
@@ -943,7 +947,7 @@ struct HarmonicPointMotion::Implementation {
         if(width>1)remaining.reserve(1);
         for(auto* array:{&displacement,&residual,&direction,&product})array->reserve(count*width);
         result.reserve(count);preErrors.reserve(count);errors.reserve(count*width);
-        total.reserve(count);weights.reserve(adjacent.size());partial.reserve(std::size_t(4)*blocks*width);
+        total.reserve(std::size_t(count)*2);weights.reserve(adjacent.size());partial.reserve(std::size_t(4)*blocks*width);
         control.reserve(width);status.reserve(1);
         if(count)weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(count,points.pointer,offsets.pointer,neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallStiffness.pointer);
         transfer.finish();

@@ -49,6 +49,9 @@ template<class R> struct WallOwnerQuadrature {
     int count=0;
     R volume=0,firstMoment=0;
 };
+template<class R,int N> struct SuctionCapacity {
+    R increase[N]{},decrease[N]{};
+};
 template<class R,int N,class TableReal=R> struct WallInput {
     ugkp::diagnostics::DeviceContext* diagnostics=nullptr;
     std::int64_t diagnosticEntity=-1;
@@ -72,6 +75,7 @@ template<class R,int N,class TableReal=R> struct WallInput {
 
     const TableReal* coarseReactionIntegral=nullptr;
     const TableReal* suctionReference=nullptr;
+    const SuctionCapacity<TableReal,N>* suctionCapacity=nullptr;
     // Temperatures in the wall state are offsets from temperature (the high part).
     R prescribedTemperatureLow=0;
     R heatBalanceTarget=0;

@@ -34,14 +34,14 @@ __global__ void publishParticleMaterialSurfaceKernel(int count,const int* faces,
 #include "gpu/CoupledSurfaceProgress.inc"
 __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const int* faces,
     int count,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
-    GasWallProgramPosition position,const PhysicalReal* progress,WallFaceSample* bounded,unsigned char* changed=nullptr,
+    GasWallProgramPosition position,SurfaceProgress* progress,WallFaceSample* bounded,unsigned char* changed=nullptr,
     const CoupledGasInterval* interval=nullptr,int stage=0){
     if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
     position=coupledGasPosition(interval,stage,position);
     const int slot=blockIdx.x*blockDim.x+threadIdx.x;if(slot>=count)return;
     auto& v=*state;const int face=faces[slot];
     auto w=sampleResidentGasWallFace(program,count,position,slot);
-    PhysicalReal factor=progress?progress[v.faceOwner[face]]:1;
+    PhysicalReal factor=progress?progress[slot].factor:1;
     if(v.gasBoundaryLayer.enabled&&v.gasSpecies.mechanism.reactionCount==0){
         const auto& model=v.gasBoundaryLayerModel;const int wallSlot=v.gasBoundaryLayer.faceSlot[face];
         if(wallSlot>=0&&model.matchingOffsets){
@@ -71,7 +71,11 @@ __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const in
         const Real ratio=geometry[slot].area/v.magSf[face];
         for(int k=0;k<Ns;++k){const PhysicalReal flux=PhysicalReal((w.speciesRate[k]+w.poreRate[k])*ratio);
             dirty=dirty||in.massFlux[k]!=flux;in.massFlux[k]=flux;}
-        if(changed)changed[wallSlot]=dirty;
+        const bool responseChanged=preparePoreResponse(in,progress?progress+slot:nullptr,w,ratio,
+            v.gasBoundaryLayerModel.config.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde,
+            changed&&!dirty&&v.gasBoundaryLayer.exchange[wallSlot].ready
+                ?v.gasBoundaryLayerModel.output[wallSlot].traceMassFraction:nullptr);
+        if(changed)changed[wallSlot]=dirty||responseChanged;
     }
 }
 __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* faces,int count,
@@ -125,6 +129,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
         const auto& layer=*input.preparedLayer;const PhysicalVec3 outward=-input.normal;
         const PhysicalVec3 traceVelocity={layer.traceVelocity[0],layer.traceVelocity[1],layer.traceVelocity[2]};
         const PhysicalVec3 traction={layer.traction[0],layer.traction[1],layer.traction[2]};
+        if(prepared.suctionCapacity)acceptPoreResponse(input,record.acceptedWall,prepared,layer);
         input.wallContext.mechanicalPressure=dot(record.sample.flux.momentum,outward)/input.gasArea
             +massFlux*dot(traceVelocity,outward)-dot(traction,outward);
         record.matching.pressure=prepared.pressure;record.matching.state=prepared.matching;

@@ -9,15 +9,25 @@ CHMT_HD inline PhysicalReal boundSurfaceWithdrawal(PhysicalReal factor,PhysicalR
     return minValue(factor,available/withdrawal);
 }
 
+struct SurfaceProgress {
+    PhysicalReal factor;
+    PhysicalReal spare[Ns],reference[Ns];
+    ugkwp::gaswall::SuctionCapacity<PhysicalReal,Ns> capacity;
+    __device__ void publish(PhysicalReal scale,const PhysicalReal* room){
+        factor=scale;
+        for(int s=0;s<Ns;++s)spare[s]=room[s];
+    }
+};
 __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
     const int* cells,int cellCount,const int* faceSlot,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
-    int count,GasWallProgramPosition position,Real dt,bool transportReady,PhysicalReal* progress,
+    int count,GasWallProgramPosition position,Real dt,bool transportReady,SurfaceProgress* progress,
     const CoupledGasInterval* interval=nullptr,int stage=0){
     if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
     position=coupledGasPosition(interval,stage,position);
     dt=ugkwp::gasResidentStepDt(*state,dt);
     const auto& v=*state;const int index=blockIdx.x*blockDim.x+threadIdx.x;
     if(index>=cellCount)return;const int cell=cells[index];
+    int single=-1;PhysicalReal coupledArea=0;bool suction=false;
     PhysicalReal demand[Ns]{},other[Ns]{},demandMass=0,otherMass=0;
     const PhysicalReal phase=ugkwp::gasCellAperture(v,cell);
     const PhysicalReal volume=v.gasGeometry.enabled?PhysicalReal(v.gasGeometry.oldVolume[cell]):v.V[cell];
@@ -26,14 +36,17 @@ __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
         if(slot>=0){
             const auto w=sampleResidentGasWallFace(program,count,position,slot);
             const PhysicalReal area=geometry[slot].area;
-            PhysicalReal netMass=0,sweepMass=0;
+            single=single==-1?slot:-2;
+            coupledArea+=area;
+            PhysicalReal netMass=0,sweepMass=0,poreMass=0;
             for(int k=0;k<Ns;++k){
                 const PhysicalReal sweep=w.poreSweepRate[k];
                 const PhysicalReal net=w.speciesRate[k]+(w.poreRate[k]-sweep);
-                netMass+=net;sweepMass+=sweep;
+                netMass+=net;sweepMass+=sweep;poreMass+=w.poreRate[k]-sweep;
                 demand[k]+=area*maxValue(PhysicalReal(0),-net);
                 other[k]+=area*maxValue(PhysicalReal(0),-sweep);
             }
+            suction=suction||(poreMass<0&&netMass+sweepMass<0);
             demandMass+=area*maxValue(PhysicalReal(0),-netMass);
             otherMass+=area*maxValue(PhysicalReal(0),-sweepMass);
         }else if(transportReady){
@@ -52,5 +65,78 @@ __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
         const PhysicalReal inventory=phase*maxValue(0,v.rho[cell]-v.rhoMin)*volume;
         factor=boundSurfaceWithdrawal(factor,inventory,otherMass,demandMass,PhysicalReal(dt));
     }
-    progress[cell]=factor;
+    PhysicalReal room[Ns]{};
+    if(suction&&Ns>1&&coupledArea>0&&dt>0){
+        for(int k=0;k<Ns;++k){
+            PhysicalReal inventory=phase*v.gasSpecies.rho[k*v.nCells+cell]*volume;
+            if constexpr(std::is_same_v<PhysicalReal,double>)inventory*=1-64*std::numeric_limits<PhysicalReal>::epsilon();
+            const PhysicalReal spare=inventory-PhysicalReal(dt)*(other[k]+factor*demand[k]);
+            if(spare>0)room[k]=(spare/PhysicalReal(dt))/coupledArea;
+        }
+    }
+    if(single>=0)progress[single].publish(factor,room);
+    else if(single==-2)for(int j=0;j<v.cellPlaneCount[cell];++j){
+        const int slot=faceSlot[v.cellFaceId[v.cellPlaneStart[cell]+j]];
+        if(slot>=0)progress[slot].publish(factor,room);
+    }
+}
+
+template<class Input>
+__device__ inline bool preparePoreResponse(Input& in,SurfaceProgress* available,const WallFaceSample& w,
+    Real ratio,bool eligible,const PhysicalReal* prior=nullptr){
+    PhysicalReal darcy=0,mass=0;
+    for(int k=0;k<Ns;++k){
+        darcy+=w.poreRate[k]-w.poreSweepRate[k];
+        mass+=in.massFlux[k];
+    }
+    const bool active=Ns>1&&eligible&&available&&darcy<0&&mass<0;
+    if(!active){
+        const bool wasActive=in.suctionCapacity!=nullptr;
+        in.suctionReference=nullptr;in.suctionCapacity=nullptr;in.suctionDiffusiveLoss=0;
+        return wasActive;
+    }
+    auto& cap=available->capacity;
+    const PhysicalReal loss=mass-PhysicalReal(darcy*ratio);
+    constexpr PhysicalReal margin=(32+4*Ns)*std::numeric_limits<PhysicalReal>::epsilon();
+    const auto magnitude=[](PhysicalReal x){return x<0?-x:x;};
+    bool dirty=in.suctionCapacity!=&cap||in.suctionDiffusiveLoss!=loss;
+    const int dependent=prior?ugkwp::gaswall::detail::wallDependentSpecies(in.matching):-1;
+    for(int k=0;k<Ns;++k){
+        const PhysicalReal advected=w.poreRate[k]-w.poreSweepRate[k];
+        const PhysicalReal release=maxValue(PhysicalReal(0),-advected);
+        const PhysicalReal consume=available->spare[k]+maxValue(PhysicalReal(0),advected+w.speciesRate[k]);
+        const PhysicalReal rounding=margin*(magnitude(w.poreRate[k])+magnitude(w.poreSweepRate[k])
+            +magnitude(w.speciesRate[k])+minValue(available->spare[k],-darcy));
+        const PhysicalReal plus=PhysicalReal(maxValue(PhysicalReal(0),release-rounding)*ratio);
+        const PhysicalReal minus=PhysicalReal(maxValue(PhysicalReal(0),minValue(consume,-darcy)-rounding)*ratio);
+        dirty=dirty||available->reference[k]!=w.poreReference[k]||cap.increase[k]!=plus;
+        if(!dirty&&cap.decrease[k]!=minus){
+            if(!prior)dirty=true;
+            else{
+                PhysicalReal diff=prior[k]-w.poreReference[k];
+                if(k==dependent){
+                    diff=0;
+                    for(int j=0;j<Ns;++j)if(j!=k)diff-=prior[j]-w.poreReference[j];
+                }
+                const PhysicalReal demand=-(mass-loss)*diff;
+                dirty=!(demand<=minValue(cap.decrease[k],minus));
+            }
+        }
+        available->reference[k]=w.poreReference[k];
+        cap.increase[k]=plus;cap.decrease[k]=minus;
+    }
+    in.suctionReference=available->reference;in.suctionCapacity=&cap;
+    in.suctionDiffusiveLoss=loss;
+    return dirty;
+}
+
+template<class Input,class Layer>
+__device__ inline void acceptPoreResponse(GasWallInput& input,WallFaceSample& accepted,
+    const Input& in,const Layer& layer){
+    const Real inverse=Real(input.gasArea)/input.area;
+    for(int k=0;k<Ns;++k){
+        const Real change=(Real(layer.wallSpeciesFlux[k])-in.massFlux[k])*inverse;
+        accepted.poreRate[k]=input.poreRate[k]=PhysicalReal(input.poreRate[k]+change);
+    }
+    input.preparedSuction=true;
 }

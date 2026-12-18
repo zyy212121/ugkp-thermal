@@ -29,7 +29,7 @@ inline bool intervalSampleWallLocal(const WallProgram& program,WindowTime localT
     for(std::size_t i=0;i<out.faces.size();++i){auto& q=out.faces[i];const auto& t=b.faces[i];
         q.temperature+=f*(t.temperature-q.temperature);q.velocity=q.velocity+(t.velocity-q.velocity)*f;
         q.primaryKind=localTime==knotOffset(program.interval,b)?t.primaryKind:q.primaryKind;
-        for(int s=0;s<Ns;++s){q.speciesRate[s]+=f*(t.speciesRate[s]-q.speciesRate[s]);q.poreRate[s]+=f*(t.poreRate[s]-q.poreRate[s]);q.poreSweepRate[s]+=f*(t.poreSweepRate[s]-q.poreSweepRate[s]);}
+        for(int s=0;s<Ns;++s){q.speciesRate[s]+=f*(t.speciesRate[s]-q.speciesRate[s]);q.poreRate[s]+=f*(t.poreRate[s]-q.poreRate[s]);q.poreReference[s]+=f*(t.poreReference[s]-q.poreReference[s]);q.poreSweepRate[s]+=f*(t.poreSweepRate[s]-q.poreSweepRate[s]);}
         for(int c=0;c<Nc;++c)q.condensedRate[c]+=f*(t.condensedRate[c]-q.condensedRate[c]);
     }
     for(std::size_t i=0;i<out.gasPoints.size();++i)out.gasPoints[i]=a.gasPoints[i]+(b.gasPoints[i]-a.gasPoints[i])*f;

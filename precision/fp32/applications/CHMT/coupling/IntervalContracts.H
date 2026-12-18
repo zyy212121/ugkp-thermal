@@ -19,7 +19,7 @@ namespace chmt {
 struct WallFaceSample {
     PhysicalReal temperature=0,temperatureLow=0; PhysicalVec3 velocity{};
     ExchangeKind primaryKind=ExchangeKind::GasSolid;
-    PhysicalReal speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{};
+    PhysicalReal speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{},poreReference[Ns]{};
     EnergyReal radiationFlux=0;PhysicalReal solidNormalVelocity=0,normalVelocity=0;
     PhysicalReal materialEffusivity=0;
     PhysicalReal shearStrengthRatio=1;

@@ -21,12 +21,25 @@ UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
     }
     const auto* cached=reuseFlux?intervals:nullptr;
     auto rowInput=in;
+    auto speciesBalanceNorm=[&](R value){
+        if(!in.suctionCapacity)return value;
+        R dependent=0;
+        for(int j=0;j<N-1;++j){
+            R sum=0;
+            for(int i=team.rank();i<c.nodes-1;i+=team.size())sum+=f[i][3+j];
+            const R balance=team.sum(sum)*ctx.scale[3+j];
+            value=max(value,abs(balance));
+            dependent-=balance;
+        }
+        return max(value,abs(dependent));
+    };
     if(std::is_same<Team,SerialWallTeam>::value){
         if(!initialValid)return false;
         norm=0;for(int i=0;i<c.nodes;++i){
             if(storageOwner&&!layerTrialRowStorageAvailable(*storageOwner,c,x,i,ctx,y)){if(storageAvailable)*storageAvailable=false;return false;}
             if(!evaluateLayerRow(rowInput,c,ctx,x,y,i,f[i],cached))return false;
             for(int j=0;j<N+4;++j)norm=max(norm,abs(f[i][j]));}
+        norm=speciesBalanceNorm(norm);
         return true;
     }
     bool valid=initialValid,storageValid=true;
@@ -49,7 +62,7 @@ UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
     }
 
     if(team.all(finiteRows)) {
-        norm=team.maximum(localNorm);
+        norm=speciesBalanceNorm(team.maximum(localNorm));
         if(norm>R(0))return true;
     }
     if(team.leader()){norm=0;for(int i=0;i<c.nodes;++i)

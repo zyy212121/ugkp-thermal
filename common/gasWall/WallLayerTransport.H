@@ -501,10 +501,37 @@ template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD in
     }
     return true;
 }
+template<class R,int N>
+UGKWP_GAS_HD inline int wallDependentSpecies(const WallMatchingState<R,N>& matching){
+    int k=0;
+    for(int j=1;j<N;++j)if(matching.massFraction[j]>matching.massFraction[k])k=j;
+    return k;
+}
+template<class R,int N,class T>
+UGKWP_GAS_HD inline R limitSuctionChange(const SuctionCapacity<T,N>& cap,int s,R change,R limit){
+    if(change>R(cap.increase[s]))return min(limit,R(cap.increase[s])/change);
+    if(-change>R(cap.decrease[s]))return min(limit,-R(cap.decrease[s])/change);
+    return limit;
+}
+template<bool Node,class R,int N,class TableReal,bool AllowSst,class Values>
+UGKWP_GAS_HD inline R suctionResponse(const WallInput<R,N,TableReal>& in,
+    const LayerContext<R,N,AllowSst>& ctx,const Values& fraction,R* rest=nullptr){
+    const R slope=ctx.mass-in.suctionDiffusiveLoss;
+    if(!in.suctionCapacity)return slope;
+    R scale=1,dependent=0;
+    for(int j=0;j<N-1;++j){
+        const int s=ctx.independent[j];
+        const R change=fraction[Node?3+j:s]-R(in.suctionReference[s]);
+        scale=limitSuctionChange(*in.suctionCapacity,s,slope*change,scale);
+        dependent-=change;
+    }
+    if(rest)*rest=dependent;
+    return slope*limitSuctionChange(*in.suctionCapacity,ctx.dependent,slope*dependent,scale);
+}
 template<class R,int N,class TableReal>
-UGKWP_GAS_HD inline R wallSpeciesBoundaryFlux(const WallInput<R,N,TableReal>& in,R mass,int s,R fraction){
+UGKWP_GAS_HD inline R wallSpeciesBoundaryFlux(const WallInput<R,N,TableReal>& in,R slope,int s,R fraction){
     if(!in.suctionReference)return in.massFlux[s];
-    return std::fma(mass-in.suctionDiffusiveLoss,fraction-R(in.suctionReference[s]),in.massFlux[s]);
+    return std::fma(slope,fraction-R(in.suctionReference[s]),in.massFlux[s]);
 }
 
 template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool evaluateLayerRow(WallInput<R,N,TableReal>& in,
@@ -523,9 +550,10 @@ template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD UG
     else if(!loadRowInterval(in,c,ctx,x,y,i,right))return false;
     if(i==0){row[0]=x[0][0];row[1]=x[0][1];
         row[2]=in.adiabatic?right.energyValue().shifted(-wallTransportEnergy(in,ctx,p)).high/ctx.scale[2]:x[0][2]-in.prescribedTemperatureLow;
+        const R slope=in.suctionReference?suctionResponse<true>(in,ctx,x[0]):R(0);
         for(int j=0;j<N-1;++j){
             const int s=ctx.independent[j];
-            const R imposed=wallSpeciesBoundaryFlux(in,ctx.mass,s,x[0][3+j]);
+            const R imposed=wallSpeciesBoundaryFlux(in,slope,s,x[0][3+j]);
             row[3+j]=(right.species[s]-imposed-p.source[s]*y[1]/R(2))/ctx.scale[3+j];
         }
         row[K]=x[0][K];R wallZ=0;
@@ -714,7 +742,8 @@ template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool m
     R relative[3];for(int a=0;a<3;++a)relative[a]=in.matching.velocity[a]-in.velocity[a];
     for(int d=0;d<2;++d){ctx.wallU[d]=dot(in.velocity,ctx.tangent[d]);ctx.edgeU[d]=dot(relative,ctx.tangent[d]);}
     ctx.wallNormal=dot(in.velocity,in.normal);
-    for(int j=0;j<N;++j){ctx.mass+=in.massFlux[j];if(in.matching.massFraction[j]>in.matching.massFraction[ctx.dependent])ctx.dependent=j;}
+    ctx.dependent=wallDependentSpecies(in.matching);
+    for(int j=0;j<N;++j)ctx.mass+=in.massFlux[j];
     for(int j=0,k=0;j<N;++j)if(j!=ctx.dependent)ctx.independent[k++]=j;
     for(int j=0;j<N;++j){ctx.enthalpyJump[j]=speciesEnthalpyBranchJumpAs<R>(j,in.model.thermo);bool available=false;ctx.wallEnthalpy[j]=wallProperty<true>(j,in.temperature,in.model.thermo,&available);if(!available)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,10014);ctx.energyReference+=in.matching.massFraction[j]*ctx.wallEnthalpy[j];}
     R gasR=0,cp=0,wallCp=0,maxD=0,maxWallD=0;
@@ -980,17 +1009,20 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
     WallOutput<R,N> out;LayerPoint<R,N> wall;if(!pointState(in,c,ctx,w.state[0],wall,terminalProfile))return false;
     auto traceInput=in;if(in.adiabatic)traceInput.temperature=wall.T;
     if(in.suctionReference){
+        R rest=0;
+        const R slope=suctionResponse<false>(in,ctx,wall.Y,&rest);
         R dependent=ctx.mass;
         for(int j=0;j<N-1;++j){
             const int s=ctx.independent[j];
-            traceInput.massFlux[s]=wallSpeciesBoundaryFlux(in,ctx.mass,s,wall.Y[s]);
+            traceInput.massFlux[s]=wallSpeciesBoundaryFlux(in,slope,s,wall.Y[s]);
             dependent-=traceInput.massFlux[s];
         }
-        traceInput.massFlux[ctx.dependent]=dependent;
+        traceInput.massFlux[ctx.dependent]=in.suctionCapacity
+            ?std::fma(slope,rest,in.massFlux[ctx.dependent]):dependent;
     }
     if(!trace(traceInput,wall.Y,out,terminalProfile))return false;
     LayerFlux<R,N> first,last;
-    const R wallEnergy=wallTransportEnergy(in,ctx,wall);
+    const R wallEnergy=wallTransportEnergy(in.suctionCapacity?traceInput:in,ctx,wall);
     R resistance=0,advectiveIntegral=0,viscousIntegral=0;bool heatAuditAvailable=true;
     for(int i=0;i+1<c.nodes;++i){LayerFlux<R,N> f;
         if(reuseIntervals){

@@ -359,7 +359,8 @@ CHMT_HD inline WallFaceSample dryWallFaceSample(const SurfacePhysicsInput& input
     WallFaceSample wall;wall.temperature=physics.topTemperature;wall.temperatureLow=physics.topTemperatureLow;wall.primaryKind=ExchangeKind::GasSolid;
     const auto normal=physicalVectorInput(input.gasNormal);
     wall.velocity=physics.gasState.velocity-normal*dot(physics.gasState.velocity,normal);
-    for(int s=0;s<Ns;++s){wall.speciesRate[s]=physics.gasSpecies[s];wall.poreRate[s]=physics.poreSpecies[s];wall.poreSweepRate[s]=physics.poreSweep[s];}
+    for(int s=0;s<Ns;++s){wall.speciesRate[s]=physics.gasSpecies[s];wall.poreRate[s]=physics.poreSpecies[s];wall.poreSweepRate[s]=physics.poreSweep[s];
+        wall.poreReference[s]=physics.gasState.Y[s];}
     for(int c=0;c<Nc;++c)wall.condensedRate[c]=physics.condensed[c];
     if(input.ablating&&config.meshMotion.gasShear.rate>0)
         wall.shearStrengthRatio=shearStrengthRatio(config.constitutive,input.solid);

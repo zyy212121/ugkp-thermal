@@ -22,6 +22,11 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
     auto derivativeInput=in;
     derivativeInput.diagnostics=nullptr;
     derivativeInput.model.thermo.diagnostics=nullptr;
+    if(j==0&&in.suctionCapacity){
+        const R slope=suctionResponse<true>(in,ctx,w.state[0]);
+        derivativeInput.suctionCapacity=nullptr;
+        derivativeInput.suctionDiffusiveLoss=ctx.mass-slope;
+    }
     R sum=0;for(int k=3;k<N+2;++k)sum+=perturbed.row[k];
     R donorMass=R(1)-sum;int donor=-1;
     for(int k=3;k<N+2;++k)if(perturbed.row[k]>donorMass){donorMass=perturbed.row[k];donor=k;}

@@ -13,6 +13,7 @@ CHMT_HD inline PhysicalReal gasPacketSpeciesWithdrawal(const ExchangePacket& pac
 
 struct GasWallInput {
     GasWallClosureContext wallContext{};
+    bool preparedSuction=false;
     const ugkwp::gaswall::WallExchangeOutput<EnergyReal,Ns>* preparedLayer=nullptr;
 
     const ugkwp::gaswall::WallMatchingState<EnergyReal,Ns>* preparedMatching=nullptr;
@@ -51,7 +52,8 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
             if(p.enableSst)reuse=reuse&&same(old.k,now.k)&&same(old.omega,now.omega);
         }
         PhysicalReal mass=0;for(int s=0;s<Ns;++s){
-            reuse=reuse&&same(layer.wallSpeciesFlux[s],species[s]);
+            if(in.preparedSuction)species[s]=layer.wallSpeciesFlux[s];
+            else reuse=reuse&&same(layer.wallSpeciesFlux[s],species[s]);
             if(in.preparedMatching)reuse=reuse&&same(in.preparedMatching->massFraction[s],in.wallContext.matching.massFraction[s]);
             mass+=species[s];}
         if(reuse){
