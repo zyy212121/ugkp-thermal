@@ -327,7 +327,7 @@ ugkp::gpu::ExecutionGraphNode appendGasWindowBatch(Backend& b,ugkp::gpu::Executi
 static cudaGraphExec_t prepareGasWindowMaterialSolve(Backend& b){
     if(!b.windowImplicitSolve)return nullptr;
     auto& material=*b.windowImplicit;
-    auto& cache=guardedMaterialGraph(material);
+    auto& cache=guardedMaterialGraph(material,b.windowTransport!=nullptr);
     ugkp::gpu::ExecutionGraphSignature signature;
     signature.add(implicitWindowRevision(material));
     signature.add(b.windowProgress.data());signature.add(b.diagnostics.device());
@@ -374,7 +374,7 @@ static void buildGasWindowBatch(Backend& b,Backend::WindowGraph& graph){
 
 static bool submitGasWindowBatch(Backend& b,std::string& error,bool rebuild=false){
     using ugkp::gpu::executionGraphDetail::checked;
-    const auto slot=b.windowBatch.slot;
+    const auto slot=b.historyArchive->retainsHistory()?b.windowBatch.slot:std::size_t(b.windowTransport!=nullptr);
     auto& graph=b.windowGraph[slot];
     if(rebuild||!graph.executable||graph.storage!=b.windowBatch.storage.interval||graph.radiationOwner!=b.windowTransport
         ||graph.radiationRevision!=(b.windowTransport?b.windowTransport->executionRevision():0)

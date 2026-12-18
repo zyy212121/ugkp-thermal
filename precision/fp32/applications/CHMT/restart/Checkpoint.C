@@ -124,7 +124,6 @@ struct StreamingEncoder {
     template<class T>typename std::enable_if<!std::is_enum<T>::value>::type operator()(const T& x){visit(*this,x);}
 };
 struct Decoder {
-    bool restoreCarry=false;
     const Bytes& data;std::size_t offset=0,limit=0;
     explicit Decoder(const Bytes& input):data(input),limit(input.size()){}
     std::uint64_t integer(int bytes){if(std::size_t(bytes)>limit-offset)throw std::runtime_error("truncated checkpoint");std::uint64_t x=0;for(int i=0;i<bytes;++i)x|=std::uint64_t(data[offset++])<<(8*i);return x;}
@@ -537,7 +536,6 @@ template<class Archive> void visit(Archive& a,const GasSstIntegralAudit& x){visi
 template<class Archive,class Value> void visitMaterialInventory(Archive& a,Value& state){
     constexpr bool reading=std::is_same_v<Archive,Decoder>;
     if constexpr(reading){
-        if(!a.restoreCarry){a(state.solid);return;}
         const auto n=a.integer(8);
         if(n>(a.limit-a.offset)/(8*(Nc+Nr+Ns+2)))throw std::runtime_error("invalid checkpoint material count");
         state.solid.resize(n);state.checkpointCarry.resize(n);
@@ -729,7 +727,6 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
 
         }
         decoder.limit=stateEnd;
-        decoder.restoreCarry=expected.physics.meshMotion.hasMechanicalRemoval();
         HostState candidate;decoder(candidate);
         readMotionCarry(decoder,saved.physics.meshMotion.policy,expected.physics.meshMotion.policy,candidate);
         if(stateEnd-decoder.offset>=8) {

@@ -4,15 +4,15 @@
 namespace chmt {
 struct ResidentMaterialDriveInterval;
 struct MaterialBackend;
-struct GuardedMaterialGraph {
+struct MaterialSolveGraph {
     cudaGraphExec_t executable=nullptr;
     ugkp::gpu::ExecutionGraphSignature signature;
-    GuardedMaterialGraph()=default;
-    GuardedMaterialGraph(const GuardedMaterialGraph&)=delete;
-    GuardedMaterialGraph& operator=(const GuardedMaterialGraph&)=delete;
-    ~GuardedMaterialGraph(){if(executable)cudaGraphExecDestroy(executable);}
+    MaterialSolveGraph()=default;
+    MaterialSolveGraph(const MaterialSolveGraph&)=delete;
+    MaterialSolveGraph& operator=(const MaterialSolveGraph&)=delete;
+    ~MaterialSolveGraph(){if(executable)cudaGraphExecDestroy(executable);}
 };
-GuardedMaterialGraph& guardedMaterialGraph(MaterialBackend&);
+MaterialSolveGraph& guardedMaterialGraph(MaterialBackend&,bool radiation);
 struct WindowGraph {
     cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
     const ResidentMaterialDriveInterval* storage=nullptr;

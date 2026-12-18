@@ -156,8 +156,7 @@ public:
         if (selected.fields || selected.checkpoint) {
             auto report=withReport(summary,[&](auto&) {
                 copy=std::make_unique<HostState>(state);
-                const bool captureCarry=sizeof(PhysicalReal)<sizeof(Real)&&model_.physics.meshMotion.hasMechanicalRemoval()
-                    &&copy->checkpointCarry.empty();
+                const bool captureCarry=sizeof(PhysicalReal)<sizeof(Real)&&copy->checkpointCarry.empty();
                 if(selected.fields&&model_.physics.constitutive.enabled())
                     material.snapshotConstitutive(state,properties,captureCarry?&copy->checkpointCarry:nullptr);
                 else if(captureCarry)material.snapshotMaterialInventoryCarry(copy->checkpointCarry);

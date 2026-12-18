@@ -284,19 +284,12 @@ __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
 
 // The colored updates change a large absolute cell inventory in small increments.
 // Recombine only the accepted face values, then retain the rounding error on device.
-__device__ inline bool carryEnergy(IterationView v,int c){
-    return v.committedCarry&&(v.report->shear.requested>0||v.report->impact.requested>0||v.committedCarry[c].energy!=0);
-}
 __device__ inline EnergyReal energyWithCarry(IterationView v,int c,Real base,Real delta){
     const EnergyReal high=EnergyReal(base+delta);
     v.trialCarry[c].energy=EnergyReal((base-Real(high))+delta);
     return high;
 }
 __device__ inline void rebuildThermalTarget(IterationView v,int c,bool transport){
-    if(!carryEnergy(v,c)){
-        v.trialCarry[c].energy=0;
-        return;
-    }
     Real delta=Real(v.committedCarry[c].energy)+Real(v.exchange[c].energy.value());
     if(transport){
         delta+=poreGravityWork(v,c);
@@ -318,7 +311,7 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     const EnergyReal conducted=inwardConduction(v,c,flux,dt,&boundary);
     v.conducted[c]=conducted;
     const EnergyReal target=v.target[c];
-    const EnergyReal energy=carryEnergy(v,c)
+    const EnergyReal energy=v.committedCarry
         ?energyWithCarry(v,c,target,Real(v.trialCarry[c].energy)+Real(conducted))
         :target+conducted;
     auto& q=v.state[c];q.energy=energy;

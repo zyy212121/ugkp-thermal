@@ -71,14 +71,12 @@ struct ImplicitWindowStorage {
     Buffer<ugkp::gpu::ConjugateGradientControls> linear;
     ugkp::gpu::ImplicitDiffusion* diffusion=nullptr;
     ugkp::gpu::SparseConjugateGradient* sparse=nullptr;
-    ugkp::gpu::ExecutionGraphSignature signature,continuationSignature;
-    GuardedMaterialGraph guardedGraph;
-    cudaGraphExec_t continuation=nullptr;
+    ugkp::gpu::ExecutionGraphSignature signature;
+    MaterialSolveGraph guardedGraph[2],continuation;
     cudaEvent_t ready=nullptr;
     bool transport=false,darcy=false,diffusionActive=false,hasSweepStorage=false;
     unsigned long long revision=0;
     ~ImplicitWindowStorage(){
-        if(continuation)cudaGraphExecDestroy(continuation);
         if(ready)cudaEventDestroy(ready);
     }
 };

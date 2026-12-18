@@ -149,7 +149,7 @@ bool beginImplicitMaterialExchange(MaterialBackend& b,const HostState& base,cons
     }
     const auto& motion=b.physics.meshMotion;
     if constexpr(sizeof(PhysicalReal)<sizeof(Real)){
-        if(motion.hasMechanicalRemoval()&&s.committedCarry.size()!=std::size_t(cells)){
+        if(s.committedCarry.size()!=std::size_t(cells)){
             if(!base.checkpointCarry.empty()&&base.checkpointCarry.size()!=base.solid.size()){
                 error="checkpoint carry does not match the material inventory";return false;
             }
