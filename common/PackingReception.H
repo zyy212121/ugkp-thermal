@@ -14,9 +14,9 @@ struct PackingBedCell
 
 struct PackingSelection
 {
-    unsigned long long above,chosen;
+    unsigned long long above,chosen,threshold;
     double held;
-    int count,receiver,threshold;
+    int count,receiver;
     bool done;
 };
 

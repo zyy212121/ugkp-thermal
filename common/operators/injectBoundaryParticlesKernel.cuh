@@ -124,8 +124,9 @@ __global__ void injectBoundaryParticlesKernel
 
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
-        unsigned long long identity =
-            (static_cast<unsigned long long>(j) << 40) ^ static_cast<unsigned long long>(slot);
+        unsigned long long identity = (static_cast<unsigned long long>(j) << 40)
+            | (ugkwp::particleInjectionPositionSeed(s,s.rngSeed^0xa54ff53a5f1d36f1ULL,sourceFace,
+                double(simulationTime),k,positionSequence,positionSequenceEnabled) >> 33);
         unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
             + static_cast<unsigned long long>(slot);
         if constexpr (Dispersion)

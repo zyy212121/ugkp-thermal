@@ -991,6 +991,19 @@ __global__ void sealPackingInventory(DeviceState* sp)
 // each flight can be revoked once, providing a finite bound without a cutoff.
 constexpr int packingSelectBits=ugkp::PackingReception::selectBits;
 constexpr int packingSelectBins=1<<packingSelectBits;
+constexpr int packingPriorityBits=32;
+
+__device__ __forceinline__ unsigned long long packingPriorityEpoch(const DeviceState& s)
+{
+    const double end=ugkwp::particleResidentEndTime(s,0.0);
+    return mixSeed(s.rngSeed^0x6a09e667f3bcc909ULL^static_cast<unsigned long long>(__double_as_longlong(end)))
+        ^mixSeed(s.particleResidentInterval.positionSequence+0xbb67ae8584caa73bULL);
+}
+
+__device__ __forceinline__ unsigned long long packingArrivalPriority(const DeviceState& s,int i,unsigned long long epoch)
+{
+    return mixSeed(s.pOrigId[i]^epoch)>>(64-packingPriorityBits);
+}
 
 __global__ void bucketPackingArrivals(DeviceState* sp)
 {
@@ -1085,8 +1098,8 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
     const int stride=wave.wide ? int(gridDim.x*blockDim.x) : int(blockDim.x);
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
-    const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
-    const int top=((n>1 ? 31-__clz(unsigned(n-1)) : 0)/packingSelectBits)*packingSelectBits;
+    constexpr int top=packingPriorityBits-packingSelectBits;
+    const unsigned long long epoch=packingPriorityEpoch(s);
     const int lane=threadIdx.x%warpSize;
     __shared__ unsigned long long warpSums[packingSelectBins/32],local[packingSelectBins];
     __shared__ ugkp::PackingSelection single;
@@ -1126,13 +1139,14 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
                 if (tid<packingSelectBins) bins[tid]=0;
                 __syncthreads();
             }
-            const auto range=static_cast<unsigned long long>(q.threshold)>>(shift+packingSelectBits);
+            const auto range=q.threshold>>(shift+packingSelectBits);
             for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
             {
                 const int i=r.bucket[k];
-                if (r.next[i]==ugkp::PackingReception::denied
-                    || static_cast<unsigned long long>(i)>>(shift+packingSelectBits)!=range) continue;
-                addPackingSelectBin(bins,(i>>shift)&(packingSelectBins-1),packingMassUnits(s.pm[i],scale));
+                if (r.next[i]==ugkp::PackingReception::denied) continue;
+                const auto key=packingArrivalPriority(s,i,epoch);
+                if (key>>(shift+packingSelectBits)!=range) continue;
+                addPackingSelectBin(bins,int(key>>shift)&(packingSelectBins-1),packingMassUnits(s.pm[i],scale));
             }
             wave.sync();
             if (!blockIdx.x)
@@ -1163,7 +1177,7 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
                     q.done=!accepted;
                     if (accepted)
                     {
-                        q.threshold|=(accepted-1)<<shift;
+                        q.threshold|=static_cast<unsigned long long>(accepted-1)<<shift;
                         q.above+=suffix-item;
                     }
                 }
@@ -1171,11 +1185,11 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
             wave.sync();
             if (q.done || !shift) break;
         }
-        const int cut=q.threshold;
+        const unsigned long long cut=q.threshold;
         for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
         {
             const int i=r.bucket[k];
-            if (i<cut || r.next[i]==ugkp::PackingReception::denied) continue;
+            if (r.next[i]==ugkp::PackingReception::denied || packingArrivalPriority(s,i,epoch)<cut) continue;
             r.crossings[1+i]=c;
             r.next[i]=ugkp::PackingReception::denied;
             addPackingSelectBin(r.credit,s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
@@ -1184,7 +1198,7 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
         for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
         {
             const int i=r.bucket[k];
-            if (i<cut) continue;
+            if (packingArrivalPriority(s,i,epoch)<cut) continue;
             const int donor=s.pCellId[i];
             if (!particleGroupLeader(donor)) continue;
             const unsigned long long units=atomicExch(r.credit+donor,0ULL);
