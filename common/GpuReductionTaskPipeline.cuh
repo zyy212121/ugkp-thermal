@@ -21,13 +21,9 @@ int prepareCsrSegmentedReductionTasks(DeviceState* s,const int block,
     const HeavyDirectoryKind directoryKind,
     CsrReductionTaskSource source=CsrReductionTaskSource::fullIndexed)
 {
-    s->csrTasksReady=0;
     if(s->csrHeavyReductionEnabled==0||s->particleCapacity<=0)return 0;
-    const int result=submitCsrSegmentedReductionTasks(s,block,directoryKind,
+    return submitCsrSegmentedReductionTasks(s,block,directoryKind,
         ugkp::gpu::particleRecordingStream(s),source);
-    if(result)return result;
-    s->csrPreparedDirectoryKind=static_cast<int>(directoryKind);s->csrTasksReady=1;
-    return 0;
 }
 int prepareCsrHeavyBaseReductionTasks(DeviceState* s,const int block)
 {

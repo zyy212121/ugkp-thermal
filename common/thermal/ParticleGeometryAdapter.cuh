@@ -6,7 +6,6 @@ __global__ void invalidateParticleGeometryDirectory(DeviceState* sp,bool planesC
     if(threadIdx.x||blockIdx.x)return;
     if(planesChanged) sp->reception.donorBounds=nullptr;
     sp->preBaseDirectoryReady=0;resetParticleSplitDirectory(*sp);
-    sp->csrTasksReady=0;sp->csrPreparedDirectoryKind=-1;
 }
 
 
@@ -130,7 +129,6 @@ gpu::ExecutionGraphNode appendParticleGeometryMoments(void* owner,gpu::Execution
     try{
         state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
         state->preBaseDirectoryReady=0;resetParticleSplitDirectory(*state);
-        state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
         const auto node=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
             invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(state->deviceState);
             if(state->particleCapacity>0)relocateMobileParticleCellsKernel<<<state->particleWorkGrid,state->particleBlockThreads,0,stream>>>(state->deviceState);

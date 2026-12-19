@@ -14,12 +14,9 @@
 namespace {
 template<class State> void prepareAdvanceDirectoryMirror(State& state,int base){
     state.preBaseDirectoryReady=base;
-    state.csrTasksReady=base?1:0;
-    state.csrPreparedDirectoryKind=base?int(HeavyDirectoryKind::baseOnly):-1;
     resetParticleSplitDirectory(state);
 }
 template<class State> void collectAdvanceDirectoryMirror(State& state,const ugkp::gpu::AdvanceGraphStorage& owner){
-    state.csrTasksReady=owner.tasksReady;state.csrPreparedDirectoryKind=owner.preparedKind;
     state.useSplitPreDirectory=owner.splitActive;state.preInjectionSegmentActive=owner.injectionActive;
 }
 void releaseAdvanceSequence(DeviceState* state){delete state->advanceGraph;state->advanceGraph=nullptr;}
@@ -92,7 +89,6 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
 #endif
             });
             ParticlePhaseGraph mirror;saveParticleDirectoryMirror(*state,mirror);
-            owner.tasksReady=mirror.tasksReady;owner.preparedKind=mirror.preparedKind;
             owner.baseReady=mirror.baseReady;owner.splitActive=mirror.splitActive;owner.injectionActive=mirror.injectionActive;
         }catch(...){*state=saved;throw;}
         *state=saved;

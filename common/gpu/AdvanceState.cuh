@@ -57,7 +57,7 @@ struct AdvanceGraphStorage {
     GraphContinuationTask task;
     std::shared_ptr<AdvanceExtension> extension;
     bool pending=false,pureGas=false,includesCourant=false;unsigned long long epoch=0;
-    int tasksReady=0,preparedKind=-1,baseReady=0,splitActive=0,injectionActive=0;
+    int baseReady=0,splitActive=0,injectionActive=0;
     void initialise(std::size_t parts){
         using executionGraphDetail::checked;
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfers.bind(stream);

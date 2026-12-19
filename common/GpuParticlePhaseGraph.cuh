@@ -18,15 +18,13 @@ struct ParticlePhaseGraph {
     ugkwp::ParticleResidentInterval parameters{};bool advances=false,sequenceAdvances=false;
     WorkPlan plan{};
     unsigned long long epoch=0;
-    int tasksReady=0,preparedKind=0,baseReady=0,splitActive=0,injectionActive=0;
+    int baseReady=0,splitActive=0,injectionActive=0;
 };
 template<class State>void saveParticleDirectoryMirror(const State& state,ParticlePhaseGraph& entry){
-    entry.tasksReady=state.csrTasksReady;entry.preparedKind=state.csrPreparedDirectoryKind;
     entry.baseReady=state.preBaseDirectoryReady;
     entry.splitActive=state.useSplitPreDirectory;entry.injectionActive=state.preInjectionSegmentActive;
 }
 template<class State>void restoreParticleDirectoryMirror(State& state,const ParticlePhaseGraph& entry){
-    state.csrTasksReady=entry.tasksReady;state.csrPreparedDirectoryKind=entry.preparedKind;
     state.preBaseDirectoryReady=entry.baseReady;
     state.useSplitPreDirectory=entry.splitActive;state.preInjectionSegmentActive=entry.injectionActive;
 }
@@ -140,7 +138,6 @@ int launchParticlePhaseGraph(State* state,double dt,double end,Submit&& submit,A
     #if defined(UGKP_DEVELOPMENT_PROBES) && UGKP_DEVELOPMENT_PROBES
         ++owner.captureCount;
 #endif
-        entry.tasksReady=mirror.tasksReady;entry.preparedKind=mirror.preparedKind;
         entry.baseReady=mirror.baseReady;entry.splitActive=mirror.splitActive;entry.injectionActive=mirror.injectionActive;
         entry.parameters=parameters;entry.advances=advance;entry.sequenceAdvances=advanceSequence;entry.epoch=state->particleGraphEpoch;entry.plan=workPlan();
     }else if(entry.advances!=advance||entry.sequenceAdvances!=advanceSequence

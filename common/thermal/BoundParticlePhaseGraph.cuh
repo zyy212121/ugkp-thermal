@@ -43,7 +43,6 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
         try{
             state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
             state->preBaseDirectoryReady=base;
-            state->csrTasksReady=base;state->csrPreparedDirectoryKind=base?int(HeavyDirectoryKind::baseOnly):-1;
             resetParticleSplitDirectory(*state);
             appendRecorded(physical,{},stream,[&]{
                 if(submitResidentThermalParticles(state,1.,1.))throw std::runtime_error(lastError);
@@ -68,10 +67,6 @@ int acceptBoundParticleMirror(void* handle,const BoundParticleMirror& mirror){
     if(mirror.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
     state->preBaseDirectoryReady=mirror.baseReady;
     resetParticleSplitDirectory(*state);
-
-
-    state->csrTasksReady=mirror.baseReady;
-    state->csrPreparedDirectoryKind=mirror.baseReady?int(HeavyDirectoryKind::baseOnly):-1;
     state->particleGeometryDirty=false;state->particlePhaseGraphs.submitted=false;return 0;
 }
 }}

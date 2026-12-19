@@ -1,4 +1,5 @@
 #pragma once
+#include <cuda/atomic>
 
 __device__ __forceinline__ bool particleGroupLeader(int key)
 {
@@ -28,15 +29,14 @@ struct BlockKeySums
     {
         for (int j=0;j<Slots;++j)
         {
-            int owner=*static_cast<volatile int*>(key+j);
-            if (owner<0)
-            {
-                owner=atomicCAS(key+j,-1,k);
-                if (owner<0) owner=k;
-            }
+            cuda::atomic_ref<int,cuda::thread_scope_block> slot(key[j]);
+            int owner=slot.load(cuda::memory_order_relaxed);
+            if (owner<0 && slot.compare_exchange_strong(owner,k,cuda::memory_order_relaxed)) owner=k;
             if (owner==k)
             {
-                for (int n=0;n<N;++n) atomicAdd(&value[j][n],x[n]);
+                for (int n=0;n<N;++n)
+                    cuda::atomic_ref<double,cuda::thread_scope_block>(value[j][n])
+                        .fetch_add(x[n],cuda::memory_order_relaxed);
                 return true;
             }
         }

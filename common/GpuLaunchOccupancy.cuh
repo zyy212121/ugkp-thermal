@@ -35,9 +35,12 @@ int configureLaunchOccupancy(DeviceState* s)
 {
     const int particleBlock = s->particleBlockThreads;
     const int block = s->reductionBlockThreads;
-    cudaError_t err = cudaDeviceGetAttribute(&s->hardwareMaxThreadsPerBlock, cudaDevAttrMaxThreadsPerBlock, 0);
+    int device = 0;
+    cudaError_t err = cudaGetDevice(&device);
     if (err == cudaSuccess)
-        err = cudaDeviceGetAttribute(&s->hardwareMaxBlocksPerSm, cudaDevAttrMaxBlocksPerMultiprocessor, 0);
+        err = cudaDeviceGetAttribute(&s->hardwareMaxThreadsPerBlock, cudaDevAttrMaxThreadsPerBlock, device);
+    if (err == cudaSuccess)
+        err = cudaDeviceGetAttribute(&s->hardwareMaxBlocksPerSm, cudaDevAttrMaxBlocksPerMultiprocessor, device);
     if (err != cudaSuccess)
     {
         setLastError("query UGKP hardware launch limits", err);

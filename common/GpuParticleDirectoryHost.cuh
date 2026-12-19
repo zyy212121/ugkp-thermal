@@ -94,7 +94,6 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
 int binParticlesByCell(DeviceState* s,const int block,const bool survivorsOnly=false)
 {
     selectParticleDirectory(s,false);
-    s->csrTasksReady=0;
     const auto submit = [&](cudaStream_t stream)
     {
         return submitFullParticleDirectory(s,block,survivorsOnly,stream);
@@ -206,7 +205,6 @@ int preparePreTransportParticleDirectory(DeviceState* s, const int block)
 
     if (s->nBoundarySources == 0) return prepareSourceFreeSplitPreDirectory(s);
     selectParticleDirectory(s, true);
-    s->csrTasksReady = 0;
 
     if(submitParticleDirectoryGraph(s,2,block,
         [&](cudaStream_t stream){return submitSplitParticleDirectory(s,block,stream);}))return 1;
