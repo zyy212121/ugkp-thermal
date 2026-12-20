@@ -3,7 +3,7 @@
 // energy is created. Finish the node enthalpy before discarding its profile.
 __device__ __noinline__ void releaseShearedDeposit(DeviceState& s,int i,int face,bool coldWall)
 {
-    if (coldWall) ugkp::finishColdWallEnthalpy(s,i,false,GpuReal(0));
+    if (coldWall) ugkp::finishColdWallEnthalpy(s,i,GpuReal(0));
     s.puxOld[i]=s.pux[i]=ugkwp::particleWallVelocityX(s,face);
     s.puyOld[i]=s.puy[i]=ugkwp::particleWallVelocityY(s,face);
     s.puzOld[i]=s.puz[i]=ugkwp::particleWallVelocityZ(s,face);

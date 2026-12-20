@@ -58,7 +58,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
 (
     void* handle, int nFaces, const unsigned char* candidateFaceMask,
-    double sommerfeldThreshold, int heatTransferEnabled,
+    int heatTransferEnabled,
     double maximumCoverage, double acceptanceCoverage,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
@@ -67,7 +67,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double pinningThicknessFraction,
     double interfaceResistanceM2KW
 );
 
@@ -211,6 +210,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
+    const double* pColdReboundEnergy,
     const unsigned long long* pRng, const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
 );
@@ -229,6 +229,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
+    double* pColdReboundEnergy,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual

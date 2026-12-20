@@ -1,4 +1,4 @@
-#include "FoamSommerfeldConfiguration.H"
+#include "FoamWallInteractionConfiguration.H"
 #include "FoamParticleDiameterDistribution.H"
 #ifndef CHMT_CONFIGURATION_MODELIO_H
 #define CHMT_CONFIGURATION_MODELIO_H

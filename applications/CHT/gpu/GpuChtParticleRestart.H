@@ -35,6 +35,7 @@ struct ConstView
     const double* pThermalEnthalpyResidual = nullptr;
     const double* pColdEnthalpyDatum = nullptr;
     const double* pColdProfileRemainder = nullptr;
+    const double* pColdReboundEnergy = nullptr;
 };
 
 struct MutableView
@@ -70,12 +71,14 @@ struct MutableView
     double* pThermalEnthalpyResidual = nullptr;
     double* pColdEnthalpyDatum = nullptr;
     double* pColdProfileRemainder = nullptr;
+    double* pColdReboundEnergy = nullptr;
 };
 
 static constexpr std::size_t coldWallAxialNodeCount = 8u;
 static constexpr std::size_t coldWallRadialRingCount = 8u;
 
-template<class Label> struct ParticleHeader { Label count{};std::uint32_t chunk{};bool fp32{}; };
+// reboundEnergy: the payload carries pColdReboundEnergy (header flag REBOUND); older files read it as zero.
+template<class Label> struct ParticleHeader { Label count{};std::uint32_t chunk{};bool fp32{};bool reboundEnergy{}; };
 template<class Label> ParticleHeader<Label> readHeader(std::istream& is)
 {
     ParticleHeader<Label> h;std::string tag;
@@ -84,19 +87,27 @@ template<class Label> ParticleHeader<Label> readHeader(std::istream& is)
     h.fp32=tag=="FP32";
     if(!(is>>h.count>>h.chunk)||h.count<0||!h.chunk||h.chunk>gpuThermalRestart::maximumChunkParticles)
         throw std::runtime_error("invalid CHT particle restart header");
-    char end=0;is.get(end);if(end=='\r')is.get(end);
+    char end=0;is.get(end);
+    if(end==' '){
+        std::string flag;
+        if(!(is>>flag)||flag!="REBOUND")throw std::runtime_error("unknown CHT particle restart header flag");
+        h.reboundEnergy=true;is.get(end);
+    }
+    if(end=='\r')is.get(end);
     if(end!='\n')throw std::runtime_error("invalid CHT particle restart header terminator");
     return h;
 }
-template<class Disk> void readBinaryPayload(std::istream& is,std::uint32_t bound,const MutableView& v)
+template<class Disk> void readBinaryPayload(std::istream& is,std::uint32_t bound,const MutableView& v,bool reboundEnergy=true)
 {
     namespace wire=gpuThermalRestart;
     for(std::size_t b=0;b<v.count;){
         std::uint32_t n=0;wire::readArray(is,&n,0,1);
         if(!n||n>bound||n>v.count-b)throw std::runtime_error("invalid CHT particle chunk length");
         wire::fields<Disk>(v,b,n,[&](auto* p,std::size_t first,std::size_t count,auto disk){
+            if(!reboundEnergy&&static_cast<const void*>(p)==static_cast<const void*>(v.pColdReboundEnergy))return;
             wire::readStored<decltype(disk)>(is,p,first,count);
         });
+        if(!reboundEnergy&&v.pColdReboundEnergy)std::fill_n(v.pColdReboundEnergy+b,n,0.);
         if constexpr(std::is_same_v<Disk,double>){
             if(v.pThermalEnthalpyResidual)std::fill_n(v.pThermalEnthalpyResidual+b,n,0.);
         }
@@ -114,7 +125,7 @@ template<class Missing> void writeCurrent(std::ostream& os,const ConstView& v,co
 {
     namespace wire=gpuThermalRestart;
     using Disk=wire::NativeProfile;
-    os<<(std::is_same_v<Disk,float>?"FP32":"FP64")<<' '<<v.count<<' '<<wire::maximumChunkParticles<<'\n';
+    os<<(std::is_same_v<Disk,float>?"FP32":"FP64")<<' '<<v.count<<' '<<wire::maximumChunkParticles<<" REBOUND\n";
     for(std::size_t b=0;b<v.count;){
         const std::uint32_t n=std::min<std::size_t>(wire::maximumChunkParticles,v.count-b);
         wire::writeArray(os,&n,0,1);

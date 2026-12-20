@@ -68,7 +68,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 {
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
-                    w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
+                    CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(acceptanceCoverage);
                     // Enabling either the erosion model or collision damage never enables stripping.
                     const auto strip=c.subOrEmptyDict("shearDetachment");
@@ -90,7 +90,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     w.mushyRange=law.mushyRange;
                     w.latentHeat=law.latentHeat;
                     CHMT_CONTACT_NUMBER(solidThermalConductivity);
-                    CHMT_CONTACT_NUMBER(pinningThicknessFraction);w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);
+                    w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);
 #undef CHMT_CONTACT_NUMBER
                     w.heatTransfer=flag(c,"heatTransfer",false);
                     w.wallTransientResistance=flag(c,"wallTransientResistance",w.wallTransientResistance);

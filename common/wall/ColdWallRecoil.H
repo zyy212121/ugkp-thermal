@@ -9,17 +9,20 @@
 
 namespace Foam { namespace gpuThermal {
 
-template<class Time, class Real>
+// A film of thickness h ~ D/beta^2 retracts at sqrt(sigma/(rho h)) ~ beta over a distance ~ beta D,
+// so the capillary-inertial recoil time is a fixed multiple of t_D = sqrt(rho D^3/sigma).
+// 0.68: fitted to isothermal VOF impacts (We 2-40, Re 30-400, contact angle 145 deg).
+template<class Time>
 UGKP_RECOIL_HD inline Time coldWallRecoilDuration
 (
-    const Time radialTime, const Time capillaryTime, const Real maximumSpread
+    const Time radialTime, const Time capillaryTime
 ) noexcept
 {
-    const Time inverseSpread = Time(1)/std::fmax(Time(maximumSpread), Time(1));
-    const Time thicknessToRadius = Time(4.0/3.0)*inverseSpread*inverseSpread*inverseSpread;
-    return std::hypot(radialTime, capillaryTime*thicknessToRadius);
+    return std::hypot(radialTime, Time(0.68)*capillaryTime);
 }
 
+// Contact radius 1 - y^p: constant retraction speed for a thin film (p -> 1),
+// start from rest for a thick drop (p -> 2); the weight beta^-3 is thickness/radius.
 template<class Real>
 UGKP_RECOIL_HD inline Real coldWallRecoilArea
 (
@@ -30,10 +33,85 @@ UGKP_RECOIL_HD inline Real coldWallRecoilArea
     if (phase >= Real(1)) return Real(0);
     constexpr Real pi = Real(3.14159265358979323846);
     const Real spreadSquared = std::fmax(maximumArea/(Real(0.25)*pi*diameter*diameter), Real(1));
-    const Real scaledSpread = Real(3.0/64.0)*pi*spreadSquared;
-    const Real axialWeight = Real(1)/std::fma(scaledSpread*scaledSpread, spreadSquared, Real(1));
-    const Real u = std::fmax(std::cos((pi/Real(2))*phase), Real(0));
-    return u*std::fma(Real(1) - axialWeight, u, axialWeight);
+    const Real exponent = Real(1) + Real(1)/(spreadSquared*std::sqrt(spreadSquared));
+    const Real radius = Real(1) - std::pow(phase, exponent);
+    return radius*radius;
+}
+
+// Isothermal rebound energy fraction e_iso^2 = rebound kinetic energy / impact kinetic energy.
+// Energies in units of pi sigma D^2 / 12 (Pasandideh-Fard 1996): S(beta) = 8/beta + 3 beta^2 (1 - cos) - 12,
+// S_eq of the Young spherical cap; eta = Lamb-damped oscillator decay to the cap (zeta = 2.5 Oh);
+// the factor 1/2 is the Culick retraction loss. E_end = S_eq + (S_max - S_eq) eta / 2, e_iso^2 = E_end / We.
+// Deposition: the kinetic energy of the solidified volume fraction phi is lost (Bhola 1997), so the drop
+// stays when phi >= e_iso^2 and otherwise leaves with V_out / V_in = sqrt(e_iso^2 - phi).
+// The result is kept strictly positive: zero marks a contact without this model, and
+// coldWallNoReboundEnergy marks a contact with no rebound energy (E_end <= 0, wetting caps).
+constexpr double coldWallNoReboundEnergy = 1.0e-30;
+
+// Impact without a root of the spreading energy balance (sphericalCap): the kinetic energy cannot
+// deform the drop beyond its equilibrium cap, so no excess surface energy is stored, E_end = S_eq <= 0
+// and the drop has no rebound energy. Otherwise e_iso^2 from the spread at beta_max.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
+(
+    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
+    const Real contactAngleCosine
+) noexcept;
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallIsothermalReboundEnergy
+(
+    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real contactAngleCosine
+) noexcept
+{
+    constexpr Real pi = Real(3.14159265358979323846);
+    constexpr Real floor = Real(coldWallNoReboundEnergy);
+    if (!(weber > Real(0)) || !(maximumSpread > Real(0))) return Real(1);
+    const Real c = std::fmin(std::fmax(contactAngleCosine, Real(-1)), Real(1));
+    const Real oneMinus = Real(1) - c;
+    const Real surfaceMax = Real(8)/maximumSpread + Real(3)*maximumSpread*maximumSpread*oneMinus - Real(12);
+    const Real capRadius = Real(0.5)*std::cbrt(Real(4)/((Real(2) + c)*oneMinus*oneMinus));
+    const Real surfaceCap = Real(12)*(capRadius*capRadius*(Real(2)*oneMinus - c*(Real(1) - c*c)) - Real(1));
+    const Real zeta = Real(2.5)*ohnesorge;
+    const Real decay = zeta < Real(1)
+        ? std::exp(-Real(2)*zeta*(pi - std::acos(zeta))/std::sqrt(Real(1) - zeta*zeta)) : Real(0);
+    const Real remaining = surfaceCap + Real(0.5)*(surfaceMax - surfaceCap)*decay;
+    return std::fmin(std::fmax(remaining/weber, floor), Real(1));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
+(
+    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
+    const Real contactAngleCosine
+) noexcept
+{
+    return sphericalCap ? Real(coldWallNoReboundEnergy)
+        : coldWallIsothermalReboundEnergy(weber, ohnesorge, maximumSpread, contactAngleCosine);
+}
+
+// The contact ends in a deposit: pinned (frozen footprint), or no rebound energy is left
+// (phi >= e_iso^2, or no rebound energy at impact). reboundEnergy 0 = contact without this model.
+template<class Real>
+UGKP_RECOIL_HD inline bool coldWallContactDeposits
+(
+    const Real frozenArea, const Real reboundEnergy, const Real solidFraction
+) noexcept
+{
+    return frozenArea > Real(0)
+        || (reboundEnergy > Real(0)
+         && (!(reboundEnergy > Real(coldWallNoReboundEnergy)) || solidFraction >= reboundEnergy));
+}
+
+// Normal release-speed factor applied to the isothermal rebound velocity e_iso V_n.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallSolidifiedReboundFactor
+(
+    const Real reboundEnergy, const Real solidFraction
+) noexcept
+{
+    if (!(reboundEnergy > Real(0))) return Real(1);
+    return std::sqrt(std::fmax(Real(1) - solidFraction/reboundEnergy, Real(0)));
 }
 
 } }

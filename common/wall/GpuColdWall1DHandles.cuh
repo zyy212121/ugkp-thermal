@@ -9,7 +9,7 @@ template<class State> struct HasColdEnthalpyDatum<State,std::void_t<decltype(Sta
 template<class State>
 __host__ __device__ inline int coldWallSlot(const State& s,int i,bool compact=false) {
     if constexpr(HasColdHandles<State>::value)
-        return compact?s.compactPColdHandle[i]:s.pColdHandle[i];
+        return compact?(s.compactPColdHandle?s.compactPColdHandle[i]:-1):(s.pColdHandle?s.pColdHandle[i]:-1);
     else return i;
 }
 // Mean nodal energy rounding is a physical part of the contact profile. The
@@ -35,11 +35,33 @@ __device__ inline void setColdProfileRemainder(State& s,int i,Real value) {
         if(slot>=0&&s.pColdEnthalpyDatum)coldProfileRemainders(s)[slot]=value;
     }
 }
+// Isothermal rebound energy fraction e_iso^2 of the current contact (third plane of the
+// cold enthalpy allocation). Zero: no value stored, the constant pinning fraction applies.
+template<class State, class=void> struct HasColdReboundEnergy : std::false_type {};
+template<class State> struct HasColdReboundEnergy<State,std::void_t<decltype(State::pColdReboundEnergy)>> : std::true_type {};
+template<class Real,class State>
+__device__ inline Real coldReboundEnergy(const State& s,int i) {
+    if constexpr(HasColdReboundEnergy<State>::value){
+        const int slot=coldWallSlot(s,i);
+        if(slot>=0 && s.pColdReboundEnergy)return s.pColdReboundEnergy[slot];
+    }
+    return Real(0);
+}
+template<class State,class Real>
+__device__ inline bool setColdReboundEnergy(State& s,int i,Real value) {
+    if constexpr(HasColdReboundEnergy<State>::value){
+        const int slot=coldWallSlot(s,i);
+        if(slot>=0&&s.pColdReboundEnergy){s.pColdReboundEnergy[slot]=value;return true;}
+    }
+    return false;
+}
 template<class State,class Scalar>
 __device__ inline int coldWallFieldSlot(const State& s,const Scalar* field,int i) {
     const void* p=field;
     if constexpr (HasColdEnthalpyDatum<State>::value)
         if (p==static_cast<const void*>(s.pColdEnthalpyDatum) || p==static_cast<const void*>(s.pColdProfileRemainder)) return coldWallSlot(s,i);
+    if constexpr (HasColdReboundEnergy<State>::value)
+        if (p==static_cast<const void*>(s.pColdReboundEnergy)) return coldWallSlot(s,i);
     return p==static_cast<const void*>(s.pColdNodeSpecificEnthalpy)
         || p==static_cast<const void*>(s.pColdRingSolidMass)
         || p==static_cast<const void*>(s.pColdFrozenArea)

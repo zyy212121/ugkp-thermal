@@ -3,7 +3,7 @@
 #include "ParticleResidentInterval.H"
 #include "GpuPackingMassGrid.cuh"
 
-template<bool SommerfeldEnabled,bool Preview>
+template<bool Preview>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState&,int,GPU_OPERATOR_TIME);
 
 // Store an upper bound on the mass of whole parcels. The rounding direction
@@ -907,7 +907,7 @@ __global__ void inventoryPackingFlights(DeviceState* sp,GPU_OPERATOR_TIME reques
                 ? s.reception.next[i] : ugkp::PackingReception::retrace;
             alreadyCounted=s.reception.exactFlightMassReady && cached!=ugkp::PackingReception::retrace;
             const int flight=cached==ugkp::PackingReception::retrace
-                ? trackOneParticleLocalFaceWalk<false,true>(s,i,dt) : cached;
+                ? trackOneParticleLocalFaceWalk<true>(s,i,dt) : cached;
             const bool inside=flight==ugkp::PackingReception::insideDonor;
             destination=inside ? c : flight;
             if (cached!=ugkp::PackingReception::insideDonor)

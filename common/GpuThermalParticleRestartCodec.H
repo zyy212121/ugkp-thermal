@@ -28,6 +28,7 @@ void fields(const View& v,std::size_t begin,std::size_t count,Op op)
 #include "GpuParticleRestartFields.inl"
     field(v.pColdEnthalpyDatum,begin,count);
     field(v.pColdProfileRemainder,begin,count);
+    field(v.pColdReboundEnergy,begin,count);
     if constexpr(std::is_same_v<Disk,float>)profile(v.pThermalEnthalpyResidual,begin,count);
 }
 template<class View> void validate(const View& v)

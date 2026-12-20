@@ -36,7 +36,7 @@ __device__ inline void resetColdWallEnthalpyDatum(State& s, int i)
 }
 
 template<class State, class Real>
-__device__ inline void finishColdWallEnthalpy(State& s, int i, bool atRest, Real extraKineticHeat)
+__device__ inline void finishColdWallEnthalpy(State& s, int i, Real extraKineticHeat)
 {
     if constexpr (Foam::gpuWall::HasColdEnthalpyDatum<State>::value)
     {
@@ -49,7 +49,7 @@ __device__ inline void finishColdWallEnthalpy(State& s, int i, bool atRest, Real
         const Real d = Real(.125)*nodes[3] + Real(.125)*nodes[7];
         const Real h = (a+c) + (b+d);
         const Real remainder=Foam::gpuWall::coldProfileRemainder<Real>(s,i);
-        const Real heat = atRest ? extraKineticHeat : Real(0);
+        const Real heat = extraKineticHeat;
         const auto& p = s.coldWallSolidificationParameters;
         ugkwp::ParticleCaloric phase;
         phase.meltingTemperature=p.meltingTemperatureK;
@@ -72,11 +72,6 @@ __device__ inline void finishColdWallEnthalpy(State& s, int i, bool atRest, Real
         }
         Foam::gpuWall::setColdProfileRemainder(s,i,Real(0));
         s.pT[i]=temperature;
-    }
-    else if (atRest)
-    {
-        // Historical backends with their original particle layout.
-        publishFrozenReleaseEnergy(s,i,frozenReleaseNodeEnthalpy(s,i)+extraKineticHeat);
     }
 }
 }

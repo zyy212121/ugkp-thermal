@@ -74,7 +74,7 @@ __device__ int leaveParticleDomain(DeviceState& s, const int i)
     return -1;
 }
 
-template<bool SommerfeldEnabled = true, bool Preview = false>
+template<bool Preview = false>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const GPU_OPERATOR_TIME dt)
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
@@ -420,23 +420,28 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             }
             remainingDt = GPU_OPERATOR_G(0.0);
             if constexpr (Preview) break;
-            s.puxOld[i] = vxStep - normalImpulse*nx;
-            s.puyOld[i] = vyStep - normalImpulse*ny;
-            s.puzOld[i] = vzStep - normalImpulse*nz;
+            // coldWall1D: the saved release velocity carries the isothermal rebound speed e_iso V_n
+            // (no face restitution); solidification reduces it at release or ends the contact in a deposit.
+            const GPU_OPERATOR_REAL reboundEnergy = coldWall1D
+                ? Foam::gpuThermal::coldWallImpactReboundEnergy
+                  (
+                      finiteImpact.sphericalCap,
+                      GPU_OPERATOR_REAL(finiteImpact.weber), GPU_OPERATOR_REAL(finiteImpact.ohnesorge),
+                      GPU_OPERATOR_REAL(finiteImpact.betaMax),
+                      GPU_OPERATOR_REAL(s.particleWallContactAngleCosine)
+                  )
+                : GPU_OPERATOR_R(0.0);
+            const auto releaseImpulse = coldWall1D
+                ? (GPU_OPERATOR_G(1) + GPU_OPERATOR_G(sqrt(reboundEnergy)))*un : normalImpulse;
+            s.puxOld[i] = vxStep - releaseImpulse*nx;
+            s.puyOld[i] = vyStep - releaseImpulse*ny;
+            s.puzOld[i] = vzStep - releaseImpulse*nz;
             s.pux[i] = 0;
             s.puy[i] = 0;
             s.puz[i] = 0;
-            s.pStuck[i] = Foam::gpuThermal::particleWallTransientRebound;
-            if constexpr (SommerfeldEnabled)
-            {
-                if (wallInteractionType != Foam::gpuThermal::particleWallReboundContact)
-                {
-                    const auto impact = Foam::gpuThermal::evaluateSommerfeldImpact
-                        (particle, s.pT[i], normalSpeed, s.pd[i], s.sommerfeldThreshold);
-                    if (impact.deposit)
-                        s.pStuck[i] = Foam::gpuThermal::particleWallTransientDeposit;
-                }
-            }
+            s.pStuck[i] = coldWall1D && !(reboundEnergy > GPU_OPERATOR_R(Foam::gpuThermal::coldWallNoReboundEnergy))
+                ? Foam::gpuThermal::particleWallTransientDeposit   // no rebound energy: spreads and stays
+                : Foam::gpuThermal::particleWallTransientRebound;
             s.pStuckFaceId[i] = globalFaceId;
             s.pTheta[i] = GPU_OPERATOR_G(0.0);
             GPU_RESET_CONTACT_AGE(s, i)
@@ -448,7 +453,13 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             s.pContactPeakFraction[i] =
                 contactPeakFraction;
             if (coldWall1D)
+            {
                 initialiseColdWallParticleState(s, i, s.pT[i]);
+                Foam::gpuWall::setColdReboundEnergy(s, i, reboundEnergy);
+                // Normal kinetic energy not returned to the rebound, 0.5 (1 - e_iso^2) u_n^2, heats the drop.
+                addColdWallProfileHeat
+                    (s, i, GpuReal(GPU_OPERATOR_REAL(0.5)*(GPU_OPERATOR_R(1.0) - reboundEnergy)*GPU_OPERATOR_REAL(un*un)));
+            }
             else
                 clearColdWallParticleState(s, i);
             break;

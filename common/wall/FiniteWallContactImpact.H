@@ -31,6 +31,8 @@ struct FiniteWallContactImpact
     GpuReal physicalMassKg;
     GpuReal weber;
     GpuReal ohnesorge;
+    // No root of the spreading energy balance: the footprint is the equilibrium cap branch.
+    bool sphericalCap;
 };
 
 template<class Real>
@@ -309,7 +311,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     {
         spreadingDuration = GpuTime(0.5)*beta*
             (weber < GPU_R(1) ? capillaryTime : GpuTime(diameterM)/normalSpeedMps);
-        recoilDuration = coldWallRecoilDuration(recoilDuration, capillaryTime, beta);
+        recoilDuration = coldWallRecoilDuration(recoilDuration, capillaryTime);
     }
     else if (!useSphericalCap)
     {
@@ -322,7 +324,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
         && finiteContactValue(recoilDuration) && finiteContactValue(duration)
         && finiteContactValue(physicalMass) && finiteContactValue(peakTimeFraction)
         && finiteContactValue(maximumArea);
-    return {valid, beta, maximumArea, duration, peakTimeFraction, physicalMass, weber, ohnesorge};
+    return {valid, beta, maximumArea, duration, peakTimeFraction, physicalMass, weber, ohnesorge, useSphericalCap};
 }
 
 }

@@ -3,7 +3,7 @@
 #include "FoamAdvanceProgress.H"
 #include "FoamParticleSolverControls.H"
 #include "FoamSolverScheme.H"
-#include "FoamSommerfeldConfiguration.H"
+#include "FoamWallInteractionConfiguration.H"
 #include "FoamParticleInjectionVelocity.H"
 #include "FoamParticleGasDynamics.H"
 #include "FoamBoundaryInjectionSampling.H"
@@ -169,7 +169,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     void* handle,
     int nFaces,
     const unsigned char* candidateFaceMask,
-    double sommerfeldThreshold,
     int heatTransferEnabled,
     double maximumCoverage,
     double acceptanceCoverage,
@@ -180,7 +179,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double pinningThicknessFraction,
     double interfaceResistanceM2KW
 );
 
@@ -411,6 +409,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
+    const double* pColdReboundEnergy,
     const unsigned long long* pRng,
     const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
@@ -445,6 +444,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
+    double* pColdReboundEnergy,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual
@@ -1205,7 +1205,7 @@ public:
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr,
-                nullptr, nullptr
+                nullptr, nullptr, nullptr
             ),
             "query GPU resident particle count"
         );
@@ -2175,6 +2175,7 @@ public:
         List<double> pColdContactAge(nParticles, 0.0);
         List<double> pColdEnthalpyDatum(nParticles, 0.0);
         List<double> pColdProfileRemainder(nParticles, 0.0);
+        List<double> pColdReboundEnergy(nParticles, 0.0);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
 
@@ -2211,6 +2212,7 @@ public:
                     pColdContactAge.begin(),
                     pColdEnthalpyDatum.begin(),
                     pColdProfileRemainder.begin(),
+                    pColdReboundEnergy.begin(),
                     pRng.begin(),
                     pOrigId.begin(),
                     pThermalEnthalpyResidual.begin()
@@ -2253,6 +2255,7 @@ public:
             , pColdContactAge.cdata()
             , puxOld.cdata(), puyOld.cdata(), puzOld.cdata()
             , pThermalEnthalpyResidual.cdata(), pColdEnthalpyDatum.cdata(), pColdProfileRemainder.cdata()
+            , pColdReboundEnergy.cdata()
         };
         try
         {
@@ -2718,6 +2721,7 @@ protected:
         List<double> pColdContactAge(nParticles, 0.0);
         List<double> pColdEnthalpyDatum(nParticles, 0.0);
         List<double> pColdProfileRemainder(nParticles, 0.0);
+        List<double> pColdReboundEnergy(nParticles, 0.0);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
 
@@ -2744,11 +2748,12 @@ protected:
                 , pColdContactAge.begin()
                 , puxOld.begin(), puyOld.begin(), puzOld.begin()
                 , pThermalEnthalpyResidual.begin(), pColdEnthalpyDatum.begin(), pColdProfileRemainder.begin()
+                , pColdReboundEnergy.begin()
             };
             try
             {
-                if(header.fp32)gpuChtRestart::readBinaryPayload<float>(is,header.chunk,restartView);
-                else gpuChtRestart::readBinaryPayload<double>(is,header.chunk,restartView);
+                if(header.fp32)gpuChtRestart::readBinaryPayload<float>(is,header.chunk,restartView,header.reboundEnergy);
+                else gpuChtRestart::readBinaryPayload<double>(is,header.chunk,restartView,header.reboundEnergy);
                 particleDynamics_.locateHistory(is,nParticles);
             }
             catch (const std::exception& error)
@@ -2789,6 +2794,7 @@ protected:
                 pColdContactAge.begin(),
                 pColdEnthalpyDatum.begin(),
                 pColdProfileRemainder.begin(),
+                pColdReboundEnergy.begin(),
                 pRng.begin(),
                 pOrigId.begin(),
                 pThermalEnthalpyResidual.begin()
@@ -2914,10 +2920,6 @@ protected:
             model = &ugkwpProps.subDict("gpuResidentStuckModel");
         }
 
-        const scalar sommerfeldThreshold =
-            model == nullptr
-          ? scalar(20)
-          : readSommerfeldThreshold(*model);
         const bool heatTransfer =
             model != nullptr
          && model->lookupOrDefault<bool>("heatTransfer", false);
@@ -2961,12 +2963,6 @@ protected:
           : model->lookupOrDefault<scalar>
             (
                 "solidThermalConductivity", scalar(5.9)
-            );
-        const scalar pinningThicknessFraction = model == nullptr
-          ? scalar(0.2)
-          : model->lookupOrDefault<scalar>
-            (
-                "pinningThicknessFraction", scalar(0.2)
             );
         const scalar interfaceResistanceM2KW = model == nullptr
           ? scalar(0)
@@ -3030,7 +3026,6 @@ protected:
                 handle_,
                 int(mesh.nFaces()),
                 candidateFaceMask.begin(),
-                sommerfeldThreshold,
                 heatTransfer ? 1 : 0,
                 maximumCoverage,
                 acceptanceCoverage,
@@ -3041,15 +3036,12 @@ protected:
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
                 solidThermalConductivityWmK,
-                pinningThicknessFraction,
                 interfaceResistanceM2KW
             ),
-            "configure GPU resident Sommerfeld stuck model"
+            "configure GPU resident stuck model"
         );
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
-            << " SommerfeldThreshold="
-            << (std::isinf(sommerfeldThreshold) ? word("false") : Foam::name(sommerfeldThreshold))
             << " heatTransfer=" << heatTransfer
             << " maximumCoverage=" << maximumCoverage
             << " acceptanceCoverage=" << acceptanceCoverage

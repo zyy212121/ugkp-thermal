@@ -23,7 +23,7 @@ __device__ __forceinline__ bool packingPreviewInside(const State& s,int c,double
     return count>0;
 }
 
-template<bool SommerfeldEnabled, bool Preview>
+template<bool Preview>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState&, int, GPU_OPERATOR_TIME);
 
 __device__ __forceinline__ GPU_OPERATOR_REAL mobilePackingParcelMass(const DeviceState& s, int i)
@@ -49,7 +49,7 @@ __device__ __forceinline__ void accumulatePackingFlight
     GPU_OPERATOR_REAL m, int low, bool exact
 )
 {
-    const int flight = trackOneParticleLocalFaceWalk<false, true>(s, i, dt);
+    const int flight = trackOneParticleLocalFaceWalk<true>(s, i, dt);
     if (s.reception.next) s.reception.next[i] = flight;
     const int destination = flight == ugkp::PackingReception::insideDonor ? c : flight;
     if (destination < 0) return;

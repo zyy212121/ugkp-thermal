@@ -61,12 +61,16 @@
 
     const ColdWallThermalReal localSolidFraction = ringCapacity > GPU_R(0.0)
       ? ringSolidMass/ringCapacity : GPU_R(0.0);
+    // Pinning threshold: the contact's isothermal rebound energy fraction e_iso^2
+    // (solidified volume takes the rebound energy); contacts without it do not pin.
+    const ColdWallThermalReal storedReboundEnergy =
+        Foam::gpuWall::coldReboundEnergy<ColdWallThermalReal>(s, particleI);
     const unsigned int eligibleMask = __ballot_sync
     (
         mask,
         ringWetArea > GPU_R(0.0)
-     && localSolidFraction
-        >= s.coldWallSolidificationParameters.pinningThicknessFraction
+     && storedReboundEnergy > GPU_R(0.0)
+     && localSolidFraction >= storedReboundEnergy
     ) >> (__ffs(mask) - 1);
     const unsigned int lowerMask = (1u << (lane + 1)) - 1u;
     const bool connectedRing =

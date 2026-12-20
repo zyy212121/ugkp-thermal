@@ -138,30 +138,17 @@ __device__ void finalizeOneThermalizedStuckParticle
         const unsigned char model = particleWallFaceInteraction(s,faceI);
         const bool cold1D = model == Foam::gpuThermal::particleWallSolidifyingDeposition;
         GPU_OPERATOR_REAL cancelledPoolHeat = GPU_OPERATOR_REAL(0);
-        bool frozenRelease = false;
-        if (s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound)
+        const bool cancelledRebound = cold1D
+         && s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound;
+        if (cancelledRebound)
         {
-            const GPU_OPERATOR_REAL frozenArea =
-                model == Foam::gpuThermal::particleWallSolidifyingDeposition
-                ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
-                : GPU_OPERATOR_R(0.0);
-            if (frozenArea > GPU_OPERATOR_R(0.0)) {
-                frozenRelease = true;
-
-
-
-
-
-                const GpuReal rx = releaseUx, ry = releaseUy, rz = releaseUz;
-                const GpuReal ox = s.puxOld[i], oy = s.puyOld[i], oz = s.puzOld[i];
-                cancelledPoolHeat = 0.5*(ox*ox + oy*oy + oz*oz) + frozenReleaseKineticHeat(rx, ry, rz);
-                releaseUx *= Foam::gpuThermal::frozenContactReleaseFraction;
-                releaseUy *= Foam::gpuThermal::frozenContactReleaseFraction;
-                releaseUz *= Foam::gpuThermal::frozenContactReleaseFraction;
-            }
+            // The contact leaves with the sampled pool velocity; the saved rebound velocity is
+            // cancelled and its kinetic energy heats the drop.
+            const GpuReal ox = s.puxOld[i], oy = s.puyOld[i], oz = s.puzOld[i];
+            cancelledPoolHeat = 0.5*(ox*ox + oy*oy + oz*oz);
         }
         if (cold1D)
-            ugkp::finishColdWallEnthalpy(s,i,frozenRelease,cancelledPoolHeat);
+            ugkp::finishColdWallEnthalpy(s,i,cancelledPoolHeat);
         s.pux[i] = releaseUx;
         s.puy[i] = releaseUy;
         s.puz[i] = releaseUz;
@@ -169,7 +156,7 @@ __device__ void finalizeOneThermalizedStuckParticle
         s.puyOld[i] = releaseUy;
         s.puzOld[i] = releaseUz;
         s.pStuck[i] = 0;
-        s.pStuckFaceId[i] = -1;
+        s.pStuckFaceId[i] = cold1D ? ugkp::spreadBlockedFace(faceI) : -1;
 
         s.pTheta[i] = GPU_OPERATOR_R(0.0);
         GPU_RESET_CONTACT_AGE(s, i)

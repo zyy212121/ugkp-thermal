@@ -27,13 +27,13 @@ struct ParticleContactConfiguration {
 
 
     int model=3,heatTransfer=1,wallTransientResistance=1,nonlinearIterations=4;
-    GpuReal sommerfeldThreshold=20,maximumCoverage=ugkp::defaultWallMaximumCoverage;
+    GpuReal maximumCoverage=ugkp::defaultWallMaximumCoverage;
     GpuReal acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
     GpuReal depositionHeatTransferEfficiency=1,reflectionHeatTransferEfficiency=1;
     GpuReal adhesionEnergyScale=1,contactAngleDegree=145;
     GpuReal meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;
     GpuReal solidDensity=3990,solidSpecificHeat=1273,solidThermalConductivity=5.9;
-    GpuReal pinningThicknessFraction=.2,interfaceResistance=0;
+    GpuReal interfaceResistance=0;
 };
 
 
@@ -64,9 +64,9 @@ void visitParticlePhaseConfiguration(Archive& a,Configuration& c,bool includeRrS
 template<class Archive,class Configuration>
 void visitParticleContactConfiguration(Archive& a,Configuration& c) {
     a(c.model);a(c.heatTransfer);a(c.wallTransientResistance);a(c.nonlinearIterations);
-    a(c.sommerfeldThreshold);a(c.maximumCoverage);a(c.depositionHeatTransferEfficiency);
+    a(c.maximumCoverage);a(c.depositionHeatTransferEfficiency);
     a(c.reflectionHeatTransferEfficiency);a(c.adhesionEnergyScale);a(c.contactAngleDegree);
     a(c.meltingTemperature);a(c.mushyRange);a(c.latentHeat);a(c.solidDensity);
-    a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.pinningThicknessFraction);a(c.interfaceResistance);
+    a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.interfaceResistance);
 }
 }}

@@ -31,19 +31,16 @@ constexpr int finiteContactThermalRingCount = 8;
 constexpr GpuReal defaultWallDensityKgM3 = GPU_R(1800.0);
 constexpr GpuReal defaultWallSpecificHeatJkgK = GPU_R(710.0);
 constexpr GpuReal defaultWallConductivityWmK = GPU_R(100.0);
-constexpr GpuReal frozenContactReleaseFraction = GPU_R(0.382);
 
 
 
 
 
-struct ReboundContactRelease { bool detach; bool atRest; };
-GPU_FINITE_CONTACT_HD inline ReboundContactRelease reboundContactRelease
+GPU_FINITE_CONTACT_HD inline bool reboundContactRelease
 (const GpuReal kinematicArea, const GpuReal frozenArea, const GpuReal damageArea)
 {
-    return {!(kinematicArea > GPU_R(0.0))
-        || !(std::fmax(kinematicArea,frozenArea)-damageArea > GPU_R(0.0)),
-        frozenArea > GPU_R(0.0)};
+    return !(kinematicArea > GPU_R(0.0))
+        || !(std::fmax(kinematicArea,frozenArea)-damageArea > GPU_R(0.0));
 }
 
 GPU_FINITE_CONTACT_HD inline GpuReal clampFiniteContact

@@ -1,7 +1,6 @@
 #pragma once
 #include "ParticleResidentInterval.H"
 
-template<bool SommerfeldEnabled = true>
 __global__ void trackParticlesLocalFaceWalkKernel(DeviceState* sp, const GPU_OPERATOR_TIME requestedDt)
 {
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
@@ -22,7 +21,7 @@ __global__ void trackParticlesLocalFaceWalkKernel(DeviceState* sp, const GPU_OPE
         if (p<0 || p>=nParticles) continue;
         const bool tracked=s.csrCellLocalPathEnabled && s.pStatus[p]!=0;
         const int from=tracked ? s.pCellId[p] : -1;
-        trackOneParticleLocalFaceWalk<SommerfeldEnabled>(s,p,dt);
+        trackOneParticleLocalFaceWalk(s,p,dt);
         if (!tracked) continue;
         const int to=s.pStatus[p]==1 ? s.pCellId[p] : -1;
         if (to==from) continue;
