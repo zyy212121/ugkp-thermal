@@ -11,6 +11,7 @@
 #include "waveTransmissiveFvPatchField.H"
 #include "OStringStream.H"
 #include "IStringStream.H"
+#include "TableReader.H"
 
 namespace ugkp { namespace boundary {
 namespace foam {
@@ -40,12 +41,12 @@ template<class Type> int appendFunction(Definition& out,const dictionary& dict,c
         if(sub)sub->lookup("value")>>constant;else *input>>constant;
     } else if(kind=="table"||kind=="tableFile") {
         fn.kind=FunctionKind::Table;
-        if(kind=="tableFile") {
-            if(!sub)throw std::runtime_error("tableFile requires a function dictionary");
-            fileName path(sub->lookup("file"));path.expand();IFstream file(path);
-            if(!file.good())throw std::runtime_error("cannot read boundary table "+std::string(path));
-            file>>rows;
-        } else if(sub)sub->lookup("values")>>rows;else *input>>rows;
+        if(sub) {
+            TableReader<Type>::New(key,*sub,rows);
+        } else {
+            if(kind=="tableFile")throw std::runtime_error("tableFile requires a function dictionary");
+            *input>>rows;
+        }
         if(sub) {
             const word interpolation=sub->lookupOrDefault<word>("interpolationScheme","linear");
             if(interpolation!="linear")throw std::runtime_error("resident table supports linear interpolation");
@@ -96,6 +97,9 @@ inline bool residentEpsilonFunctionSupported(const dictionary& dict,const word& 
         if(interpolation!="linear"||(bounds!="clamp"&&bounds!="warn"&&bounds!="repeat"))return false;
     }
     return true;
+}
+inline scalar epsilonTermAmplitude(FunctionKind kind,const Term& term) {
+    return kind==FunctionKind::Polynomial ? term.coefficient : term.value;
 }
 inline scalar epsilonStartupSnapshot(const scalar value,const int mode) {
 

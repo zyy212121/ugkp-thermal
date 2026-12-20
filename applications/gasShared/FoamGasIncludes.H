@@ -1,4 +1,5 @@
 #include "FoamParticleMaterial.H"
+#include "gasBoundary/FoamInletValidation.H"
 #pragma once
 #include "FoamGasNumericsControls.H"
 #include "FoamSolverScheme.H"

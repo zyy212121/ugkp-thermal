@@ -1,4 +1,5 @@
 #include "FoamParticleMaterial.H"
+#include "gasBoundary/FoamInletValidation.H"
 #include "FoamCoupledInterfaces.H"
 #include "../../common/FoamPhysicalAdvanceTime.H"
 #include "FoamGasNumericsControls.H"
@@ -108,6 +109,7 @@ int main(int argc, char *argv[])
     );
     fvMesh& mesh = fluidMeshPtr();
     #include "createFields.H"
+    ugkp::boundary::foam::validateParticleInletInput(ugkwpProps,epsS,gpuScheduling.pureGasOnly);
 
     const volScalarField* sstWallDistancePtr = nullptr;
     if (gasTurbulenceModel == 3)

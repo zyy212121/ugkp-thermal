@@ -13,6 +13,7 @@ const label progressLogInterval =
 Info<< applicationDescription << nl;
 #include "createMesh.H"
 #include "../gasUGKP/createFields.H"
+ugkp::boundary::foam::validateParticleInletInput(ugkwpProps,epsS,gpuScheduling.pureGasOnly);
 
 const volScalarField* sstWallDistancePtr = nullptr;
 if (gasTurbulenceModel == 3)

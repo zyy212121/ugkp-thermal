@@ -3939,9 +3939,6 @@ public:
                     failParticleRestartInput(path, failure.what());
                 }
             }
-            for (const auto fraction : epsS.primitiveField())
-                if (!(mag(fraction) <= SMALL))
-                    FatalErrorInFunction << "Pure-gas CHT requires zero initial epsilonS" << exit(FatalError);
             initialiseGasBase
             (
                 mesh, rho, rhoU, rhoE, U, p, Tgas, maxFaceWalkHops, rngSeed,
