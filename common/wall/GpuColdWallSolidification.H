@@ -74,6 +74,24 @@ GPU_COLD_WALL_HD inline GpuReal coldWallRingCapacity
     return mass*(wetArea/contactArea);
 }
 
+GPU_COLD_WALL_HD inline GpuReal coldWallRingWeight
+(
+    const GpuReal coolingPower, const GpuReal wetArea, const bool usePower
+) noexcept
+{
+    return usePower ? (coolingPower > GPU_R(0.0) ? coolingPower : GPU_R(0.0)) : wetArea;
+}
+
+GPU_COLD_WALL_HD inline GpuReal coldWallAddRingMass
+(
+    GpuReal& mass, const GpuReal capacity, const GpuReal requested
+) noexcept
+{
+    const GpuReal previous = mass;
+    mass = requested < capacity - previous ? previous + requested : capacity;
+    return mass - previous;
+}
+
 GPU_COLD_WALL_HD inline ugkwp::ParticleCaloric coldWallCaloric
 (
     const ColdWallSolidificationParameters& p
@@ -578,18 +596,20 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
         ++pass
     )
     {
-        GpuReal weightSum = GPU_R(0.0);
+        GpuReal powerSum = GPU_R(0.0);
+        GpuReal areaSum = GPU_R(0.0);
         for (int ring = 0; ring < coldWallRadialRingCount; ++ring)
         {
             const GpuReal capacity =
                 coldWallRingCapacity(parcelMassKg,ringWetArea[ring],contactArea);
             if (capacity > ringSolidMassKg[ring])
             {
-                const GpuReal cooling = ringCoolingPower[ring] > GPU_R(0.0)
-                  ? ringCoolingPower[ring] : GPU_R(0.0);
-                weightSum += cooling > GPU_R(0.0) ? cooling : ringWetArea[ring];
+                powerSum += coldWallRingWeight(ringCoolingPower[ring],ringWetArea[ring],true);
+                areaSum += ringWetArea[ring];
             }
         }
+        const bool usePower = powerSum > GPU_R(0.0);
+        const GpuReal weightSum = usePower ? powerSum : areaSum;
         if (!(weightSum > GPU_R(0.0)))
         {
             break;
@@ -604,13 +624,10 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
             {
                 continue;
             }
-            const GpuReal cooling = ringCoolingPower[ring] > GPU_R(0.0)
-              ? ringCoolingPower[ring] : GPU_R(0.0);
-            const GpuReal weight = cooling > GPU_R(0.0) ? cooling : ringWetArea[ring];
-            const GpuReal requested = remainingMass*weight/weightSum;
-            const GpuReal addition = requested < available ? requested : available;
-            ringSolidMassKg[ring] += addition;
-            allocatedThisPass += addition;
+            const GpuReal weight =
+                coldWallRingWeight(ringCoolingPower[ring],ringWetArea[ring],usePower);
+            const GpuReal requested = remainingMass*(weight/weightSum);
+            allocatedThisPass += coldWallAddRingMass(ringSolidMassKg[ring],capacity,requested);
         }
         remainingMass -= allocatedThisPass;
         if (!(allocatedThisPass > GPU_R(0.0)))

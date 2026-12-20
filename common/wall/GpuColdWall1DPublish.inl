@@ -35,22 +35,19 @@
     )
     {
         const ColdWallThermalReal available = ringCapacity - ringSolidMass;
-        const ColdWallThermalReal cooling = ringCoolingPower > GPU_R(0.0)
-          ? ringCoolingPower
-          : GPU_R(0.0);
-        const ColdWallThermalReal weight = available > GPU_R(0.0)
-          ? (cooling > GPU_R(0.0) ? cooling : ringWetArea)
+        const bool eligible = available > GPU_R(0.0);
+        const bool usePower = __any_sync(mask, eligible && ringCoolingPower > GPU_R(0.0));
+        const ColdWallThermalReal weight = eligible
+          ? Foam::gpuThermal::coldWallRingWeight(ringCoolingPower,ringWetArea,usePower)
           : GPU_R(0.0);
         const ColdWallThermalReal weightSum = coldWall1DGroupSum(weight, mask);
         if (!(weightSum > GPU_R(0.0)))
         {
             break;
         }
-        const ColdWallThermalReal requested = remainingMass*weight/weightSum;
-        const ColdWallThermalReal addition = available > GPU_R(0.0)
-          ? (requested < available ? requested : available)
-          : GPU_R(0.0);
-        ringSolidMass += addition;
+        const ColdWallThermalReal requested = remainingMass*(weight/weightSum);
+        const ColdWallThermalReal addition =
+            Foam::gpuThermal::coldWallAddRingMass(ringSolidMass,ringCapacity,requested);
         const ColdWallThermalReal allocated = coldWall1DGroupSum(addition, mask);
         remainingMass -= allocated;
         if (!(allocated > GPU_R(0.0)))
