@@ -49,6 +49,7 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
         {
             auto& power = s.boundaryHeatPower[f - s.nInternalFaces];
             power = GPU_OPERATOR_R(0.0);
+            if (s.boundaryShear) s.boundaryShear[f-s.nInternalFaces]=0;
             if (usesExplicitWallHeat(s, f)) wallHeat = &power;
         }
     }

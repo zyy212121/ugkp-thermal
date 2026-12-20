@@ -1,5 +1,6 @@
 #pragma once
 #include "Types.H"
+#include "../../../common/wall/ShearDetachmentLaw.H"
 #include "../../../common/wall/ParticleImpactErosion.H"
 
 namespace chmt {
@@ -22,9 +23,7 @@ struct GasShearLaw {
 };
 
 // Separate from recession: a bonded particle can be stripped from a fixed wall.
-struct ShearDetachmentLaw {
-    Real criticalStress=0,timeScale=0,exponent=1;
-};
+using ugkp::thermal::ShearDetachmentLaw;
 
 struct MeshMotionConfig {
     ugkp::thermal::ParticleErosionLaw particleErosion{};

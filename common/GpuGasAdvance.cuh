@@ -13,7 +13,7 @@
 
 
 template<class GasHostState>
-int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time ledgerDt, const GasHostPolicy::Time requestedTime, const bool nativeRefinement=false, const bool primitivesReady=false)
+int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time ledgerDt, const GasHostPolicy::Time requestedTime, const bool nativeRefinement=false, const bool primitivesReady=false, const bool firstStage=true)
 {
     const GasHostPolicy::Time stageTime = ugkwp::gasStageTime(*s, requestedTime);
     const int cellBlock = s->fixedCellBlockThreads;
@@ -166,9 +166,18 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
         setLastError("computeGasFluxPositivityScaleKernel launch", err);
         return 1;
     }
-    applyGasFluxPositivityScaleKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-    (
-        s->deviceState,nativeRefinement);
+    const auto limitFlux=[&] {
+        applyGasFluxPositivityScaleKernel<<<faceGrid,faceBlock,0,s->gasCaptureStream>>>
+            (s->deviceState,nativeRefinement);
+    };
+    if constexpr (HasBoundaryHeatPower<GasHostState>::value)
+    {
+        if (s->shearLaw.timeScale>0)
+            applyGasFluxPositivityScaleKernel<true><<<faceGrid,faceBlock,0,s->gasCaptureStream>>>
+                (s->deviceState,nativeRefinement,ledgerDt,firstStage);
+        else limitFlux();
+    }
+    else limitFlux();
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {
@@ -370,7 +379,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
     {
         return 1;
     }
-    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime+dt, nativeRefinement, true) != 0)
+    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime+dt, nativeRefinement, true, false) != 0)
     {
         return 1;
     }
@@ -390,7 +399,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
     {
         return 1;
     }
-    if (advanceGasEulerSubstage(s, dt, GasHostPolicy::finalLedgerDt(dt), simulationTime+dt*GasHostPolicy::Time(0.5), nativeRefinement, true) != 0)
+    if (advanceGasEulerSubstage(s, dt, GasHostPolicy::finalLedgerDt(dt), simulationTime+dt*GasHostPolicy::Time(0.5), nativeRefinement, true, false) != 0)
     {
         return 1;
     }

@@ -363,6 +363,9 @@ struct DeviceState
     GpuReal* gasPhiRhoUz = nullptr;
     GpuReal* gasPhiRhoE = nullptr;
     GpuReal* boundaryHeatPower = nullptr;
+    GpuReal* boundaryShear = nullptr;
+    ugkp::thermal::ShearDetachmentStep* ownedStripping = nullptr;
+    ugkp::thermal::ShearDetachmentLaw shearLaw{};
     GpuReal* gasFluxPositivityScale = nullptr;
     GpuReal* gasHllcAdcSensor = nullptr;
     unsigned char* particleStuckCandidateMask = nullptr;
@@ -1102,6 +1105,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasPhiRhoUz);
     release(s->gasPhiRhoE);
     release(s->boundaryHeatPower);
+    release(s->boundaryShear);
+    release(s->ownedStripping);
     ugkpReleaseGasWallEnergy64(&s->wallEnergy);
     release(s->gasFluxPositivityScale);
     release(s->gasHllcAdcSensor);
@@ -4638,7 +4643,7 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
         wall.acceptanceCoverage,
         wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyScale,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
-        wall.solidThermalConductivity,wall.interfaceResistance))) {
+        wall.solidThermalConductivity,wall.interfaceResistance,nullptr))) {
         ugkwpGpuResidentStrictRelease(handle);return 1;
     }
     if(bindPrescribedParticleContact(asState(handle),contactFaces)){
@@ -5368,7 +5373,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmKWire,
-    double interfaceResistanceM2KWWire
+    double interfaceResistanceM2KWWire,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 )
 {
     const GpuReal maximumCoverage = static_cast<GpuReal>(maximumCoverageWire);
@@ -5419,7 +5425,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         wallTransientResistance,
         nonlinearIterations
     };
-    if (candidateFaceMask == nullptr)
+    if (candidateFaceMask == nullptr || nFaces!=s->nFaces)
     {
         setLastErrorText("missing particle stuck candidate mask");
         return 1;
@@ -5438,6 +5444,17 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         coldWall1DEnabled|=model==Foam::gpuThermal::particleWallSolidifyingDeposition;
     }
 
+    if (shear)
+    {
+        const int count=nFaces-s->nInternalFaces;
+        if (!shear->valid() || !coldWall1DEnabled || count<=0)
+        {
+            setLastErrorText("shearDetachment requires a coldWall1D interface and positive parameters");
+            return 1;
+        }
+        if ((!s->boundaryShear && allocate(s->boundaryShear,count,"allocate boundary shear"))
+         || (!s->ownedStripping && allocate(s->ownedStripping,count,"allocate shear exposure"))) return 1;
+    }
     if (s->particleWallEnergyRestoreProgress != 0
         && ugkpPrepareParticleWallEnergyRestore(handle) != 0) return 1;
 
@@ -5682,6 +5699,14 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->compactPColdContactAge = compactColdContactAge;
     s->coldWallSolidificationEnabled = coldWall1DEnabled ? 1 : 0;
     s->coldWallSolidificationParameters = coldWallParameters;
+    s->shearLaw=shear ? *shear : ugkp::thermal::ShearDetachmentLaw{};
+    if (shear || s->ownedStripping)
+    {
+        s->particleSurface.stripping=shear ? s->ownedStripping : nullptr;
+        s->particleSurface.strippingFirstFace=s->nInternalFaces;
+        s->particleSurface.shearTimeScale=s->shearLaw.timeScale;
+        s->particleSurface.recordReleasedMass=false;
+    }
     s->particleStuckModelConfigured = 1;
     s->particleWallHeatTransferEnabled = heatTransferEnabled;
     if (configureTrackingWorkGrid(s) != 0) return 1;

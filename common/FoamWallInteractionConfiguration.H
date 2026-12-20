@@ -2,6 +2,7 @@
 #include "dictionary.H"
 #include "wall/ParticleWallState.H"
 #include "token.H"
+#include "wall/ShearDetachmentLaw.H"
 #include <limits>
 namespace Foam {
 inline gpuThermal::ParticleWallInteractionModel readWallInteractionModel
@@ -29,6 +30,22 @@ inline gpuThermal::ParticleWallInteractionModel readWallInteractionModel
     FatalIOErrorInFunction(model) << "Unknown wallInteractionModel " << name
         << ". Expected coldWall1D, solidifyingDeposition or reboundContact." << exit(FatalIOError);
     return gpuThermal::particleWallInteractionNone;
+}
+
+inline ugkp::thermal::ShearDetachmentLaw readShearDetachment(const dictionary& model)
+{
+    ugkp::thermal::ShearDetachmentLaw law;
+    if (!model.found("shearDetachment")) return law;
+    const auto& input=model.subDict("shearDetachment");
+    if (!input.lookupOrDefault<bool>("enabled",false)) return law;
+    law.criticalStress=readScalar(input.lookup("criticalShearStress"));
+    law.timeScale=readScalar(input.lookup("timeScale"));
+    law.exponent=input.lookupOrDefault<scalar>("exponent",1);
+    if (!law.valid())
+        FatalIOErrorInFunction(input)
+            << "shearDetachment requires finite positive criticalShearStress [Pa], timeScale [s] and exponent"
+            << exit(FatalIOError);
+    return law;
 }
 
 inline scalar readAdhesionEnergyScale(const dictionary& input,scalar fallback=1) {

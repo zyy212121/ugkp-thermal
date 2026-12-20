@@ -89,7 +89,9 @@ __device__ void relaxOneParticleToResidentGas
         {
             // Only the wall-bound directory visits this branch. This particle
             // was attached at stage entry. A just-formed deposit starts next step.
-            auto& step=s.particleSurface.stripping[stuckFaceId];
+            const int slot=stuckFaceId-s.particleSurface.strippingFirstFace;
+            if (slot<0){asm("trap;");return;}
+            const auto& step=s.particleSurface.stripping[slot];
             s.pContactAge[i]+=step.exposureSeconds;
             if (s.pContactAge[i]>=s.particleSurface.shearTimeScale)
                 releaseShearedDeposit(s,i,stuckFaceId,coldWallContact);

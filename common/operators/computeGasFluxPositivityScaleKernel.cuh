@@ -129,8 +129,9 @@ __global__ void computeGasFluxPositivityScaleKernel(GasState* sp, const GPU_OPER
     }
 }
 
-template<class GasState>
-__global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativeRefinement=false)
+template<bool Strip=false,class GasState>
+__global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativeRefinement=false,
+    double ledgerDt=0,bool firstStage=false)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;
@@ -210,4 +211,23 @@ __global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativ
         s.gasPhiRhoE[f] = ugkwp::scaleInventoryFlux(s.gasPhiRhoE[f],scale);
     }
     publishLimitedGasWallEnergy(s, f, scale);
+    if constexpr (Strip)
+    {
+        if (f<s.nInternalFaces || !s.particleStuckCandidateMask[f]) return;
+        const int b=f-s.nInternalFaces;
+        const int slot=ugkwp::gasBoundaryLayerFaceSlot(s,f);
+        const auto tau=slot>=0 ? s.gasBoundaryLayer.sst[slot].wallShearStress : s.boundaryShear[b];
+        const double accepted=double(tau)*scale*ugkwp::gasFaceAperture(s,f);
+        const double dt=ugkwp::gasResidentStepDt(s,ledgerDt);
+        auto& clock=s.ownedStripping[b].exposureSeconds;
+        const double exposure=(firstStage ? 0.0 : clock)
+            +ugkp::thermal::shearExposureTime(accepted,s.shearLaw,dt);
+        if (!(accepted>=0 && ::isfinite(accepted) && exposure>=0 && ::isfinite(exposure)))
+        {
+            using namespace ugkp::diagnostics;
+            recordFatal(s.diagnostics,makeRecord(Code::NonFinite,2676,32,0,EntityKind::Face,f,-1,exposure));
+            return;
+        }
+        clock=exposure;
+    }
 }

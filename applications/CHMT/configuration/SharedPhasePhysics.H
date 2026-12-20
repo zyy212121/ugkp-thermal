@@ -71,16 +71,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(acceptanceCoverage);
                     // Enabling either the erosion model or collision damage never enables stripping.
-                    const auto strip=c.subOrEmptyDict("shearDetachment");
-                    if(flag(strip,"enabled",false)){
-                        auto& law=p.meshMotion.shearDetachment;
-                        law.criticalStress=readNumber(strip,"criticalShearStress");
-                        law.timeScale=readNumber(strip,"timeScale");
-                        law.exponent=readNumber(strip,"exponent",1);
-                        require(finite(law.criticalStress)&&law.criticalStress>0&&finite(law.timeScale)&&law.timeScale>0
-                            &&finite(law.exponent)&&law.exponent>0,
-                            "shearDetachment requires positive criticalShearStress [Pa], timeScale [s] and exponent");
-                    }
+                    p.meshMotion.shearDetachment=Foam::readShearDetachment(c);
                     CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
                     w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
                     const ugkwp::ParticleCaloric law;

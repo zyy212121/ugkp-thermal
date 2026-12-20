@@ -1,4 +1,5 @@
 #include "ParticleGasDynamicsApi.H"
+#include "../wall/ShearDetachmentLaw.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
 #include "gasTransport/GasWallApi.H"
@@ -67,7 +68,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double interfaceResistanceM2KW
+    double interfaceResistanceM2KW,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleWallEffusivityPatch

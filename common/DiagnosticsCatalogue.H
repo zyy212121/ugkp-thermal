@@ -143,6 +143,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {2673,"common/operators/computeGasFluxPositivityScaleKernel.cuh","computeGasFluxPositivityScaleKernel",93,"diagnostic at computeGasFluxPositivityScaleKernel"},
         {2674,"common/operators/computeGasFluxPositivityScaleKernel.cuh","applyGasFluxPositivityScaleKernel",167,"diagnostic at applyGasFluxPositivityScaleKernel"},
         {2675,"common/gasBoundary/TotalStateDiagnostic.H","reportInvalidTotalState",15,"inadmissible total-condition boundary state"},
+        {2676,"common/operators/computeGasFluxPositivityScaleKernel.cuh","applyGasFluxPositivityScaleKernel",228,"invalid wall shear or particle detachment exposure"},
         {2810,"common/gasWall/WallPrecision.H","publishWallPrecision",53,"Wall publication physical narrowing or optional audit"},
         {2811,"common/gasWall/WallPrecision.H","publishWallPrecision",55,"Wall publication physical narrowing or optional audit"},
         {2812,"common/gasWall/WallPrecision.H","publishWallPrecision",60,"Wall publication physical narrowing or optional audit"},

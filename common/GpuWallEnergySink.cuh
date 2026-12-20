@@ -2,6 +2,8 @@
 #include <type_traits>
 #include <utility>
 #include "gasTransport/GasPoreGeometry.H"
+#include "gasTransport/GasResidentInterval.H"
+#include "wall/ShearDetachmentLaw.H"
 #include "gasTransport/GasBoundaryLayerState.H"
 #include "gasTransport/PositiveInventory.H"
 #include "gasTransport/WallHeatExposure.H"

@@ -179,7 +179,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double interfaceResistanceM2KW
+    double interfaceResistanceM2KW,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleWallEffusivityPatch
@@ -2943,6 +2944,7 @@ protected:
             (
                 "reflectionHeatTransferEfficiency", scalar(1)
             );
+        const auto shear=readShearDetachment(model ? *model : dictionary::null);
         const scalar adhesionEnergyScale =
             model == nullptr
           ? scalar(1)
@@ -3036,10 +3038,14 @@ protected:
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
                 solidThermalConductivityWmK,
-                interfaceResistanceM2KW
+                interfaceResistanceM2KW,
+                shear.timeScale>0 ? &shear : nullptr
             ),
             "configure GPU resident stuck model"
         );
+        if (shear.timeScale>0)
+            Info<< "Particle shear detachment: criticalShearStress=" << shear.criticalStress
+                << " Pa timeScale=" << shear.timeScale << " s exponent=" << shear.exponent << endl;
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
             << " heatTransfer=" << heatTransfer
