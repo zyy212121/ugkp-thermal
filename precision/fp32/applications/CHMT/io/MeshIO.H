@@ -157,6 +157,10 @@ namespace chmt {
                         h.contactPeakFraction=readPhysical(d,"contactPeakFraction");
                         h.coldEnthalpyDatum=readPhysical(d,"coldEnthalpyDatum",0);
                         h.coldProfileRemainder=readPhysical(d,"coldProfileRemainder",0);
+                        const double rebound=readNumber(d,"coldReboundEnergy",0);
+                        require(rebound>=0 && rebound<=1 && (rebound==0 || GpuReal(rebound)>0),
+                            "invalid coldWall1D rebound energy fraction");
+                        h.coldReboundEnergy=GpuReal(rebound);
                         h.coldFrozenArea=readPhysical(d,"coldFrozenArea",0);h.coldContactAge=readNumber(d,"coldContactAge",0);
                         if(p.state&&model.particleContact.model==3){
                             const auto nodes=scalars(d,"coldNodeSpecificEnthalpy");

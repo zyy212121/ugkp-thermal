@@ -19,6 +19,9 @@ inline gpuThermal::ParticleWallInteractionModel readWallInteractionModel
         FatalIOErrorInFunction(model) << "Per-patch wallInteractionModels is no longer supported. "
             << "Set wallInteractionModel once for all gas-solid interfaces." << exit(FatalIOError);
     }
+    if (model.found("sommerfeldThreshold") || model.found("pinningThicknessFraction"))
+        WarningInFunction << "Obsolete sommerfeldThreshold and pinningThicknessFraction are ignored. "
+            << "coldWall1D allows deposition. Use reboundContact for rebound-only contact." << nl;
     const word name = model.lookupOrDefault<word>("wallInteractionModel", "coldWall1D");
     if (name == "reboundContact") return gpuThermal::particleWallReboundContact;
     if (name == "coldWall1D" || name == "solidifyingDeposition")

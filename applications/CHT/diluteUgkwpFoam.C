@@ -166,7 +166,7 @@ int main(int argc, char *argv[])
         auto& launchPlan = ugkp::gpu::workPlan();
         ugkp::gpu::fitChtGasBlocks(launchPlan, gasTurbulenceModel);
         const label gpuResidentParticleCapacity =
-            gpuScheduling.particleCapacity;
+            gpuResidentPureGasOnly ? 0 : gpuScheduling.particleCapacity;
 
         const scalar gpuResidentSeedInput =
             ugkwpProps.lookupOrDefault<scalar>
@@ -223,7 +223,7 @@ int main(int argc, char *argv[])
 
 
 
-        const bool gpuResidentPureGasChtBridge =
+        const bool pureGasCoupled =
             gpuResidentPureGasOnly && gpuResidentSolidThermalCoupling;
 
         using GasSolverReal=typename std::conditional<ugkp::precision::compiledBits==32,float,double>::type;
@@ -269,14 +269,8 @@ int main(int argc, char *argv[])
             );
         };
 
-        if (gpuResidentPureGasChtBridge)
-        {
-            Info<< "Pure-gas CHT mode: gas/solid coupling is active while "
-                << "particle loading and particle physics remain disabled. "
-                << "The zero-particle resident bridge is used because the "
-                << "thermal coupler consumes the shared gas-wall energy "
-                << "ledger." << endl;
-        }
+        if (pureGasCoupled)
+            Info<< "Pure-gas CHT: gas-only advance, gas-solid wall ledger active, particle capacity 0" << endl;
 
         if (gpuResidentPureGasOnly && !gpuResidentSolidThermalCoupling)
         {
@@ -521,16 +515,6 @@ int main(int argc, char *argv[])
             gpuResidentPureGasOnly ? labelList::null() : interfaces.fluidPatchIds
         );
         configureResidentSst(resident);
-        if (gpuResidentPureGasChtBridge && resident.particleCount() != 0)
-        {
-            FatalErrorInFunction
-                << "Pure-gas CHT requires an empty particle state at "
-                << "initialisation, but the resident bridge restored "
-                << resident.particleCount() << " particles. Remove the "
-                << "particle restart and keep every inlet particle volume "
-                << "fraction equal to zero."
-                << exit(FatalError);
-        }
         if (gpuResidentSolidThermalCoupling)
         {
             solidThermalCoupler.reset
@@ -554,7 +538,7 @@ int main(int argc, char *argv[])
         scalar lastMeasuredCo = scalar(0);
         resident.configureMolecularTransport(molecularTransport.config());
         resident.configureBoundaryLayer(boundaryLayerInput,runTime,mesh,Tgas);
-        resident.configureParticleGasDynamics(ugkwpProps);
+        if (!gpuResidentPureGasOnly) resident.configureParticleGasDynamics(ugkwpProps);
 
         const label maxThermalEvents=runTime.controlDict().lookupOrDefault<label>("maxThermalCouplingEvents",0);
         if(maxThermalEvents<0||(maxThermalEvents>0&&!solidThermalCoupler.valid()))
@@ -564,7 +548,7 @@ int main(int argc, char *argv[])
                 << exit(FatalIOError);
         }
         const auto advanceControls=runTime.advanceControls(gasTimeStepControls);
-        resident.configureAdvance(runTime.initialAdvance(advanceControls),false);
+        resident.configureAdvance(runTime.initialAdvance(advanceControls),gpuResidentPureGasOnly);
         bool deviceThermal=false,requestedDeviceThermal=false;
         label completedThermalEvents=0,completedRadiationEvents=0;
         bool advancePending=false;

@@ -382,6 +382,7 @@ struct DeviceState
     GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallAdhesionEnergyScale = GPU_R(1.0);
     int particleWallAdhesionDetachment = 1;
+    GpuReal particleWallCapEnergy = 0;
     GpuReal particleWallContactAngleCosine =
         std::cos(GPU_R(145.0)*OfPi/GPU_R(180.0));
     GpuReal particleWallDensityKgM3 = GPU_R(1800.0);
@@ -1117,10 +1118,14 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleWallReflectedEnergy);
     if (s->rejectedImpactTotals)
     {
-        double totals[7]{};
+        double totals[9]{};
         if (cudaMemcpy(totals,s->rejectedImpactTotals,sizeof(totals),cudaMemcpyDeviceToHost)==cudaSuccess)
+        {
             std::fprintf(stderr,"WALL_REJECTION first=%.0f repeated=%.0f impulse_Ns=(%.12g %.12g %.12g) dissipated_J=%.12g wall_work_J=%.12g\n",
                 totals[0],totals[1],totals[2],totals[3],totals[4],totals[5],totals[6]);
+            if (totals[7] != 0 || totals[8] != 0)
+                std::fprintf(stderr,"COLD_WALL_CONTACT wall_work_J=%.12g entrained_J=%.12g\n",totals[7],totals[8]);
+        }
         release(s->rejectedImpactTotals);
     }
     release(s->particleWallLensArea);
@@ -2230,6 +2235,7 @@ __device__ void initialiseColdWallParticleState(DeviceState&, int, GpuReal);
 
 #include "operators/atomicAddParticleWallEnergyByFace.cuh"
 
+#include "../wall/ColdWallKinetics.cuh"
 #include "operators/clearColdWallParticleState.cuh"
 
 #include "../wall/GpuColdWall1DDevice.cuh"
@@ -5376,7 +5382,20 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     const GpuReal depositionHeatTransferEfficiency = static_cast<GpuReal>(depositionHeatTransferEfficiencyWire);
     const GpuReal reflectionHeatTransferEfficiency = static_cast<GpuReal>(reflectionHeatTransferEfficiencyWire);
     const GpuReal adhesionEnergyScale = static_cast<GpuReal>(adhesionEnergyScaleWire);
-    const GpuReal contactAngleDegree = static_cast<GpuReal>(contactAngleDegreeWire);
+    const double radians = contactAngleDegreeWire*(3.14159265358979323846/180.0);
+    const double cosine = std::cos(radians);
+    const GpuReal contactCosine = GpuReal(cosine);
+    if (!(contactAngleDegreeWire > 0 && contactAngleDegreeWire < 180
+       && contactCosine > -1 && contactCosine < 1))
+    {
+        setLastErrorText("contactAngleDegree must be between 0 and 180 with a resolvable contact footprint");
+        return 1;
+    }
+    if (!(adhesionEnergyScale >= 1) || (std::isfinite(adhesionEnergyScaleWire) && !std::isfinite(adhesionEnergyScale)))
+    {
+        setLastErrorText("adhesionEnergyScale must be false or at least 1 and representable");
+        return 1;
+    }
     const GpuReal solidThermalConductivityWmK = static_cast<GpuReal>(solidThermalConductivityWmKWire);
     const GpuReal interfaceResistanceM2KW = static_cast<GpuReal>(interfaceResistanceM2KWWire);
     DeviceState* s = asState(handle);
@@ -5498,8 +5517,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         acquire(candidateMask, static_cast<size_t>(nFaces), "cudaMalloc particle stuck candidate mask", 0) != 0
      || acquire(representedArea, static_cast<size_t>(nFaces), "cudaMalloc particle wall represented contact area", representedAreaInit) != 0
      || (heatTransferEnabled && acquire(s->particleWallLensArea, static_cast<size_t>(nFaces), "cudaMalloc particle lens area", 0) != 0)
-     || acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
-     || initialise(s->rejectedImpactTotals,7*sizeof(double),rejectedImpactInit) != cudaSuccess
+     || acquire(s->rejectedImpactTotals, 9, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
+     || initialise(s->rejectedImpactTotals,9*sizeof(double),rejectedImpactInit) != cudaSuccess
      || acquire(areaScale, static_cast<size_t>(nFaces), "cudaMalloc particle wall contact area scale", areaScaleInit) != 0
      || (
             heatTransferEnabled != 0
@@ -5675,8 +5694,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->particleWallAdhesionDetachment = std::isfinite(adhesionEnergyScale) ? 1 : 0;
     s->particleWallAdhesionEnergyScale =
         s->particleWallAdhesionDetachment ? adhesionEnergyScale : GPU_R(1.0);
-    s->particleWallContactAngleCosine =
-        std::cos(contactAngleDegree*OfPi/GPU_R(180.0));
+    s->particleWallContactAngleCosine = contactCosine;
+    s->particleWallCapEnergy = GpuReal(Foam::gpuThermal::coldWallCapEnergy(cosine));
     if
     (
         syncDeviceState

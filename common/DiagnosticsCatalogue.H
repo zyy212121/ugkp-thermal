@@ -429,6 +429,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {31302,"common/gasWall/WallLayerTransport.H","publishLayer",1164,"nonfinite matching species flux"},
         {31303,"common/gasWall/WallLayerTransport.H","publishLayer",1165,"nonfinite wall reaction integral"},
         {33000,"common/operators/FiniteContactRelaxation.inl","finiteContactRelaxation",80,"invalid finite-contact heat candidate; particle/wall heat not committed"},
+        {33002,"common/wall/ColdWallKinetics.cuh","invalidColdContact",6,"invalid finite wall contact state or kinetic heat publication"},
         {33001,"common/wall/GpuParticleWallGapConduction.cuh","particleWallLensHeatDevice",85,"invalid particle-wall lens conduction candidate; particle/wall heat not committed"},
         {37001,"common/gpu/AnchoredMaterialKernels.cuh","anchorUpdateCell",70,"unusable anchored material radiation state; energy publication not committed"},
         {37002,"common/gpu/ParticleRadiationMaterial.cu","countResponseParticles",48,"active radiation particle has invalid cell index"},

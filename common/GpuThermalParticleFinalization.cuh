@@ -97,6 +97,11 @@ __device__ void finalizeOneThermalizedStuckParticle
         capillary, intactArea, sampledSpecificEnergy
     );
 
+    if (!capillary.valid || !damage.valid)
+    {
+        invalidColdContact(s,i,intactArea);
+        return;
+    }
 #if !GPU_CONTACT_SEPARATE_AGE
     GPU_CONTACT_AGE(s, i) = finiteContact ? contactAge : GPU_CONTACT_TIME_ZERO;
 #endif
@@ -137,18 +142,11 @@ __device__ void finalizeOneThermalizedStuckParticle
         }
         const unsigned char model = particleWallFaceInteraction(s,faceI);
         const bool cold1D = model == Foam::gpuThermal::particleWallSolidifyingDeposition;
-        GPU_OPERATOR_REAL cancelledPoolHeat = GPU_OPERATOR_REAL(0);
-        const bool cancelledRebound = cold1D
-         && s.pStuck[i] == Foam::gpuThermal::particleWallTransientRebound;
-        if (cancelledRebound)
-        {
-            // The contact leaves with the sampled pool velocity; the saved rebound velocity is
-            // cancelled and its kinetic energy heats the drop.
-            const GpuReal ox = s.puxOld[i], oy = s.puyOld[i], oz = s.puzOld[i];
-            cancelledPoolHeat = 0.5*(ox*ox + oy*oy + oz*oz);
-        }
         if (cold1D)
-            ugkp::finishColdWallEnthalpy(s,i,cancelledPoolHeat);
+        {
+            const GpuReal heat=finiteContact ? ContactWallVelocity(s,faceI).cancel(s,i,true) : GpuReal(0);
+            ugkp::finishColdWallEnthalpy(s,i,heat);
+        }
         s.pux[i] = releaseUx;
         s.puy[i] = releaseUy;
         s.puz[i] = releaseUz;

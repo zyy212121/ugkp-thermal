@@ -115,9 +115,14 @@ template<class Disk> void readBinaryPayload(std::istream& is,std::uint32_t bound
             return std::isfinite(value)&&std::isfinite(gpuThermalRestart::NativeProfile(value));
         };
         for(std::size_t i=b;i<b+n;++i)
+        {
+            const double energy=v.pColdReboundEnergy ? v.pColdReboundEnergy[i] : 0;
+            if (!(energy>=0 && energy<=1) || (energy>0 && !(gpuThermalRestart::NativeProfile(energy)>0)))
+                throw std::runtime_error("invalid cold-wall rebound energy fraction");
             if(!representable(v.pColdEnthalpyDatum[i])||!representable(v.pColdProfileRemainder[i])||
                (v.pThermalEnthalpyResidual&&!representable(v.pThermalEnthalpyResidual[i])))
                 throw std::runtime_error("particle restart enthalpy datum or remainder outside compiled precision");
+        }
         b+=n;
     }
 }

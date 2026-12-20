@@ -604,7 +604,7 @@ bool writeCheckpoint(const std::string& directory,const ModelConfig& config,cons
         if(directory.empty()){error="empty checkpoint directory";return false;}
         ugkp::precision::beginPrecisionWrite(directory);
         Encoder configData;configData(config);
-        configData.integer(0x31474643504b4755ULL,8);
+        configData.integer(0x32474643504b4755ULL,8);
         ugkp::thermal::visitParticlePhaseConfiguration(configData,config.particlePhase);
         ugkp::thermal::visitParticleContactConfiguration(configData,config.particleContact);
         configData.integer(0x314c4157504b4755ULL,8);
@@ -668,7 +668,7 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
 
             decoder(saved);
             {
-                if(decoder.integer(8)!=0x31474643504b4755ULL)
+                if(decoder.integer(8)!=0x32474643504b4755ULL)
                     throw std::runtime_error("checkpoint particle configuration extension mismatch");
                 ugkp::thermal::visitParticlePhaseConfiguration(decoder,saved.particlePhase,true);
                 ugkp::thermal::visitParticleContactConfiguration(decoder,saved.particleContact);

@@ -3923,6 +3923,36 @@ public:
         residentTpMin_ = TpMin;
         residentTpMax_ = TpMax;
         residentParticleCapacity_ = particleCapacity;
+        if (scheduling.pureGasOnly)
+        {
+            const auto path = particleRestartFile(runTime);
+            if (isFile(path))
+            {
+                std::ifstream stream(path.c_str());
+                try
+                {
+                    if (gpuChtRestart::readHeader<label>(stream).count)
+                        failParticleRestartInput(path, "pure-gas CHT cannot restore particles");
+                }
+                catch (const std::exception& failure)
+                {
+                    failParticleRestartInput(path, failure.what());
+                }
+            }
+            for (const auto fraction : epsS.primitiveField())
+                if (!(mag(fraction) <= SMALL))
+                    FatalErrorInFunction << "Pure-gas CHT requires zero initial epsilonS" << exit(FatalError);
+            initialiseGasBase
+            (
+                mesh, rho, rhoU, rhoE, U, p, Tgas, maxFaceWalkHops, rngSeed,
+                gammaGas, RgasValue, strictOpenFoamGasBoundaries, gasMu, gasPr,
+                0, scalar(1.0e-3), gravity.x(), gravity.y(), gravity.z(),
+                gasFluxScheme, gasReconstruction, gasLimiter, gasTimeIntegrator,
+                gasTurbulenceModel, lesDeltaCoeff, turbulentPrandtl, waleCw,
+                smagorinskyCs, rhoMin, TgasMin, scheduling
+            );
+            return;
+        }
         initialiseBase
         (
             runTime,

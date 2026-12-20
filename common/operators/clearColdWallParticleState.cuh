@@ -31,16 +31,18 @@ __device__ void clearColdWallParticleState
 // FP32 keeps the rounding in the profile remainder, as the paired gas heat does.
 __device__ inline void addColdWallProfileHeat(DeviceState& s, const int particleI, const GpuReal heat)
 {
-    if (!(heat > GpuReal(0))) return;
+    if (heat == 0) return;
+    if (!(heat > 0)) { invalidColdContact(s,particleI,heat); return; }
     const int slot = Foam::gpuWall::coldWallSlot(s, particleI);
     GpuReal* remainder = nullptr;
     if constexpr (sizeof(GpuReal) == sizeof(float))
         remainder = s.pColdProfileRemainder + slot;
-    (void)ugkwp::publishColdWallUniformSpecificHeat
+    const auto result = ugkwp::publishColdWallUniformSpecificHeat
     (
         s.pColdNodeSpecificEnthalpy + slot*Foam::gpuThermal::coldWallAxialNodeCount,
         Foam::gpuThermal::coldWallAxialNodeCount, heat, remainder
     );
+    if (!result.valid) invalidColdContact(s,particleI,heat);
 }
 
 __device__ void initialiseColdWallParticleState

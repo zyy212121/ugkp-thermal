@@ -323,7 +323,9 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     const bool valid = finiteContactValue(beta) && finiteContactValue(spreadingDuration)
         && finiteContactValue(recoilDuration) && finiteContactValue(duration)
         && finiteContactValue(physicalMass) && finiteContactValue(peakTimeFraction)
-        && finiteContactValue(maximumArea);
+        && finiteContactValue(maximumArea) && maximumArea >= 0 && physicalMass > 0
+        && duration > 0 && peakTimeFraction >= 0 && peakTimeFraction <= 1
+        && finiteContactValue(weber) && finiteContactValue(ohnesorge);
     return {valid, beta, maximumArea, duration, peakTimeFraction, physicalMass, weber, ohnesorge, useSphericalCap};
 }
 

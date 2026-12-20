@@ -48,20 +48,17 @@ UGKP_RECOIL_HD inline Real coldWallRecoilArea
 // coldWallNoReboundEnergy marks a contact with no rebound energy (E_end <= 0, wetting caps).
 constexpr double coldWallNoReboundEnergy = 1.0e-30;
 
-// Impact without a root of the spreading energy balance (sphericalCap): the kinetic energy cannot
-// deform the drop beyond its equilibrium cap, so no excess surface energy is stored, E_end = S_eq <= 0
-// and the drop has no rebound energy. Otherwise e_iso^2 from the spread at beta_max.
 template<class Real>
-UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
-(
-    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
-    const Real contactAngleCosine
-) noexcept;
+UGKP_RECOIL_HD inline Real coldWallCapEnergy(const Real c) noexcept
+{
+    const Real m = Real(1)-c;
+    return Real(12)*(std::cbrt(Real(.25)*(Real(2)+c)*m*m)-Real(1));
+}
 
 template<class Real>
-UGKP_RECOIL_HD inline Real coldWallIsothermalReboundEnergy
+UGKP_RECOIL_HD inline Real coldWallStoredReboundEnergy
 (
-    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real contactAngleCosine
+    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real contactAngleCosine, const Real surfaceCap
 ) noexcept
 {
     constexpr Real pi = Real(3.14159265358979323846);
@@ -70,13 +67,31 @@ UGKP_RECOIL_HD inline Real coldWallIsothermalReboundEnergy
     const Real c = std::fmin(std::fmax(contactAngleCosine, Real(-1)), Real(1));
     const Real oneMinus = Real(1) - c;
     const Real surfaceMax = Real(8)/maximumSpread + Real(3)*maximumSpread*maximumSpread*oneMinus - Real(12);
-    const Real capRadius = Real(0.5)*std::cbrt(Real(4)/((Real(2) + c)*oneMinus*oneMinus));
-    const Real surfaceCap = Real(12)*(capRadius*capRadius*(Real(2)*oneMinus - c*(Real(1) - c*c)) - Real(1));
     const Real zeta = Real(2.5)*ohnesorge;
     const Real decay = zeta < Real(1)
         ? std::exp(-Real(2)*zeta*(pi - std::acos(zeta))/std::sqrt(Real(1) - zeta*zeta)) : Real(0);
-    const Real remaining = surfaceCap + Real(0.5)*(surfaceMax - surfaceCap)*decay;
+    const Real remaining = std::fma(Real(0.5)*decay, surfaceMax - surfaceCap, surfaceCap);
     return std::fmin(std::fmax(remaining/weber, floor), Real(1));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallIsothermalReboundEnergy
+(
+    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real c
+) noexcept
+{
+    return coldWallStoredReboundEnergy(weber,ohnesorge,maximumSpread,c,coldWallCapEnergy(c));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
+(
+    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
+    const Real contactAngleCosine, const Real surfaceCap
+) noexcept
+{
+    return sphericalCap ? Real(coldWallNoReboundEnergy)
+        : coldWallStoredReboundEnergy(weber, ohnesorge, maximumSpread, contactAngleCosine, surfaceCap);
 }
 
 template<class Real>
@@ -86,8 +101,8 @@ UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
     const Real contactAngleCosine
 ) noexcept
 {
-    return sphericalCap ? Real(coldWallNoReboundEnergy)
-        : coldWallIsothermalReboundEnergy(weber, ohnesorge, maximumSpread, contactAngleCosine);
+    return coldWallImpactReboundEnergy(sphericalCap,weber,ohnesorge,maximumSpread,contactAngleCosine,
+        coldWallCapEnergy(contactAngleCosine));
 }
 
 // The contact ends in a deposit: pinned (frozen footprint), or no rebound energy is left

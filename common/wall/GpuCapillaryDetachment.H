@@ -73,12 +73,15 @@ evaluateCapillaryDetachmentState
     const GpuReal diameter3 =
         particleDiameterM*particleDiameterM*particleDiameterM;
     const GpuReal volumeM3 = capillaryPi*diameter3/GPU_R(6.0);
-    const GpuReal capDenominator = GPU_R(2.0) - GPU_R(3.0)*cosine + cosine*cosine*cosine;
+    const GpuReal oneMinus = GPU_R(1) - cosine;
+    const GpuReal capDenominator = (GPU_R(2) + cosine)*oneMinus*oneMinus;
+    if (!(capDenominator > 0) || !(cosine > -GPU_R(1)) || !(diameter3 > 0))
+        return {false,0,cosine,0};
 
     const GpuReal capRadiusM =
         std::cbrt(GPU_R(3.0)*volumeM3/(capillaryPi*capDenominator));
     const GpuReal contactAreaM2 =
-        capillaryPi*capRadiusM*capRadiusM*(GPU_R(1.0) - cosine*cosine);
+        capillaryPi*capRadiusM*capRadiusM*oneMinus*(GPU_R(1) + cosine);
     const GpuReal workOfAdhesionJM2 =
         aluminaSurfaceEnergy(particleTemperatureK)*(GPU_R(1.0) + cosine);
     const GpuReal physicalMassKg = particle.sphereMass(particleDiameterM);
@@ -105,6 +108,8 @@ applyCapillaryContactDamage
     const GpuReal sampledSpecificEnergyJkg
 ) noexcept
 {
+    if (!capillary.valid || !(capillary.equilibriumContactAreaM2 > 0))
+        return {false,false,0,0,0};
     const GpuReal adhesionSpecificEnergyPerArea =
         capillary.adhesionSpecificEnergyJkg
        /capillary.equilibriumContactAreaM2;
