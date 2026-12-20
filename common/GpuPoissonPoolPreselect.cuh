@@ -16,9 +16,9 @@ __global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
         bool selected=false;
         if (s.pStatus[i] != 0 && c >= 0 && c < s.nCells)
         {
-            const GpuReal probability = s.poissonCellCollisionProbability[c];
+            const GpuReal probability = s.collisionStepRates[c].probability;
             unsigned long long rng;
-            if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, probability, rng))
+            if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, c, probability, rng))
             {
                 selected=true;
                 if (particleGroupLeader(c)) atomicExch(s.poissonPoolSampleTargetCount + c, 1);

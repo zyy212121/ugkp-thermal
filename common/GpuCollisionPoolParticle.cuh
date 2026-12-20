@@ -46,7 +46,7 @@ __device__ __forceinline__ void accumulateOnePoolParticle
     unsigned long long rng;
     if (PoissonMode)
     {
-        if (!selectPoissonPoolParticle<LateThetaAndRng>(s, i, collisionProbability, rng))
+        if (!selectPoissonPoolParticle<LateThetaAndRng>(s, i, c, collisionProbability, rng))
         {
             return;
         }

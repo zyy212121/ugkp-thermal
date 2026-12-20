@@ -74,7 +74,7 @@ __device__ void correctOnePoissonThermalizedParticle
         return;
     }
 
-    GPU_OPERATOR_REAL targetTheta = targetThetaRaw*inelasticCollisionThetaFactor(s, c);
+    GPU_OPERATOR_REAL targetTheta = targetThetaRaw;
 
     if (applyThetaDrag)
     {

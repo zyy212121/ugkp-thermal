@@ -617,7 +617,7 @@ struct DeviceState
     int* particleSlotScratch = nullptr;
     unsigned long long* compactPRng = nullptr;
     unsigned long long* compactPOrigId = nullptr;
-    GpuReal* poissonCellCollisionProbability = nullptr;
+    CollisionStepRates* collisionStepRates = nullptr;
     PressureProjectionCell* pressureProjectionCache = nullptr;
     int trackingWorkGrid = 0;
 #include "gpu/AdvanceOwnerFields.inl"
@@ -1182,7 +1182,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->csrCollisionPartials);
     release(s->poissonPoolSampleTargetCount);
     release(s->poissonPoolMass);
-    release(s->poissonCellCollisionProbability);
+    release(s->collisionStepRates);
     release(s->pressureProjectionCache);
     release(s->poissonPoolMomX);
     release(s->poissonPoolMomY);
@@ -1541,7 +1541,7 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->collisionCellMoments, nc, "cudaMalloc collision central cells");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
-    rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc strict poissonCellCollisionProbability");
+    rc |= allocate(s->collisionStepRates, nc, "cudaMalloc collision step rates");
     rc |= allocate(s->pressureProjectionCache, nc, "cudaMalloc strict pressureProjectionCache");
     rc |= allocate(s->poissonPoolMomX, nc, "cudaMalloc strict poissonPoolMomX");
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");

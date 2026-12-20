@@ -27,7 +27,7 @@ __global__ void accumulatePoissonPoolParticlesByCellKernel
 #ifdef UGKP_PRESELECT_POISSON_POOL
     if (!s.poissonPoolSampleTargetCount[c]) return;
 #endif
-    const GPU_OPERATOR_REAL prob = s.poissonCellCollisionProbability[c];
+    const GPU_OPERATOR_REAL prob = s.collisionStepRates[c].probability;
 
     if (prob <= GPU_OPERATOR_R(0.0))
     {

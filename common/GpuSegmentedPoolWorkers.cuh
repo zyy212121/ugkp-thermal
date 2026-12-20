@@ -25,7 +25,7 @@ struct CsrPoolOperation
                 return false;
             }
 #endif
-            *probability = s.poissonCellCollisionProbability[current->cell];
+            *probability = s.collisionStepRates[current->cell].probability;
         }
         else *probability = GPU_OPERATOR_R(1.0);
         return true;

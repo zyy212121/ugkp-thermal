@@ -40,13 +40,13 @@ __global__ void accumulateParticlePoolAtomicKernel
         }
         if (PoissonMode)
         {
-            const GPU_OPERATOR_REAL probability = s.poissonCellCollisionProbability[c];
+            const GPU_OPERATOR_REAL probability = s.collisionStepRates[c].probability;
             if (probability <= GPU_OPERATOR_R(0.0))
             {
                 continue;
             }
             unsigned long long rng;
-            if (!selectPoissonPoolParticle<false>(s, i, probability, rng))
+            if (!selectPoissonPoolParticle<false>(s, i, c, probability, rng))
             {
                 continue;
             }

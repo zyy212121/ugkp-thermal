@@ -568,7 +568,7 @@ struct DeviceState
     CollisionCentralMoment* collisionCellMoments = nullptr;
     GpuReal* csrCollisionPartials = nullptr;
     int* poissonPoolSampleTargetCount = nullptr;
-    GpuReal* poissonCellCollisionProbability = nullptr;
+    CollisionStepRates* collisionStepRates = nullptr;
     GpuReal* poissonPoolMass = nullptr;
 
     GpuReal* poissonPoolMomX = nullptr;
@@ -1319,7 +1319,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->collisionCellMoments);
     release(s->csrCollisionPartials);
     release(s->poissonPoolSampleTargetCount);
-    release(s->poissonCellCollisionProbability);
+    release(s->collisionStepRates);
     release(s->poissonPoolMass);
     release(s->poissonPoolMomX);
     release(s->poissonPoolMomY);
@@ -1719,7 +1719,7 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->poolThermalMass, nc, "cudaMalloc central sample mass");
     rc |= allocate(s->collisionCellMoments, nc, "cudaMalloc collision central cells");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
-    rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc poisson cell collision probability");
+    rc |= allocate(s->collisionStepRates, nc, "cudaMalloc collision step rates");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
     rc |= allocate(s->poissonPoolMomX, nc, "cudaMalloc strict poissonPoolMomX");
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");
