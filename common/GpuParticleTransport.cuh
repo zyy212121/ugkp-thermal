@@ -424,8 +424,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             }
             remainingDt = GPU_OPERATOR_G(0.0);
             if constexpr (Preview) break;
-            // coldWall1D: the saved release velocity carries the isothermal rebound speed e_iso V_n
-            // (no face restitution); solidification reduces it at release or ends the contact in a deposit.
+            // The stored velocity reserves the isothermal normal and viscous tangential rebound.
             const GPU_OPERATOR_REAL reboundEnergy = coldWall1D
                 ? Foam::gpuThermal::coldWallImpactReboundEnergy
                   (
@@ -433,11 +432,6 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                       finiteImpact.betaMax, s.particleWallContactAngleCosine, s.particleWallCapEnergy
                   )
                 : GPU_OPERATOR_R(0.0);
-            const auto releaseImpulse = coldWall1D
-                ? (GPU_OPERATOR_G(1) + GPU_OPERATOR_G(sqrt(reboundEnergy)))*relativeNormal : normalImpulse;
-            s.puxOld[i] = vxStep - releaseImpulse*nx;
-            s.puyOld[i] = vyStep - releaseImpulse*ny;
-            s.puzOld[i] = vzStep - releaseImpulse*nz;
             s.pux[i] = 0;
             s.puy[i] = 0;
             s.puz[i] = 0;
@@ -462,13 +456,35 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     invalidColdContact(s,i,reboundEnergy);
                     return c;
                 }
-                recordColdWallWork(s,i,-releaseImpulse*(wallUx*nx+wallUy*ny+wallUz*nz));
-                // Normal kinetic energy not returned to the rebound, 0.5 (1 - e_iso^2) u_n^2, heats the drop.
-                addColdWallProfileHeat
-                    (s, i, GpuReal(GPU_OPERATOR_REAL(0.5)*(GPU_OPERATOR_R(1.0) - reboundEnergy)*GPU_OPERATOR_REAL(relativeNormal*relativeNormal)));
+                const GpuReal loss = Foam::gpuThermal::coldWallViscousTangentialLoss
+                (
+                    finiteImpact.peakTimeFraction, finiteImpact.betaMax, finiteImpact.ohnesorge,
+                    GpuReal(finiteImpact.contactDurationS/finiteImpact.capillaryTimeS)
+                );
+                if (!(loss >= 0 && loss <= 1))
+                {
+                    invalidColdContact(s,i,loss);
+                    return c;
+                }
+                const auto impulse = Foam::gpuThermal::coldWallImpulse<GPU_OPERATOR_GEOMETRY>
+                (
+                    vxStep-wallUx, vyStep-wallUy, vzStep-wallUz, nx,ny,nz,relativeNormal,
+                    (GPU_OPERATOR_G(1)+GPU_OPERATOR_G(sqrt(reboundEnergy)))*relativeNormal,
+                    GPU_OPERATOR_G(.5)*(GPU_OPERATOR_G(1)-reboundEnergy)*relativeNormal*relativeNormal, loss
+                );
+                s.puxOld[i] = vxStep - impulse.x;
+                s.puyOld[i] = vyStep - impulse.y;
+                s.puzOld[i] = vzStep - impulse.z;
+                recordColdWallWork(s,i,-(wallUx*impulse.x+wallUy*impulse.y+wallUz*impulse.z));
+                addColdWallProfileHeat(s,i,GpuReal(impulse.heat));
             }
             else
+            {
+                s.puxOld[i] = vxStep - normalImpulse*nx;
+                s.puyOld[i] = vyStep - normalImpulse*ny;
+                s.puzOld[i] = vzStep - normalImpulse*nz;
                 clearColdWallParticleState(s, i);
+            }
             break;
         }
 #endif

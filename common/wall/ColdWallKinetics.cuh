@@ -44,14 +44,20 @@ __device__ inline GpuReal dissipateColdRebound
         return heat;
     }
     if (!(energy>0 && fraction>0)) return 0;
-    const GpuReal factor=Foam::gpuThermal::coldWallSolidifiedReboundFactor(energy,fraction);
+    const GpuReal retained=Foam::gpuThermal::coldWallSolidifiedTangentialFactor(energy,fraction);
+    const GpuReal factor=std::sqrt(retained);
     const GpuReal inv=GpuReal(1)/s.magSf[face];
     const GpuReal nx=s.Sfx[face]*inv, ny=s.Sfy[face]*inv, nz=s.Sfz[face]*inv;
-    const GpuReal un=(s.puxOld[i]-wall.x)*nx+(s.puyOld[i]-wall.y)*ny+(s.puzOld[i]-wall.z)*nz;
-    const GpuReal impulse=(GpuReal(1)-factor)*un;
-    s.puxOld[i]-=impulse*nx;
-    s.puyOld[i]-=impulse*ny;
-    s.puzOld[i]-=impulse*nz;
-    recordColdWallWork(s,i,-impulse*(wall.x*nx+wall.y*ny+wall.z*nz));
-    return GpuReal(.5)*impulse*(un+factor*un);
+    const GpuReal u=s.puxOld[i]-wall.x, v=s.puyOld[i]-wall.y, w=s.puzOld[i]-wall.z;
+    const GpuReal un=u*nx+v*ny+w*nz;
+    const GpuReal normalImpulse=(GpuReal(1)-factor)*un;
+    const auto impulse=Foam::gpuThermal::coldWallImpulse
+    (
+        u,v,w,nx,ny,nz,un,normalImpulse,GpuReal(.5)*normalImpulse*(un+factor*un),GpuReal(1)-retained
+    );
+    s.puxOld[i]-=impulse.x;
+    s.puyOld[i]-=impulse.y;
+    s.puzOld[i]-=impulse.z;
+    recordColdWallWork(s,i,-(wall.x*impulse.x+wall.y*impulse.y+wall.z*impulse.z));
+    return impulse.heat;
 }

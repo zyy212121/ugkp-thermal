@@ -24,6 +24,20 @@ UGKP_RECOIL_HD inline Time coldWallRecoilDuration
 // Contact radius 1 - y^p: constant retraction speed for a thin film (p -> 1),
 // start from rest for a thick drop (p -> 2); the weight beta^-3 is thickness/radius.
 template<class Real>
+UGKP_RECOIL_HD inline Real coldWallRecoilExponent(Real betaSquared) noexcept
+{
+    const Real b2 = std::fmax(betaSquared, Real(1));
+    return Real(1) + Real(1)/(b2*std::sqrt(b2));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallRecoilArea(Real phase, Real exponent) noexcept
+{
+    const Real radius = Real(1) - std::pow(phase, exponent);
+    return radius*radius;
+}
+
+template<class Real>
 UGKP_RECOIL_HD inline Real coldWallRecoilArea
 (
     const Real phase, const Real maximumArea, const Real diameter
@@ -32,10 +46,67 @@ UGKP_RECOIL_HD inline Real coldWallRecoilArea
     if (!(phase > Real(0))) return Real(1);
     if (phase >= Real(1)) return Real(0);
     constexpr Real pi = Real(3.14159265358979323846);
-    const Real spreadSquared = std::fmax(maximumArea/(Real(0.25)*pi*diameter*diameter), Real(1));
-    const Real exponent = Real(1) + Real(1)/(spreadSquared*std::sqrt(spreadSquared));
-    const Real radius = Real(1) - std::pow(phase, exponent);
-    return radius*radius;
+    const Real spreadSquared = maximumArea/(Real(0.25)*pi*diameter*diameter);
+    return coldWallRecoilArea(phase, coldWallRecoilExponent(spreadSquared));
+}
+
+// J = 2 integral a(s^2) ds. Spreading integrates to 14 sqrt(peak)/15.
+// On recoil s = r + (1-r)x^2 regularizes the fractional power at its start.
+// Use eight-point Gauss-Legendre on [0,1], with both endpoints excluded.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallViscousTangentialIntegral(Real peak, Real betaSquared) noexcept
+{
+    const Real r = std::sqrt(peak);
+    const Real exponent = coldWallRecoilExponent(betaSquared);
+    const Real b = (Real(1)-r)/(Real(1)+r);
+    const auto sample = [=](Real x)
+    {
+        const Real z = x*x;
+        const Real phase = z*(Real(1)-b*(Real(1)-z));
+        return x*coldWallRecoilArea(phase, exponent);
+    };
+    const auto pair = [=](Real x) { return sample(x) + sample(Real(1)-x); };
+    const Real recoil =
+        Real(0.05061426814518813)*pair(Real(0.01985507175123188))
+      + Real(0.11119051722668724)*pair(Real(0.10166676129318663))
+      + Real(0.15685332293894364)*pair(Real(0.23723379504183550))
+      + Real(0.18134189168918099)*pair(Real(0.40828267875217510));
+    return (Real(14)/Real(15))*r + Real(4)*(Real(1)-r)*recoil;
+}
+
+// The fractional tangential speed loss, 1 - exp(-K), in the moving wall frame.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallViscousTangentialLoss
+(
+    Real peak, Real beta, Real ohnesorge, Real durationOverCapillary
+) noexcept
+{
+    const Real b2 = beta*beta;
+    const Real integral = coldWallViscousTangentialIntegral(peak,b2);
+    const Real k = Real(0.84628437532163443)*std::sqrt(ohnesorge*durationOverCapillary)*b2*integral;
+    return -std::expm1(-k);
+}
+
+template<class Real>
+struct ColdWallImpulse
+{
+    Real x,y,z,heat;
+};
+
+// Specific impulse delivered to the wall and heat retained by the particle.
+// The saved velocity has already paid the viscous loss when release is evaluated.
+template<class Real>
+UGKP_RECOIL_HD inline ColdWallImpulse<Real> coldWallImpulse
+(
+    Real u, Real v, Real w, Real nx, Real ny, Real nz, Real un,
+    Real normalImpulse, Real normalHeat, Real tangentialLoss
+) noexcept
+{
+    const Real tx=u-un*nx, ty=v-un*ny, tz=w-un*nz;
+    const Real heat=Real(.5)*tangentialLoss*(Real(2)-tangentialLoss)*(tx*tx+ty*ty+tz*tz);
+    return {normalImpulse*nx+tangentialLoss*tx,
+            normalImpulse*ny+tangentialLoss*ty,
+            normalImpulse*nz+tangentialLoss*tz, normalHeat+heat};
 }
 
 // Isothermal rebound energy fraction e_iso^2 = rebound kinetic energy / impact kinetic energy.
@@ -118,15 +189,21 @@ UGKP_RECOIL_HD inline bool coldWallContactDeposits
          && (!(reboundEnergy > Real(coldWallNoReboundEnergy)) || solidFraction >= reboundEnergy));
 }
 
-// Normal release-speed factor applied to the isothermal rebound velocity e_iso V_n.
+// Tangential velocity retains 1 - phi/e_iso^2. Only normal speed takes the square root.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallSolidifiedTangentialFactor(Real reboundEnergy, Real solidFraction) noexcept
+{
+    if (!(reboundEnergy > Real(0))) return Real(1);
+    return std::fmax(Real(1) - solidFraction/reboundEnergy, Real(0));
+}
+
 template<class Real>
 UGKP_RECOIL_HD inline Real coldWallSolidifiedReboundFactor
 (
     const Real reboundEnergy, const Real solidFraction
 ) noexcept
 {
-    if (!(reboundEnergy > Real(0))) return Real(1);
-    return std::sqrt(std::fmax(Real(1) - solidFraction/reboundEnergy, Real(0)));
+    return std::sqrt(coldWallSolidifiedTangentialFactor(reboundEnergy,solidFraction));
 }
 
 } }
