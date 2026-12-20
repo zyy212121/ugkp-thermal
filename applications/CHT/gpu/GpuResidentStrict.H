@@ -174,7 +174,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double acceptanceCoverage,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
-    double adhesionEnergyScale,
+    double adhesionEnergyEfficiency,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
@@ -2945,10 +2945,10 @@ protected:
                 "reflectionHeatTransferEfficiency", scalar(1)
             );
         const auto shear=readShearDetachment(model ? *model : dictionary::null);
-        const scalar adhesionEnergyScale =
+        const scalar adhesionEnergyEfficiency =
             model == nullptr
           ? scalar(1)
-          : readAdhesionEnergyScale(*model);
+          : readAdhesionEnergyEfficiency(*model);
         const scalar contactAngleDegree =
             model == nullptr
           ? scalar(145)
@@ -3033,7 +3033,7 @@ protected:
                 acceptanceCoverage,
                 depositionHeatTransferEfficiency,
                 reflectionHeatTransferEfficiency,
-                adhesionEnergyScale,
+                adhesionEnergyEfficiency,
                 contactAngleDegree,
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
@@ -3056,8 +3056,8 @@ protected:
             << depositionHeatTransferEfficiency
             << " reflectionHeatTransferEfficiency="
             << reflectionHeatTransferEfficiency
-            << " adhesionEnergyScale="
-            << (std::isinf(adhesionEnergyScale) ? word("false") : Foam::name(adhesionEnergyScale))
+            << " adhesionEnergyEfficiency="
+            << (std::isinf(adhesionEnergyEfficiency) ? word("false") : Foam::name(adhesionEnergyEfficiency))
             << " contactAngleDegree=" << contactAngleDegree
             << " wallInteractionModel="
             << (interaction == gpuThermal::particleWallReboundContact ? "reboundContact" : "coldWall1D")

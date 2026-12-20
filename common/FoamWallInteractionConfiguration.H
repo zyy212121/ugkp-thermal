@@ -48,11 +48,26 @@ inline ugkp::thermal::ShearDetachmentLaw readShearDetachment(const dictionary& m
     return law;
 }
 
-inline scalar readAdhesionEnergyScale(const dictionary& input,scalar fallback=1) {
-    if (!input.found("adhesionEnergyScale")) return fallback;
-    const ITstream& tokens=input.lookup("adhesionEnergyScale");
+inline scalar readAdhesionEnergyEfficiency(const dictionary& input,scalar fallback=1)
+{
+    const bool legacy=input.found("adhesionEnergyScale");
+    if (legacy && input.found("adhesionEnergyEfficiency"))
+        FatalIOErrorInFunction(input)
+            << "Specify only adhesionEnergyEfficiency. Remove adhesionEnergyScale."
+            << exit(FatalIOError);
+    const word key=legacy ? "adhesionEnergyScale" : "adhesionEnergyEfficiency";
+    if (!input.found(key)) return fallback;
+    const ITstream& tokens=input.lookup(key);
     if (tokens.size()==1 && tokens[0].isWord() && tokens[0].wordToken()=="false")
         return std::numeric_limits<scalar>::infinity();
-    return readScalar(input.lookup("adhesionEnergyScale"));
+    const scalar value=readScalar(input.lookup(key));
+    if (legacy && value!=1)
+        FatalIOErrorInFunction(input)
+            << "Replace adhesionEnergyScale with adhesionEnergyEfficiency = 1/oldScale "
+            << "(e.g. 10000 becomes 0.0001)." << exit(FatalIOError);
+    if (!(value>0 && value<=1))
+        FatalIOErrorInFunction(input)
+            << "adhesionEnergyEfficiency must be false or in (0,1]." << exit(FatalIOError);
+    return value;
 }
 }

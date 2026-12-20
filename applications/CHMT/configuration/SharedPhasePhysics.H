@@ -73,7 +73,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     // Enabling either the erosion model or collision damage never enables stripping.
                     p.meshMotion.shearDetachment=Foam::readShearDetachment(c);
                     CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
-                    w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
+                    w.adhesionEnergyEfficiency=Foam::readAdhesionEnergyEfficiency(c,w.adhesionEnergyEfficiency);CHMT_CONTACT_NUMBER(contactAngleDegree);
                     const ugkwp::ParticleCaloric law;
                     w.solidDensity=t.rhoSolid;
                     w.solidSpecificHeat=law.solidCp;

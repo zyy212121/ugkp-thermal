@@ -51,7 +51,7 @@ __device__ void finalizeOneThermalizedStuckParticle
             ugkwp::ParticleMaterial{s.rhoSolid},
             s.pT[i],
             s.pd[i],
-            s.particleWallAdhesionEnergyScale,
+            s.particleWallInverseAdhesionEfficiency,
             s.particleWallContactAngleCosine
         );
     const GPU_OPERATOR_REAL wallUx = ugkwp::particleWallVelocityX(s,faceI);

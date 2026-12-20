@@ -135,7 +135,7 @@
                         Foam::gpuThermal::evaluateCapillaryDetachmentState
                         (
                             ugkwp::ParticleMaterial{s.rhoSolid},
-                            s.pT[i], s.pd[i], s.particleWallAdhesionEnergyScale,
+                            s.pT[i], s.pd[i], s.particleWallInverseAdhesionEfficiency,
                             s.particleWallContactAngleCosine
                         );
                     // Pinned: the frozen footprint; otherwise the drop settles to its equilibrium cap.
@@ -153,7 +153,7 @@
                 Foam::gpuThermal::evaluateCapillaryDetachmentState
                 (
                     ugkwp::ParticleMaterial{s.rhoSolid},
-                    s.pT[i], s.pd[i], s.particleWallAdhesionEnergyScale,
+                    s.pT[i], s.pd[i], s.particleWallInverseAdhesionEfficiency,
                     s.particleWallContactAngleCosine
                 );
             const GPU_OPERATOR_REAL equilibriumArea =

@@ -384,7 +384,7 @@ struct DeviceState
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
     GpuReal particleWallDepositionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
-    GpuReal particleWallAdhesionEnergyScale = GPU_R(1.0);
+    GpuReal particleWallInverseAdhesionEfficiency = GPU_R(1.0);
     int particleWallAdhesionDetachment = 1;
     GpuReal particleWallCapEnergy = 0;
     GpuReal particleWallContactAngleCosine =
@@ -4655,7 +4655,7 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
         gas.nFaces,contactModels.data(),wall.heatTransfer,wall.maximumCoverage,
         wall.acceptanceCoverage,
-        wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyScale,
+        wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyEfficiency,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
         wall.solidThermalConductivity,wall.interfaceResistance,nullptr))) {
         ugkwpGpuResidentStrictRelease(handle);return 1;
@@ -5382,7 +5382,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double acceptanceCoverageWire,
     double depositionHeatTransferEfficiencyWire,
     double reflectionHeatTransferEfficiencyWire,
-    double adhesionEnergyScaleWire,
+    double adhesionEnergyEfficiencyWire,
     double contactAngleDegreeWire,
     int wallTransientResistance,
     int nonlinearIterations,
@@ -5401,7 +5401,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     }
     const GpuReal depositionHeatTransferEfficiency = static_cast<GpuReal>(depositionHeatTransferEfficiencyWire);
     const GpuReal reflectionHeatTransferEfficiency = static_cast<GpuReal>(reflectionHeatTransferEfficiencyWire);
-    const GpuReal adhesionEnergyScale = static_cast<GpuReal>(adhesionEnergyScaleWire);
+
     const double radians = contactAngleDegreeWire*(3.14159265358979323846/180.0);
     const double cosine = std::cos(radians);
     const GpuReal contactCosine = GpuReal(cosine);
@@ -5411,9 +5411,17 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         setLastErrorText("contactAngleDegree must be between 0 and 180 with a resolvable contact footprint");
         return 1;
     }
-    if (!(adhesionEnergyScale >= 1) || (std::isfinite(adhesionEnergyScaleWire) && !std::isfinite(adhesionEnergyScale)))
+    const bool adhesionDisabled = adhesionEnergyEfficiencyWire == std::numeric_limits<double>::infinity();
+    if (!adhesionDisabled && !(adhesionEnergyEfficiencyWire > 0 && adhesionEnergyEfficiencyWire <= 1))
     {
-        setLastErrorText("adhesionEnergyScale must be false or at least 1 and representable");
+        setLastErrorText("adhesionEnergyEfficiency must be false or in (0,1]");
+        return 1;
+    }
+    const GpuReal inverseAdhesionEfficiency =
+        adhesionDisabled ? GPU_R(1) : static_cast<GpuReal>(1.0/adhesionEnergyEfficiencyWire);
+    if (!std::isfinite(inverseAdhesionEfficiency))
+    {
+        setLastErrorText("1/adhesionEnergyEfficiency must be representable");
         return 1;
     }
     const GpuReal solidThermalConductivityWmK = static_cast<GpuReal>(solidThermalConductivityWmKWire);
@@ -5739,9 +5747,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         depositionHeatTransferEfficiency;
     s->particleWallReflectionHeatTransferEfficiency =
         reflectionHeatTransferEfficiency;
-    s->particleWallAdhesionDetachment = std::isfinite(adhesionEnergyScale) ? 1 : 0;
-    s->particleWallAdhesionEnergyScale =
-        s->particleWallAdhesionDetachment ? adhesionEnergyScale : GPU_R(1.0);
+    s->particleWallAdhesionDetachment = adhesionDisabled ? 0 : 1;
+    s->particleWallInverseAdhesionEfficiency = inverseAdhesionEfficiency;
     s->particleWallContactAngleCosine = contactCosine;
     s->particleWallCapEnergy = GpuReal(Foam::gpuThermal::coldWallCapEnergy(cosine));
     if

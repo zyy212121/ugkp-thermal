@@ -63,7 +63,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     double maximumCoverage, double acceptanceCoverage,
     double depositionHeatTransferEfficiency,
     double reflectionHeatTransferEfficiency,
-    double adhesionEnergyScale,
+    double adhesionEnergyEfficiency,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,

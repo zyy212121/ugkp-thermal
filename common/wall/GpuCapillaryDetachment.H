@@ -60,7 +60,7 @@ evaluateCapillaryDetachmentState
     const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK,
     const GpuReal particleDiameterM,
-    const GpuReal adhesionEnergyScale,
+    const GpuReal inverseAdhesionEfficiency,
     const GpuReal contactAngleCosine
 ) noexcept
 {
@@ -86,7 +86,7 @@ evaluateCapillaryDetachmentState
         aluminaSurfaceEnergy(particleTemperatureK)*(GPU_R(1.0) + cosine);
     const GpuReal physicalMassKg = particle.sphereMass(particleDiameterM);
     const GpuReal adhesionSpecificEnergyJkg =
-        adhesionEnergyScale*workOfAdhesionJM2*contactAreaM2/physicalMassKg;
+        inverseAdhesionEfficiency*workOfAdhesionJM2*contactAreaM2/physicalMassKg;
 
     const bool valid =
         finiteCapillaryValue(contactAreaM2)

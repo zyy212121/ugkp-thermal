@@ -29,7 +29,7 @@ struct ParticleContactConfiguration {
     double maximumCoverage=ugkp::defaultWallMaximumCoverage;
     double acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
     double depositionHeatTransferEfficiency=1,reflectionHeatTransferEfficiency=1;
-    double adhesionEnergyScale=1,contactAngleDegree=145;
+    double adhesionEnergyEfficiency=1,contactAngleDegree=145;
     double meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;
     double solidDensity=3990,solidSpecificHeat=1273,solidThermalConductivity=5.9;
     double interfaceResistance=0;
@@ -64,7 +64,7 @@ template<class Archive,class Configuration>
 void visitParticleContactConfiguration(Archive& a,Configuration& c) {
     a(c.model);a(c.heatTransfer);a(c.wallTransientResistance);a(c.nonlinearIterations);
     a(c.maximumCoverage);a(c.depositionHeatTransferEfficiency);
-    a(c.reflectionHeatTransferEfficiency);a(c.adhesionEnergyScale);a(c.contactAngleDegree);
+    a(c.reflectionHeatTransferEfficiency);a(c.adhesionEnergyEfficiency);a(c.contactAngleDegree);
     a(c.meltingTemperature);a(c.mushyRange);a(c.latentHeat);a(c.solidDensity);
     a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.interfaceResistance);
 }
