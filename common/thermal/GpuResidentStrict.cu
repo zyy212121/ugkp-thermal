@@ -676,6 +676,8 @@ struct DeviceState
     GpuReal* sourceT = nullptr;
     GpuReal* sourceTheta = nullptr;
     int* sourceThetaFunction = nullptr;
+    int diameterRows = 0;
+    double* diameterTable = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 
@@ -1423,6 +1425,8 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->sourceT);
     release(s->sourceTheta);
     release(s->sourceThetaFunction);
+    release(s->diameterTable);
+    s->diameterRows=0;
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
 
@@ -3513,7 +3517,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceMassRate, const int* sourceThetaFunction
+    const double* sourceMassRate, const int* sourceThetaFunction,
+    int diameterRows, const double* diameterTable
 )
 {
 
@@ -3537,6 +3542,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     release(s->sourceT);
     release(s->sourceTheta);
     release(s->sourceThetaFunction);
+    release(s->diameterTable);
+    s->diameterRows=0;
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
     s->nBoundarySources = 0;
@@ -3579,6 +3586,14 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
     rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
     if(sourceThetaFunction)rc |= allocate(s->sourceThetaFunction,n,"allocate theta function indices");
+    if(diameterRows<0 || (diameterRows && !diameterTable)) return 1;
+    if(diameterRows)
+    {
+        const size_t values=size_t(diameterRows)*4;
+        if(allocate(s->diameterTable,values,"allocate injection diameter table")
+            || copyToDevice(s->diameterTable,diameterTable,values,"upload injection diameter table")) return 1;
+        s->diameterRows=diameterRows;
+    }
     rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
     rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
     if (rc != 0)

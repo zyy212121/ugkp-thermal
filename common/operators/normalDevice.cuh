@@ -33,11 +33,12 @@ __device__ GPU_OPERATOR_REAL sampleDiameterAroundDevice
 (
     const DeviceState& s,
     const GPU_OPERATOR_REAL dCenter,
+    const GPU_OPERATOR_REAL lower, const GPU_OPERATOR_REAL upper,
     unsigned long long& rng
 )
 {
-    const GPU_OPERATOR_REAL dMin = clampMin(s.particleDiameterMin, GPU_OPERATOR_R(1.0e-12));
-    const GPU_OPERATOR_REAL dMax = clampMin(s.particleDiameterMax, dMin);
+    const GPU_OPERATOR_REAL dMin = clampMin(lower, GPU_OPERATOR_R(1.0e-12));
+    const GPU_OPERATOR_REAL dMax = clampMin(upper, dMin);
     if (dMax <= dMin) return dMin;
     const GPU_OPERATOR_REAL scale = finiteOr(dCenter, s.particleDiameterFallback);
     return ugkwp::rosinRammlerDiameter

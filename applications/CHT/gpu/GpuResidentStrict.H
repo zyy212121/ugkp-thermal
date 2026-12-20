@@ -161,7 +161,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceUz,
     const double* sourceT,
     const double* sourceTheta,
-    const double* sourceMassRate, const int* sourceThetaFunction
+    const double* sourceMassRate, const int* sourceThetaFunction,
+    int diameterRows, const double* diameterTable
 );
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
@@ -3419,6 +3420,29 @@ protected:
     )
     {
         const auto injectionVelocity=readParticleInjectionVelocity(particleProperties);
+        std::vector<double> diameterTable;
+        if(particleProperties.found("injectionDiameterTable"))
+        {
+            const List<scalarList> rows(particleProperties.lookup("injectionDiameterTable"));
+            if(rows.empty()) FatalIOErrorInFunction(particleProperties)
+                << "Empty injectionDiameterTable" << exit(FatalIOError);
+            const scalar d=readScalar(particleProperties.lookup("dS"));
+            const scalar lower=particleProperties.lookupOrDefault<scalar>("dMin",d);
+            const scalar upper=particleProperties.lookupOrDefault<scalar>("dMax",d);
+            forAll(rows,r)
+            {
+                const auto& row=rows[r];
+                if(row.size()!=4 || !std::isfinite(row[0]) || !std::isfinite(row[3])
+                    || !(row[1]>0 && lower<=row[1] && row[1]<=row[2]
+                        && row[2]<=row[3] && row[3]<=upper)
+                    || (r && !(row[0]>rows[r-1][0])))
+                    FatalIOErrorInFunction(particleProperties)
+                        << "Expected increasing time and dMin <= lower <= scale <= upper <= dMax at injectionDiameterTable row "
+                        << r << exit(FatalIOError);
+                for(const auto value:row) diameterTable.push_back(value);
+            }
+            Info<< "Inlet diameter schedule rows=" << rows.size() << nl;
+        }
         check(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity
           (handle_,injectionVelocity.specified,injectionVelocity.value.x(),
            injectionVelocity.value.y(),injectionVelocity.value.z()),
@@ -3571,7 +3595,8 @@ protected:
                 sourceTField.begin(),
                 sourceThetaField.begin(),
                 sourceMassRateField.begin(),
-                sourceThetaFunction.empty()?nullptr:sourceThetaFunction.data()
+                sourceThetaFunction.empty()?nullptr:sourceThetaFunction.data(),
+                int(diameterTable.size()/4),diameterTable.data()
             ),
             "upload GPU resident boundary particle sources"
         );

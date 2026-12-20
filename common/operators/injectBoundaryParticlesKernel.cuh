@@ -104,6 +104,27 @@ __global__ void injectBoundaryParticlesKernel
     GPU_OPERATOR_REAL consumed = GPU_OPERATOR_R(0.0);
     int created = 0;
 
+    GPU_OPERATOR_REAL lower=s.particleDiameterMin,scale=s.particleDiameterFallback,upper=s.particleDiameterMax;
+#if GPU_OPERATOR_THERMAL
+    if(s.diameterRows)
+    {
+        const double* table=s.diameterTable;
+        int lo=0,hi=s.diameterRows-1;
+        while(hi-lo>1)
+        {
+            const int mid=lo+(hi-lo)/2;
+            if(simulationTime<table[4*mid]) hi=mid;
+            else lo=mid;
+        }
+        const double* a=table+4*lo;
+        const double* b=table+4*hi;
+        const double w=lo==hi || simulationTime<=a[0] ? 0.0 :
+            simulationTime>=b[0] ? 1.0 : (simulationTime-a[0])/(b[0]-a[0]);
+        lower=GPU_OPERATOR_REAL((1-w)*a[1]+w*b[1]);
+        scale=GPU_OPERATOR_REAL((1-w)*a[2]+w*b[2]);
+        upper=GPU_OPERATOR_REAL((1-w)*a[3]+w*b[3]);
+    }
+#endif
     for (int k = 0; k < nNew; ++k)
     {
         if (Dispersion && s.particleDynamics.eddySerial[j] >= ugkp::exchange::eddySerialLimit)
@@ -158,7 +179,7 @@ __global__ void injectBoundaryParticlesKernel
         resetParticleThermalEnthalpyResidual(s, slot, 0);
         s.pTheta[slot] = sourceTheta;
         resetSeparateContactAge(s, slot, 0);
-        s.pd[slot] = sampleDiameterAroundDevice(s, s.particleDiameterFallback, rng);
+        s.pd[slot] = sampleDiameterAroundDevice(s, scale, lower, upper, rng);
         s.pm[slot] = injectionParcelMass;
         s.pCellId[slot] = sourceCell;
         s.pStatus[slot] = 1;
