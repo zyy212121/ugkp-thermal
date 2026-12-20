@@ -232,7 +232,7 @@ struct DeviceState
     GpuReal TpMin = 1.0e-12;
     GpuReal TpMax = 1.0e30;
     int collisionalPressureEnabled = 0;
-    GpuReal collisionalRestitution = 0.9;
+    GpuReal collisionalRestitution = 0.98;
     GpuReal pressureKickFraction = 0.25;
     int jammingPressureEnabled = 0;
     GpuReal packingFraction = 0.63;

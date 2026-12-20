@@ -40,7 +40,7 @@ __device__ void sampleOnePoissonPoolParticle
     const GPU_OPERATOR_REAL targetThetaRaw = collisionCentralTheta(
         {poolMass,targetUx,targetUy,targetUz,s.poissonPoolEnergy[c]});
 
-    GPU_OPERATOR_REAL targetTheta = targetThetaRaw;
+    GPU_OPERATOR_REAL targetTheta = targetThetaRaw*inelasticCollisionThetaFactor(s, c);
 
     if (applyThetaDrag)
     {

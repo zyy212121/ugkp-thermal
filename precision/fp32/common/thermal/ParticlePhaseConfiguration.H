@@ -19,7 +19,7 @@ struct ParticlePhaseConfiguration {
     int solveTemperature=1,dragModel=1,heatTransferModel=1;
     GpuReal dragResidualRe=1e-3,minimumSolidFraction=1e-12,minimumTheta=1e-12;
     int collisionalPressure=0,packingPressure=0,packingIterations=20;
-    GpuReal collisionalRestitution=.9,pressureKickFraction=.25,packingFraction=.63;
+    GpuReal collisionalRestitution=.98,pressureKickFraction=.25,packingFraction=.63;
     int csrCellLocalPath=1,heavyReductionMode=0,heavyAutoInterval=100;
     int particleBlockThreads=128,reductionBlockThreads=128,warpAggregatedBinning=0;
 };

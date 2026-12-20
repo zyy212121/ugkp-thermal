@@ -542,11 +542,11 @@ protected:
             );
         const scalar collisionalRestitution =
             particleWallProps == nullptr
-          ? scalar(0.9)
+          ? scalar(0.98)
           : particleWallProps->lookupOrDefault<scalar>
             (
                 "gpuResidentCollisionalRestitution",
-                scalar(0.9)
+                scalar(0.98)
             );
         const scalar pressureKickFraction =
             particleWallProps == nullptr
