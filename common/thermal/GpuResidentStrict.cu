@@ -46,7 +46,6 @@
 #include "gasTransport/MolecularTransportDevice.cuh"
 #include "gasTransport/GasMeshUploadValidation.H"
 #include "../GpuDiagnosticsOwner.cuh"
-#include "ContactCapabilityValidation.h"
 #include "ParticleWallCoverage.H"
 #define GPU_CONTACT_SEPARATE_AGE 1
 #define GPU_PAIRED_PARTICLE_HEAT 1
@@ -382,10 +381,7 @@ struct DeviceState
     GpuReal* particleWallEffusivityByFace = nullptr;
     int particleStuckModelConfigured = 0;
     int particleWallHeatTransferEnabled = 0;
-    GpuReal particleWallMaximumCoverage = GPU_R(ugkp::defaultWallMaximumCoverage);
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
-    GpuReal particleWallDepositionHeatTransferEfficiency = GPU_R(1.0);
-    GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
     GpuReal particleWallInverseAdhesionEfficiency = GPU_R(1.0);
     int particleWallAdhesionDetachment = 1;
     GpuReal particleWallCapEnergy = 0;
@@ -4679,9 +4675,8 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
         for(int f=0;f<gas.nFaces;++f)contactModels[f]=contactFaces[f]?wall.model:0;
     }
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
-        gas.nFaces,contactModels.data(),wall.heatTransfer,wall.maximumCoverage,
-        wall.acceptanceCoverage,
-        wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyEfficiency,
+        gas.nFaces,contactModels.data(),wall.heatTransfer,wall.acceptanceCoverage,
+        wall.adhesionEnergyEfficiency,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
         wall.solidThermalConductivity,wall.interfaceResistance,nullptr))) {
         ugkwpGpuResidentStrictRelease(handle);return 1;
@@ -5404,10 +5399,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int nFaces,
     const unsigned char* candidateFaceMask,
     int heatTransferEnabled,
-    double maximumCoverageWire,
     double acceptanceCoverageWire,
-    double depositionHeatTransferEfficiencyWire,
-    double reflectionHeatTransferEfficiencyWire,
     double adhesionEnergyEfficiencyWire,
     double contactAngleDegreeWire,
     int wallTransientResistance,
@@ -5417,17 +5409,12 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     const ugkp::thermal::ShearDetachmentLaw* shear
 )
 {
-    const GpuReal maximumCoverage = static_cast<GpuReal>(maximumCoverageWire);
     const GpuReal acceptanceCoverage = static_cast<GpuReal>(acceptanceCoverageWire);
-    if (!(maximumCoverage > 0 && maximumCoverageWire <= 1
-       && acceptanceCoverage > 0 && acceptanceCoverageWire <= 1))
+    if (!(acceptanceCoverage > 0 && acceptanceCoverageWire <= 1))
     {
-        setLastErrorText("maximumCoverage and acceptanceCoverage must both be in (0, 1]");
+        setLastErrorText("acceptanceCoverage must be in (0, 1]");
         return 1;
     }
-    const GpuReal depositionHeatTransferEfficiency = static_cast<GpuReal>(depositionHeatTransferEfficiencyWire);
-    const GpuReal reflectionHeatTransferEfficiency = static_cast<GpuReal>(reflectionHeatTransferEfficiencyWire);
-
     const double radians = contactAngleDegreeWire*(3.14159265358979323846/180.0);
     const double cosine = std::cos(radians);
     const GpuReal contactCosine = GpuReal(cosine);
@@ -5767,12 +5754,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->particleStuckModelConfigured = 1;
     s->particleWallHeatTransferEnabled = heatTransferEnabled;
     if (configureTrackingWorkGrid(s) != 0) return 1;
-    s->particleWallMaximumCoverage = maximumCoverage;
     s->particleWallAcceptanceCoverage = acceptanceCoverage;
-    s->particleWallDepositionHeatTransferEfficiency =
-        depositionHeatTransferEfficiency;
-    s->particleWallReflectionHeatTransferEfficiency =
-        reflectionHeatTransferEfficiency;
     s->particleWallAdhesionDetachment = adhesionDisabled ? 0 : 1;
     s->particleWallInverseAdhesionEfficiency = inverseAdhesionEfficiency;
     s->particleWallContactAngleCosine = contactCosine;

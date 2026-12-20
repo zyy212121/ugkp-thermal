@@ -26,6 +26,10 @@ static void coverage()
     check(accept(Real(0.4),false),0.03084,"disc insertion at 40 percent",0.03);
     check(accept(Real(-0.1),false),1,"negative roundoff");
     check(accept(Real(0.8),false),0,"liquid overfull");
+    check(ugkp::wallContactAreaScale(Real(0.8),Real(1)),1,"spreading past RSA limit");
+    check(ugkp::wallContactAreaScale(Real(1),Real(1)),1,"full contact area");
+    check(ugkp::wallContactAreaScale(Real(2.5),Real(2)),0.8,"overlapping contacts",1e-6);
+    check(ugkp::wallLensAreaScale(Real(0.8),Real(2),Real(1)),0.1,"lens on bare area",1e-6);
     Real previous=Real(1);
     for (int j=0; j<=10000; ++j)
     {

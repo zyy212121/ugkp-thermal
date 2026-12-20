@@ -2,7 +2,6 @@
 
 namespace ugkp
 {
-inline constexpr double defaultWallMaximumCoverage = 0.547;
 inline constexpr double defaultWallAcceptanceCoverage = 0.547;
 
 template<class Real>
@@ -55,9 +54,8 @@ template<class Real>
 #ifdef __CUDACC__
 __host__ __device__
 #endif
-inline Real wallContactAreaScale(Real representedArea, Real faceArea, Real limit)
+inline Real wallContactAreaScale(Real representedArea, Real faceArea)
 {
-    const Real maximumArea = limit*faceArea;
-    return representedArea > maximumArea ? maximumArea/representedArea : Real(1);
+    return representedArea > faceArea ? faceArea/representedArea : Real(1);
 }
 }

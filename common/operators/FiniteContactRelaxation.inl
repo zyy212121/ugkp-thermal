@@ -56,8 +56,7 @@
                     peakTimeFraction,
                     age0,
                     activeDt,
-                    s.particleWallReflectionHeatTransferEfficiency
-                   *s.particleWallContactAreaScale[faceI],
+                    s.particleWallContactAreaScale[faceI],
                     s.coldWallSolidificationParameters
                      .interfaceResistanceM2KW,
                     GPU_OPERATOR_R(0.0),

@@ -682,8 +682,6 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
                     decoder(saved.particleContact.acceptanceCoverage);
                     // Earlier wall records ended with a retired 32-bit option.
                     if(configEnd-decoder.offset==4)decoder.integer(4);
-                } else {
-                    saved.particleContact.acceptanceCoverage=saved.particleContact.maximumCoverage;
                 }
             }
             if(decoder.offset<configEnd)decodeParticleDynamics(decoder,saved.particlePhase.dynamics);

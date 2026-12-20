@@ -85,7 +85,7 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceResistanceTimeIntegral
 GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceConductanceTimeIntegral
 (
     const GpuReal areaM2,
-    const GpuReal efficiency,
+    const GpuReal contactAreaScale,
     const GpuTime age0S,
     const GpuTime age1S,
     const GpuReal interfaceResistanceM2KW,
@@ -107,7 +107,7 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceConductanceTimeIntegral
         wallTransientResistance
     );
     const GpuReal conductanceIntegral =
-        efficiency*areaM2*resistanceIntegral;
+        contactAreaScale*areaM2*resistanceIntegral;
     return conductanceIntegral;
 }
 

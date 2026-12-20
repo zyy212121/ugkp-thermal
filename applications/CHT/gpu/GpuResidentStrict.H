@@ -171,10 +171,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     int nFaces,
     const unsigned char* candidateFaceMask,
     int heatTransferEnabled,
-    double maximumCoverage,
     double acceptanceCoverage,
-    double depositionHeatTransferEfficiency,
-    double reflectionHeatTransferEfficiency,
     double adhesionEnergyEfficiency,
     double contactAngleDegree,
     int wallTransientResistance,
@@ -2925,26 +2922,9 @@ protected:
         const bool heatTransfer =
             model != nullptr
          && model->lookupOrDefault<bool>("heatTransfer", false);
-        const scalar maximumCoverage = model
-          ? model->lookupOrDefault<scalar>("maximumCoverage", ugkp::defaultWallMaximumCoverage)
-          : ugkp::defaultWallMaximumCoverage;
         const scalar acceptanceCoverage = model
           ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
           : ugkp::defaultWallAcceptanceCoverage;
-        const scalar depositionHeatTransferEfficiency =
-            model == nullptr
-          ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "depositionHeatTransferEfficiency", scalar(1)
-            );
-        const scalar reflectionHeatTransferEfficiency =
-            model == nullptr
-          ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "reflectionHeatTransferEfficiency", scalar(1)
-            );
         const auto shear=readShearDetachment(model ? *model : dictionary::null);
         const scalar adhesionEnergyEfficiency =
             model == nullptr
@@ -3030,10 +3010,7 @@ protected:
                 int(mesh.nFaces()),
                 candidateFaceMask.begin(),
                 heatTransfer ? 1 : 0,
-                maximumCoverage,
                 acceptanceCoverage,
-                depositionHeatTransferEfficiency,
-                reflectionHeatTransferEfficiency,
                 adhesionEnergyEfficiency,
                 contactAngleDegree,
                 wallTransientResistance ? 1 : 0,
@@ -3050,13 +3027,8 @@ protected:
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
             << " heatTransfer=" << heatTransfer
-            << " maximumCoverage=" << maximumCoverage
             << " acceptanceCoverage=" << acceptanceCoverage
             << " aluminaWallProperties=temperatureDependent"
-            << " depositionHeatTransferEfficiency="
-            << depositionHeatTransferEfficiency
-            << " reflectionHeatTransferEfficiency="
-            << reflectionHeatTransferEfficiency
             << " adhesionEnergyEfficiency="
             << (std::isinf(adhesionEnergyEfficiency) ? word("false") : Foam::name(adhesionEnergyEfficiency))
             << " contactAngleDegree=" << contactAngleDegree

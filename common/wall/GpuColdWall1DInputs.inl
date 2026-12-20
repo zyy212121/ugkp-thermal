@@ -115,9 +115,6 @@
         GpuReal meanTemperature = GPU_R(0.0);
         GpuReal frozenArea = GPU_R(0.0);
         GpuReal wallEnergy = GPU_R(0.0);
-        const GpuReal efficiency = finiteContact
-          ? s.particleWallReflectionHeatTransferEfficiency
-          : s.particleWallDepositionHeatTransferEfficiency;
         const GpuReal wallEffusivity =
             ugkwp::particleWallEffusivity(s,faceI,s.particleWallEffusivityByFace != nullptr
           ? s.particleWallEffusivityByFace[faceI]

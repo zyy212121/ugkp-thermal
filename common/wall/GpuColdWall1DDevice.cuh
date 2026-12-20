@@ -67,7 +67,7 @@ __device__ inline GpuReal coldWallParcelAtWall(DeviceState& s,int i,int faceI,in
         activeDt,
         wallTemperature,
         wallEffusivity,
-        efficiency*s.particleWallContactAreaScale[faceI],
+        s.particleWallContactAreaScale[faceI],
         gasTemperatureK,
         gasConductanceWK,
         meanTemperature,

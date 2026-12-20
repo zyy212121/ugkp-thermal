@@ -108,7 +108,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
     const GpuReal peakTimeFraction,
     const GpuTime profileAge0S,
     const GpuTime deltaTSeconds,
-    const GpuReal efficiency,
+    const GpuReal contactAreaScale,
     const GpuReal interfaceResistanceM2KW,
     const GpuReal particleAdditionalResistanceM2KW,
     const GpuReal wallEffusivityWsHalfM2K,
@@ -156,7 +156,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
         const GpuReal contribution = wallInterfaceConductanceTimeIntegral
         (
             ringWetArea,
-            efficiency,
+            contactAreaScale,
             localAge0S,
             localAge1S,
             interfaceResistanceM2KW,
