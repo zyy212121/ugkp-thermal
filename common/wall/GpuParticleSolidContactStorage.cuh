@@ -23,12 +23,13 @@ int prepareParticleContactRows(DeviceState* s,int rows,
         release(field);field=replacement;capacity=required;
         return 0;
     };
+    const bool stage=s->coldWallSolidificationEnabled;
     if(reserve(work.rowForFace,work.faceCapacity,s->nFaces,"allocate particle contact face map")
-        ||reserve(work.heads,work.rowCapacity,rows,"allocate particle contact row heads")
-        ||reserve(work.links,work.parcelCapacity,s->particleCapacity,"allocate particle contact links"))return 1;
-    work.directoryLevel=ugkp::gpu::workPlan().boundaryFaceLevel==0?0:1;
-    work.rows=rows;
-    work.explicitFlat=ugkp::gpu::workPlan().boundaryFaceLevel==2;
+        ||(stage && (reserve(work.heads,work.rowCapacity,rows,"allocate particle contact row heads")
+        ||reserve(work.links,work.parcelCapacity,s->particleCapacity,"allocate particle contact links"))))return 1;
+    work.directoryLevel=stage && ugkp::gpu::workPlan().boundaryFaceLevel!=0;
+    work.rows=stage ? rows : 0;
+    work.explicitFlat=stage && ugkp::gpu::workPlan().boundaryFaceLevel==2;
     if(work.directoryLevel==1){
         if(reserve(work.parcelIndex,work.parcelIndexCapacity,s->particleCapacity,"allocate particle contact directory"))
             return 1;
@@ -55,7 +56,7 @@ int prepareParticleContactRows(DeviceState* s,int rows,
         ? cudaMemcpy(work.rowForFace,faceRows,s->nFaces*sizeof(int),cudaMemcpyHostToDevice)
         : cudaMemset(work.rowForFace,-1,s->nFaces*sizeof(int));
     if(error==cudaSuccess&&work.explicitFlat&&port)error=cudaMemset(work.explicitRowState,0,rows*sizeof(int));
-    if(error==cudaSuccess)error=cudaMemset(work.heads,-1,rows*sizeof(int));
+    if(error==cudaSuccess && stage)error=cudaMemset(work.heads,-1,rows*sizeof(int));
     if(work.directoryLevel==1){
         if(error==cudaSuccess && !work.explicitFlat)error=cudaMemset(work.rowCount,0,rows*sizeof(int));
         if(error==cudaSuccess && !work.explicitFlat)error=cudaMemset(work.rowOffset,0,(rows+1)*sizeof(int));
@@ -81,7 +82,7 @@ int bindPrescribedParticleContact(DeviceState* s,const unsigned char* contactFac
 }
 
 int bindParticleSolidContact(DeviceState* s,const ugkp::gpu::ThermalInterfaceStateDeviceView& view){
-    if(!s->coldWallSolidificationEnabled||!s->particleWallHeatTransferEnabled||!view.particleContact.groups)return 0;
+    if(!s->particleWallHeatTransferEnabled||!view.particleContact.groups)return 0;
     if(prepareParticleContactRows(s,view.faces,&view.particleContact,nullptr))return 1;
     auto& wall=s->wallEnergy;
     auto& work=s->particleSolidContact;

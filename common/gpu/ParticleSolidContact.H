@@ -1,5 +1,6 @@
 #pragma once
 #include "SolidThermalMath.H"
+#include "../wall/ParticleContactBudget.H"
 
 namespace ugkp::gpu {
 
@@ -17,6 +18,10 @@ struct ParticleSolidContactPort {
     const GpuReal* cellTemperature=nullptr;
     const GpuReal* cellRemainder=nullptr;
     const GpuReal* volume=nullptr;
+    const GpuReal* area=nullptr;
+    const GpuReal* valueDelta=nullptr;
+    ugkp::contact::LensMaterial lensMaterial;
+    int maxRowsPerOwner=1;
     int maximumIterations=0;
     GpuReal temperatureTolerance=0,absoluteEnergyTolerance=0,relativeEnergyTolerance=0;
 };

@@ -86,10 +86,28 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
        *sqrt(GpuReal(OfPi)/(GpuReal(2)*GpuReal(s.p[c])*GpuReal(s.rho[c])));
     const GpuReal scale = ugkp::wallLensAreaScale(
         s.particleWallOccupiedContactArea[face], s.particleWallLensArea[face], GpuReal(s.magSf[face]));
-    const GpuReal conductance = scale
+    GpuReal conductance = scale
        *particleWallLensConductanceDevice(radius, gap, minimumGap, GpuReal(s.couplingTransport[c].conductivity));
     if (!(conductance > GpuReal(0))) return GpuReal(0);
     const GpuReal physicalMass = ugkwp::ParticleMaterial{s.rhoSolid}.sphereMass(s.pd[i]);
+    const auto& work=s.particleSolidContact;
+    const auto& port=work.port;
+    const int row=port.groups ? work.rowForFace[face] : -1;
+    const GpuReal projected=s.particleWallLensArea[face];
+    if(projected>0){
+        GpuReal limit=0;
+        if(row>=0){
+            const int b=port.boundaryFaces[row];
+            const int sources=s.wallEnergy.interfaceRowOffsets[row+1]-s.wallEnergy.interfaceRowOffsets[row];
+            limit=ugkp::contact::lensConductanceLimit(port.area[b],port.valueDelta[b],
+                port.volume[port.owners[b]],port.lensMaterial,dt,port.maxRowsPerOwner,sources);
+        }else if(s.particleSurface.effusivity && dt>0){
+            // Prescribed moving wall: use the transient thermal response available at this port.
+            limit=GpuReal(.25)*GpuReal(s.magSf[face])*s.particleSurface.effusivity[face]
+                *sqrt(GpuReal(OfPi)/dt);
+        }
+        if(limit>0)conductance=fmin(conductance,limit*(GpuReal(OfPi)*radius*radius/projected));
+    }
     const auto caloric = particleCaloricDevice(s, i);
     const GpuReal particleTemperature = GpuReal(s.pT[i]);
     const GpuReal span = wallTemperature - particleTemperature;
@@ -163,7 +181,7 @@ __global__ void registerParticleWallLensKernel(DeviceState* sp, const GpuTime re
         {
             lens=nearestParticleWallLensDevice<false>(s,i);
             if (lens.face<0) continue;
-            const int row=work.rowForFace ? work.rowForFace[lens.face] : -1;
+            const int row=work.rows ? work.rowForFace[lens.face] : -1;
             if (row>=0)
             {
                 stageContactParcel<true>(work,row,i,lens.face,lens.gap);

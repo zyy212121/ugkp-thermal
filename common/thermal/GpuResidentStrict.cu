@@ -372,6 +372,8 @@ struct DeviceState
     unsigned char* particleStuckCandidateMask = nullptr;
     GpuWallEnergy* particleWallDepositedEnergy = nullptr;
     GpuWallEnergy* particleWallReflectedEnergy = nullptr;
+    static constexpr int heldOffset=9, releasedOffset=heldOffset+5, carryOffset=releasedOffset+5;
+    static constexpr int wallTotalsCount=carryOffset+4;
     double* rejectedImpactTotals = nullptr;
     GpuReal* particleWallLensArea = nullptr;
     GpuReal* particleWallOccupiedContactArea = nullptr;
@@ -1137,13 +1139,22 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleWallReflectedEnergy);
     if (s->rejectedImpactTotals)
     {
-        double totals[9]{};
+        double totals[DeviceState::wallTotalsCount]{};
         if (cudaMemcpy(totals,s->rejectedImpactTotals,sizeof(totals),cudaMemcpyDeviceToHost)==cudaSuccess)
         {
             std::fprintf(stderr,"WALL_REJECTION first=%.0f repeated=%.0f impulse_Ns=(%.12g %.12g %.12g) dissipated_J=%.12g wall_work_J=%.12g\n",
                 totals[0],totals[1],totals[2],totals[3],totals[4],totals[5],totals[6]);
             if (totals[7] != 0 || totals[8] != 0)
                 std::fprintf(stderr,"COLD_WALL_CONTACT wall_work_J=%.12g entrained_J=%.12g\n",totals[7],totals[8]);
+            for(const int offset : {DeviceState::heldOffset,DeviceState::releasedOffset}){
+                const auto* q=totals+offset;
+                if(q[0]!=0 || q[1]!=0 || q[2]!=0 || q[3]!=0 || q[4]!=0)
+                    std::fprintf(stderr,"WALL_COLLISION state=%s support_impulse_Ns=(%.12g %.12g %.12g) particle_heat_J=%.12g wall_work_J=%.12g\n",
+                        offset==DeviceState::heldOffset?"held":"released",q[0],q[1],q[2],q[3],q[4]);
+            }
+            const auto* carry=totals+DeviceState::carryOffset;
+            if(carry[3]!=0)std::fprintf(stderr,"WALL_COLLISION entrained_Ns=(%.12g %.12g %.12g) entrained_J=%.12g\n",
+                carry[0],carry[1],carry[2],carry[3]);
         }
         release(s->rejectedImpactTotals);
     }
@@ -5566,8 +5577,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         acquire(candidateMask, static_cast<size_t>(nFaces), "cudaMalloc particle stuck candidate mask", 0) != 0
      || acquire(representedArea, static_cast<size_t>(nFaces), "cudaMalloc particle wall represented contact area", representedAreaInit) != 0
      || (heatTransferEnabled && acquire(s->particleWallLensArea, static_cast<size_t>(nFaces), "cudaMalloc particle lens area", 0) != 0)
-     || acquire(s->rejectedImpactTotals, 9, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
-     || initialise(s->rejectedImpactTotals,9*sizeof(double),rejectedImpactInit) != cudaSuccess
+     || acquire(s->rejectedImpactTotals, DeviceState::wallTotalsCount, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
+     || initialise(s->rejectedImpactTotals,DeviceState::wallTotalsCount*sizeof(double),rejectedImpactInit) != cudaSuccess
      || acquire(areaScale, static_cast<size_t>(nFaces), "cudaMalloc particle wall contact area scale", areaScaleInit) != 0
      || (
             heatTransferEnabled != 0

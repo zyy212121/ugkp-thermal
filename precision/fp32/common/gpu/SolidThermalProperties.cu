@@ -110,6 +110,7 @@ struct SolidThermalProperties::Implementation {
     std::vector<std::unique_ptr<EvaluationPlan>> evaluationPlans;
     Array<int> interfaceFaces,interfaceContact;Array<GpuReal> interfaceTemperature,interfaceEffusivity,interfaceEmissivity;Array<ThermalPropertyResult> interfaceStatus;
     std::vector<int> cachedInterfaceFaces,cachedInterfaceContact;
+    ugkp::contact::LensMaterial lensMaterial;
     int interfaceCount=0;bool interfaceIncludesEmissivity=false;
     Array<int> contactCells;Array<GpuReal> contactTemperature,contactConductivity;Array<ThermalPropertyResult> contactStatus;
     std::vector<int> cachedContactCells;int contactCount=0;
@@ -136,6 +137,7 @@ SolidThermalProperties::SolidThermalProperties(const ThermalPropertyTable* table
         d.values[i].upload(tables[i].values,tables[i].count,d.transfers);
         device[i].temperatures=d.temperatures[i].ptr;device[i].values=d.values[i].ptr;
     }
+    d.lensMaterial=ugkp::contact::LensMaterial::bounds(tables);
     d.tables.upload(device,4,d.transfers);d.knots.upload(knots,count,d.transfers);d.knotCount=count;d.transfers.finish();
 }
 SolidThermalProperties::SolidThermalProperties(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count):data_(new Implementation){
@@ -145,6 +147,7 @@ SolidThermalProperties::SolidThermalProperties(const ThermalPropertyDeviceTable*
         d.values[i].upload(tables[i].values,tables[i].count,d.transfers);
         device[i].temperatures=d.temperatures[i].ptr;device[i].values=d.values[i].ptr;
     }
+    d.lensMaterial=ugkp::contact::LensMaterial::bounds(tables);
     d.tables.upload(device,4,d.transfers);d.knots.upload(knots,count,d.transfers);d.knotCount=count;d.transfers.finish();
 }
 SolidThermalProperties::~SolidThermalProperties()=default;
@@ -314,6 +317,7 @@ ThermalInterfaceStateDeviceView SolidThermalProperties::residentInterface()const
     const auto& d=*data_;
     ThermalInterfaceStateDeviceView result{true,d.interfaceCount,d.interfaceTemperature.ptr,d.interfaceEffusivity.ptr,
         d.interfaceContact.ptr,d.stream,d.interfaceIncludesEmissivity?d.interfaceEmissivity.ptr:nullptr};
+    result.particleContact.lensMaterial=d.lensMaterial;
     result.particleContact.tables=d.tables.ptr;
     result.particleContact.knots=d.knots.ptr;
     result.particleContact.knotCount=d.knotCount;
