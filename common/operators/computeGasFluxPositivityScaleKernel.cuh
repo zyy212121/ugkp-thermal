@@ -221,7 +221,7 @@ __global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativ
         const double dt=ugkwp::gasResidentStepDt(s,ledgerDt);
         auto& clock=s.ownedStripping[b].exposureSeconds;
         const double exposure=(firstStage ? 0.0 : clock)
-            +ugkp::thermal::shearExposureTime(accepted,s.shearLaw,dt);
+            +shearExposureTime(accepted,s.shearLaw,dt);
         if (!(accepted>=0 && ::isfinite(accepted) && exposure>=0 && ::isfinite(exposure)))
         {
             using namespace ugkp::diagnostics;

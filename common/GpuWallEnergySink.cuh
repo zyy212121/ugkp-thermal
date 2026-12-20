@@ -3,7 +3,6 @@
 #include <utility>
 #include "gasTransport/GasPoreGeometry.H"
 #include "gasTransport/GasResidentInterval.H"
-#include "wall/ShearDetachmentLaw.H"
 #include "gasTransport/GasBoundaryLayerState.H"
 #include "gasTransport/PositiveInventory.H"
 #include "gasTransport/WallHeatExposure.H"
@@ -11,6 +10,20 @@
 template<class State, class = void> struct HasBoundaryHeatPower : std::false_type {};
 template<class State> struct HasBoundaryHeatPower<State,
     std::void_t<decltype(std::declval<State>().boundaryHeatPower)>> : std::true_type {};
+
+template<class State,class Vector>
+__device__ __forceinline__ void storeBoundaryShear(const State& s,int f,int kind,
+    const Vector& traction,const Vector& n)
+{
+    if constexpr (HasBoundaryHeatPower<State>::value)
+        if (kind==2 && s.boundaryShear)
+        {
+            const auto x=traction.y*n.z-traction.z*n.y;
+            const auto y=traction.z*n.x-traction.x*n.z;
+            const auto z=traction.x*n.y-traction.y*n.x;
+            s.boundaryShear[f-s.nInternalFaces]=sqrt(x*x+y*y+z*z);
+        }
+}
 
 // ODE and projected faces supply a complete conservative exchange of their own.
 template<class State>

@@ -16,6 +16,5 @@ __device__ __noinline__ void releaseShearedDeposit(DeviceState& s,int i,int face
     s.pContactMaximumArea[i]=0;
     s.pContactPeakFraction[i]=0;
     clearColdWallParticleState(s,i);
-    if (s.particleSurface.recordReleasedMass)
-        atomicAdd(&s.particleSurface.stripping[face-s.particleSurface.strippingFirstFace].releasedKg,double(s.pm[i]));
+    atomicAdd(&s.particleSurface.stripping[face-s.particleSurface.strippingFirstFace].releasedKg,double(s.pm[i]));
 }

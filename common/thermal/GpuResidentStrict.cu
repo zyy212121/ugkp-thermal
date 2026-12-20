@@ -1,3 +1,4 @@
+#include <memory>
 #include "../gpu/ParticleSolidContact.H"
 #define UGKP_COUPLED_PARTICLE_SOLID_PORT 1
 #include "../gpu/AdvanceApi.H"
@@ -1106,7 +1107,20 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasPhiRhoE);
     release(s->boundaryHeatPower);
     release(s->boundaryShear);
-    release(s->ownedStripping);
+    if (s->ownedStripping)
+    {
+        using Step=ugkp::thermal::ShearDetachmentStep;
+        const int count=s->nFaces-s->nInternalFaces;
+        std::unique_ptr<Step[]> faces(new(std::nothrow) Step[count]);
+        if (faces && cudaMemcpy(faces.get(),s->ownedStripping,count*sizeof(Step),cudaMemcpyDeviceToHost)==cudaSuccess)
+        {
+            double kg=0;
+            for (int b=0;b<count;++b) kg+=faces[b].releasedKg;
+            std::fprintf(stderr,"WALL_SHEAR_DETACHMENT released_kg=%.12g\n",kg);
+        }
+        else std::fprintf(stderr,"WALL_SHEAR_DETACHMENT released mass unavailable\n");
+        release(s->ownedStripping);
+    }
     ugkpReleaseGasWallEnergy64(&s->wallEnergy);
     release(s->gasFluxPositivityScale);
     release(s->gasHllcAdcSensor);
@@ -5452,8 +5466,18 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
             setLastErrorText("shearDetachment requires a coldWall1D interface and positive parameters");
             return 1;
         }
-        if ((!s->boundaryShear && allocate(s->boundaryShear,count,"allocate boundary shear"))
-         || (!s->ownedStripping && allocate(s->ownedStripping,count,"allocate shear exposure"))) return 1;
+        if (!s->boundaryShear && allocate(s->boundaryShear,count,"allocate boundary shear")) return 1;
+        if (!s->ownedStripping)
+        {
+            if (allocate(s->ownedStripping,count,"allocate shear exposure")) return 1;
+            const auto error=cudaMemset(s->ownedStripping,0,count*sizeof(*s->ownedStripping));
+            if (error!=cudaSuccess)
+            {
+                release(s->ownedStripping);
+                setLastError("initialise shear exposure",error);
+                return 1;
+            }
+        }
     }
     if (s->particleWallEnergyRestoreProgress != 0
         && ugkpPrepareParticleWallEnergyRestore(handle) != 0) return 1;
@@ -5705,7 +5729,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         s->particleSurface.stripping=shear ? s->ownedStripping : nullptr;
         s->particleSurface.strippingFirstFace=s->nInternalFaces;
         s->particleSurface.shearTimeScale=s->shearLaw.timeScale;
-        s->particleSurface.recordReleasedMass=false;
     }
     s->particleStuckModelConfigured = 1;
     s->particleWallHeatTransferEnabled = heatTransferEnabled;

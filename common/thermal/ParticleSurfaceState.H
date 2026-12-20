@@ -27,7 +27,6 @@ struct ParticleSurfaceState {
     ShearDetachmentStep* stripping=nullptr;
     double shearTimeScale=0;
     int strippingFirstFace=0;
-    bool recordReleasedMass=true;
 };
 
 

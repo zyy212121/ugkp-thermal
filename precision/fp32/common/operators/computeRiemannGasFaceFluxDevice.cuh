@@ -1037,14 +1037,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 faceUy = right.uy;
                 faceUz = right.uz;
             }
-            if constexpr (HasBoundaryHeatPower<GasState>::value)
-                if (boundaryKind==2 && s.boundaryShear)
-                {
-                    const auto tx=traction.y*nz-traction.z*ny;
-                    const auto ty=traction.z*nx-traction.x*nz;
-                    const auto tz=traction.x*ny-traction.y*nx;
-                    s.boundaryShear[f-s.nInternalFaces]=sqrt(tx*tx+ty*ty+tz*tz);
-                }
+            storeBoundaryShear(s,f,boundaryKind,traction,unitNormal);
             momentumFluxX -= traction.x;
             momentumFluxY -= traction.y;
             momentumFluxZ -= traction.z;
