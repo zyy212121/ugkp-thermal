@@ -100,19 +100,31 @@ __device__ __noinline__ GpuReal packingFirstMixedGain
 {
     auto first = packingRank(lower)+1;
     const auto last = packingRank(upper);
-    while (first <= last)
+    if (first > last) return GPU_R(0.0);
+    auto a = packingEndpoint(s,kick,dt,packingValue(first));
+    if ((packingDistance(s,plane,a)>tol)==outside) return packingValue(first);
+    auto span = last-first;
+    while (first < last)
     {
-        const auto a = packingEndpoint(s,kick,dt,packingValue(first));
-        if ((packingDistance(s,plane,a)>tol)==outside) return packingValue(first);
-        auto right = last;
-        while (right > first)
+        const auto width = span < last-first ? span : last-first;
+        const auto right = first+width;
+        const auto b = packingEndpoint(s,kick,dt,packingValue(right));
+        if (width == 1)
         {
-            const auto b = packingEndpoint(s,kick,dt,packingValue(right));
-            const auto corner = packingFavourableCorner(s,plane,outside,a,b);
-            if ((packingDistance(s,plane,corner)>tol)!=outside) break;
-            right = first+(right-first)/2;
+            if ((packingDistance(s,plane,b)>tol)==outside) return packingValue(right);
         }
-        first = right+1;
+        else
+        {
+            const auto corner = packingFavourableCorner(s,plane,outside,a,b);
+            if ((packingDistance(s,plane,corner)>tol)==outside)
+            {
+                span = width/2;
+                continue;
+            }
+        }
+        first = right;
+        a = b;
+        span = width*2;
     }
     return GPU_R(0.0);
 }
