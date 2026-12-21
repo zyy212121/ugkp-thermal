@@ -365,7 +365,8 @@ __device__ __noinline__ void queueJointPackingPressure
 
 __device__ bool applyMobilePackingCorrectionToParticleDevice
 (
-    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt, int slot, bool wide
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt, int slot,
+    PackingGainSearch search
 )
 {
     if (kick.dx == 0 && kick.dy == 0 && kick.dz == 0) return false;
@@ -388,9 +389,10 @@ __device__ bool applyMobilePackingCorrectionToParticleDevice
     }
     int contact=0;
     bool joint=false;
-    const auto realized=packingRealizedParcelGain(s,kick,c,dt,gain,contact,joint,wide);
+    const auto realized=packingRealizedParcelGain(s,kick,c,dt,gain,contact,joint,search);
     if (realized<0) return true;
-    if (!wide || threadIdx.x%warpSize==0)
+    if (search==PackingGainSearch::lane
+     || (search==PackingGainSearch::grid ? blockIdx.x==0 && threadIdx.x==0 : threadIdx.x%warpSize==0))
     {
         if (joint) queueJointPackingPressure(s,slot,c,dt,realized);
         else queuePackingPressureImpulse(s,kick,c,dt,gain,realized,contact);
@@ -936,17 +938,36 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             if (k<task.range.end)
             {
                 const auto kick=s.packingParcelKicks[k];
-                if (kick.particle>=0) defer=applyMobilePackingCorrectionToParticleDevice(s,kick,dt,k,false);
+                if (kick.particle>=0) defer=applyMobilePackingCorrectionToParticleDevice(s,kick,dt,k,PackingGainSearch::lane);
             }
             unsigned pending=__ballot_sync(0xffffffffu,defer);
             while (pending)
             {
                 const int slot=start+__ffs(pending)-1;
                 const auto kick=s.packingParcelKicks[slot];
-                applyMobilePackingCorrectionToParticleDevice(s,kick,dt,slot,true);
+                if (applyMobilePackingCorrectionToParticleDevice(s,kick,dt,slot,PackingGainSearch::warp))
+                {
+                    // The tile flags are dead after the face folds. Overflow
+                    // stays on the warp and completes the same exact search.
+                    int q=lane==0 ? atomicAdd(s.packingWorkCounts+7,1) : 0;
+                    q=__shfl_sync(0xffffffffu,q,0);
+                    if (q<s.packingTaskCapacity)
+                    {
+                        if (lane==0) s.packingTaskFlag[q]=slot;
+                    }
+                    else applyMobilePackingCorrectionToParticleDevice(s,kick,dt,slot,PackingGainSearch::finishWarp);
+                }
                 pending&=pending-1;
             }
         }
+    }
+    grid.sync();
+    const int count=min(s.packingWorkCounts[7],s.packingTaskCapacity);
+    for (int q=0;q<count;++q)
+    {
+        const int slot=s.packingTaskFlag[q];
+        const auto kick=s.packingParcelKicks[slot];
+        applyMobilePackingCorrectionToParticleDevice(s,kick,dt,slot,PackingGainSearch::grid);
     }
 }
 

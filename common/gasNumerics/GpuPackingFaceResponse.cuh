@@ -163,13 +163,15 @@ __device__ __forceinline__ bool packingMixedBracket
 }
 
 
+enum class PackingGainSearch { lane, warp, grid, finishWarp };
+
 // One unresolved parcel per warp. The lanes test consecutive disjoint
 // (left,right] intervals. A possible hit keeps the first undecided interval
 // and everything after it; only singletons can yield a final rank.
 __device__ __noinline__ GpuReal packingWideMixedGain
 (
     const DeviceState& s,const PackingParcelKick<GpuReal>& kick,int plane,GpuTime dt,
-    GPU_OPERATOR_GEOMETRY tol,bool outside,GpuReal lower,GpuReal upper
+    GPU_OPERATOR_GEOMETRY tol,bool outside,GpuReal lower,GpuReal upper,bool mayDefer
 )
 {
     using Rank=decltype(packingRank(lower));
@@ -177,8 +179,10 @@ __device__ __noinline__ GpuReal packingWideMixedGain
     auto first=packingRank(lower);
     const auto last=packingRank(upper);
     auto span=last-first;
+    int rounds=0;
     while (first<last)
     {
+        if (mayDefer && ++rounds==warpSize*warpSize) return GpuReal(-1);
         const auto available=last-first;
         const auto limit=(available+warpSize-1)/warpSize;
         const auto width=span<limit ? span : limit;
@@ -215,6 +219,39 @@ __device__ __noinline__ GpuReal packingWideMixedGain
     return GpuReal(0);
 }
 
+// For a nearly tangential kick a single warp can have millions of ranks
+// left to disprove. Partition (lo,hi] in rank order, then elect the first
+// warp that actually found a crossing. The face folds have retired.
+__device__ __noinline__ GpuReal packingGridMixedGain
+(
+    const DeviceState& s,const PackingParcelKick<GpuReal>& kick,int plane,GpuTime dt,
+    GPU_OPERATOR_GEOMETRY tol,bool outside,GpuReal lo,GpuReal hi
+)
+{
+    const auto grid=packingCg::this_grid();
+    const int thread=blockIdx.x*blockDim.x+threadIdx.x;
+    const int warp=thread/warpSize,warps=gridDim.x*blockDim.x/warpSize;
+    int* const winner=s.packingWorkCounts+5;
+    if (thread==0) *winner=warps;
+    grid.sync();
+    const auto first=packingRank(lo),last=packingRank(hi);
+    const auto width=(last-first+warps-1)/warps;
+    const auto left=first+warp*width;
+    GpuReal result=0;
+    if (left<last)
+    {
+        const auto right=left+width<last ? left+width : last;
+        result=packingWideMixedGain(s,kick,plane,dt,tol,outside,
+            packingValue(left),packingValue(right),false);
+        if (result>0 && threadIdx.x%warpSize==0) atomicMin(winner,warp);
+    }
+    grid.sync();
+    if (threadIdx.x%warpSize==0 && (*winner==warp || (*winner==warps && warp==0)))
+        s.packingSectionMass[0]=result;
+    grid.sync();
+    return s.packingSectionMass[0];
+}
+
 // On a plane with competing rounded components the predicate can change
 // more than once. Skip an interval only when its entire box excludes the
 // required classification. Visit the remaining ordered ranks left to right.
@@ -222,11 +259,14 @@ __device__ __noinline__ GpuReal packingFirstMixedGain
 (
     const DeviceState& s, const PackingParcelKick<GpuReal>& kick, int plane,
     GpuTime dt, GPU_OPERATOR_GEOMETRY tol, bool outside, GpuReal lower, GpuReal upper,
-    bool wide
+    PackingGainSearch search
 )
 {
     if (!packingMixedBracket(s,kick,plane,dt,tol,outside,lower,upper)) return GpuReal(0);
-    if (wide) return packingWideMixedGain(s,kick,plane,dt,tol,outside,lower,upper);
+    if (search==PackingGainSearch::grid)
+        return packingGridMixedGain(s,kick,plane,dt,tol,outside,lower,upper);
+    if (search!=PackingGainSearch::lane)
+        return packingWideMixedGain(s,kick,plane,dt,tol,outside,lower,upper,search==PackingGainSearch::warp);
     int iterations=0;
     auto first = packingRank(lower)+1;
     const auto last = packingRank(upper);
@@ -265,7 +305,7 @@ __device__ __noinline__ GpuReal packingFirstPlaneGain
 (
     const DeviceState& s, const PackingParcelKick<GpuReal>& kick, int plane,
     GpuTime dt, GPU_OPERATOR_GEOMETRY tol, bool outside, GpuReal lower, GpuReal upper,
-    PackingEndpoint a, PackingEndpoint b, bool wide
+    PackingEndpoint a, PackingEndpoint b, PackingGainSearch search
 )
 {
     const auto corner = packingFavourableCorner(s,plane,outside,a,b);
@@ -300,7 +340,7 @@ __device__ __noinline__ GpuReal packingFirstPlaneGain
         }
     }
     if (!monotone)
-        return packingFirstMixedGain(s,kick,plane,dt,tol,outside,lower,packingValue(high),wide);
+        return packingFirstMixedGain(s,kick,plane,dt,tol,outside,lower,packingValue(high),search);
     // IEEE positive finite values have the same order as their unsigned bit
     // patterns. This includes subnormals and spans the full exponent range.
     while (high-low>1)
@@ -324,7 +364,7 @@ __device__ inline bool packingSamePlane(const DeviceState& s,int p,int q)
 __device__ GpuReal packingRealizedParcelGain
 (
     const DeviceState& s, const PackingParcelKick<GpuReal>& kick,
-    int cell, GpuTime dt, GpuReal maximum, int& contactPlane, bool& joint, bool wide
+    int cell, GpuTime dt, GpuReal maximum, int& contactPlane, bool& joint, PackingGainSearch search
 )
 {
     if (!(maximum>0)) return GPU_R(0.0);
@@ -377,7 +417,7 @@ __device__ GpuReal packingRealizedParcelGain
             }
             if ((gain==0 ? freeOutside : packingDistance(s,plane,current)>tol)==target) continue;
             if (!(gain<maximum)) return GPU_R(0.0);
-            gain=packingFirstPlaneGain(s,kick,plane,dt,tol,target,gain,maximum,current,cap,wide);
+            gain=packingFirstPlaneGain(s,kick,plane,dt,tol,target,gain,maximum,current,cap,search);
             if (gain<0) return gain;
             if (!(gain>0)) return GPU_R(0.0);
             current=packingEndpoint(s,kick,dt,gain);
