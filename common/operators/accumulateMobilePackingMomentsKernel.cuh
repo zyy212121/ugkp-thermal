@@ -81,7 +81,8 @@ struct PackingMomentPass
          mobileCountsForUnsortedDirectory(s.csrCellLocalPathEnabled ? nullptr : s.packingCellCount)
     {}
 
-    __device__ __forceinline__ void add(DeviceState& s,int i,GPU_OPERATOR_TIME dt) const
+    __device__ __forceinline__ void add(DeviceState& s,int i,GPU_OPERATOR_TIME dt,
+        const ParticleFlightVector* local=nullptr,const double3* from=nullptr) const
     {
         if (s.pStatus[i] != 1)
         {
@@ -116,13 +117,16 @@ struct PackingMomentPass
             return;
         }
         if (!compact) return;
-        const auto dx = interiorDisplacement(s.puxOld[i] + s.pux[i],dt);
-        const auto dy = interiorDisplacement(s.puyOld[i] + s.puy[i],dt);
-        const auto dz = interiorDisplacement(s.puzOld[i] + s.puz[i],dt);
-        const double x=__ldcs(s.px+i),y=__ldcs(s.py+i),z=__ldcs(s.pz+i);
-        const double x1=x+0.5*(s.puxOld[i]+s.pux[i])*dt;
-        const double y1=y+0.5*(s.puyOld[i]+s.puy[i])*dt;
-        const double z1=z+0.5*(s.puzOld[i]+s.puz[i])*dt;
+        const auto sum=local ? *local : particleFlightSum(s,i);
+        const auto dx = interiorDisplacement(sum.x,dt);
+        const auto dy = interiorDisplacement(sum.y,dt);
+        const auto dz = interiorDisplacement(sum.z,dt);
+        const double x=from ? from->x : __ldcs(s.px+i);
+        const double y=from ? from->y : __ldcs(s.py+i);
+        const double z=from ? from->z : __ldcs(s.pz+i);
+        const double x1=x+0.5*sum.x*dt;
+        const double y1=y+0.5*sum.y*dt;
+        const double z1=z+0.5*sum.z*dt;
         if (packingPreviewInside(s, c, x1, y1, z1))
         {
             if (s.reception.next)

@@ -111,11 +111,11 @@ __device__ inline void packingOwnRecoil(ugkp::PackingBedCell& bed,int i,const do
 }
 
 // Reproduce the incident and bed velocity stores in their actual order.
-__device__ inline double packingPressureMidpoint(GpuReal u,GpuReal old,double dv,double recoil)
+__device__ inline double packingPressureMidpoint(GpuReal u,GpuReal old,double dv,double recoil,GpuReal shift)
 {
     const GpuReal a=GpuReal(GpuReal(old-dv)+recoil);
     const GpuReal b=GpuReal(GpuReal(u-dv)+recoil);
-    return 0.5*(a+b);
+    return 0.5*flightVelocitySum(a,b,shift);
 }
 
 // The normal projection can lose a tangential cancellation from the
@@ -131,6 +131,7 @@ __device__ __forceinline__ double packingSafePressure
     const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
     const auto tol=cellClassificationTolerance(s,c);
     const auto free=Joint ? faces->free : packingEndpoint(s,{i,0,0,0},dt,0);
+    const auto shift=particleFlightShift(s,i);
     for (int attempt=0;attempt<3;++attempt)
     {
         double dv[3],recoil[3];
@@ -140,9 +141,9 @@ __device__ __forceinline__ double packingSafePressure
             recoil[a]=own>0 ? amount*reaction[a]/own : 0;
         }
         const PackingEndpoint actual={
-            s.px[i]+dt*packingPressureMidpoint(s.pux[i],s.puxOld[i],dv[0],recoil[0]),
-            s.py[i]+dt*packingPressureMidpoint(s.puy[i],s.puyOld[i],dv[1],recoil[1]),
-            s.pz[i]+dt*packingPressureMidpoint(s.puz[i],s.puzOld[i],dv[2],recoil[2])};
+            s.px[i]+dt*packingPressureMidpoint(s.pux[i],s.puxOld[i],dv[0],recoil[0],shift.x),
+            s.py[i]+dt*packingPressureMidpoint(s.puy[i],s.puyOld[i],dv[1],recoil[1],shift.y),
+            s.pz[i]+dt*packingPressureMidpoint(s.puz[i],s.puzOld[i],dv[2],recoil[2],shift.z)};
         double fraction=1;
         for (int p=begin;p<end;++p)
         {

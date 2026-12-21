@@ -26,9 +26,10 @@ __device__ PackingEndpoint packingEndpoint
     const int i = kick.particle;
     // Reproduce the two rounded velocity stores and the midpoint in the tracker.
     const GpuReal dx = gain*kick.dx, dy = gain*kick.dy, dz = gain*kick.dz;
-    const auto vx = GPU_OPERATOR_G(0.5)*((s.puxOld[i]+dx)+(s.pux[i]+dx));
-    const auto vy = GPU_OPERATOR_G(0.5)*((s.puyOld[i]+dy)+(s.puy[i]+dy));
-    const auto vz = GPU_OPERATOR_G(0.5)*((s.puzOld[i]+dz)+(s.puz[i]+dz));
+    const auto shift=particleFlightShift(s,i);
+    const auto vx = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puxOld[i]+dx,s.pux[i]+dx,shift.x);
+    const auto vy = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puyOld[i]+dy,s.puy[i]+dy,shift.y);
+    const auto vz = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puzOld[i]+dz,s.puz[i]+dz,shift.z);
     return {s.px[i]+dt*vx, s.py[i]+dt*vy, s.pz[i]+dt*vz};
 }
 
@@ -90,8 +91,8 @@ __device__ float packingValue(unsigned u) { return __uint_as_float(u); }
 __device__ double packingValue(unsigned long long u) { return __longlong_as_double(u); }
 
 // At a fixed gain g the exact signed plane distance minus its threshold
-// is a + b*g. Bound each rounded distance separately. The upper
-// envelope is affine too: two strictly
+// is a + b*g. Bound each rounded distance separately, including the
+// position-only shift. The upper envelope is affine too: two strictly
 // negative endpoints exclude the entire interval, even with reversals.
 __device__ __forceinline__ bool packingMixedBracket
 (
@@ -103,16 +104,17 @@ __device__ __forceinline__ bool packingMixedBracket
     using G=std::numeric_limits<GPU_OPERATOR_GEOMETRY>;
     if (!(lo>=0 && lo<hi && hi<=1 && dt>0)) return true;
     const int i=kick.particle;
+    const auto shift=particleFlightShift(s,i);
     const double nx=s.planeNx[plane],ny=s.planeNy[plane],nz=s.planeNz[plane];
     const double sign=outside ? 1.0 : -1.0;
     double origin=-double(s.planeD[plane])-tol, speed=0, slope=0;
     double position=fabs(s.planeD[plane])+fabs(tol), staticSpeed=0,rate=0,normal=0;
     double largest=0;
-    const auto axis=[&](double n,double x,double old,double u,double k)
+    const auto axis=[&](double n,double x,double old,double u,double v,double k)
     {
-        const double base=fabs(old)+fabs(u);
+        const double base=fabs(old)+fabs(u)+fabs(v);
         origin+=n*x;
-        speed+=n*(old+u);
+        speed+=n*((old+u)+v);
         slope+=n*k;
         normal+=fabs(n);
         position+=fabs(n*x);
@@ -120,10 +122,10 @@ __device__ __forceinline__ bool packingMixedBracket
         rate+=fabs(n*k);
         largest=fmax(largest,base+2*fabs(k));
     };
-    axis(nx,s.px[i],s.puxOld[i],s.pux[i],kick.dx);
-    axis(ny,s.py[i],s.puyOld[i],s.puy[i],kick.dy);
-    axis(nz,s.pz[i],s.puzOld[i],s.puz[i],kick.dz);
-    // At most four rounded velocity operations on the longest dependency path.
+    axis(nx,s.px[i],s.puxOld[i],s.pux[i],shift.x,kick.dx);
+    axis(ny,s.py[i],s.puyOld[i],s.puy[i],shift.y,kick.dy);
+    axis(nz,s.pz[i],s.puzOld[i],s.puz[i],shift.z,kick.dz);
+    // Four rounded velocity operations on the longest dependency path.
     // 5 unit roundoffs bound gamma_4. 64 geometry unit roundoffs cover
     // both plane evaluations, their coefficients and the bound itself.
     constexpr double geom=32.0*G::epsilon();

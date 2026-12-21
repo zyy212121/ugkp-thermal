@@ -70,11 +70,7 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
     if (!k.faceProfile && boundaryFaces > 0)
         rc |= allocate(k.faceProfile, std::size_t(boundaryFaces)*particleNearWallFaceValues,
             "cudaMalloc particle near-wall face profile");
-    if (!k.exchangeScratch && s->particleCapacity>0)
-    {
-        const auto slots=MobileExchangeView::fields*std::size_t(s->particleCapacity);
-        rc |= allocate(k.exchangeScratch,slots,"cudaMalloc mobile exchange responses");
-    }
+    rc |= allocateMobileExchangeScratch(s);
     if (k.dispersion && !k.eddyClock && s->particleCapacity > 0)
     {
         if (s->nBoundarySources > ugkp::exchange::eddySourceLimit)

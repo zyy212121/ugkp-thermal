@@ -105,7 +105,8 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
 
 struct MobileExchangeView
 {
-    enum Field { lambda, decay, heat, seenT, fields };
+    enum Field { lambda, drag, heat, seenT, fields };
+    static_assert(int(fields)==ParticleGasDynamicsState::exchangeFields);
     GpuReal* dx;
     GpuReal* dy;
     GpuReal* dz;
@@ -121,7 +122,7 @@ struct MobileExchangeView
         slot[heat*stride]=p.heat;
         if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
         {
-            slot[decay*stride]=p.decay;
+            slot[drag*stride]=p.drag;
             slot[seenT*stride]=p.seenT;
         }
     }
@@ -135,14 +136,15 @@ struct MobileExchangeView
         p.heat=__ldcs(slot+heat*stride);
         if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
         {
-            p.decay=__ldcs(slot+decay*stride);
+            p.drag=__ldcs(slot+drag*stride);
             p.seenT=__ldcs(slot+seenT*stride);
         }
         else
         {
-            p.decay=p.lambda*(GpuReal(2)-p.lambda);
+            p.drag=p.lambda;
             p.seenT=particleCouplingGas(s,c).T;
         }
+        p.decay=p.drag*(GpuReal(2)-p.drag);
     }
 };
 
@@ -287,9 +289,54 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     s.rhoUz[c]+=rho*(scale*z);
 }
 
+// In the dilute tracer limit the carrier normal tends to the shared
+// value at an isolated internal face. Keep this displacement separate
+// from the physical velocity and two-way energy exchange.
+__device__ __forceinline__ ParticleFlightVector mobileFlightShift
+(
+    const DeviceState& s,int i,int c,const ExchangeResponse& p,GpuReal scale,
+    GpuReal vx,GpuReal vy,GpuReal vz, double3 from
+)
+{
+    if (!(p.lambda>0 && p.drag>0 && scale>0)) return {};
+    const GpuReal d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12));
+    const GpuReal tau=s.rhoSolid*d*d/(GpuReal(18)*fmax(s.couplingTransport[c].viscosity,GPU_R(1e-30)));
+    const GpuReal x=GpuReal(from.x-s.Cx[c]),y=GpuReal(from.y-s.Cy[c]),z=GpuReal(from.z-s.Cz[c]);
+    // Start with uncoupled linear normal profiles v. One Richardson step
+    // for (I+sum w nn^T)u=sum w du n with step 1/(1+sum w) keeps
+    // orthogonal components independent and constrains skew-face leakage.
+    GpuReal dx=0,dy=0,dz=0,total=1;
+    GpuReal ax=0,ay=0,az=0,xx=0,xy=0,xz=0,yy=0,yz=0,zz=0;
+    const int start=s.cellPlaneStart[c],end=start+s.cellPlaneCount[c];
+    #pragma unroll 2
+    for (int k=start;k<end;++k)
+    {
+        const auto q=s.particleDynamics.flightPlanes[k];
+        const GpuReal r=fmin(GpuReal(1),fmax(GpuReal(0),q.x*x+q.y*y+q.z*z));
+        const GpuReal inv=GpuReal(1)/fmax(GpuReal(1)-r,std::numeric_limits<GpuReal>::epsilon());
+        const GpuReal w=r*inv, normalWeight=w*q.invNorm2;
+        const GpuReal pc=q.x*vx+q.y*vy+q.z*vz;
+        const GpuReal st=tau*fmax(fabs(pc),q.carrierRate);
+        const GpuReal a=r*q.residual*(GpuReal(1)/(GpuReal(1)+st*st));
+        const GpuReal b=a*inv;
+        total+=w;
+        ax+=a*q.x; ay+=a*q.y; az+=a*q.z;
+        dx+=b*q.x; dy+=b*q.y; dz+=b*q.z;
+        const GpuReal tx=normalWeight*q.x,ty=normalWeight*q.y,tz=normalWeight*q.z;
+        xx+=tx*q.x; xy+=tx*q.y; xz+=tx*q.z;
+        yy+=ty*q.y; yz+=ty*q.z; zz+=tz*q.z;
+    }
+    dx+=(yy+zz)*ax-xy*ay-xz*az;
+    dy+=(xx+zz)*ay-xy*ax-yz*az;
+    dz+=(xx+yy)*az-xz*ax-yz*ay;
+    const GpuReal response=fmin(GpuReal(1),p.lambda/p.drag);
+    const GpuReal factor=GpuReal(2)*scale*response/total;
+    return {dx*factor,dy*factor,dz*factor};
+}
+
 template<class DragModel,bool Cached>
-__device__ __forceinline__ void advanceMobileExchange
-(DeviceState& s,int i,int c,GpuTime dt,const DragModel& model)
+__device__ __forceinline__ ParticleFlightVector advanceMobileExchange
+(DeviceState& s,int i,int c,GpuTime dt,const DragModel& model,double3 from)
 {
     ExchangeResponse p{};
     if constexpr (Cached)
@@ -364,6 +411,17 @@ __device__ __forceinline__ void advanceMobileExchange
         });
         if (leader) atomicAdd(s.particleExchangeEnergy+c,transferred);
     }
+    ParticleFlightVector shift{};
+    if (particleFluxFlight(s))
+    {
+        shift=mobileFlightShift(s,i,c,p,scale,
+            GpuReal(0.5)*(ux+vx),GpuReal(0.5)*(uy+vy),GpuReal(0.5)*(uz+vz),from);
+        saveFlightShift(s,i,shift);
+    }
+    return {
+        flightVelocitySum(ux,vx,shift.x),
+        flightVelocitySum(uy,vy,shift.y),
+        flightVelocitySum(uz,vz,shift.z)};
 }
 
 __global__ void settleParticleGasExchangeEnergyKernel(DeviceState* sp)

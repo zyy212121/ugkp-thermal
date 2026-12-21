@@ -95,8 +95,17 @@ inline int prepareParticleGasExchange(DeviceState* s,int grid,int block,cudaStre
         return 1;
     }
 
-    if (faces) snapshotParticleGasCouplingStateKernel<true><<<grid,block,0,stream>>>(s->deviceState);
-    else snapshotParticleGasCouplingStateKernel<false><<<grid,block,0,stream>>>(s->deviceState);
+    int planeLog=-1;
+    int tiles=grid;
+    if (particleFluxFlight(*s) && s->nCells>0)
+    {
+        planeLog=0;
+        while ((std::size_t(s->nCells)<<planeLog)<std::size_t(s->nCellPlanes)
+            && (1<<planeLog)<block) ++planeLog;
+        tiles=int(((std::size_t(s->nCells)<<planeLog)+block-1)/block);
+    }
+    if (faces) snapshotParticleGasCouplingStateKernel<true><<<tiles,block,0,stream>>>(s->deviceState,planeLog);
+    else snapshotParticleGasCouplingStateKernel<false><<<tiles,block,0,stream>>>(s->deviceState,planeLog);
     err=cudaGetLastError();
     if (err!=cudaSuccess) {setLastError("particle coupling snapshot",err);return 1;}
     err=cudaMemsetAsync(s->particleExchangeEnergy,0,s->nCells*sizeof(GpuEnergy),stream);

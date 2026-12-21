@@ -165,9 +165,11 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
     GPU_OPERATOR_GEOMETRY x = s.px[i];
     GPU_OPERATOR_GEOMETRY y = s.py[i];
     GPU_OPERATOR_GEOMETRY z = s.pz[i];
-    GPU_OPERATOR_GEOMETRY vxStep = GPU_OPERATOR_G(0.5)*(s.puxOld[i] + s.pux[i]);
-    GPU_OPERATOR_GEOMETRY vyStep = GPU_OPERATOR_G(0.5)*(s.puyOld[i] + s.puy[i]);
-    GPU_OPERATOR_GEOMETRY vzStep = GPU_OPERATOR_G(0.5)*(s.puzOld[i] + s.puz[i]);
+    const auto shift=particleFlightShift(s,i);
+    bool shifted=shift.x!=0 || shift.y!=0 || shift.z!=0;
+    GPU_OPERATOR_GEOMETRY vxStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puxOld[i],s.pux[i],shift.x);
+    GPU_OPERATOR_GEOMETRY vyStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puyOld[i],s.puy[i],shift.y);
+    GPU_OPERATOR_GEOMETRY vzStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puzOld[i],s.puz[i],shift.z);
     GPU_OPERATOR_TIME remainingDt = dt;
     bool firstSegment = true;
     bool endpointInside = false;
@@ -215,6 +217,18 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         }
 
         const int kind = s.cellFaceKind[plane];
+        // Keep a straight flight through internal and translated periodic
+        // faces. Recheck a boundary segment with the physical velocity
+        // before any wall impulse, exit, or heat-transfer decision.
+        if (shifted && kind!=0 && kind!=ParticleFaceKinds::periodic)
+        {
+            shifted=false;
+            vxStep=GPU_OPERATOR_G(0.5)*(s.puxOld[i]+s.pux[i]);
+            vyStep=GPU_OPERATOR_G(0.5)*(s.puyOld[i]+s.puy[i]);
+            vzStep=GPU_OPERATOR_G(0.5)*(s.puzOld[i]+s.puz[i]);
+            ++hopsLeft;
+            continue;
+        }
         if (hitT==0 || hitT==1)
         {
             const auto d=facePlaneDistance(s,plane,x,y,z);

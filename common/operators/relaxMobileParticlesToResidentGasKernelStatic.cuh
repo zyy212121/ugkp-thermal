@@ -24,9 +24,13 @@ __global__ void relaxMobileParticlesToResidentGasKernelStatic
          && exchangeParticleMobile(s,i)
         )
         {
-            relaxOneParticleToResidentGas<true, DragModel, Cached>(s, i, dt, dragModel);
+            ParticleFlightVector sum{};
+            double3 from{};
+            if (particleFluxFlight(s) || (splitPackingFlightPreview && pass.compact))
+                from={__ldcs(s.px+i),__ldcs(s.py+i),__ldcs(s.pz+i)};
+            relaxOneParticleToResidentGas<true, DragModel, Cached>(s,i,dt,dragModel,sum,from);
             if constexpr (splitPackingFlightPreview)
-                if (s.jammingPressureEnabled && requestedDt!=0) pass.add(s,i,dt);
+                if (s.jammingPressureEnabled && requestedDt!=0) pass.add(s,i,dt,&sum,&from);
         }
     }
 }
@@ -63,7 +67,8 @@ __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
          && s.pStuck[i] != Foam::gpuThermal::particleWallMobile
         )
         {
-            relaxOneParticleToResidentGas<false>(s, i, dt, dragModel);
+            ParticleFlightVector sum{};
+            relaxOneParticleToResidentGas<false>(s, i, dt, dragModel, sum);
             if constexpr (splitPackingFlightPreview)
                 if (s.jammingPressureEnabled && requestedDt!=0 && i<count) pass.add(s,i,dt);
         }

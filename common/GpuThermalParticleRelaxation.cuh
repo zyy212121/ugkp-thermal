@@ -15,7 +15,8 @@ __device__ void relaxOneParticleToResidentGas
     DeviceState& s,
     const int i,
     const GPU_OPERATOR_TIME dt,
-    const DragModel dragModel
+    const DragModel dragModel,
+    ParticleFlightVector& sum, double3 from={}
 )
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
@@ -40,10 +41,11 @@ __device__ void relaxOneParticleToResidentGas
 #endif
     if constexpr (Mobile)
     {
-        advanceMobileExchange<DragModel,Cached>(s,i,c,dt,dragModel);
+        sum=advanceMobileExchange<DragModel,Cached>(s,i,c,dt,dragModel,from);
         return;
     }
 #if GPU_OPERATOR_THERMAL
+    if (particleFluxFlight(s)) saveFlightShift(s,i,{});
     if (s.particleDynamics.dispersion) advanceParticleEddyClock(s,i,c);
     const unsigned char wallStateAtStepStart = Mobile
         ? Foam::gpuThermal::particleWallMobile : s.pStuck[i];

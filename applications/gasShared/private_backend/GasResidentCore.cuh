@@ -1452,8 +1452,7 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->particleExchange, ugkp::exchange::stride*nc, "cudaMalloc particle exchange coefficients");
         rc |= allocate(s->particleExchangeEnergy, nc, "cudaMalloc particle exchange energy");
     }
-    rc |= allocate(s->couplingPrimitive, nc, "cudaMalloc particle coupling primitives");
-    rc |= allocate(s->couplingTransport, nc, "cudaMalloc particle coupling transport");
+    rc |= allocateParticleGasSnapshot(s);
 
     rc |= allocate(s->epsS, nc, "cudaMalloc strict epsS");
     rc |= allocate(s->rhoUsx, nc, "cudaMalloc strict rhoUsx");

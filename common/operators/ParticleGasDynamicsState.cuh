@@ -7,6 +7,12 @@ struct ParticleGasDynamicsState
     const void* faces = nullptr;
     ugkp::exchange::ParticleGasFlow flow;
     GpuReal* faceProfile = nullptr;
+    struct alignas(2*sizeof(GpuReal)) FlightPlane
+    {
+        GpuReal x,y,z,residual,invNorm2,carrierRate;
+    };
+    FlightPlane* flightPlanes = nullptr;
+    static constexpr int exchangeFields = 4;
     GpuReal* exchangeScratch = nullptr;
     double* eddyClock = nullptr;
     GpuReal* eddySample = nullptr;

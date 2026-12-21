@@ -588,9 +588,10 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             for (int i=globalThread;i<n;i+=globalStride)
             {
                 if (s.pStatus[i]!=1 || s.reception.next[i]!=ugkp::PackingReception::advancedInside) continue;
-                s.px[i]=__dsub_rn(s.px[i],interiorDisplacement(s.puxOld[i]+s.pux[i],dt));
-                s.py[i]=__dsub_rn(s.py[i],interiorDisplacement(s.puyOld[i]+s.puy[i],dt));
-                s.pz[i]=__dsub_rn(s.pz[i],interiorDisplacement(s.puzOld[i]+s.puz[i],dt));
+                const auto shift=particleFlightShift(s,i);
+                s.px[i]=__dsub_rn(s.px[i],interiorDisplacement(flightVelocitySum(s.puxOld[i],s.pux[i],shift.x),dt));
+                s.py[i]=__dsub_rn(s.py[i],interiorDisplacement(flightVelocitySum(s.puyOld[i],s.puy[i],shift.y),dt));
+                s.pz[i]=__dsub_rn(s.pz[i],interiorDisplacement(flightVelocitySum(s.puzOld[i],s.puz[i],shift.z),dt));
                 s.reception.next[i]=ugkp::PackingReception::insideDonor;
             }
         }
