@@ -1237,9 +1237,16 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
         recurrence[7]=c.maximumIterations<=0||(c.minimumIterations<=0&&converged);
     }
     __syncthreads();
+    GpuReal dotScale=1;
+    if constexpr(std::is_same_v<GpuReal,float>)
+    {
+        if(parameters->norm>0 && parameters->norm<1)
+            dotScale=::ldexpf(1.0f,-::ilogbf(parameters->norm)/2);
+    }
+    const GpuReal dotNorm=(parameters->norm*dotScale)*dotScale;
     while(!recurrence[7]){
         GpuReal preconditioned=0;if(i<n){preconditioned=r[i]/matrix.diagonal(i);z[i]=preconditioned;}
-        sum=localBlockSum(i<n?preconditioned*r[i]:GpuReal(0),scratch);
+        sum=localBlockSum(i<n?(dotScale*preconditioned)*(dotScale*r[i]):GpuReal(0),scratch);
         if(!i)recurrence[0]=sum;
         __syncthreads();
         if(i<n)p[i]=(recurrence[6]==0||recurrence[9]!=0)?preconditioned:preconditioned+(recurrence[0]/recurrence[2])*p[i];
@@ -1249,9 +1256,9 @@ __global__ void solveLocalBlock(int n,MatrixOperator matrix,
             product=matrix.product(i,p);
             ap[i]=product;
         }
-        sum=localBlockSum(i<n?product*p[i]:GpuReal(0),scratch);
+        sum=localBlockSum(i<n?(dotScale*product)*(dotScale*p[i]):GpuReal(0),scratch);
         if(!i){
-            recurrence[1]=sum;recurrence[5]=std::fabs(sum)/parameters->norm<parameters->controls.singularSmall;
+            recurrence[1]=sum;recurrence[5]=std::fabs(sum)/dotNorm<parameters->controls.singularSmall;
             if(!recurrence[5]){recurrence[3]=recurrence[0]/sum;recurrence[6]+=1;}
             recurrence[2]=recurrence[0];recurrence[9]=0;
         }

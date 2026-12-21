@@ -61,7 +61,12 @@ __global__ void evaluateResidentProperties(int cells,int boundary,unsigned field
                 const unsigned requested=query.fields;query.fields&=~ThermalConductivity;
                 auto result=thermalProperties(tables,knots,knotsCount,query);
                 if(requested&ThermalConductivity){
-                    wall->conductivity=lookupSolidProperty(tables[2],t,2,result.status);
+                    int segment=-1;
+                    auto k=lookupSolidProperty(tables[2],t,2,result.status,&segment);
+                    if(cellsFirst && source<0 && iteration && iteration->iteration>1
+                        && result.status.error==ThermalPropertyError::None)
+                        k=predictGradientConductivity(tables[2],segment,*wall,k);
+                    wall->conductivity=k;
                     result.conductivity=wall->conductivity.high;
                 }
                 results[i]=result;return;
