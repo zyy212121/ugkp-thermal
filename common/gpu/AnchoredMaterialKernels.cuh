@@ -183,6 +183,7 @@ template<class Sum,class Response> __device__ void anchorUpdateCell(
         if(valid && !trial.assessment.accepted && a.maximumIterations>0 && domain.mass>0
             && sum.defer(c,response.count))return;
     }
+    const bool unchanged=trial.assessment.accepted;
     MaterialTrial best=trial;
     Real negative=0,positive=0;
     bool haveNegative=false,havePositive=false;
@@ -219,6 +220,8 @@ template<class Sum,class Response> __device__ void anchorUpdateCell(
     a.fraction[c]=best.fraction;a.temperatureGrid[c]=best.grid;
     a.slope[c]=best.linearization.b;a.emission[c]=best.linearization.linearizedEmission;
     a.feedback[c]=best.linearization.thermalFeedback;
+    if(v.plateauLinearization && *v.plateauLinearization && best.assessment.accepted)
+        a.feedback[c]=unchanged ? Real(0) : Real(0.5)*best.linearization.thermalFeedback;
     a.residual[c]=best.residual.residual;a.relative[c]=best.residual.normalized;
     a.allowedResidual[c]=best.assessment.allowedResidual;a.usedTemperatureGrid[c]=best.assessment.usedTemperatureGrid;
     a.effectiveRelative[c]=best.assessment.effectiveNormalized;a.valid[c]=valid;

@@ -39,6 +39,9 @@ struct SourceReport {RadiationReal maximumRelativeChange=0,materialRelativeResid
     bool lowReady=false,requireLow=false;
     int refreshLow=0;
     RadiationReal plateauReference=0;
+    RadiationReal coupledBest=0;
+    int coupledStalls=0;
+    bool plateauLinearization=false;
     double minimumUnconstrainedIntensity=0;
     Failure failure{};};
 __global__ void publishSourcePreconditionerWarning(const SourceReport* report,diagnostics::DeviceContext* context){
@@ -360,6 +363,18 @@ __global__ void finishSourceIteration(SourceReport* report,const RadiationReal* 
 
 
     const auto defect=report->transportRelativeResidual;
+    if(report->materialUpdated && materialReady && report->lastLinearConverged
+        && !report->plateauLinearization && !report->failure.code
+        && controls.sourceTolerance>0 && controls.linearTolerance>0 && !(intensityReady&&transportReady))
+    {
+        const auto merit=fmax(*change/controls.sourceTolerance,defect/controls.linearTolerance);
+        if(!report->coupledBest || merit<report->coupledBest)
+        {
+            report->coupledBest=merit;
+            report->coupledStalls=0;
+        }
+        else if(++report->coupledStalls>=3) report->plateauLinearization=true;
+    }
     const bool watch=intensityReady&&materialReady&&!transportReady&&!report->lastLinearConverged
         &&*change<=16*radiationEpsilon&&defect<=16*radiationEpsilon&&report->lastLinearResidual<=32*radiationEpsilon;
     if(!watch){report->plateauSamples=0;report->plateauReference=0;}
@@ -941,7 +956,7 @@ struct DiscreteOrdinateRadiation::Implementation {
                 rememberFailure<<<1,1,0,stream>>>(sourceReport.ptr,errors());
             });
             const RadiationThermalIterationDeviceView thermalView{g.cells,incidentRadiation.ptr,power.ptr,volume.ptr,
-                epsilon.ptr,mass.ptr,diameter.ptr,thermalCoupling.ptr,incidentLow.ptr};
+                epsilon.ptr,mass.ptr,diameter.ptr,thermalCoupling.ptr,incidentLow.ptr,&sourceReport.ptr->plateauLinearization};
             tail=thermalIterationHook(solveBody,tail,stream,thermalView);
             tail=appendRecorded(solveBody,{tail},stream,[&]{
                 optics<<<blocks,width,0,stream>>>(g,f,epsilon.ptr,temperature.ptr,diameter.ptr,controls.activeEpsilonMinimum,initial.ptr,initialValid.ptr,columnError.ptr);
