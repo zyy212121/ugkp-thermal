@@ -12,6 +12,12 @@ struct ParticleGasDynamicsState
         GpuReal x,y,z,residual,invNorm2,carrierRate;
     };
     FlightPlane* flightPlanes = nullptr;
+    struct HeatLimitTotals
+    {
+        unsigned long long cellSteps;
+        double deferredRequest;
+    };
+    HeatLimitTotals* heatLimitTotals = nullptr;
     static constexpr int exchangeFields = 4;
     GpuReal* exchangeScratch = nullptr;
     double* eddyClock = nullptr;

@@ -269,6 +269,14 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     const GpuReal dT=a[4]>0 ? a[5]/(cg+a[4]) : GpuReal(0);
     const GpuReal heatingRoom=clampMin(s.TpMax-s.couplingPrimitive[c].temperature,GpuReal(0));
     const GpuReal permittedDT=dT>heatingRoom ? heatingRoom : dT;
+    if (permittedDT<dT)
+    {
+        if (auto* totals=s.particleDynamics.heatLimitTotals)
+        {
+            atomicAdd(&totals->cellSteps,1ULL);
+            atomicAdd(&totals->deferredRequest,double(cg)*double(dT-permittedDT));
+        }
+    }
     const bool splitHeat=a[4]>0 && (permittedDT<dT || a[9]+std::abs(dT)>=s.TpMax-s.TpMin);
     const GpuReal releaseFraction=splitHeat && a[5]>0
         ? clampRange((a[6]+cg*permittedDT)/(a[6]+a[5]),GpuReal(0),GpuReal(1)) : GpuReal(1);
