@@ -166,10 +166,32 @@ __device__ __forceinline__ double packingSafePressure
     return 0;
 }
 
-// All active normals of one corner use the same pre-impact velocities.
-// Sum impulses by receiving bed before evaluating the quadratic work:
-// two faces of one bed have only one recoil, including the local parcel.
-__device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuTime dt)
+struct JointPackingImpulse
+{
+    double step,work,norm,sum[3],direct[3],mass;
+    bool single;
+};
+
+// In a pair run the endpoints and plane classifications are invariant.
+// Distinguish all active planes from the distinct ones that impart impulses.
+struct JointPackingStencil
+{
+    int peer;
+    unsigned active,unique,local;
+
+    __device__ int popTarget(unsigned& mask,int donor) const
+    {
+        const unsigned bit=mask&-mask;
+        mask^=bit;
+        return (bit&local) ? donor : peer;
+    }
+};
+
+// Sum simultaneous impulses by bed before evaluating the quadratic work.
+// Several normals on the same bed have only one recoil.
+template<bool Cached=false,class Beds>
+__device__ __forceinline__ JointPackingImpulse jointPressureTrial
+(DeviceState& s,int i,GpuTime dt,Beds& beds,JointPackingStencil stencil={})
 {
     auto& r=s.reception;
     const int c=s.pCellId[i];
@@ -177,23 +199,28 @@ __device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuT
     const auto kick=s.packingParcelKicks[r.crossings[1+i]];
     const GpuReal gain=GpuReal(-r.bedRemaining[i]);
     const auto faces=packingPressureFaces(s,kick,c,dt,gain);
-    auto& source=r.bed[c];
+    auto& source=beds[c];
     const double own=source.mobile+source.fixed;
     const double m=packingMassAsDouble(s.pm[i]);
-    if (!(m>0)) return;
+    if (!(m>0)) return {};
     const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
     const double delta[3]={double(kick.dx),double(kick.dy),double(kick.dz)};
     double sum[3]={},work=0,norm=0;
-    for (int p=begin;p<end;++p)
+    unsigned mask=stencil.unique;
+    for (int index=begin;Cached ? mask!=0 : index<end;++index)
     {
-        const int t=faces.target(s,c,p);
+        const int p=Cached ? begin+__ffs(mask)-1 : index;
+        const int t=Cached ? stencil.popTarget(mask,c) : faces.target(s,c,p);
         if (t<0 || t>=s.nCells) continue;
-        bool duplicate=false;
-        for (int q=begin;q<p;++q)
-            if (packingSamePlane(s,p,q) && faces.target(s,c,q)==t)
-            { duplicate=true; break; }
-        if (duplicate) continue;
-        auto& b=r.bed[t];
+        if constexpr (!Cached)
+        {
+            bool duplicate=false;
+            for (int q=begin;q<p;++q)
+                if (packingSamePlane(s,p,q) && faces.target(s,c,q)==t)
+                { duplicate=true; break; }
+            if (duplicate) continue;
+        }
+        auto& b=beds[t];
         const double total=b.mobile+b.fixed;
         if (!(total>0) || (t==c && !(total>m))) continue;
         const double n[3]={s.planeNx[p],s.planeNy[p],s.planeNz[p]};
@@ -221,7 +248,7 @@ __device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuT
             sum[a]+=x;
         }
     }
-    if (!(work>0)) return;
+    if (!(work>0)) return {};
     const bool single=source.incoming==m && source.trialWork>0;
     double net[3],direct[3];
     for (int a=0;a<3;++a)
@@ -234,30 +261,52 @@ __device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuT
     // Limit the shared step to the dissipative branch and each face's
     // permitted normal change, even for non-orthogonal or repeated normals.
     double step=norm>work ? work/norm : 1.;
-    for (int p=begin;p<end;++p)
+    mask=stencil.active;
+    for (int index=begin;Cached ? mask!=0 : index<end;++index)
     {
-        const int t=faces.target(s,c,p);
+        const int p=Cached ? begin+__ffs(mask)-1 : index;
+        const int t=Cached ? stencil.popTarget(mask,c) : faces.target(s,c,p);
         if (t<0 || t>=s.nCells) continue;
         const double sign=t==c ? -1. : 1.;
         const double change=sign*(net[0]*s.planeNx[p]+net[1]*s.planeNy[p]+net[2]*s.planeNz[p]);
         const double cap=-sign*double(gain)*(delta[0]*s.planeNx[p]+delta[1]*s.planeNy[p]+delta[2]*s.planeNz[p]);
         if (change>0 && cap>=0) step=fmin(step,cap/change);
     }
-    step=packingSafePressure<true>(s,i,c,dt,-1,&faces,step,m,single ? 0. : own,direct,source.trial);
-    if (single && step>0) packingOwnRecoil(source,i,source.trial,step);
+    if constexpr (!Cached) step=packingSafePressure<true>(s,i,c,dt,-1,&faces,step,m,single ? 0. : own,direct,source.trial);
+    return {step,work,norm,{sum[0],sum[1],sum[2]},{direct[0],direct[1],direct[2]},m,single};
+}
+
+template<bool Concurrent,class Beds>
+__device__ inline void commitJointPressure
+(DeviceState& s,int i,GpuTime dt,Beds& beds,const JointPackingImpulse& result)
+{
+    if (!(result.work>0)) return;
+    auto& r=s.reception;
+    const int c=s.pCellId[i],begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
+    const auto kick=s.packingParcelKicks[r.crossings[1+i]];
+    const auto faces=packingPressureFaces(s,kick,c,dt,GpuReal(-r.bedRemaining[i]));
+    auto& source=beds[c];
+    const double own=source.mobile+source.fixed;
+    const auto& [step,work,norm,sum,direct,m,single]=result;
+    const auto add=[](double& v,double x)
+    {
+        if constexpr (Concurrent) atomicAdd(&v,x);
+        else v+=x;
+    };
+    if (single && step>0) packingOwnRecoil(r.bed[c],i,source.trial,step);
     const double loss=step*(work-0.5*step*norm);
     for (int p=begin;p<end;++p)
     {
         const int t=faces.target(s,c,p);
         if (t<0 || t>=s.nCells) continue;
-        auto& b=r.bed[t];
+        auto& b=beds[t];
         if (!(b.trialWork>0)) continue;
         const double total=b.mobile+b.fixed;
         for (int a=0;a<3;++a)
         {
             const double j=step*b.trial[a];
-            b.impulse[a]+=j;
-            b.momentum[a]+=j*(b.mobile/total);
+            add(r.bed[t].impulse[a],j);
+            add(r.bed[t].momentum[a],j*(b.mobile/total));
             b.trial[a]=0;
         }
         // Split this parcel's external share now. No second incident-mass
@@ -269,15 +318,171 @@ __device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuT
             s.pTheta[i]+=(2./3.)*specific;
             energy=b.mobile*specific;
         }
-        b.fluctuationEnergy+=energy;
+        add(r.bed[t].fluctuationEnergy,energy);
         b.trialWork=0;
     }
     if (!(step>0)) return; // All trial accumulators have now been cleared.
-    if (own>0) for (int a=0;a<3;++a) source.momentum[a]-=step*sum[a];
+    if (own>0) for (int a=0;a<3;++a) add(r.bed[c].momentum[a],-step*sum[a]);
     invalidatePackingPrediction(s,i,c);
     const double dx=step*direct[0]/m,dy=step*direct[1]/m,dz=step*direct[2]/m;
     s.pux[i]-=dx; s.puy[i]-=dy; s.puz[i]-=dz;
     s.puxOld[i]-=dx; s.puyOld[i]-=dy; s.puzOld[i]-=dz;
+}
+
+__device__ __noinline__ void solveJointPackingPressure(DeviceState& s,int i,GpuTime dt)
+{
+    auto* beds=s.reception.bed;
+    const auto result=jointPressureTrial(s,i,dt,beds);
+    commitJointPressure<false>(s,i,dt,beds,result);
+}
+
+struct PackingJointPair
+{
+    int donor;
+    ugkp::PackingBedCell local,other;
+    __device__ ugkp::PackingBedCell& operator[](int c) {return c==donor ? local : other;}
+};
+
+__device__ inline JointPackingStencil jointPackingStencil(const DeviceState& s,int i,GpuTime dt)
+{
+    const int c=s.pCellId[i];
+    const auto& r=s.reception;
+    const auto kick=s.packingParcelKicks[r.crossings[1+i]];
+    const auto faces=packingPressureFaces(s,kick,c,dt,GpuReal(-r.bedRemaining[i]));
+    JointPackingStencil st{c};
+    const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
+    if (end-begin>int(8*sizeof(st.active))) return {-1};
+    for (int p=begin;p<end;++p)
+    {
+        const int t=faces.target(s,c,p);
+        if (t<0 || t>=s.nCells) continue;
+        if (t!=c)
+        {
+            if (st.peer!=c && st.peer!=t) return {-1};
+            st.peer=t;
+        }
+        const auto bit=1u<<(p-begin);
+        st.active|=bit;
+        if (t==c) st.local|=bit;
+        unsigned same=st.unique&(t==c ? st.local : ~st.local);
+        for (;same;same&=same-1)
+            if (packingSamePlane(s,p,begin+__ffs(same)-1)) break;
+        if (!same) st.unique|=bit;
+    }
+    return st;
+}
+
+__device__ __forceinline__ double jointPrefix(unsigned mask,int lane,double x)
+{
+    #pragma unroll
+    for(int offset=1;offset<warpSize;offset*=2)
+    {
+        const double u=__shfl_up_sync(mask,x,offset);
+        if(lane>=offset) x+=u;
+    }
+    const double previous=__shfl_up_sync(mask,x,1);
+    return lane ? previous : 0.;
+}
+
+// A chain is a triangular recurrence. Rebuild each contact from the exclusive
+// prefix of its predecessors. At least the first unsettled lane becomes final
+// on every pass. Publish only once, with the converged recoil and work.
+__device__ __noinline__ bool solveJointPairRun
+(DeviceState& s,int i,int c,JointPackingStencil stencil,GpuTime dt,unsigned mask,int lane)
+{
+    const int t=stencil.peer;
+    const auto& own=s.reception.bed[c];
+    const auto& dst=s.reception.bed[t];
+    const double m0=own.mobile+own.fixed,m1=dst.mobile+dst.fixed;
+    const double share0=m0>0 ? own.mobile/m0 : 0.,share1=m1>0 ? dst.mobile/m1 : 0.;
+    double a[3]={},b[3]={};
+    for (int iteration=0;iteration<__popc(mask);++iteration)
+    {
+        PackingJointPair pair;
+        pair.donor=c;
+        pair.local.mobile=own.mobile; pair.local.fixed=own.fixed; pair.local.incoming=own.incoming;
+        pair.other.mobile=dst.mobile; pair.other.fixed=dst.fixed;
+        pair.local.trialWork=pair.other.trialWork=0.;
+        for(int j=0;j<3;++j)
+        {
+            pair.local.trial[j]=pair.other.trial[j]=0.;
+            pair.local.impulse[j]=own.impulse[j]+a[j];
+            pair.local.momentum[j]=own.momentum[j]+a[j]*share0-(m0>0 ? a[j]+b[j] : 0.);
+            pair.other.momentum[j]=dst.momentum[j]+b[j]*share1;
+        }
+        const auto result=jointPressureTrial<true>(s,i,dt,pair,stencil);
+        bool stable=true;
+        for(int j=0;j<3;++j)
+        {
+            const double x=jointPrefix(mask,lane,result.step*pair.local.trial[j]);
+            const double y=jointPrefix(mask,lane,result.step*pair.other.trial[j]);
+            stable=stable && x==a[j] && y==b[j];
+            a[j]=x; b[j]=y;
+        }
+        if (__all_sync(mask,stable))
+        {
+            // A speculative prefix may never authorize an unpaid crossing.
+            // Certify all final rounded endpoints before committing any lane.
+            bool safe=true;
+            if (result.step>0)
+            {
+                auto& r=s.reception;
+                const auto kick=s.packingParcelKicks[r.crossings[1+i]];
+                const auto faces=packingPressureFaces(s,kick,c,dt,GpuReal(-r.bedRemaining[i]));
+                safe=packingSafePressure<true>(s,i,c,dt,-1,&faces,result.step,result.mass,
+                    result.single ? 0. : m0,result.direct,pair.local.trial)==result.step;
+            }
+            if (!__all_sync(mask,safe)) return false;
+            __syncwarp(mask);
+            commitJointPressure<true>(s,i,dt,pair,result);
+            return true;
+        }
+    }
+    return false;
+}
+
+__device__ __noinline__ void solveJointChain(DeviceState& s,int first,GpuTime dt)
+{
+    const int lane=threadIdx.x%warpSize;
+    int next=first;
+    while (next>=0)
+    {
+        int i=-1,slot=-1,count=0;
+        while (next>=0 && count<warpSize)
+        {
+            const int parcel=s.packingParcelKicks[next].particle;
+            if (lane==count) {i=parcel;slot=next;}
+            next=s.reception.crossings[1+parcel];
+            ++count;
+        }
+        __syncwarp();
+        if (i>=0) s.reception.crossings[1+i]=slot;
+        const int c=i<0 ? -1 : s.pCellId[i];
+        const auto stencil=i<0 ? JointPackingStencil{-1} : jointPackingStencil(s,i,dt);
+        const int t=stencil.peer;
+        for(int start=0;start<count;)
+        {
+            const int donor=__shfl_sync(0xffffffffu,c,start);
+            const int other=__shfl_sync(0xffffffffu,t,start);
+            const unsigned differs=__ballot_sync(0xffffffffu,lane>=start && (c!=donor || t!=other));
+            const int end=other<0 ? start+1 : (differs ? __ffs(differs)-1 : count);
+            const bool participating=lane>=start && lane<end;
+            const unsigned mask=__ballot_sync(0xffffffffu,participating);
+            if(participating)
+            {
+                if (end==start+1 || !solveJointPairRun(s,i,c,stencil,dt,mask,lane-start))
+                {
+                    for (int k=start;k<end;++k)
+                    {
+                        if (lane==k) solveJointPackingPressure(s,i,dt);
+                        __syncwarp(mask);
+                    }
+                }
+            }
+            __syncwarp();
+            start=end;
+        }
+    }
 }
 
 struct PackingWave
@@ -316,6 +521,7 @@ __device__ __noinline__ void solveJointPackingComponents
     auto& r=s.reception;
     auto* parent=r.arrivals;
     auto* head=r.bucketEnd;
+    auto* length=r.queue+1; // Receiver queue storage is idle until tracking.
     const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
     const int c=pending ? s.pCellId[i] : -1;
     const int begin=pending ? s.cellPlaneStart[c] : 0;
@@ -334,6 +540,7 @@ __device__ __noinline__ void solveJointPackingComponents
             {
                 atomicExch(parent+t,t);
                 atomicExch(head+t,-1);
+                atomicExch(length+t,0);
             }
             else joinPackingBeds(parent,c,t);
         }
@@ -344,14 +551,26 @@ __device__ __noinline__ void solveJointPackingComponents
     if (pending)
     {
         while (parent[root]!=root) root=parent[root];
+        atomicAdd(length+root,1);
         const int next=atomicExch(head+root,slot);
         r.crossings[1+i]=next;
         leader=next<0;
     }
     wave.sync();
-    if (leader)
+    // Different components cannot share a bed. Keep each linked list in
+    // order and lend the leader its warp only when the chain fills it.
+    const bool bulk=leader && length[root]>=warpSize;
+    unsigned owners=__ballot_sync(0xffffffffu,bulk);
+    const int first=leader ? head[root] : -1;
+    while(owners)
     {
-        for (int j=head[root];j>=0;)
+        const int j=__shfl_sync(0xffffffffu,first,__ffs(owners)-1);
+        solveJointChain(s,j,dt);
+        owners&=owners-1;
+    }
+    if (leader && !bulk)
+    {
+        for (int j=first;j>=0;)
         {
             const int parcel=s.packingParcelKicks[j].particle;
             const int next=r.crossings[1+parcel];
