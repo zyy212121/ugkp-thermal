@@ -183,7 +183,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
         const GpuReal m=ugkp::particleMass(s,i);
         auto* a=s.particleExchange+ugkp::exchange::stride*c;
         GpuReal sums[9]={};
-        GpuReal span=0;
+        GpuReal thermalReach=0;
         constexpr bool grouped=sizeof(GpuReal)==sizeof(float);
         const auto add=[&](int field,GpuReal value)
         {
@@ -210,14 +210,12 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
         {
             const GpuReal h=m*p.heat, q=h*(p.temperature-p.seenT);
             add(4,h); add(5,q);
-            if (q<0)
-            {
-                add(6,-q);
-                span=p.seenT-p.temperature;
-                if constexpr (!grouped)
-                    atomicMax(reinterpret_cast<unsigned long long*>(a+9),
-                        static_cast<unsigned long long>(__double_as_longlong(double(span))));
-            }
+            if (q<0) add(6,-q);
+            thermalReach=p.heat>ugkwp::ParticleMaterial{s.rhoSolid}.caloric.solidCp
+                ? s.TpMax-s.TpMin : max(s.TpMax-p.seenT,p.seenT-s.TpMin);
+            if constexpr (!grouped)
+                atomicMax(reinterpret_cast<unsigned long long*>(a+9),
+                    static_cast<unsigned long long>(__double_as_longlong(double(thermalReach))));
         }
         else if (!drag) continue;
         if constexpr (grouped)
@@ -227,7 +225,7 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
                 #pragma unroll
                 for (int field=0;field<9;++field)
                     sums[field]+=__shfl_sync(mask,sums[field],other);
-                span=max(span,__shfl_sync(mask,span,other));
+                thermalReach=max(thermalReach,__shfl_sync(mask,thermalReach,other));
             });
             if (!leader) continue;
             if (drag)
@@ -240,11 +238,8 @@ __global__ void accumulateParticleGasExchangeKernel(DeviceState* sp,GpuTime requ
             if (sums[4]>0)
             {
                 atomicAdd(a+4,sums[4]); atomicAdd(a+5,sums[5]);
-                if (sums[6]>0)
-                {
-                    atomicAdd(a+6,sums[6]);
-                    atomicMax(reinterpret_cast<unsigned*>(a+9),__float_as_uint(float(span)));
-                }
+                if (sums[6]>0) atomicAdd(a+6,sums[6]);
+                atomicMax(reinterpret_cast<unsigned*>(a+9),__float_as_uint(float(thermalReach)));
             }
         }
     }
@@ -270,15 +265,23 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     const GpuReal cg=ugkwp::particleGasHeatCapacity(s,c,volume,
         mg*s.Rgas/clampMin(s.gammaGas-GpuReal(1),OfSmall));
     const GpuReal dT=a[4]>0 ? a[5]/(cg+a[4]) : GpuReal(0);
-    const GpuReal heat=dT<0 && a[9]>0
+    const GpuReal heatingRoom=clampMin(s.TpMax-s.couplingPrimitive[c].temperature,GpuReal(0));
+    const GpuReal permittedDT=dT>heatingRoom ? heatingRoom : dT;
+    const bool splitHeat=a[4]>0 && (permittedDT<dT || a[9]+std::abs(dT)>=s.TpMax-s.TpMin);
+    const GpuReal releaseFraction=splitHeat && a[5]>0
+        ? clampRange((a[6]+cg*permittedDT)/(a[6]+a[5]),GpuReal(0),GpuReal(1)) : GpuReal(1);
+    const GpuReal uptakeFraction=splitHeat && a[5]<0 && a[6]>0
+        ? clampRange((clampMin(a[6]+a[5],GpuReal(0))-cg*permittedDT)/a[6],GpuReal(0),GpuReal(1)) : GpuReal(1);
+    const GpuReal heat=splitHeat ? a[6]*uptakeFraction : (dT<0 && a[9]>0
         ? a[6]*clampMin(GpuReal(1)+dT/a[9],GpuReal(0))
-        : a[6]+a[4]*clampMin(dT,GpuReal(0));
+        : a[6]+a[4]*clampMin(dT,GpuReal(0)));
     const GpuReal work=a[7]+(a[8]-GPU_R(0.5)*mg)*sqr3(x,y,z);
     const GpuReal cost=heat+clampMin(work,GpuReal(0));
     const GpuReal roundoff=GpuReal(32)*std::numeric_limits<GpuReal>::epsilon()*s.rhoE[c];
     const GpuReal available=(s.rhoE[c]-pairedGasEnergyFloor(s,c)-roundoff)*volume-reserved;
     const GpuReal scale=cost>0 ? clampRange(available/cost,GpuReal(0),GpuReal(1)):GpuReal(1);
-    a[0]=x; a[1]=y; a[2]=z; a[3]=dT; a[4]=scale;
+    a[0]=x; a[1]=y; a[2]=z; a[3]=splitHeat ? GpuReal(0) : dT; a[4]=scale;
+    a[5]=releaseFraction; a[6]=uptakeFraction;
     s.rhoUx[c]+=rho*(scale*x);
     s.rhoUy[c]+=rho*(scale*y);
     s.rhoUz[c]+=rho*(scale*z);
@@ -324,8 +327,8 @@ __device__ __forceinline__ void advanceMobileExchange
     if (p.heat>0)
     {
         const auto law=ugkwp::ParticleMaterial{s.rhoSolid}.caloric;
-        const auto q=ugkwp::boundedParticleExchangeHeat(p.temperature,p.seenT+a[3],
-            GpuReal(s.TpMin),GpuReal(s.TpMax),p.heat,law);
+        const GpuReal q=p.heat*((p.seenT+a[3])-p.temperature)
+            *(p.seenT>p.temperature ? a[6] : a[5]);
         const GpuReal prior=readParticleHeatRemainder(s,i);
         ugkwp::ParticleThermalCarry<GpuReal> state{p.temperature,prior};
         const auto result=ugkwp::publishParticleThermalHeat(state,scale*q,s.TpMin,s.TpMax,law);
