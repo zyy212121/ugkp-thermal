@@ -74,6 +74,48 @@ __device__ int leaveParticleDomain(DeviceState& s, const int i)
     return -1;
 }
 
+template<bool Preview>
+__device__ __noinline__ int invalidParticleFlight(DeviceState& s,int i,int c,int plane)
+{
+    if constexpr (!Preview)
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,39616,39,0,
+            EntityKind::Particle,i,c,plane,s.pCellId[i]));
+    }
+    return -1;
+}
+
+// In a warped mesh the donor and receiver side planes may not join on
+// the same edge. Recover an admissible entry point, not a wall impulse.
+__device__ __noinline__ bool locateFlightEntry
+(
+    const DeviceState& s, int c, int plane, GPU_OPERATOR_GEOMETRY d,
+    GPU_OPERATOR_GEOMETRY& x, GPU_OPERATOR_GEOMETRY& y, GPU_OPERATOR_GEOMETRY& z
+)
+{
+    using G=GPU_OPERATOR_GEOMETRY;
+    const G nx=s.planeNx[plane],ny=s.planeNy[plane],nz=s.planeNz[plane];
+    const G tol=cellClassificationTolerance(s,c);
+    const G offset=(d+tol)/(nx*nx+ny*ny+nz*nz);
+    const G a=x-offset*nx,b=y-offset*ny,e=z-offset*nz;
+    const G cx=s.Cx[c],cy=s.Cy[c],cz=s.Cz[c];
+    G fraction=0;
+    const int start=s.cellPlaneStart[c],end=start+s.cellPlaneCount[c];
+    for (int k=start;k<end;++k)
+    {
+        const G gap=facePlaneDistance(s,k,a,b,e);
+        if (gap<=0) continue;
+        const G depth=-facePlaneDistance(s,k,cx,cy,cz);
+        if (!(depth>0)) return false;
+        fraction=fmax(fraction,fmin(G(1),(gap+tol)/(gap+depth)));
+    }
+    const G u=a+fraction*(cx-a),v=b+fraction*(cy-b),w=e+fraction*(cz-e);
+    if (!(isfinite(u) && isfinite(v) && isfinite(w)) || !pointInsideCell(s,c,u,v,w)) return false;
+    x=u; y=v; z=w;
+    return true;
+}
+
 template<bool Preview = false>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const GPU_OPERATOR_TIME dt)
 {
@@ -85,7 +127,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
     int c = s.pCellId[i];
     if (c < 0 || c >= s.nCells)
     {
-        return leaveParticleDomain<Preview>(s, i);
+        return invalidParticleFlight<Preview>(s,i,c,-1);
     }
 
 #if GPU_OPERATOR_THERMAL
@@ -169,10 +211,22 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         firstSegment = false;
         if (plane < 0)
         {
-            return leaveParticleDomain<Preview>(s, i);
+            return invalidParticleFlight<Preview>(s,i,c,plane);
         }
 
         const int kind = s.cellFaceKind[plane];
+        if (hitT==0 || hitT==1)
+        {
+            const auto d=facePlaneDistance(s,plane,x,y,z);
+            if (d>cellClassificationTolerance(s,c))
+            {
+                if (!locateFlightEntry(s,c,plane,d,x,y,z))
+                    return invalidParticleFlight<Preview>(s,i,c,plane);
+                // Repeat the same remaining physical time from the corrected
+                // point. The ordinary no-progress guard still bounds retries.
+                continue;
+            }
+        }
         const int next = s.cellFaceNeighbor[plane];
         const GPU_OPERATOR_GEOMETRY xHit = x + hitT*(x1 - x);
         const GPU_OPERATOR_GEOMETRY yHit = y + hitT*(y1 - y);
@@ -244,7 +298,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             const int faceI = s.cellFaceId[plane];
             if (!isPeriodicFace(s, faceI))
             {
-                return leaveParticleDomain<Preview>(s, i);
+                return invalidParticleFlight<Preview>(s,i,c,plane);
             }
             const GPU_OPERATOR_GEOMETRY eps =
                 GPU_OPERATOR_G(1.0e-9)*clampMin(s.cellLength[next], GPU_OPERATOR_G(1.0e-12));
@@ -488,22 +542,23 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             break;
         }
 #endif
-        else
+        else if (kind==3 || kind==4)
         {
             return leaveParticleDomain<Preview>(s, i);
         }
-
-        if (c < 0 || c >= s.nCells)
+        else
         {
-            return leaveParticleDomain<Preview>(s, i);
+            return invalidParticleFlight<Preview>(s,i,c,plane);
         }
     }
 
     // A direct endpoint was already classified at the same geometry precision.
     // Wall contacts, vetoes and zero-duration flights still check their final point.
-    if ((!endpointInside && !pointInsideCell(s, c, x, y, z)) || remainingDt > GPU_OPERATOR_G(0.0))
+    if (!endpointInside && !pointInsideCell(s,c,x,y,z))
     {
-        return leaveParticleDomain<Preview>(s, i);
+        const int plane=mostViolatedPlane(s,c,x,y,z);
+        if (plane<0 || !locateFlightEntry(s,c,plane,facePlaneDistance(s,plane,x,y,z),x,y,z))
+            return invalidParticleFlight<Preview>(s,i,c,plane);
     }
     if constexpr (!Preview)
     {

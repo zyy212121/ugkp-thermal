@@ -8,6 +8,7 @@ namespace ugkp { namespace diagnostics {
 inline const std::vector<SourceDescriptor>& sourceCatalogue() {
 
     static const std::vector<SourceDescriptor> catalogue{
+        {39616,"common/GpuParticleTransport.cuh","invalidParticleFlight",83,"invalid particle flight connectivity or no admissible point in the destination cell; observed plane and starting cell"},
         {39615,"common/operators/injectBoundaryParticlesKernel.cuh","injectBoundaryParticlesKernel",109,"particle eddy injection sequence exhausted for this inlet face"},
         {39613,"common/GpuPackingReception.cuh","addPackingInventory",73,"invalid mass of a live parcel entering the receiving-cell inventory"},
         {39614,"common/GpuPackingReception.cuh","sealPackingInventory",125,"nonfinite sum of parcel masses in the receiving-cell inventory"},
