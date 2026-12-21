@@ -89,6 +89,78 @@ __device__ unsigned long long packingRank(double x) { return __double_as_longlon
 __device__ float packingValue(unsigned u) { return __uint_as_float(u); }
 __device__ double packingValue(unsigned long long u) { return __longlong_as_double(u); }
 
+// At a fixed gain g the exact signed plane distance minus its threshold
+// is a + b*g. Bound each rounded distance separately. The upper
+// envelope is affine too: two strictly
+// negative endpoints exclude the entire interval, even with reversals.
+__device__ __forceinline__ bool packingMixedBracket
+(
+    const DeviceState& s,const PackingParcelKick<GpuReal>& kick,int plane,
+    GpuTime dt,GPU_OPERATOR_GEOMETRY tol,bool outside,GpuReal& lo,GpuReal& hi
+)
+{
+    using R=std::numeric_limits<GpuReal>;
+    using G=std::numeric_limits<GPU_OPERATOR_GEOMETRY>;
+    if (!(lo>=0 && lo<hi && hi<=1 && dt>0)) return true;
+    const int i=kick.particle;
+    const double nx=s.planeNx[plane],ny=s.planeNy[plane],nz=s.planeNz[plane];
+    const double sign=outside ? 1.0 : -1.0;
+    double origin=-double(s.planeD[plane])-tol, speed=0, slope=0;
+    double position=fabs(s.planeD[plane])+fabs(tol), staticSpeed=0,rate=0,normal=0;
+    double largest=0;
+    const auto axis=[&](double n,double x,double old,double u,double k)
+    {
+        const double base=fabs(old)+fabs(u);
+        origin+=n*x;
+        speed+=n*(old+u);
+        slope+=n*k;
+        normal+=fabs(n);
+        position+=fabs(n*x);
+        staticSpeed+=fabs(n)*base;
+        rate+=fabs(n*k);
+        largest=fmax(largest,base+2*fabs(k));
+    };
+    axis(nx,s.px[i],s.puxOld[i],s.pux[i],kick.dx);
+    axis(ny,s.py[i],s.puyOld[i],s.puy[i],kick.dy);
+    axis(nz,s.pz[i],s.puzOld[i],s.puz[i],kick.dz);
+    // At most four rounded velocity operations on the longest dependency path.
+    // 5 unit roundoffs bound gamma_4. 64 geometry unit roundoffs cover
+    // both plane evaluations, their coefficients and the bound itself.
+    constexpr double geom=32.0*G::epsilon();
+    constexpr double vel=2.5*R::epsilon()+geom;
+    if (!(largest<R::max()/8 && dt*largest<G::max()/8
+        && position+dt*(staticSpeed+rate)<G::max()/8)) return true;
+    const double a=sign*(origin+0.5*dt*speed),b=sign*dt*slope;
+    const double p=geom*position+dt*(0.5*vel*staticSpeed+32.0*R::min()*normal)
+        +64.0*G::min()*(1+normal);
+    const double q=vel*dt*rate;
+    const double offset=a+p,delta=b+q;
+    const bool left=offset+delta*lo<0, right=offset+delta*hi<0;
+    if (left && right) return false;
+    if (left!=right && delta!=0)
+    {
+        const auto root=GpuReal(-offset/delta);
+        if (root>lo && root<hi)
+        {
+            const auto cut=packingValue(packingRank(root)+(left ? -1 : 1));
+            if (cut>lo && cut<hi && offset+delta*cut<0)
+            {
+                if (left) lo=cut;
+                else hi=cut;
+            }
+        }
+    }
+    // The other end can also be shortened by an actual witness.
+    if (b>q && a-p+(b-q)*hi>0)
+    {
+        const auto trial=GpuReal((p-a)/(b-q));
+        if (trial>lo && trial<hi && packingEndpointOutside(s,kick,plane,dt,trial,tol)==outside)
+            hi=trial;
+    }
+    return true;
+}
+
+
 // One unresolved parcel per warp. The lanes test consecutive disjoint
 // (left,right] intervals. A possible hit keeps the first undecided interval
 // and everything after it; only singletons can yield a final rank.
@@ -151,6 +223,7 @@ __device__ __noinline__ GpuReal packingFirstMixedGain
     bool wide
 )
 {
+    if (!packingMixedBracket(s,kick,plane,dt,tol,outside,lower,upper)) return GpuReal(0);
     if (wide) return packingWideMixedGain(s,kick,plane,dt,tol,outside,lower,upper);
     int iterations=0;
     auto first = packingRank(lower)+1;

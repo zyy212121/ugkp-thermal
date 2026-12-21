@@ -48,54 +48,43 @@ struct PackingJacobiRow
     GpuReal diagonal, neighbourSum;
 };
 
+struct PackingJacobiEntry
+{
+    int peer;
+    GpuReal weight,diagonalFactor;
+};
+
+__device__ __forceinline__ PackingJacobiEntry packingJacobiEntry
+(const DeviceState& s,int c,int plane)
+{
+    const int f=s.cellFaceId[plane];
+    if (f<0 || f>=s.nFaces) return {-1,0,0};
+    const int own=s.faceOwner[f],nei=s.faceNeighbour[f];
+    const GpuReal geometry=clampMin(finiteOr(s.magSf[f]*s.deltaCoeffs[f],GPU_R(0.0)),GPU_R(0.0));
+    if (nei>=0 && nei<s.nCells)
+    {
+        const GpuReal w=clampRange(finiteOr(s.faceWeight[f],GPU_R(0.5)),GPU_R(0.0),GPU_R(1.0));
+        return {own==c ? nei : own,geometry*packingResponseFraction(s,own,nei,w),GPU_R(1.0)};
+    }
+    if (own==c && s.gasBoundaryKind[f]==0)
+        return {-1,geometry,packingResponseFraction(s,own,-1,GPU_R(1.0))};
+    return {-1,0,0};
+}
+
 template<class Value>
 __device__ PackingJacobiRow packingJacobiRow
-(
-    const DeviceState& s,
-    const int c,
-    const Value* pressure
-)
+(const DeviceState& s,int c,const Value* pressure)
 {
-    GpuReal diagonal = GPU_R(0.0);
-    GpuReal neighbourSum = GPU_R(0.0);
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-    for (int j = 0; j < count; ++j)
+    GpuReal diagonal=0,neighbourSum=0;
+    const int start=s.cellPlaneStart[c],end=start+s.cellPlaneCount[c];
+    for (int j=start;j<end;++j)
     {
-        const int f = s.cellFaceId[start + j];
-        if (f < 0 || f >= s.nFaces)
-        {
-            continue;
-        }
-        const int own = s.faceOwner[f];
-        const int nei = s.faceNeighbour[f];
-        const GpuReal geometricA = clampMin
-        (
-            finiteOr(s.magSf[f]*s.deltaCoeffs[f], GPU_R(0.0)),
-            GPU_R(0.0)
-        );
-        if (nei >= 0 && nei < s.nCells)
-        {
-            const int other = own == c ? nei : own;
-            const GpuReal w =
-                clampRange(finiteOr(s.faceWeight[f], GPU_R(0.5)), GPU_R(0.0), GPU_R(1.0));
-            const GpuReal a = geometricA*packingResponseFraction(s, own, nei, w);
-            diagonal += a;
-            neighbourSum +=
-                a*clampMin(finiteOr(static_cast<GpuReal>(pressure[other]), GPU_R(0.0)), GPU_R(0.0));
-        }
-        else if (own == c && s.gasBoundaryKind[f] == 0)
-        {
-            diagonal += geometricA*packingResponseFraction
-            (
-                s,
-                own,
-                -1,
-                GPU_R(1.0)
-            );
-        }
+        const auto e=packingJacobiEntry(s,c,j);
+        diagonal+=e.weight*e.diagonalFactor;
+        if (e.peer>=0)
+            neighbourSum+=e.weight*clampMin(finiteOr(GpuReal(pressure[e.peer]),GPU_R(0.0)),GPU_R(0.0));
     }
-    return {diagonal, neighbourSum};
+    return {diagonal,neighbourSum};
 }
 
 __device__ GpuReal packingProjectionRhs(const DeviceState& s, int c)
@@ -131,6 +120,42 @@ __device__ GpuReal mobilePackingProjectedJacobiValue
     if (row.diagonal <= OfVSmall) return GPU_R(0.0);
     return relaxPackingJacobiValue(oldPressure[c], packingJacobiCandidate(packingProjectionRhs(s, c), row));
 }
+
+// The active prefix is immutable. Each warp holds one row across the
+// coupled sweeps and folds in the original face order, including boundaries.
+struct PackingWarpRow
+{
+    int cell=-1,lanes=0,peer=-1;
+    GpuReal weight=0,diagonal=0,rhs=0;
+
+    __device__ __forceinline__ GpuReal advance
+    (const DeviceState& s,int index,int lane,const GpuReal* pressure)
+    {
+        if (cell<0)
+        {
+            cell=s.mobilePackingActiveCellList[index];
+            lanes=s.cellPlaneCount[cell];
+            if (lanes<=warpSize)
+            {
+                PackingJacobiEntry e{-1,0,0};
+                if (lane<lanes) e=packingJacobiEntry(s,cell,s.cellPlaneStart[cell]+lane);
+                peer=e.peer;
+                weight=peer>=0 ? e.weight : 0;
+                rhs=packingProjectionRhs(s,cell);
+                for (int j=0;j<lanes;++j)
+                    diagonal+=__shfl_sync(0xffffffffu,e.weight,j)*__shfl_sync(0xffffffffu,e.diagonalFactor,j);
+            }
+        }
+        if (lanes>warpSize)
+            return lane==0 ? mobilePackingProjectedJacobiValue(s,cell,pressure) : GpuReal(0);
+        if (diagonal<=OfVSmall) return GpuReal(0);
+        const GpuReal v=peer>=0 ? clampMin(finiteOr(pressure[peer],GPU_R(0.0)),GPU_R(0.0)) : GpuReal(0);
+        GpuReal sum=0;
+        for (int j=0;j<lanes;++j)
+            sum+=__shfl_sync(0xffffffffu,weight,j)*__shfl_sync(0xffffffffu,v,j);
+        return relaxPackingJacobiValue(pressure[cell],packingJacobiCandidate(rhs,{diagonal,sum}));
+    }
+};
 
 __device__ void mobilePackingParticleVelocityCorrection
 (

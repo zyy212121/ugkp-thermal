@@ -612,20 +612,35 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     const bool independent = independentPackingSweeps(s, grid, globalThread, globalStride, seedCount, newPressure);
     if (independent) oldPressure = newPressure;
     const int coupledSweeps = independent ? 0 : s.packingProjectionIterations;
+    PackingWarpRow localRow;
     for (int iter = 0; iter < coupledSweeps; ++iter)
     {
         const bool expand = iter + 1 < s.packingProjectionIterations;
         const int slotOffset = pressureActiveCount - previousTotal;
-        for (int i = globalThread; i < pressureActiveCount; i += globalStride)
+        const auto publish=[&](int c,GpuReal value)
         {
-            const int c = s.mobilePackingActiveCellList[i];
-            const GpuReal value = mobilePackingProjectedJacobiValue(s, c, oldPressure);
-            newPressure[c] = value;
-            // Discover neighbours for the next sweep while evaluating this
-            // row. Its new entries start past the current immutable prefix.
-            if (expand && value > 0 && oldPressure[c] == 0)
-                addMobilePackingNeighbours(s, c, s.mobilePackingActiveCellList,
-                    appendCount, s.mobilePackingActiveCellMask, slotOffset);
+            newPressure[c]=value;
+            // The next sweep appends strictly after this immutable prefix.
+            if (expand && value>0 && oldPressure[c]==0)
+                addMobilePackingNeighbours(s,c,s.mobilePackingActiveCellList,
+                    appendCount,s.mobilePackingActiveCellMask,slotOffset);
+        };
+        if (coupledSweeps>1 && blockDim.x%warpSize==0 && pressureActiveCount<=globalStride/warpSize)
+        {
+            const int index=globalThread/warpSize,lane=globalThread%warpSize;
+            if (index<pressureActiveCount)
+            {
+                const auto value=localRow.advance(s,index,lane,oldPressure);
+                if (lane==0) publish(localRow.cell,value);
+            }
+        }
+        else
+        {
+            for (int i=globalThread;i<pressureActiveCount;i+=globalStride)
+            {
+                const int c=s.mobilePackingActiveCellList[i];
+                publish(c,mobilePackingProjectedJacobiValue(s,c,oldPressure));
+            }
         }
         grid.sync();
         if (expand)
