@@ -29,6 +29,8 @@ __global__ void computeGasPrimitiveGradientsKernel
     const int count = s.cellPlaneCount[c];
     if(!gasStencilRangeValid(s,c,start,count))return;
     GasPrimDevice centre{};
+    GPU_OPERATOR_REAL tMin=s.Tgas[c],tMax=tMin;
+    const bool limitEnergy=s.gasReconstruction==2 && !ugkwp::mixtureGasActive(s);
     if(count) {
         if(!gasProducerScalarValid(s,c,s.Tgas[c],30041,true))return;
         centre=gradientCellPrimitive(s,c);
@@ -50,6 +52,13 @@ __global__ void computeGasPrimitiveGradientsKernel
             ||!gasProducerScalarValid(s,c,qf.uz,30128)
             ||!gasProducerScalarValid(s,c,qf.p,30129)
             ||!gasProducerScalarValid(s,c,qf.T,30130,true))return;
+        if (limitEnergy)
+        {
+            const auto t=(f<s.nInternalFaces || isPeriodicFace(s,f))
+                ? s.Tgas[oppositeCellAcrossFace(c,s.faceOwner[f],s.faceNeighbour[f])] : qf.T;
+            tMin=fmin(tMin,t);
+            tMax=fmax(tMax,t);
+        }
         grx += qf.rho*sx; gry += qf.rho*sy; grz += qf.rho*sz;
         guxx += qf.ux*sx; guxy += qf.ux*sy; guxz += qf.ux*sz;
         guyx += qf.uy*sx; guyy += qf.uy*sy; guyz += qf.uy*sz;
@@ -65,6 +74,9 @@ __global__ void computeGasPrimitiveGradientsKernel
     s.gradUzX[c] = guzx*invV; s.gradUzY[c] = guzy*invV; s.gradUzZ[c] = guzz*invV;
     s.gradPx[c] = gpx*invV; s.gradPy[c] = gpy*invV; s.gradPz[c] = gpz*invV;
     s.gradTX[c] = gtx*invV; s.gradTY[c] = gty*invV; s.gradTZ[c] = gtz*invV;
+    if (limitEnergy)
+        s.gasGradientLimiterT[c]=(tMin<s.Tgas[c] && s.Tgas[c]<tMax)
+            ? GPU_OPERATOR_R(1.0) : GPU_OPERATOR_R(0.0);
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
     {
         if (ugkwp::mixtureGasActive(s))

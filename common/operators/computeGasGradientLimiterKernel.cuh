@@ -55,6 +55,7 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
             if(!gasProducerScalarValid(s,c,joint,30061))return false;
             s.gasSpecies.limiter[c]=clampRange(finiteOr(joint,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0));
         }
+    const bool limitEnergy=s.gasReconstruction==2 && !ugkwp::mixtureGasActive(s);
     if (s.gasLimiter == 0)
     {
         s.gasGradientLimiterRho[c] = GPU_OPERATOR_R(1.0);
@@ -62,7 +63,7 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         s.gasGradientLimiterUy[c] = GPU_OPERATOR_R(1.0);
         s.gasGradientLimiterUz[c] = GPU_OPERATOR_R(1.0);
         s.gasGradientLimiterP[c] = GPU_OPERATOR_R(1.0);
-        s.gasGradientLimiterT[c] = GPU_OPERATOR_R(1.0);
+        if (!limitEnergy) s.gasGradientLimiterT[c] = GPU_OPERATOR_R(1.0);
         return true;
     }
     const GPU_OPERATOR_REAL gradients[]={s.gradRhoX[c],s.gradRhoY[c],s.gradRhoZ[c],
@@ -148,8 +149,9 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         clampRange(finiteOr(uzLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
     s.gasGradientLimiterP[c] =
         clampRange(finiteOr(pLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
-    s.gasGradientLimiterT[c] =
-        clampRange(finiteOr(tLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
+    if (!limitEnergy)
+        s.gasGradientLimiterT[c] =
+            clampRange(finiteOr(tLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
     return true;
 }
 

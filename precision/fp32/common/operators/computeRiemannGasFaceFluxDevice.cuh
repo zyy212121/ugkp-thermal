@@ -715,15 +715,12 @@ __device__ bool computeRiemannGasFaceFluxDevice
                     GPU_OPERATOR_R(1.0)
                 );
             const bool ownerIsUpwind = massFlux >= GPU_OPERATOR_R(0.0);
+            const auto donorThermalEnthalpy = ownerIsUpwind ? ownerThermalEnthalpy : neighbourThermalEnthalpy;
             const GPU_OPERATOR_REAL upwindSpecificEnergy =
-                (ownerIsUpwind
-                  ? ownerThermalEnthalpy
-                  : neighbourThermalEnthalpy)
-              + (ownerIsUpwind
-                  ? ownerKineticEnergy
-                  : neighbourKineticEnergy);
+                donorThermalEnthalpy + (ownerIsUpwind ? ownerKineticEnergy : neighbourKineticEnergy);
+            const bool monotone=s.gasGradientLimiterT[own]>0 && s.gasGradientLimiterT[nei]>0;
             const GPU_OPERATOR_REAL limitedSpecificEnergy =
-                faceThermalEnthalpy + faceKineticEnergy;
+                (monotone ? faceThermalEnthalpy : donorThermalEnthalpy) + faceKineticEnergy;
             energyFlux =
                 ugkpinterpolation::limitedLinearRiemannEnergyFlux
                 (
