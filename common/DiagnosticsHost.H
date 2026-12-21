@@ -159,7 +159,7 @@ public:
     static bool capture(const Record& report,const SourceDescriptor& source) {
         if (!current_ || !isWarning(report.code)) return false;
         auto& context=current_->context_;
-        const auto index=static_cast<std::uint32_t>(report.code)-101u;
+        const auto index=warningIndex(report);
         if (!context.warnings[index].count) current_->sources_.push_back(source);
         recordWarning(&context,report);
         return true;
