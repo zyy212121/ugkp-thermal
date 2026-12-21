@@ -26,19 +26,7 @@ int compactResidentParticles
             return 1;
         }
 #endif
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        err = cub::DeviceSelect::If
-        (
-            s->compactSelectTempStorage,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate,
-            stream
-        );
+        err = selectActiveParticleIndices(s,s->compactSelectTempStorage,stream);
         if (err != cudaSuccess)
         {
             setLastError("CUB DeviceSelect active particle indices", err);

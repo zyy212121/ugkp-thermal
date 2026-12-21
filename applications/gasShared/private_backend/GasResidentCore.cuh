@@ -625,7 +625,6 @@ struct DeviceState
 #include "GpuContactAgeStorage.cuh"
 
 
-#include "../../../common/GpuActiveParticlePredicate.cuh"
 
 #ifdef UGKP_DEVELOPMENT_PROBES
 
@@ -940,6 +939,7 @@ void scrubHostCalculationScalars(DeviceState* s)
 #include "GpuBoundaryInjectionStorage.cuh"
 
 #include "operators/releaseParticleGasExchange.cuh"
+#include "../../../common/GpuActiveParticlePredicate.cuh"
 
 void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=nullptr)
 {
@@ -1631,66 +1631,10 @@ int allocateFields(DeviceState* s)
         return 1;
     }
 
-    cudaError_t scanErr = cub::DeviceScan::ExclusiveSum
-    (
-        nullptr,
-        s->cellScanTempBytes,
-        s->cellParticleCount,
-        s->cellParticleOffset,
-        s->nCells + 1
-    );
-    if (scanErr != cudaSuccess)
-    {
-        setLastError("query cell scan temporary storage", scanErr);
-        releaseState(s);
-        return 1;
-    }
-    if
-    (
-        allocate
-        (
-            s->cellScanTempStorage,
-            s->cellScanTempBytes,
-            "cudaMalloc strict cellScanTempStorage"
-        ) != 0
-    )
+    if (allocateParticleDirectoryScratch(s))
     {
         releaseState(s);
         return 1;
-    }
-    if (s->particleCapacity > 0)
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        cudaError_t selectErr = cub::DeviceSelect::If
-        (
-            nullptr,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate
-        );
-        if (selectErr != cudaSuccess)
-        {
-            setLastError("query particle DeviceSelect temporary storage", selectErr);
-            releaseState(s);
-            return 1;
-        }
-        if
-        (
-            allocate
-            (
-                s->compactSelectTempStorage,
-                s->compactSelectTempBytes,
-                "cudaMalloc strict compactSelectTempStorage"
-            ) != 0
-        )
-        {
-            releaseState(s);
-            return 1;
-        }
     }
     cudaError_t err =
         cudaMemset(s->particleCountDevice, 0, sizeof(int));
