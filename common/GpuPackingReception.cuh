@@ -630,11 +630,18 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     normal[0]=sign*s.planeNx[p]; normal[1]=sign*s.planeNy[p]; normal[2]=sign*s.planeNz[p];
                     const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
                     const double own=source.mobile+source.fixed;
+                    const double invOwn=own>0 ? 1./own : 0.;
+                    const double invTotal=1./total;
+                    constexpr bool wideMass=sizeof(*s.pm)>sizeof(float);
+                    const bool divideSource=Pressure || (wideMass && !isfinite(invOwn));
+                    const bool divideBed=Pressure || (wideMass && !isfinite(invTotal));
                     double scale=1;
                     for (int a=0;a<3;++a)
                     {
-                        const double v=u[a]+(own>0 ? source.impulse[a]/own : 0);
-                        const double b=bed.momentum[a]/total;
+                        const double recoil=own>0
+                            ? (divideSource ? source.impulse[a]/own : source.impulse[a]*invOwn) : 0.;
+                        const double v=u[a]+recoil;
+                        const double b=divideBed ? bed.momentum[a]/total : bed.momentum[a]*invTotal;
                         approach+=(v-b)*normal[a];
                         scale=fmax(scale,fmax(fabs(v),fabs(b)));
                     }
@@ -774,9 +781,11 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                 s.puxOld[i]-=dv*normal[0]; s.puyOld[i]-=dv*normal[1]; s.puzOld[i]-=dv*normal[2];
                 changed=true;
             }
-            wave.sync();
-            if constexpr(!Pressure)
+            if constexpr (Pressure) wave.sync();
+            else
             {
+                if (base+stride>=count) changed=wave.any(changed,r.bedSweep,sweep+1);
+                else wave.sync();
                 if(resetTrial)
                 {
                     auto& b=r.bed[target];
@@ -823,9 +832,9 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                 wave.sync();
             }
         }
-        if constexpr (!Pressure) { if (!wave.any(changed,r.bedSweep,sweep+1)) break; }
-        else wave.sync();
+        if constexpr (!Pressure) { if (!changed) break; }
     }
+    wave.sync();
     for (int k=tid;k<count;k+=stride)
     {
         const int entry=r.bucket[1+k];
@@ -1313,122 +1322,152 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
         r.exactFlightMassReady=false;
     }
     if (!r.queue[0]) return;
-    const PackingWave wave{gridDim.x>1 && r.largestReceiver>int(blockDim.x)*warpSize};
-    if (!wave.wide && blockIdx.x) return;
-    const int stride=wave.wide ? int(gridDim.x*blockDim.x) : int(blockDim.x);
+    const int singleLimit=2*int(blockDim.x);
+    const PackingWave team{gridDim.x>1 && r.largestReceiver>singleLimit};
+    if (!team.wide && blockIdx.x) return;
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
     constexpr int top=packingPriorityBits-packingSelectBits;
+    static_assert(packingPriorityBits<=32);
     const unsigned long long epoch=packingPriorityEpoch(s);
     const int lane=threadIdx.x%warpSize;
     __shared__ unsigned long long warpSums[packingSelectBins/32],local[packingSelectBins];
     __shared__ ugkp::PackingSelection single;
-    auto& q=wave.wide ? r.selection : single;
-    auto* bins=wave.wide ? r.credit : local;
-    if (!tid) q.count=r.queue[0];
-    if (wave.wide && tid<packingSelectBins && tid>=s.nCells) bins[tid]=0;
+    __shared__ unsigned int lowestKey[packingSelectBins],highestKey[packingSelectBins];
+    auto& requests=team.wide ? r.selection : single;
+    if (!tid) requests.count=r.queue[0];
+    if (team.wide && tid<packingSelectBins && tid>=s.nCells) r.credit[tid]=0;
     for (;;)
     {
         if (!tid)
         {
-            q.receiver=q.count ? pending[--q.count] : -1;
-            if (q.receiver>=0)
+            requests.receiver=requests.count ? pending[--requests.count] : -1;
+            if (requests.receiver>=0)
             {
-                onQueue[q.receiver]=0;
-                q.held=__longlong_as_double(atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+q.receiver),0ULL,0ULL));
+                onQueue[requests.receiver]=0;
+                requests.held=__longlong_as_double(atomicCAS(reinterpret_cast<unsigned long long*>(r.mass+requests.receiver),0ULL,0ULL));
             }
-            q.above=0;
-            q.threshold=0;
+            requests.above=0;
+            requests.threshold=0;
+            if (team.wide)
+            {
+                single.threshold=0;
+                single.above=0;
+            }
         }
-        wave.sync();
-        const int c=q.receiver;
+        team.sync();
+        const int c=requests.receiver;
         if (c<0) return;
         const int begin=r.arrivals[c],end=r.bucketEnd[c];
-        const double mass=q.held,limit=packingMassLimit(s,c);
+        const double mass=requests.held,limit=packingMassLimit(s,c);
         if (!(mass>limit) || begin==end)
         {
-            wave.sync();
+            team.sync();
             continue;
         }
-        const int scale=ilogb(mass)-61;
-        const double unit=ldexp(1.0,scale);
-        for (int shift=top;;shift-=packingSelectBits)
+        const PackingWave wave{team.wide && end-begin>singleLimit};
+        if (wave.wide || !blockIdx.x)
         {
-            if (!wave.wide)
+            const int stride=wave.wide ? int(gridDim.x*blockDim.x) : int(blockDim.x);
+            auto& q=wave.wide ? requests : single;
+            auto* bins=wave.wide ? r.credit : local;
+            const int scale=ilogb(mass)-61;
+            const double unit=ldexp(1.0,scale);
+            for (int shift=top;;shift-=packingSelectBits)
             {
-                if (tid<packingSelectBins) bins[tid]=0;
-                __syncthreads();
+                if (!wave.wide)
+                {
+                    bins[tid]=0;
+                    lowestKey[tid]=0xffffffffu;
+                    highestKey[tid]=0;
+                    __syncthreads();
+                }
+                const auto range=q.threshold>>(shift+packingSelectBits);
+                for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
+                {
+                    const int i=r.bucket[k];
+                    if (r.next[i]==ugkp::PackingReception::denied) continue;
+                    const auto key=packingArrivalPriority(s,i,epoch);
+                    if (key>>(shift+packingSelectBits)!=range) continue;
+                    const int bin=int(key>>shift)&(packingSelectBins-1);
+                    addPackingSelectBin(bins,bin,packingMassUnits(s.pm[i],scale));
+                    if (!wave.wide && shift)
+                    {
+                        atomicMin(lowestKey+bin,static_cast<unsigned>(key));
+                        atomicMax(highestKey+bin,static_cast<unsigned>(key));
+                    }
+                }
+                wave.sync();
+                if (!blockIdx.x)
+                {
+                    unsigned long long item=0,suffix=0;
+                    if (tid<packingSelectBins)
+                    {
+                        item=suffix=bins[tid];
+                        if (wave.wide) bins[tid]=0;
+                        for (int step=1;step<warpSize;step*=2)
+                        {
+                            const unsigned long long other=__shfl_down_sync(0xffffffffu,suffix,step);
+                            if (lane+step<warpSize) suffix+=other;
+                        }
+                        if (!lane) warpSums[tid/warpSize]=suffix;
+                    }
+                    __syncthreads();
+                    bool fits=false;
+                    if (tid<packingSelectBins)
+                    {
+                        for (int w=tid/warpSize+1;w<packingSelectBins/warpSize;++w) suffix+=warpSums[w];
+                        fits=packingReceiverFits(mass,q.above+suffix,unit,limit);
+                    }
+                    const int accepted=__syncthreads_count(fits);
+                    if (tid==max(accepted,1)-1)
+                    {
+                        q.chosen=q.above+suffix;
+                        q.done=!accepted;
+                        if (accepted)
+                        {
+                            q.threshold|=static_cast<unsigned long long>(accepted-1)<<shift;
+                            q.above+=suffix-item;
+                            if (!wave.wide && shift)
+                            {
+                                const unsigned lower=lowestKey[tid],upper=highestKey[tid];
+                                if (lower==upper)
+                                {
+                                    q.threshold=upper;
+                                    q.done=true;
+                                }
+                            }
+                        }
+                    }
+                }
+                wave.sync();
+                if (q.done || !shift) break;
             }
-            const auto range=q.threshold>>(shift+packingSelectBits);
+            const unsigned long long cut=q.threshold;
             for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
             {
                 const int i=r.bucket[k];
-                if (r.next[i]==ugkp::PackingReception::denied) continue;
-                const auto key=packingArrivalPriority(s,i,epoch);
-                if (key>>(shift+packingSelectBits)!=range) continue;
-                addPackingSelectBin(bins,int(key>>shift)&(packingSelectBins-1),packingMassUnits(s.pm[i],scale));
+                if (r.next[i]==ugkp::PackingReception::denied || packingArrivalPriority(s,i,epoch)<cut) continue;
+                r.crossings[1+i]=c;
+                r.next[i]=ugkp::PackingReception::denied;
+                addPackingSelectBin(r.credit,s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
             }
             wave.sync();
-            if (!blockIdx.x)
+            for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
             {
-                unsigned long long item=0,suffix=0;
-                if (tid<packingSelectBins)
-                {
-                    item=suffix=bins[tid];
-                    if (wave.wide) bins[tid]=0;
-                    for (int step=1;step<warpSize;step*=2)
-                    {
-                        const unsigned long long other=__shfl_down_sync(0xffffffffu,suffix,step);
-                        if (lane+step<warpSize) suffix+=other;
-                    }
-                    if (!lane) warpSums[tid/warpSize]=suffix;
-                }
-                __syncthreads();
-                bool fits=false;
-                if (tid<packingSelectBins)
-                {
-                    for (int w=tid/warpSize+1;w<packingSelectBins/warpSize;++w) suffix+=warpSums[w];
-                    fits=packingReceiverFits(mass,q.above+suffix,unit,limit);
-                }
-                const int accepted=__syncthreads_count(fits);
-                if (tid==max(accepted,1)-1)
-                {
-                    q.chosen=q.above+suffix;
-                    q.done=!accepted;
-                    if (accepted)
-                    {
-                        q.threshold|=static_cast<unsigned long long>(accepted-1)<<shift;
-                        q.above+=suffix-item;
-                    }
-                }
+                const int i=r.bucket[k];
+                if (packingArrivalPriority(s,i,epoch)<cut) continue;
+                const int donor=s.pCellId[i];
+                if (!particleGroupLeader(donor)) continue;
+                const unsigned long long units=atomicExch(r.credit+donor,0ULL);
+                if (units)
+                    creditPackingDonor(s,donor,__dmul_ru(__ull2double_ru(units),unit),pending,onQueue,requests.count);
             }
-            wave.sync();
-            if (q.done || !shift) break;
+            if (!tid)
+                modifyPackingMass(r.mass+c,-__dmul_rd(__ull2double_rd(q.chosen),unit),
+                    std::numeric_limits<double>::infinity());
         }
-        const unsigned long long cut=q.threshold;
-        for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
-        {
-            const int i=r.bucket[k];
-            if (r.next[i]==ugkp::PackingReception::denied || packingArrivalPriority(s,i,epoch)<cut) continue;
-            r.crossings[1+i]=c;
-            r.next[i]=ugkp::PackingReception::denied;
-            addPackingSelectBin(r.credit,s.pCellId[i],packingMassUnits<true>(s.pm[i],scale));
-        }
-        wave.sync();
-        for (long long k=begin+static_cast<long long>(tid);k<end;k+=stride)
-        {
-            const int i=r.bucket[k];
-            if (packingArrivalPriority(s,i,epoch)<cut) continue;
-            const int donor=s.pCellId[i];
-            if (!particleGroupLeader(donor)) continue;
-            const unsigned long long units=atomicExch(r.credit+donor,0ULL);
-            if (units)
-                creditPackingDonor(s,donor,__dmul_ru(__ull2double_ru(units),unit),pending,onQueue,q.count);
-        }
-        if (!tid)
-            modifyPackingMass(r.mass+c,-__dmul_rd(__ull2double_rd(q.chosen),unit),
-                std::numeric_limits<double>::infinity());
-        wave.sync();
+        team.sync();
     }
 }
 

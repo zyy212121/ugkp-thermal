@@ -32,15 +32,19 @@ __device__ inline void packingMassBitRange(Real mass,int& low,int& high)
     high=max(high,unit+last);
 }
 
-__device__ __forceinline__ void appendPackingFlight(int* list,int i)
+__device__ __forceinline__ int reservePackingWarpSlot(int* count,unsigned active)
 {
-    const unsigned active=__activemask();
     const unsigned lane=threadIdx.x%warpSize;
     const int leader=__ffs(active)-1;
     int start=0;
-    if (int(lane)==leader) start=atomicAdd(list,__popc(active));
+    if (int(lane)==leader) start=atomicAdd(count,__popc(active));
     start=__shfl_sync(active,start,leader);
-    list[1+start+__popc(active&((1u<<lane)-1))]=i;
+    return start+__popc(active&((1u<<lane)-1));
+}
+
+__device__ __forceinline__ void appendPackingFlight(int* list,int i)
+{
+    list[1+reservePackingWarpSlot(list,__activemask())]=i;
 }
 
 template<class State>

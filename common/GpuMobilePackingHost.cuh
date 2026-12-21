@@ -12,7 +12,7 @@ __global__ void resolvePackingReceivers(DeviceState*);
 template<bool Pressure> __global__ void solvePackingBedKernel(DeviceState*,GpuTime);
 
 template<class K>
-inline int packingResidentGrid(K kernel,int threads,int& blocks)
+inline int packingResidentGrid(K kernel,int threads,int& blocks,int maxResident=0)
 {
     ugkp::gpu::KernelResources resources;
     const auto e=ugkp::gpu::kernelResources(kernel,threads,0,resources);
@@ -23,7 +23,7 @@ inline int packingResidentGrid(K kernel,int threads,int& blocks)
         else setLastErrorText("zero occupancy in packing cooperative kernel");
         return 1;
     }
-    blocks=resources.multiprocessors*resident;
+    blocks=resources.multiprocessors*(maxResident ? std::min(resident,maxResident) : resident);
     return 0;
 }
 
@@ -45,7 +45,7 @@ inline int configureMobilePackingGrid(DeviceState* s)
                s->reductionBlockThreads,s->mobilePackingCooperativeGrid)
         || packingResidentGrid(solvePackingBedKernel<false>,packingBedThreads,s->reception.bedGrid[0])
         || packingResidentGrid(solvePackingBedKernel<true>,packingBedThreads,s->reception.bedGrid[1])
-        || packingResidentGrid(resolvePackingReceivers,ugkp::PackingReception::selectBins,s->reception.resolveGrid);
+        || packingResidentGrid(resolvePackingReceivers,ugkp::PackingReception::selectBins,s->reception.resolveGrid,2);
 }
 
 inline int beginMobilePackingPass(DeviceState* s,GasHostPolicy::Time dt,int block,cudaStream_t stream)

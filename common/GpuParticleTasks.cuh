@@ -19,5 +19,5 @@ struct PackingTileTask
 {
     int workIndex;
     ReductionTileRange range;
-    int side;
+    int orientedPlane;
 };

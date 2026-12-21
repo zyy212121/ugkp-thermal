@@ -374,46 +374,56 @@ __device__ GpuReal packingRealizedParcelGain
     const auto cap=packingEndpoint(s,kick,dt,maximum);
     GpuReal gain=GPU_R(0.0);
     auto current=free;
+    int contacts=0;
+    bool recoil=false;
+    unsigned targets=0;
+    const bool cached=end-begin<=std::numeric_limits<unsigned>::digits;
+    int checkEnd=end;
     // A failed constraint proves that no admissible gain precedes its next
     // satisfying rank. Recheck earlier faces after advancing the gain.
     for (;;)
     {
         const auto previous=gain;
-        int contacts=0;
-        bool recoil=false;
-        for (int plane=begin; plane<end; ++plane)
+        int lastUpdate=begin;
+        for (int plane=begin; plane<checkEnd; ++plane)
         {
-            const int face=s.cellFaceId[plane];
-            const bool freeOutside=packingDistance(s,plane,free)>tol;
-            const auto flux=s.solidPressurePhiMomX[face];
-            bool target=freeOutside;
-            if (flux!=0 && ((flux>0)==(s.faceOwner[face]==cell))!=freeOutside)
+            bool target;
+            bool freeOutside=false;
+            if (previous>0 && cached)
+                target=(targets>>(plane-begin))&1u;
+            else
             {
-                // Only this face's trial paid for an extra directed crossing.
-                // A smaller gain from a different face can cross a rounded
-                // oblique plane even when the approved trial did not.
-                const GpuReal approved = s.packingFaceResponse[face];
-                const auto endpoint = approved == maximum
-                    ? cap : packingEndpoint(s, kick, dt, approved);
-                target = packingDistance(s, plane, endpoint) > tol;
-            }
-            // Count the complete active set, including faces already satisfied
-            // by an earlier plane. Only the final, unchanged pass is binding.
-            if (target!=freeOutside)
-            {
-                if (!contacts)
+                const int face=s.cellFaceId[plane];
+                freeOutside=packingDistance(s,plane,free)>tol;
+                const auto flux=s.solidPressurePhiMomX[face];
+                target=freeOutside;
+                if (flux!=0 && ((flux>0)==(s.faceOwner[face]==cell))!=freeOutside)
                 {
-                    contactPlane=freeOutside ? plane : ~plane;
-                    contacts=1;
+                    // Only this face's trial paid for an extra directed crossing.
+                    // A smaller gain from a different face can cross a rounded
+                    // oblique plane even when the approved trial did not.
+                    const GpuReal approved = s.packingFaceResponse[face];
+                    const auto endpoint = approved == maximum
+                        ? cap : packingEndpoint(s, kick, dt, approved);
+                    target = packingDistance(s, plane, endpoint) > tol;
                 }
-                else if (contacts==1)
+                if (cached && target) targets|=1u<<(plane-begin);
+                if (previous==0 && target!=freeOutside)
                 {
-                    const int q=contactPlane<0 ? ~contactPlane : contactPlane;
-                    if (!packingSamePlane(s,plane,q)
-                        || (freeOutside && s.cellFaceNeighbor[plane]!=s.cellFaceNeighbor[q]))
-                        ++contacts;
+                    if (!contacts)
+                    {
+                        contactPlane=freeOutside ? plane : ~plane;
+                        contacts=1;
+                    }
+                    else if (contacts==1)
+                    {
+                        const int q=contactPlane<0 ? ~contactPlane : contactPlane;
+                        if (!packingSamePlane(s,plane,q)
+                            || (freeOutside && s.cellFaceNeighbor[plane]!=s.cellFaceNeighbor[q]))
+                            ++contacts;
+                    }
+                    recoil|=!freeOutside;
                 }
-                recoil|=!freeOutside;
             }
             if ((gain==0 ? freeOutside : packingDistance(s,plane,current)>tol)==target) continue;
             if (!(gain<maximum)) return GPU_R(0.0);
@@ -421,7 +431,10 @@ __device__ GpuReal packingRealizedParcelGain
             if (gain<0) return gain;
             if (!(gain>0)) return GPU_R(0.0);
             current=packingEndpoint(s,kick,dt,gain);
+            lastUpdate=plane+1;
+            checkEnd=end;
         }
+        checkEnd=lastUpdate;
         if (gain==previous)
         {
             joint=contacts>1;
@@ -433,8 +446,10 @@ __device__ GpuReal packingRealizedParcelGain
                 +GPU_R(4.0)*std::numeric_limits<GpuReal>::epsilon()));
             const auto trial=packingEndpoint(s,kick,dt,guard);
             for (int p=begin;p<end;++p)
-                if ((packingDistance(s,p,current)>tol)!=(packingDistance(s,p,trial)>tol))
-                    return gain;
+            {
+                const bool expected=cached ? ((targets>>(p-begin))&1u)!=0 : packingDistance(s,p,current)>tol;
+                if (expected!=(packingDistance(s,p,trial)>tol)) return gain;
+            }
             return guard;
         }
     }
@@ -487,10 +502,11 @@ struct PackingFaceSide
     GPU_OPERATOR_GEOMETRY tolerance;
 };
 
-__device__ PackingFaceSide packingFaceSide(const DeviceState& s, int face, int side)
+__device__ PackingFaceSide packingFaceSide(const DeviceState& s, int face, int orientedPlane)
 {
-    const int c = side == 0 ? s.faceOwner[face] : s.faceNeighbour[face];
-    return {packingCellPlane(s, c, face), (s.solidPressurePhiMomX[face] > 0) == (side == 0),
+    const bool owner = orientedPlane >= 0;
+    const int c = owner ? s.faceOwner[face] : s.faceNeighbour[face];
+    return {owner ? orientedPlane : ~orientedPlane, (s.solidPressurePhiMomX[face] > 0) == owner,
         cellClassificationTolerance(s, c)};
 }
 
@@ -514,7 +530,7 @@ __device__ GpuReal packingTileUnitMass
     GpuReal budget, GpuReal* partials, bool& weighted
 )
 {
-    const PackingFaceSide side = packingFaceSide(s, face, task.side);
+    const PackingFaceSide side = packingFaceSide(s, face, task.orientedPlane);
     GpuReal mass[1] = {};
     bool light = false;
     for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
@@ -540,7 +556,7 @@ __device__ void packingTileSectionMass
     GpuReal (&mass)[packingSectionNodes], bool& constant
 )
 {
-    const PackingFaceSide side = packingFaceSide(s, face, task.side);
+    const PackingFaceSide side = packingFaceSide(s, face, task.orientedPlane);
     const GpuReal width = upper - lower;
     #pragma unroll
     for (int j = 0; j < packingSectionNodes; ++j) mass[j] = GPU_R(0.0);
