@@ -363,12 +363,12 @@ __device__ __noinline__ void queueJointPackingPressure
     r.bucket[1+atomicAdd(r.bedActive,1)]=i;
 }
 
-__device__ void applyMobilePackingCorrectionToParticleDevice
+__device__ bool applyMobilePackingCorrectionToParticleDevice
 (
-    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt, int slot
+    DeviceState& s, const PackingParcelKick<GpuReal>& kick, const GpuTime dt, int slot, bool wide
 )
 {
-    if (kick.dx == 0 && kick.dy == 0 && kick.dz == 0) return;
+    if (kick.dx == 0 && kick.dy == 0 && kick.dz == 0) return false;
     const int i = kick.particle;
     const int c = s.pCellId[i];
     GpuReal gain = GPU_R(1.0);
@@ -388,13 +388,14 @@ __device__ void applyMobilePackingCorrectionToParticleDevice
     }
     int contact=0;
     bool joint=false;
-    const auto realized=packingRealizedParcelGain(s,kick,c,dt,gain,contact,joint);
-    if (joint)
+    const auto realized=packingRealizedParcelGain(s,kick,c,dt,gain,contact,joint,wide);
+    if (realized<0) return true;
+    if (!wide || threadIdx.x%warpSize==0)
     {
-        queueJointPackingPressure(s,slot,c,dt,realized);
-        return;
+        if (joint) queueJointPackingPressure(s,slot,c,dt,realized);
+        else queuePackingPressureImpulse(s,kick,c,dt,gain,realized,contact);
     }
-    queuePackingPressureImpulse(s,kick,c,dt,gain,realized,contact);
+    return false;
 }
 
 // Predict the full Jacobi history with zero off-diagonal pressure. Accept it
@@ -911,10 +912,24 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     for (int t = blockIdx.x; t < cellTaskEnd; t += gridDim.x)
     {
         const PackingTileTask task = s.packingTasks[t];
-        for (int k = task.range.begin + threadIdx.x; k < task.range.end; k += blockDim.x)
+        const int lane=threadIdx.x%warpSize;
+        for (int start=task.range.begin+int(threadIdx.x)-lane;start<task.range.end;start+=blockDim.x)
         {
-            const auto kick = s.packingParcelKicks[k];
-            if (kick.particle >= 0) applyMobilePackingCorrectionToParticleDevice(s, kick, dt, k);
+            const int k=start+lane;
+            bool defer=false;
+            if (k<task.range.end)
+            {
+                const auto kick=s.packingParcelKicks[k];
+                if (kick.particle>=0) defer=applyMobilePackingCorrectionToParticleDevice(s,kick,dt,k,false);
+            }
+            unsigned pending=__ballot_sync(0xffffffffu,defer);
+            while (pending)
+            {
+                const int slot=start+__ffs(pending)-1;
+                const auto kick=s.packingParcelKicks[slot];
+                applyMobilePackingCorrectionToParticleDevice(s,kick,dt,slot,true);
+                pending&=pending-1;
+            }
         }
     }
 }
