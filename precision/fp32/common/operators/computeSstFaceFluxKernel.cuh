@@ -462,7 +462,7 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
         f >= s.nInternalFaces
      &&
         (
-            (s.riemannBoundaryKind[f] == 1 && !ugkwp::gasMovingGeometry(s))
+            (s.riemannBoundaryKind[f] == 1 && !ugkwp::gasSlipSweepResolved(s,f,own))
          || s.riemannBoundaryKind[f] == 3
          || s.riemannBoundaryKind[f] == 4
         )

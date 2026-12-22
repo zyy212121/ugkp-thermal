@@ -263,6 +263,19 @@ UGKWP_GAS_HD inline bool gasMovingGeometry(const State& state)
     return false;
 }
 
+template<class State>
+UGKWP_GAS_HD inline bool gasSlipSweepResolved(const State& state,int face,int owner)
+{
+    if constexpr(GasGeometryCapability<State>::value){
+        const auto& g=state.gasGeometry;
+        if(!g.enabled)return false;
+        if(!g.faceSweptVolume || !g.oldVolume)return true;
+        using Geometry=std::decay_t<decltype(g.faceSweptVolume[face])>;
+        return !(std::fabs(g.faceSweptVolume[face])<=std::numeric_limits<Geometry>::epsilon()*g.oldVolume[owner]);
+    }
+    return false;
+}
+
 
 
 

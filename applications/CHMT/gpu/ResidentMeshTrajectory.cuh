@@ -22,7 +22,8 @@ __global__ void samplePointProgram(int count,const Point* current,const Point* k
     const auto a=knots[std::size_t(position.lower)*count+i];previous[i]=current[i];
     if(position.lower==position.upper){endpoint[i]=a;return;}
     const auto b=knots[std::size_t(position.upper)*count+i];
-    endpoint[i]={interpolateGasWallValue(a.x,b.x,position.alpha),interpolateGasWallValue(a.y,b.y,position.alpha),interpolateGasWallValue(a.z,b.z,position.alpha)};
+    const double u=position.alpha;
+    endpoint[i]={::fma(u,b.x-a.x,a.x),::fma(u,b.y-a.y,a.y),::fma(u,b.z-a.z,a.z)};
 }
 __global__ void acceptPointTrajectory(int count,const Point* endpoint,Point* current,
     const ugkp::gpu::geometry::StageGeometryStatus* status,ugkp::diagnostics::DeviceContext* diagnostics){
