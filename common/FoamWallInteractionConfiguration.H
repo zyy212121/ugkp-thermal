@@ -1,8 +1,6 @@
 #pragma once
 #include "dictionary.H"
 #include "wall/ParticleWallState.H"
-#include "token.H"
-#include <initializer_list>
 #include "wall/ShearDetachmentLaw.H"
 namespace Foam {
 inline gpuThermal::ParticleWallInteractionModel readWallInteractionModel
@@ -23,14 +21,6 @@ inline gpuThermal::ParticleWallInteractionModel readWallInteractionModel
     if (model.found("sommerfeldThreshold") || model.found("pinningThicknessFraction"))
         WarningInFunction << "Obsolete sommerfeldThreshold and pinningThicknessFraction are ignored. "
             << "coldWall1D allows deposition. Use reboundContact for rebound-only contact." << nl;
-    for (const char* key : {"adhesionEnergyEfficiency", "adhesionEnergyScale"})
-    {
-        if (!model.found(key)) continue;
-        const ITstream& tokens=model.lookup(key);
-        if (!(tokens.size()==1 && tokens[0].isWord() && tokens[0].wordToken()=="false"))
-            FatalIOErrorInFunction(model) << "Collision detachment has been removed. Remove "
-                << key << " or set it to false. shearDetachment is independent." << exit(FatalIOError);
-    }
     const word name = model.lookupOrDefault<word>("wallInteractionModel", "coldWall1D");
     if (name == "reboundContact") return gpuThermal::particleWallReboundContact;
     if (name == "coldWall1D" || name == "solidifyingDeposition")
