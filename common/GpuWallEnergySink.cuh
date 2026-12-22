@@ -7,9 +7,8 @@
 #include "gasTransport/PositiveInventory.H"
 #include "gasTransport/WallHeatExposure.H"
 
-template<class State, class = void> struct HasBoundaryHeatPower : std::false_type {};
-template<class State> struct HasBoundaryHeatPower<State,
-    std::void_t<decltype(std::declval<State>().boundaryHeatPower)>> : std::true_type {};
+using ugkwp::HasBoundaryHeatPower;
+using ugkwp::usesExplicitWallHeat;
 
 template<class State,class Vector>
 __device__ __forceinline__ void storeBoundaryShear(const State& s,int f,int kind,
@@ -23,19 +22,6 @@ __device__ __forceinline__ void storeBoundaryShear(const State& s,int f,int kind
             const auto z=traction.x*n.y-traction.y*n.x;
             s.boundaryShear[f-s.nInternalFaces]=sqrt(x*x+y*y+z*z);
         }
-}
-
-// ODE and projected faces supply a complete conservative exchange of their own.
-template<class State>
-__device__ __forceinline__ bool usesExplicitWallHeat(const State& s, int f)
-{
-    if (!ugkwp::wallUsesContactArea(s, f) || s.riemannBoundaryKind[f] != 2
-        || (s.facePeriodicPair && s.facePeriodicPair[f] >= 0)
-        || ugkwp::gasBoundaryLayerFaceSlot(s, f) >= 0) return false;
-    const auto& projection = s.gasBoundaryLayerModel.conservative;
-    if (projection.enabled && projection.faceSlot[f] >= 0)
-        return !projection.active[projection.faceSlot[f]];
-    return true;
 }
 
 template<class State, class Real>

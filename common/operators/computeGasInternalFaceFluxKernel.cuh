@@ -53,7 +53,7 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
             if (usesExplicitWallHeat(s, f)) wallHeat = &power;
         }
     }
-    computeRiemannGasFaceFluxDevice<IncludeTurbulence>
+    if (!computeRiemannGasFaceFluxDevice<IncludeTurbulence>
     (
         s,
         f,
@@ -62,7 +62,17 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
         s.gasPhiRhoUy[f],
         s.gasPhiRhoUz[f],
         s.gasPhiRhoE[f], nativeRefinement, false, wallHeat
-    );
+    )) return;
+    if constexpr (HasBoundaryHeatPower<GasState>::value && ugkwp::GasStateTraits<GasState>::speciesCount==1)
+    {
+        if (!wallHeat) return;
+        const int slot=ugkwp::gasBoundaryLayerFaceSlot(s,f);
+        if (slot<0) return;
+        const auto q=s.gasBoundaryLayerModel.output[slot].conductiveHeatFlux;
+        *wallHeat=-gasWallExposedAreaFraction(s,f)*q*s.magSf[f];
+        if (!finiteDevice(*wallHeat))
+            ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);
+    }
 }
 
 template<class GasState>
