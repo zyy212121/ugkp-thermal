@@ -108,7 +108,6 @@ using ParticleFaceKinds = ugkp::particleTracking::ThermalFaceKinds;
 #include "../gpu/GpuCouplingMath.H"
 #include "GpuParticleRadiationMath.H"
 #include "../wall/GpuParticleWallContactHeat.H"
-#include "../wall/GpuCapillaryDetachment.H"
 #include "../wall/GpuFiniteWallContact.H"
 #include "../wall/GpuColdWallSolidification.H"
 #include "../wall/GpuColdWallThermalCarry.cuh"
@@ -371,7 +370,7 @@ struct DeviceState
     unsigned char* particleStuckCandidateMask = nullptr;
     GpuWallEnergy* particleWallDepositedEnergy = nullptr;
     GpuWallEnergy* particleWallReflectedEnergy = nullptr;
-    static constexpr int heldOffset=9, releasedOffset=heldOffset+5, carryOffset=releasedOffset+5;
+    static constexpr int heldOffset=9, carryOffset=heldOffset+5;
     static constexpr int wallTotalsCount=carryOffset+4;
     double* rejectedImpactTotals = nullptr;
     GpuReal* particleWallLensArea = nullptr;
@@ -382,8 +381,6 @@ struct DeviceState
     int particleStuckModelConfigured = 0;
     int particleWallHeatTransferEnabled = 0;
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
-    GpuReal particleWallInverseAdhesionEfficiency = GPU_R(1.0);
-    int particleWallAdhesionDetachment = 1;
     GpuReal particleWallCapEnergy = 0;
     GpuReal particleWallContactAngleCosine =
         std::cos(GPU_R(145.0)*OfPi/GPU_R(180.0));
@@ -393,7 +390,6 @@ struct DeviceState
     int coldWallSolidificationEnabled = 0;
     Foam::gpuThermal::ColdWallSolidificationParameters
         coldWallSolidificationParameters{};
-    GpuReal* finiteContactRateTable = nullptr;
     int* gasBoundaryKind = nullptr;
     int* gasBoundaryRhoFix = nullptr;
     int* gasBoundaryUFix = nullptr;
@@ -1126,7 +1122,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasFluxPositivityScale);
     release(s->gasHllcAdcSensor);
     release(s->particleStuckCandidateMask);
-    release(s->finiteContactRateTable);
     release(s->pColdHandle); release(s->compactPColdHandle);
     release(s->coldFreeHandles); release(s->coldFreeCounts);
     release(s->pColdNodeSpecificEnthalpy);
@@ -1145,11 +1140,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
                 totals[0],totals[1],totals[2],totals[3],totals[4],totals[5],totals[6]);
             if (totals[7] != 0 || totals[8] != 0)
                 std::fprintf(stderr,"COLD_WALL_CONTACT wall_work_J=%.12g entrained_J=%.12g\n",totals[7],totals[8]);
-            for(const int offset : {DeviceState::heldOffset,DeviceState::releasedOffset}){
-                const auto* q=totals+offset;
+            {
+                const auto* q=totals+DeviceState::heldOffset;
                 if(q[0]!=0 || q[1]!=0 || q[2]!=0 || q[3]!=0 || q[4]!=0)
-                    std::fprintf(stderr,"WALL_COLLISION state=%s support_impulse_Ns=(%.12g %.12g %.12g) particle_heat_J=%.12g wall_work_J=%.12g\n",
-                        offset==DeviceState::heldOffset?"held":"released",q[0],q[1],q[2],q[3],q[4]);
+                    std::fprintf(stderr,"WALL_COLLISION state=held support_impulse_Ns=(%.12g %.12g %.12g) particle_heat_J=%.12g wall_work_J=%.12g\n",
+                        q[0],q[1],q[2],q[3],q[4]);
             }
             const auto* carry=totals+DeviceState::carryOffset;
             if(carry[3]!=0)std::fprintf(stderr,"WALL_COLLISION entrained_Ns=(%.12g %.12g %.12g) entrained_J=%.12g\n",
@@ -4623,7 +4618,6 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
     }
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
         gas.nFaces,contactModels.data(),wall.heatTransfer,wall.acceptanceCoverage,
-        wall.adhesionEnergyEfficiency,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
         wall.solidThermalConductivity,wall.interfaceResistance,nullptr))) {
         ugkwpGpuResidentStrictRelease(handle);return 1;
@@ -5347,7 +5341,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     const unsigned char* candidateFaceMask,
     int heatTransferEnabled,
     double acceptanceCoverageWire,
-    double adhesionEnergyEfficiencyWire,
     double contactAngleDegreeWire,
     int wallTransientResistance,
     int nonlinearIterations,
@@ -5369,19 +5362,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
        && contactCosine > -1 && contactCosine < 1))
     {
         setLastErrorText("contactAngleDegree must be between 0 and 180 with a resolvable contact footprint");
-        return 1;
-    }
-    const bool adhesionDisabled = adhesionEnergyEfficiencyWire == std::numeric_limits<double>::infinity();
-    if (!adhesionDisabled && !(adhesionEnergyEfficiencyWire > 0 && adhesionEnergyEfficiencyWire <= 1))
-    {
-        setLastErrorText("adhesionEnergyEfficiency must be false or in (0,1]");
-        return 1;
-    }
-    const GpuReal inverseAdhesionEfficiency =
-        adhesionDisabled ? GPU_R(1) : static_cast<GpuReal>(1.0/adhesionEnergyEfficiencyWire);
-    if (!std::isfinite(inverseAdhesionEfficiency))
-    {
-        setLastErrorText("1/adhesionEnergyEfficiency must be representable");
         return 1;
     }
     const GpuReal solidThermalConductivityWmK = static_cast<GpuReal>(solidThermalConductivityWmKWire);
@@ -5455,7 +5435,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     constexpr unsigned short representedAreaInit = 1;
     constexpr unsigned short areaScaleInit = 2;
     constexpr unsigned short rejectedImpactInit = 0x200;
-    constexpr unsigned short finiteContactTableInit = 8;
     constexpr unsigned short coldNodeSpecificEnthalpyInit = 16;
     constexpr unsigned short coldRingSolidMassInit = 32;
     constexpr unsigned short coldFrozenAreaInit = 64;
@@ -5507,7 +5486,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     GpuReal*& representedArea = s->particleWallOccupiedContactArea;
     GpuReal*& areaScale = s->particleWallContactAreaScale;
     GpuReal*& wallEffusivityByFace = s->particleWallEffusivityByFace;
-    GpuReal*& finiteContactTable = s->finiteContactRateTable;
     GpuReal*& coldNodeSpecificEnthalpy = s->pColdNodeSpecificEnthalpy;
     GpuReal*& coldRingSolidMass = s->pColdRingSolidMass;
     GpuReal*& coldFrozenArea = s->pColdFrozenArea;
@@ -5535,12 +5513,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
                 acquire(depositedWallEnergy, 2*static_cast<size_t>(nFaces), "cudaMalloc deposited-particle wall energy ledger", depositedWallEnergyInit) != 0
              || acquire(reflectedWallEnergy, 2*static_cast<size_t>(nFaces), "cudaMalloc reflected-particle wall energy ledger", reflectedWallEnergyInit) != 0
              || acquireParticleWallEffusivity(s, static_cast<size_t>(nFaces)) != 0
-             || acquire(finiteContactTable, static_cast<size_t>
-                    (
-                        Foam::gpuThermal::finiteContactTimeTableSize
-                       *Foam::gpuThermal::finiteContactDamageTableSize
-                       *Foam::gpuThermal::finiteContactPeakTableSize
-                    ), "cudaMalloc finite-contact rate table", finiteContactTableInit) != 0
             )
         )
     )
@@ -5611,30 +5583,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     }
     if (heatTransferEnabled != 0)
     {
-        if (pending(finiteContactTableInit))
-        {
-            std::vector<GpuReal> hostFiniteContactTable
-            (
-                static_cast<size_t>
-                (
-                    Foam::gpuThermal::finiteContactTimeTableSize
-                   *Foam::gpuThermal::finiteContactDamageTableSize
-                   *Foam::gpuThermal::finiteContactPeakTableSize
-                )
-            );
-            Foam::gpuThermal::buildFiniteContactRateTable
-            (
-                hostFiniteContactTable.data()
-            );
-            if
-            (
-                initialiseCopy(finiteContactTable, hostFiniteContactTable.data(), hostFiniteContactTable.size(), "cudaMemcpy finite-contact rate table", finiteContactTableInit) != 0
-            )
-            {
-
-                return 1;
-            }
-        }
         const cudaError_t depositedEnergyErr = initialise(depositedWallEnergy, 2*static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), depositedWallEnergyInit);
         const cudaError_t reflectedEnergyErr = initialise(reflectedWallEnergy, 2*static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), reflectedWallEnergyInit);
         const cudaError_t areaErr = initialise(representedArea, static_cast<size_t>(nFaces)*sizeof(*representedArea), representedAreaInit);
@@ -5680,7 +5628,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->particleWallOccupiedContactArea = representedArea;
     s->particleWallContactAreaScale = areaScale;
     s->particleWallEffusivityByFace = wallEffusivityByFace;
-    s->finiteContactRateTable = finiteContactTable;
     s->pColdNodeSpecificEnthalpy = coldNodeSpecificEnthalpy;
     s->pColdRingSolidMass = coldRingSolidMass;
     s->pColdFrozenArea = coldFrozenArea;
@@ -5702,8 +5649,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->particleWallHeatTransferEnabled = heatTransferEnabled;
     if (configureTrackingWorkGrid(s) != 0) return 1;
     s->particleWallAcceptanceCoverage = acceptanceCoverage;
-    s->particleWallAdhesionDetachment = adhesionDisabled ? 0 : 1;
-    s->particleWallInverseAdhesionEfficiency = inverseAdhesionEfficiency;
     s->particleWallContactAngleCosine = contactCosine;
     s->particleWallCapEnergy = GpuReal(Foam::gpuThermal::coldWallCapEnergy(cosine));
     if

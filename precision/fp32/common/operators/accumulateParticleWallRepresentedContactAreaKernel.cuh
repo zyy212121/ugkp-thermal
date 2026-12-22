@@ -57,8 +57,6 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
                 static_cast<GPU_OPERATOR_GEOMETRY>(s.pContactMaximumArea[i]);
             const GPU_OPERATOR_GEOMETRY peakTimeFraction =
                 static_cast<GPU_OPERATOR_GEOMETRY>(s.pContactPeakFraction[i]);
-            const GPU_OPERATOR_GEOMETRY damageArea =
-                static_cast<GPU_OPERATOR_GEOMETRY>(s.pDepositionArea[i]);
             const GPU_OPERATOR_TIME age =
                 clampRange(finiteOr(particleContactAgeStorage(s, i, 0), GPU_OPERATOR_TIME(0)), GPU_OPERATOR_TIME(0), duration);
 
@@ -77,7 +75,7 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
               : GPU_OPERATOR_G(0.0);
             physicalContactArea = clampMin
             (
-                fmax(kinematicArea, frozenArea) - damageArea,
+                fmax(kinematicArea, frozenArea),
                 GPU_OPERATOR_G(0.0)
             );
 

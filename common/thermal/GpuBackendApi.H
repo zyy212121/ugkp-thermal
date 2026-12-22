@@ -61,7 +61,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     void* handle, int nFaces, const unsigned char* candidateFaceMask,
     int heatTransferEnabled,
     double acceptanceCoverage,
-    double adhesionEnergyEfficiency,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,

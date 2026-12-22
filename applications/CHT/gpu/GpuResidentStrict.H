@@ -172,7 +172,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     const unsigned char* candidateFaceMask,
     int heatTransferEnabled,
     double acceptanceCoverage,
-    double adhesionEnergyEfficiency,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
@@ -2926,10 +2925,6 @@ protected:
           ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
           : ugkp::defaultWallAcceptanceCoverage;
         const auto shear=readShearDetachment(model ? *model : dictionary::null);
-        const scalar adhesionEnergyEfficiency =
-            model == nullptr
-          ? scalar(1)
-          : readAdhesionEnergyEfficiency(*model);
         const scalar contactAngleDegree =
             model == nullptr
           ? scalar(145)
@@ -3011,7 +3006,6 @@ protected:
                 candidateFaceMask.begin(),
                 heatTransfer ? 1 : 0,
                 acceptanceCoverage,
-                adhesionEnergyEfficiency,
                 contactAngleDegree,
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
@@ -3029,8 +3023,6 @@ protected:
             << " heatTransfer=" << heatTransfer
             << " acceptanceCoverage=" << acceptanceCoverage
             << " aluminaWallProperties=temperatureDependent"
-            << " adhesionEnergyEfficiency="
-            << (std::isinf(adhesionEnergyEfficiency) ? word("false") : Foam::name(adhesionEnergyEfficiency))
             << " contactAngleDegree=" << contactAngleDegree
             << " wallInteractionModel="
             << (interaction == gpuThermal::particleWallReboundContact ? "reboundContact" : "coldWall1D")

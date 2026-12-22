@@ -16,26 +16,6 @@ struct Velocity {
     UGKP_CONTACT_HD GpuReal norm2() const {return x*x+y*y+z*z;}
 };
 
-struct Constraint {
-    Velocity velocity;
-    GpuReal heat;
-};
-
-// The pool law sets a trial direction and speed. Only remove an excess in the wall frame.
-UGKP_CONTACT_HD inline Constraint constrain(Velocity candidate,Velocity wall,Velocity trial,bool release)
-{
-    const GpuReal available=candidate.minus(wall).norm2();
-    if(!release)return {wall,GpuReal(.5)*available};
-    const Velocity v=trial.minus(wall);
-    const GpuReal requested=v.norm2();
-    if(requested>available){
-        const GpuReal scale=std::sqrt(available/requested);
-        trial={wall.x+scale*v.x,wall.y+scale*v.y,wall.z+scale*v.z};
-    }
-    const GpuReal loss=available-trial.minus(wall).norm2();
-    return {trial,loss<0 ? GpuReal(0) : GpuReal(.5)*loss};
-}
-
 struct LensMaterial {
     GpuReal conductivity=0,capacity=0;
     template<class Table>

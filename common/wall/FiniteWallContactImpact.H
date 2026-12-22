@@ -1,7 +1,7 @@
 #ifndef GPU_THERMAL_FINITE_WALL_CONTACT_IMPACT_H
 #define GPU_THERMAL_FINITE_WALL_CONTACT_IMPACT_H
 
-#include "wall/GpuCapillaryDetachment.H"
+#include "wall/GpuAluminaProperties.H"
 #include "wall/ColdWallRecoil.H"
 
 #include <cfloat>
@@ -19,7 +19,34 @@ namespace Foam
 namespace gpuThermal
 {
 
-constexpr GpuReal finiteContactPi = capillaryPi;
+constexpr GpuReal finiteContactPi = GPU_R(3.141592653589793238462643383279502884);
+
+GPU_CONTACT_IMPACT_HD inline GpuReal sphericalCapContactArea
+(
+    const GpuReal particleDiameterM,
+    const GpuReal contactAngleCosine
+) noexcept
+{
+    const GpuReal cosine = clampAlumina
+    (
+        contactAngleCosine,
+        -GPU_R(1.0),
+        GPU_R(1.0)
+    );
+    const GpuReal diameter3 =
+        particleDiameterM*particleDiameterM*particleDiameterM;
+    const GpuReal volumeM3 = finiteContactPi*diameter3/GPU_R(6.0);
+    const GpuReal oneMinus = GPU_R(1) - cosine;
+    const GpuReal capDenominator = (GPU_R(2) + cosine)*oneMinus*oneMinus;
+    if (!(capDenominator > 0) || !(cosine > -GPU_R(1)) || !(diameter3 > 0))
+        return GPU_R(0);
+
+    const GpuReal capRadiusM =
+        std::cbrt(GPU_R(3.0)*volumeM3/(finiteContactPi*capDenominator));
+    const GpuReal contactAreaM2 =
+        finiteContactPi*capRadiusM*capRadiusM*oneMinus*(GPU_R(1) + cosine);
+    return contactAreaM2;
+}
 
 struct FiniteWallContactImpact
 {
@@ -266,10 +293,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     GpuReal maximumArea;
     if (useSphericalCap)
     {
-        maximumArea = evaluateCapillaryDetachmentState
-        (
-            particle, particleTemperatureK, diameterM, GPU_R(1), contactAngleCosine
-        ).equilibriumContactAreaM2;
+        maximumArea = sphericalCapContactArea(diameterM, contactAngleCosine);
         if (matchSubcritical)
         {
             const double criticalArea = projectedArea*(subcritical.criticalSpread*subcritical.criticalSpread);

@@ -7,10 +7,7 @@ __device__ void finalizeOneThermalizedParticlePath
     const int i,
     const GPU_OPERATOR_REAL candidateUx,
     const GPU_OPERATOR_REAL candidateUy,
-    const GPU_OPERATOR_REAL candidateUz,
-    const GPU_OPERATOR_REAL poolMeanUx,
-    const GPU_OPERATOR_REAL poolMeanUy,
-    const GPU_OPERATOR_REAL poolMeanUz
+    const GPU_OPERATOR_REAL candidateUz
 )
 {
     if (StuckPath)
@@ -18,8 +15,7 @@ __device__ void finalizeOneThermalizedParticlePath
         finalizeOneThermalizedStuckParticle
         (
             s, i,
-            candidateUx, candidateUy, candidateUz,
-            poolMeanUx, poolMeanUy, poolMeanUz
+            candidateUx, candidateUy, candidateUz
         );
     }
     else

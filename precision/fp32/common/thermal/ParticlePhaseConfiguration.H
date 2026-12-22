@@ -28,7 +28,7 @@ struct ParticleContactConfiguration {
 
     int model=3,heatTransfer=1,wallTransientResistance=1,nonlinearIterations=4;
     GpuReal acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
-    GpuReal adhesionEnergyEfficiency=1,contactAngleDegree=145;
+    GpuReal contactAngleDegree=145;
     GpuReal meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;
     GpuReal solidDensity=3990,solidSpecificHeat=1273,solidThermalConductivity=5.9;
     GpuReal interfaceResistance=0;
@@ -62,11 +62,11 @@ void visitParticlePhaseConfiguration(Archive& a,Configuration& c,bool includeRrS
 template<class Archive,class Configuration>
 void visitParticleContactConfiguration(Archive& a,Configuration& c) {
     a(c.model);a(c.heatTransfer);a(c.wallTransientResistance);a(c.nonlinearIterations);
-    // Older checkpoints stored the only acceptance threshold here, followed by two retired factors.
+    // Older checkpoints stored the only acceptance threshold here, followed by three retired factors.
     a(c.acceptanceCoverage);
     decltype(c.acceptanceCoverage) reserved=1;
     a(reserved);a(reserved);
-    a(c.adhesionEnergyEfficiency);a(c.contactAngleDegree);
+    a(reserved);a(c.contactAngleDegree);
     a(c.meltingTemperature);a(c.mushyRange);a(c.latentHeat);a(c.solidDensity);
     a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.interfaceResistance);
 }
