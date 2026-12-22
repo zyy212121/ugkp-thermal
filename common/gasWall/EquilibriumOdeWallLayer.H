@@ -1,5 +1,5 @@
 #pragma once
-#include "WallLayerTransport.H"
+#include "ImpermeableOde.H"
 
 namespace ugkwp { namespace gaswall {
 
@@ -104,6 +104,21 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
     int reserved=(warmBlowing||(ctx.mass<0&&localStress&&c.equilibriumKappa>0))?searchesRemaining/2:0;
     searchesRemaining-=reserved;
     const bool shareIntervals=c.nodes<team.size()&&ctx.trialStorageComplete;
+    if constexpr(N==1){
+        bool converged=false;
+        if(solveImpermeableOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged)){
+            bool published=false;
+            if(team.leader()){
+                status.code=converged?WallCode::Success:WallCode::NonConvergence;
+                status.iteration=updates;status.residual=norm;
+                if(!converged)wallWarning(in,ugkp::diagnostics::Code::AccuracyResidual,2433,norm,tolerance);
+                published=publishLayer(in,c,ctx,w,updates,norm,output,false,true);
+                if(!published)fail(status,WallCode::InadmissibleState);
+            }
+            return team.broadcast(published);
+        }
+    }
+
     for(int outer=0;outer<c.maxIterations;++outer){
         for(int d=0;d<2;++d)ctx.scale[d]=max(molecularMomentumScale[d],ctx.equilibriumWallStress);
         if(!allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team,

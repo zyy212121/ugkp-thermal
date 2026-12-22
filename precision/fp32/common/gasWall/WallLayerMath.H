@@ -1,74 +1,10 @@
 #pragma once
-#include "WallModelTypes.H"
+#include "WallIntervalMobility.H"
 namespace ugkwp { namespace gaswall { namespace detail {
 
 template<class R> UGKWP_GAS_HD inline R centeredDerivative(R left,R center,R right,R hLeft,R hRight){
     return hRight*(center-left)/(hLeft*(hLeft+hRight))+hLeft*(right-center)/(hRight*(hLeft+hRight));
 }
-
-
-
-
-template<class R> UGKWP_GAS_HD inline R transportConductance(R a,R b){
-    if(a==b)return a;
-    if(a==0||b==0)return R(0);
-    const R sign=a<0&&b<0?R(-1):R(1);
-    a*=sign;b*=sign;
-    if(!(a>0&&b>0))return std::numeric_limits<R>::quiet_NaN();
-    const R low=min(a,b),high=max(a,b),difference=high-low;
-    const bool ratioOverflows=low<R(1)&&difference>std::numeric_limits<R>::max()*low;
-    const R logarithm=ratioOverflows?(::logf(high)-::logf(low)): ::log1pf(difference/low);
-    return sign*difference/logarithm;
-}
-
-
-
-template<class R> UGKWP_GAS_HD inline R thermalWorkVelocityWeight(R muA,R muB,R bA,R bB){
-    if(!(muA>0&&muB>0&&bA>0&&bB>0))return R(.5f);
-
-
-    const bool reversed=muB<muA;
-    if(reversed){R swap=muA;muA=muB;muB=swap;swap=bA;bA=bB;bB=swap;}
-    const R difference=muB-muA;
-    if(difference==0)return R(.5f);
-    const bool wide=muA<R(1)&&difference>std::numeric_limits<R>::max()*muA;
-    const R logarithm=wide?(::logf(muB)-::logf(muA)): ::log1pf(difference/muA);
-    const R g=R(.2886751345948128822545743902509787f),t[2]={R(.5f)-g,R(.5f)+g};
-    R weights[2],logWeights[2];bool useLogs=wide;
-    for(int j=0;j<2;++j){
-        if(wide){
-            const R logMu=::logf(muA)+t[j]*logarithm,mu=::expf(logMu);
-
-
-            const R logPosition=logMu-::logf(muB)+::log1pf(-muA/mu)-::log1pf(-muA/muB);
-            const R position=::expf(logPosition);
-            const R left=::logf(bA)+::log1pf(-position),right=::logf(bB)+logPosition;
-            const R largest=max(left,right);
-            const R logB=largest+::logf(::expf(left-largest)+::expf(right-largest));
-            logWeights[j]=logMu-logB;
-        }else{
-            const R relative=::expm1f(t[j]*logarithm);
-            const R position=muA*relative/difference,mu=muA*(R(1)+relative);
-            const R b=(R(1)-position)*bA+position*bB;
-            weights[j]=mu/b;
-            if(!(weights[j]>0&&weights[j]<=std::numeric_limits<R>::max())){
-                logWeights[j]=::logf(mu)-::logf(b);useLogs=true;}
-        }
-    }
-    if(useLogs){
-        if(!wide)for(int j=0;j<2;++j)
-            if(weights[j]>0&&weights[j]<=std::numeric_limits<R>::max())logWeights[j]=::logf(weights[j]);
-        const R largest=max(logWeights[0],logWeights[1]);
-        for(int j=0;j<2;++j)weights[j]=::expf(logWeights[j]-largest);}
-    else {const R largest=max(weights[0],weights[1]);
-        for(int j=0;j<2;++j)weights[j]/=largest;}
-    const R result=(weights[0]*t[0]+weights[1]*t[1])/(weights[0]+weights[1]);
-    return reversed?R(1)-result:result;
-}
-
-
-
-
 
 template<class R> UGKWP_GAS_HD inline R powerValue(R a,R b,R ya,R yb,R y){
     if(!(a>0&&b>0&&ya>0))return a+(b-a)*(y-ya)/(yb-ya);

@@ -8,6 +8,7 @@ namespace ugkwp { namespace gaswall { namespace detail {
 struct CudaWallTeam {
     static constexpr int width=wallWarpWidth;
     static constexpr unsigned mask=0xffffffffu;
+    __device__ double readLane(double value,int lane)const{return __shfl_sync(mask,value,lane);}
     __device__ int rank()const{return int(threadIdx.x);}
     __device__ int size()const{return width;}
     __device__ bool leader()const{return threadIdx.x==0;}
