@@ -383,7 +383,7 @@ int prepareResidentSurface(Backend* b,Real dt,bool transportReady){
         b->stageWallPosition,dt,transportReady,b->interfaceProgress.data(),b->coupledInterval.data(),b->gasStageIndex);
     prepareResidentSurfaceKernel<<<(count+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,b->gasCaptureStream>>>(b->deviceState,
         b->interfaceFaces.data(),count,b->interfaceInputs.data(),b->interfaceWallProgram.data(),
-        b->stageWallPosition,reactive?b->interfaceProgress.data():nullptr,b->interfaceStageWall.data(),b->interfaceWallChanged.data(),b->coupledInterval.data(),b->gasStageIndex);
+        b->stageWallPosition,reactive?b->interfaceProgress.data():nullptr,b->interfaceStageWall.data(),transportReady?b->interfaceWallChanged.data():nullptr,b->coupledInterval.data(),b->gasStageIndex);
     if(!b->surfaceTransferFault.check(cudaGetLastError(),"bound resident surface reaction progress")){
         b->error=b->surfaceTransferFault.message;return 1;}
     return 0;

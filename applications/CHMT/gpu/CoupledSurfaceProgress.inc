@@ -81,9 +81,9 @@ __global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
     }
 }
 
-template<class Input>
+template<class Input,class Layer>
 __device__ inline bool preparePoreResponse(Input& in,SurfaceProgress* available,const WallFaceSample& w,
-    Real ratio,bool eligible,const PhysicalReal* prior=nullptr){
+    Real ratio,bool eligible,const Layer* prior){
     PhysicalReal darcy=0,mass=0;
     for(int k=0;k<Ns;++k){
         darcy+=w.poreRate[k]-w.poreSweepRate[k];
@@ -99,8 +99,9 @@ __device__ inline bool preparePoreResponse(Input& in,SurfaceProgress* available,
     const PhysicalReal loss=mass-PhysicalReal(darcy*ratio);
     constexpr PhysicalReal margin=(32+4*Ns)*std::numeric_limits<PhysicalReal>::epsilon();
     const auto magnitude=[](PhysicalReal x){return x<0?-x:x;};
-    bool dirty=in.suctionCapacity!=&cap||in.suctionDiffusiveLoss!=loss;
-    const int dependent=prior?ugkwp::gaswall::detail::wallDependentSpecies(in.matching):-1;
+    bool dirty=!prior||in.suctionCapacity!=&cap||in.suctionReference!=available->reference||in.suctionDiffusiveLoss!=loss;
+    bool changed=false;
+    ugkwp::gaswall::SuctionCapacity<PhysicalReal,Ns> next;
     for(int k=0;k<Ns;++k){
         const PhysicalReal advected=w.poreRate[k]-w.poreSweepRate[k];
         const PhysicalReal release=maxValue(PhysicalReal(0),-advected);
@@ -109,21 +110,28 @@ __device__ inline bool preparePoreResponse(Input& in,SurfaceProgress* available,
             +magnitude(w.speciesRate[k])+minValue(available->spare[k],-darcy));
         const PhysicalReal plus=PhysicalReal(maxValue(PhysicalReal(0),release-rounding)*ratio);
         const PhysicalReal minus=PhysicalReal(maxValue(PhysicalReal(0),minValue(consume,-darcy)-rounding)*ratio);
-        dirty=dirty||available->reference[k]!=w.poreReference[k]||cap.increase[k]!=plus;
-        if(!dirty&&cap.decrease[k]!=minus){
-            if(!prior)dirty=true;
-            else{
-                PhysicalReal diff=prior[k]-w.poreReference[k];
-                if(k==dependent){
-                    diff=0;
-                    for(int j=0;j<Ns;++j)if(j!=k)diff-=prior[j]-w.poreReference[j];
-                }
-                const PhysicalReal demand=-(mass-loss)*diff;
-                dirty=!(demand<=minValue(cap.decrease[k],minus));
-            }
-        }
+        dirty=dirty||available->reference[k]!=w.poreReference[k];
+        if(!dirty)changed=changed||cap.increase[k]!=plus||cap.decrease[k]!=minus;
         available->reference[k]=w.poreReference[k];
-        cap.increase[k]=plus;cap.decrease[k]=minus;
+        next.increase[k]=plus;next.decrease[k]=minus;
+    }
+    if(dirty)cap=next;
+    else if(changed){
+        using namespace ugkwp::gaswall::detail;
+        LayerContext<PhysicalReal,Ns> ctx{};
+        ctx.dependent=wallDependentSpecies(in.matching);
+        ctx.mass=mass;
+        for(int k=0,j=0;k<Ns;++k)if(k!=ctx.dependent)ctx.independent[j++]=k;
+        const auto* trace=prior->traceMassFraction;
+        const auto old=suctionResponse<false>(in,ctx,trace);
+        cap=next;
+        PhysicalReal rest=0;
+        const auto slope=suctionResponse<false>(in,ctx,trace,&rest);
+        dirty=old!=slope;
+        for(int k=0;k<Ns;++k){
+            const auto change=k==ctx.dependent?rest:trace[k]-in.suctionReference[k];
+            dirty=dirty||std::fma(slope,change,in.massFlux[k])!=prior->wallSpeciesFlux[k];
+        }
     }
     in.suctionReference=available->reference;in.suctionCapacity=&cap;
     in.suctionDiffusiveLoss=loss;

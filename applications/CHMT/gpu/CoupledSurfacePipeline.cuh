@@ -74,7 +74,7 @@ __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const in
         const bool responseChanged=preparePoreResponse(in,progress?progress+slot:nullptr,w,ratio,
             v.gasBoundaryLayerModel.config.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde,
             changed&&!dirty&&v.gasBoundaryLayer.exchange[wallSlot].ready
-                ?v.gasBoundaryLayerModel.output[wallSlot].traceMassFraction:nullptr);
+                ?&v.gasBoundaryLayerModel.output[wallSlot]:nullptr);
         if(changed)changed[wallSlot]=dirty||responseChanged;
     }
 }
