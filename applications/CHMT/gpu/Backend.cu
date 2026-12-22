@@ -354,7 +354,7 @@ int finishCoupledGeometry(Backend* b){
     if(!b->movingWindow)return 0;
     auto& geometry=*b->residentGeometry;
     if(!b->particles.mapGeometry(geometry.particleGeometry(b->storage,false),geometry.particleGeometry(b->storage,true),
-        b->gasCaptureStream,b->error)||!geometry.finish(b->storage,b->gasCaptureStream,b->error))return 1;
+        b->gasCaptureStream,b->error)||!geometry.finish(b->storage,b->gasCaptureStream,b->error,b->particles.movingCarrier()))return 1;
     b->host.editTrial().gasMesh.geometryVersion=b->endpointGasVersion;b->host.editTrial().solidMesh.geometryVersion=b->endpointSolidVersion;
     bindSharedGasStorage(*b);
     if(!b->particles.refreshTrackingGeometry(b->storage,b->gasCaptureStream,b->error))return 1;

@@ -4518,12 +4518,15 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
         gas.cellPlaneStart,gas.cellPlaneCount};
     const void* faces[]={gas.faceOwner,gas.faceNeighbour,gas.facePeriodicPair,
         gas.faceCx,gas.faceCy,gas.faceCz,gas.Sfx,gas.Sfy,gas.Sfz,gas.magSf,
-        gas.faceWeight,gas.deltaCoeffs,gas.gasBoundaryP,gas.gasBoundaryT};
+        gas.faceWeight,gas.deltaCoeffs,gas.gasBoundaryP,gas.gasBoundaryT,gas.gasPhiRho};
     for(const void* field:cells)if(s->nCells && !field){setLastErrorText("missing particle gas cell field");return 1;}
     for(const void* field:faces)if(s->nFaces && !field){setLastErrorText("missing particle gas face field");return 1;}
     if(s->nCellPlanes && !gas.cellFaceId){setLastErrorText("missing particle gas cell face addressing");return 1;}
     if(gas.sstConfigured && (!gas.rhoK||!gas.rhoOmega||!gas.k||!gas.omega||!gas.nut)) {
         setLastErrorText("missing particle gas SST fields");return 1;
+    }
+    if(bool(gas.flow.movingMesh)!=bool(gas.flow.movingCarrierNormal)) {
+        setLastErrorText("incomplete particle moving face binding");return 1;
     }
     if(!s->borrowedGasFields && gas.rho==s->rho) {
         setLastErrorText("particle gas binding must be externally owned");return 1;

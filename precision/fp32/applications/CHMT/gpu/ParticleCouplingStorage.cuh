@@ -22,7 +22,17 @@ class ParticleCouplingStorage {
     ugkp::thermal::ParticleErosionLaw erosion_{};
     double shearTimeScale_=0;
     Buffer<GpuReal> surfaceTemperature_,surfaceUx_,surfaceUy_,surfaceUz_,surfaceEffusivity_;
+    Buffer<GpuReal> movingCarrier_;
+    ugkp::thermal::ParticleGasBinding gasBinding(const SharedGasDeviceStorage& gas)const{
+        auto binding=ugkp::thermal::particleGasBinding(gas.hostView());
+        if(movingCarrier_.size()){
+            binding.flow.movingMesh=&gas.deviceView()->gasGeometry.enabled;
+            binding.flow.movingCarrierNormal=movingCarrier_.data();
+        }
+        return binding;
+    }
 public:
+    GpuReal* movingCarrier(){return movingCarrier_.data();}
     ParticleCouplingStorage()=default;
     ParticleCouplingStorage(const ParticleCouplingStorage&)=delete;
     ParticleCouplingStorage& operator=(const ParticleCouplingStorage&)=delete;
@@ -43,12 +53,14 @@ public:
         config.packingIterations=model.particleNumerics.packingIterations;
         config.capacity=std::max(config.capacity,std::max(1,int(state.particles.size())));
         const int faces=state.gasMesh.owner.size();
+        if(config.dragModel!=ugkp::exchange::none && model.physics.meshMotion.policy!=MeshMotionPolicy::Static
+            && !movingCarrier_.resize(faces,fault_)){error=fault_.message;return false;}
         std::vector<unsigned char> contact(faces,0);
         for(int f:state.surface.gasFace)contact.at(f)=1;
         const auto& g=model.physics.gravity;const double gravity[3]={g.x,g.y,g.z};
         if(!gas.observeDiagnostics()){error=gas.error();return false;}
         if(!result(ugkp::thermal::createBoundParticlePhase(config,model.particleContact,
-            ugkp::thermal::particleGasBinding(gas.hostView()),state.gasMesh.cellFaces.size(),
+            gasBinding(gas),state.gasMesh.cellFaces.size(),
             contact.data(),gravity,&owner_),error))return false;
         if(!result(ugkp::thermal::setParticleNumericalControls(owner_,model.particleNumerics),error))return false;
         if(!boundaryKind_.resize(faces,fault_)||!restitution_.resize(faces,fault_)||!tangential_.resize(faces,fault_)
@@ -114,7 +126,7 @@ public:
     }
     bool refreshGeometry(SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
         if(!owner_)return true;
-        if(!result(ugkp::thermal::bindParticleGas(owner_,ugkp::thermal::particleGasBinding(gas.hostView())),error))return false;
+        if(!result(ugkp::thermal::bindParticleGas(owner_,gasBinding(gas)),error))return false;
         gas.hostView().gasVolumeFraction=gasFraction();gas.hostView().particleWall=wallExchange();
         if(!gas.refreshView()){error=gas.error();return false;}
         return refreshTrackingGeometry(gas,stream,error);

@@ -1,5 +1,6 @@
 #pragma once
 #include "../Diagnostics.H"
+#include "ParticleFlightFlux.H"
 #include <type_traits>
 #include <utility>
 #include "../gasTransport/GasMeshGeometry.H"
@@ -28,7 +29,7 @@ __global__ void publishGasCellGeometryKernel(State* state,
     s.sstWallDistance[c]=geometry.distance?geometry.distance[c].distance:1.;
 }
 template<class State>
-__global__ void publishGasFaceGeometryKernel(State* state,
+__global__ void publishGasFaceGeometryKernel(State* state,GpuReal* movingCarrier,
     ugkp::gpu::geometry::PolyhedralGeometryDeviceView geometry,
     const ugkp::gpu::geometry::StageGeometryStatus* status)
 {
@@ -42,6 +43,8 @@ __global__ void publishGasFaceGeometryKernel(State* state,
     const auto other=neighbour>=0?geometry.cell[neighbour].centre:Point{};
     const auto metric=gasFaceGeometry(face.area,face.centre,geometry.cell[owner].centre,
         neighbour>=0,other,periodic,periodic?geometry.face[pair].centre:Point{});
+    if(movingCarrier && neighbour>=0)
+        movingCarrier[f]=ugkp::exchange::movingCarrierNormal(s,f,owner,neighbour);
     s.Sfx[f]=face.area.x;s.Sfy[f]=face.area.y;s.Sfz[f]=face.area.z;
     s.magSf[f]=metric.area;
     if constexpr(HasTrackingFaceMetrics<State>::value){

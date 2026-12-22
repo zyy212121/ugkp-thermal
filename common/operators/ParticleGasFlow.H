@@ -15,6 +15,8 @@ struct ParticleGasFlow
     const GpuReal* history=nullptr;
     const ugkwp::gaswall::WallHistoryFrame<ugkwp::compiledGasSpecies>* frame=nullptr;
     int layers=0, wallTreatment=0;
+    const bool* movingMesh=nullptr;
+    const GpuReal* movingCarrierNormal=nullptr;
 
     bool layerProfile() const { return layers>0 && faceSlot && history && frame; }
     bool gradients() const { return gradUzY && gradUyZ && gradUxZ && gradUzX && gradUyX && gradUxY; }

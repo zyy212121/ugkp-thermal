@@ -1,5 +1,6 @@
 #pragma once
 #include "../Diagnostics.H"
+#include "ParticleFlightFlux.H"
 #include "../gasTransport/GasMeshGeometry.H"
 #include "../gpu/ResidentStageGeometry.H"
 namespace ugkwp {
@@ -22,7 +23,7 @@ __global__ void publishGasCellGeometryKernel(State* state,
     s.sstWallDistance[c]=geometry.distance?geometry.distance[c].distance:1.;
 }
 template<class State>
-__global__ void publishGasFaceGeometryKernel(State* state,
+__global__ void publishGasFaceGeometryKernel(State* state,GpuReal* movingCarrier,
     ugkp::gpu::geometry::PolyhedralGeometryDeviceView geometry,
     const ugkp::gpu::geometry::StageGeometryStatus* status)
 {
@@ -36,6 +37,8 @@ __global__ void publishGasFaceGeometryKernel(State* state,
     const auto other=neighbour>=0?geometry.cell[neighbour].centre:Point{};
     const auto metric=gasFaceGeometry(face.area,face.centre,geometry.cell[owner].centre,
         neighbour>=0,other,periodic,periodic?geometry.face[pair].centre:Point{});
+    if(movingCarrier && neighbour>=0)
+        movingCarrier[f]=ugkp::exchange::movingCarrierNormal(s,f,owner,neighbour);
     s.Sfx[f]=face.area.x;s.Sfy[f]=face.area.y;s.Sfz[f]=face.area.z;
     s.magSf[f]=metric.area;s.faceCx[f]=face.centre.x;s.faceCy[f]=face.centre.y;s.faceCz[f]=face.centre.z;
     s.facePeriodicDx[f]=metric.periodicShift.x;s.facePeriodicDy[f]=metric.periodicShift.y;s.facePeriodicDz[f]=metric.periodicShift.z;

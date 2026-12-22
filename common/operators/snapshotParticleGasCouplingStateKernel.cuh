@@ -3,9 +3,6 @@
 
 __host__ __device__ __forceinline__ bool particleFluxFlight(const DeviceState& s)
 {
-#if GPU_OPERATOR_THERMAL
-    if (s.borrowedGasFields) return false;
-#endif
     return s.particleDynamics.flightPlanes!=nullptr && !ugkwp::gasMovingGeometry(s);
 }
 
@@ -46,6 +43,10 @@ __device__ __forceinline__ ParticleFlightVector particleFlightSum(const DeviceSt
 // by the two cell velocities before applying the donor's signed height.
 __device__ inline void snapshotFlightPlanes(DeviceState& s,int c,int lane,int lanes)
 {
+#if GPU_OPERATOR_THERMAL
+    const auto& flow=s.particleDynamics.flow;
+    const auto* movingNormal=flow.movingMesh && *flow.movingMesh ? flow.movingCarrierNormal : nullptr;
+#endif
     const int begin=s.cellPlaneStart[c],end=begin+s.cellPlaneCount[c];
     for (int k=begin+lane;k<end;k+=lanes)
     {
@@ -65,7 +66,11 @@ __device__ inline void snapshotFlightPlanes(DeviceState& s,int c,int lane,int la
             const int other=owner==c ? peer : owner;
             const GpuReal u=nx*s.Ux[c]+ny*s.Uy[c]+nz*s.Uz[c];
             const GpuReal v=nx*s.Ux[other]+ny*s.Uy[other]+nz*s.Uz[other];
-            const GpuReal normal=s.gasPhiRho[f]/(area*sstFaceDensity(s,f));
+            const GpuReal normal=
+#if GPU_OPERATOR_THERMAL
+                movingNormal ? movingNormal[f] :
+#endif
+                s.gasPhiRho[f]/(area*sstFaceDensity(s,f));
             const GpuReal bounded=clampRange(normal,fmin(u,v),fmax(u,v));
             residual=finiteOr((bounded-u)*h,GpuReal(0));
         }
