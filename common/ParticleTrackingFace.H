@@ -12,6 +12,7 @@ struct GasFaceKinds
 
 struct ThermalFaceKinds
 {
+    static constexpr int escape = 4;
     static constexpr int contact = 5;
     static constexpr int periodic = 6;
 };

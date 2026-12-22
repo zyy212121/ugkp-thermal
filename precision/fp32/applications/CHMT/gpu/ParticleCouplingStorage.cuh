@@ -67,7 +67,8 @@ public:
         for(int f=0;f<faces;++f){const auto kind=state.gasMesh.boundaryKind[f];
             kinds[f]=contact[f]?ugkp::particleTracking::ThermalFaceKinds::contact:
                 kind==BoundaryKind::Periodic?ugkp::particleTracking::ThermalFaceKinds::periodic:
-                (kind==BoundaryKind::Slip||kind==BoundaryKind::Empty)?1:kind==BoundaryKind::NoSlip?2:0;
+                (kind==BoundaryKind::Slip||kind==BoundaryKind::Empty)?1:kind==BoundaryKind::NoSlip?2:
+                (kind==BoundaryKind::Inlet||kind==BoundaryKind::Outlet)?ugkp::particleTracking::ThermalFaceKinds::escape:0;
         }
         const std::vector<double> unit(faces,1.);
         if(!gas.write(boundaryKind_.data(),kinds)||!gas.write(restitution_.data(),unit)||!gas.write(tangential_.data(),unit)){
