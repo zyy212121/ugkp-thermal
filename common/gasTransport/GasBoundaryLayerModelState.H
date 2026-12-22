@@ -239,8 +239,8 @@ template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLaye
     };
     if(face<0 || face>=state.nFaces)return fail(GasTransportCode::InvalidStorage);
     const bool analytic=model.config.model==gaswall::BoundaryLayerModel::ConstantTransport;
-    const bool singleOde=Ns==1 && !mixtureGasActive(state)
-        && model.config.model==gaswall::BoundaryLayerModel::EquilibriumOde;
+    const bool equilibrium=model.config.model==gaswall::BoundaryLayerModel::EquilibriumOde;
+    const bool singleOde=Ns==1 && !mixtureGasActive(state) && equilibrium;
     if((!analytic && (workspaceSlot<0 || workspaceSlot>=model.workspaceCount || !model.workspace))
         || (!analytic && !model.evaluationOutput)
         || !model.input || !model.output || !model.status || !model.matchingOffsets
@@ -301,7 +301,7 @@ template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLaye
         if(singleOde)matchingReady=recoverWallMatching<true>(state,model.matchingCells+begin,
             model.matchingWeights+begin,end-begin,false,in.matching,in.pressure);
     if(!singleOde)matchingReady=recoverWallMatching(state,model.matchingCells+begin,
-        model.matchingWeights+begin,end-begin,model.config.enableSst,in.matching,in.pressure);
+        model.matchingWeights+begin,end-begin,model.config.enableSst,in.matching,in.pressure,equilibrium);
     if(!matchingReady){
         if(state.diagnostics)ugkp::diagnostics::recordFatal(state.diagnostics,
             ugkp::diagnostics::makeRecord(ugkp::diagnostics::Code::InvalidPhysicalState,2510,25,0,

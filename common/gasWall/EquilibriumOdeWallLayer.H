@@ -1,5 +1,6 @@
 #pragma once
 #include "ImpermeableOde.H"
+#include "FrozenOde.H"
 
 namespace ugkwp { namespace gaswall {
 
@@ -104,9 +105,11 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
     int reserved=(warmBlowing||(ctx.mass<0&&localStress&&c.equilibriumKappa>0))?searchesRemaining/2:0;
     searchesRemaining-=reserved;
     const bool shareIntervals=c.nodes<team.size()&&ctx.trialStorageComplete;
-    if constexpr(N==1){
-        bool converged=false;
-        if(solveImpermeableOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged)){
+    if constexpr(N==1||N==2){
+        bool converged=false,solved=false;
+        if constexpr(N==1)solved=solveImpermeableOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged);
+        else solved=solveFrozenOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged);
+        if(solved){
             bool published=false;
             if(team.leader()){
                 status.code=converged?WallCode::Success:WallCode::NonConvergence;
@@ -116,6 +119,11 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
                 if(!published)fail(status,WallCode::InadmissibleState);
             }
             return team.broadcast(published);
+        }
+        if(updates>0){
+            const int remaining=c.maxIterations-updates;
+            reserved=min(reserved,remaining/2);
+            searchesRemaining=remaining-reserved;
         }
     }
 

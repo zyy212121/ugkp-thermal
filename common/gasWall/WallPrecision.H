@@ -3,8 +3,8 @@
 namespace ugkwp { namespace gaswall { namespace detail {
 
 
-template<class S,int N> UGKWP_GAS_HD inline WallInput<WallReal,N,S> wallComputationInput(const WallInput<S,N>& src){
-    WallInput<WallReal,N,S> dst;
+template<class R=WallReal,class S,int N,class T> UGKWP_GAS_HD inline WallInput<R,N,T> wallComputationInput(const WallInput<S,N,T>& src){
+    WallInput<R,N,T> dst;
     dst.diagnostics=src.diagnostics;dst.diagnosticEntity=src.diagnosticEntity;dst.diagnosticNode=src.diagnosticNode;
     dst.pressure=src.pressure;dst.temperature=src.temperature;dst.prescribedTemperatureLow=src.prescribedTemperatureLow;
     dst.matchingDistance=src.matchingDistance;dst.ownerDistance=src.ownerDistance;
@@ -23,8 +23,8 @@ template<class S,int N> UGKWP_GAS_HD inline WallInput<WallReal,N,S> wallComputat
     for(int i=0;i<3;++i)for(int j=0;j<2;++j)dst.sstTangentialGradient[i][j]=src.sstTangentialGradient[i][j];
     return dst;
 }
-template<class S> UGKWP_GAS_HD inline WallModelConfig<WallReal> wallComputationConfig(const WallModelConfig<S>& src){
-    WallModelConfig<WallReal> dst;dst.numerics=castWallIterationControls<WallReal>(src.numerics);dst.family=src.family;dst.model=src.model;dst.nodes=src.nodes;dst.maxIterations=src.maxIterations;
+template<class R=WallReal,class S> UGKWP_GAS_HD inline WallModelConfig<R> wallComputationConfig(const WallModelConfig<S>& src){
+    WallModelConfig<R> dst;dst.numerics=castWallIterationControls<R>(src.numerics);dst.family=src.family;dst.model=src.model;dst.nodes=src.nodes;dst.maxIterations=src.maxIterations;
     dst.relativeTolerance=src.relativeTolerance;dst.absoluteTolerance=src.absoluteTolerance;dst.stretch=src.stretch;
     dst.localStressCorrection=src.localStressCorrection;
     dst.equilibriumKappa=src.equilibriumKappa;dst.equilibriumAPlus=src.equilibriumAPlus;

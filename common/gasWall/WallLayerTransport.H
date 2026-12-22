@@ -135,7 +135,7 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool validatePointDy
 #else
 #define UGKWP_WALL_POINT_INLINE inline
 #endif
-template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE bool pointState(const WallInput<R,N,TableReal>& in,
+template<bool LinearIntegral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE bool pointState(const WallInput<R,N,TableReal>& in,
  const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,const R* state,LayerPoint<R,N>& p,const bool terminalProfile=false,R height=0){
     if(!in.model.thermo.species||!in.model.thermo.coefficients)return wallFatal(in,ugkp::diagnostics::Code::MissingOperator,2400);
     p.temperatureDeparture=state[2];
@@ -152,15 +152,22 @@ template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_PO
     for(int j=0;j<N-1;++j){if(!wallFraction(in,state[3+j],p.Y[ctx.independent[j]],ctx.independent[j]))return false;sum+=p.Y[ctx.independent[j]];}
     if(!wallFraction(in,R(1)-sum,p.Y[ctx.dependent],ctx.dependent))return false;
     for(int j=0;j<N;++j){
-        R cp;speciesCpH(j,p.T,in.model.thermo,cp,p.h[j]);
+        R cp;
+        if constexpr(LinearIntegral)cp=wallLinearCp(j,in.model.thermo,p.T);
+        else speciesCpH(j,p.T,in.model.thermo,cp,p.h[j]);
         if(!gasFinite(p.h[j])||!gasFinite(cp)||cp<=0)return wallFatal(in,(gasFinite(cp)&&gasFinite(p.h[j])?ugkp::diagnostics::Code::InvalidPhysicalState:ugkp::diagnostics::Code::NonFinite),10006,cp,0,j);
         if(in.model.thermo.species[j].molarMass==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,2413,0,0,j);
         p.cp+=p.Y[j]*cp;gasR+=p.Y[j]*universalGasConstant<R>()/in.model.thermo.species[j].molarMass;}
     if(gasR==0||in.pressure==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10007,gasR);
     p.rho=in.pressure/(gasR*p.T);p.normalCoefficient=ctx.mass*gasR/in.pressure;p.normalVelocity=ctx.wallNormal+p.normalCoefficient*p.T;
     if(!gasFinite(p.rho)||p.rho<=0||!gasFinite(p.normalVelocity))return wallFatal(in,(gasFinite(p.rho)&&gasFinite(p.normalVelocity)?ugkp::diagnostics::Code::InvalidPhysicalState:ugkp::diagnostics::Code::NonFinite),2414,p.rho,ugkp::diagnostics::Quantity::Density);
-    const auto viscosity=wallPairViscosity<N>(in.model.molecularViscosity,in.model.viscosity,temperature,p.Y);
-    p.mu=viscosity.high;p.muLow=viscosity.low;
+    if constexpr(LinearIntegral){
+        p.mu=wallMolecularViscosity(in,p.T,p.Y);
+        p.muLow=0;
+    }else{
+        const auto viscosity=wallPairViscosity<N>(in.model.molecularViscosity,in.model.viscosity,temperature,p.Y);
+        p.mu=viscosity.high;p.muLow=viscosity.low;
+    }
     if(in.model.molecularViscosity.model!=MolecularViscosityModel::Constant&&(!gasFinite(p.mu)||!(p.mu>0)))return wallFatal(in,ugkp::diagnostics::Code::InvalidPhysicalState,2702,p.mu);
     if(ctx.useSst(c)&&p.z>0)p.omega=R(1)/(p.z*p.z);
     return true;
@@ -355,6 +362,9 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF void
     const R domega=left.z>0&&right.z>0?(centered?centeredDerivative(left.omega,p.omega,right.omega,leftSpacing,hr):(right.omega-left.omega)/length):-R(2)*dz/(p.z*p.z*p.z);
     applySstGradients(in,y,du0,du1,dv,dk,domega,p);
 }
+template<class R> struct BinaryLayerMobility {
+    R momentum,species;
+};
 template<class R,int N> struct LayerFlux {
     R species[N]{},momentum[2]{},energy=0,k=0,omega=0;
     R energyLow=0,thermal=0,stressWork=0,advectiveEnergy=0,conductivity=0,kAdvection=0;
@@ -368,33 +378,43 @@ template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline R physicalLayerEnergyF
     for(int d=0;d<2;++d)energy.addProduct(ctx.wallU[d],f.momentum[d]+ctx.mass*ctx.wallU[d]/R(2));
     return energy.high;
 }
-template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false){
+template<bool Binary=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
+ const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false,
+ BinaryLayerMobility<R>* binary=nullptr){
     if(length==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10011,length);
     const R rho=(a.rho+b.rho)/R(2),nut=(a.nut+b.nut)/R(2),T=(a.T+b.T)/R(2);
     R Y[N],grad[N],diff[N],diffEnthalpy=0;
     for(int j=0;j<N;++j){Y[j]=(a.Y[j]+b.Y[j])/R(2);grad[j]=(b.Y[j]-a.Y[j])/length;}
     R localD[N];for(int j=0;j<N;++j)localD[j]=wallMolecularDiffusivity(in,j,T,in.pressure);
-    bool diffusionAvailable=false;
-    const bool diffusionValid=correctedSpeciesDiffusion(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
-    if(!diffusionAvailable||!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
+    static_assert(!Binary||(N==2&&!AllowSst));
+    if constexpr(!Binary){
+        bool diffusionAvailable=false;
+        const bool diffusionValid=correctedSpeciesDiffusion(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
+        if(!diffusionAvailable||!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
+    }
     const R muA=a.mu+a.rho*a.nut,muB=b.mu+b.rho*b.nut;
     const R mu=transportConductance(muA,muB);
     const bool throughflow=c.model==BoundaryLayerModel::EquilibriumOde&&ctx.mass!=0;
     const R momentumBias=throughflow&&mu>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mu)):R(0);
-    const auto heat=wallIntervalConduction(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
+    const auto heat=wallIntervalConduction<Binary>(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
     f.conductivity=heat.conductivity;
     f.thermal=heat.heat.high;
     const R thermalWeight=thermalWorkVelocityWeight(muA,muB,heat.leftMobility,heat.rightMobility);
     R kinetic=R(.5)*((a.normalVelocity+b.normalVelocity)/R(2))*((a.normalVelocity+b.normalVelocity)/R(2));
     R speciesBias=0;
     if constexpr(N>1){
-        if(throughflow){
+        if(throughflow||Binary){
             R molecular=localD[0];
             if constexpr(N==2)molecular=Y[1]*localD[0]+Y[0]*localD[1];
             else for(int j=1;j<N;++j)if(localD[j]!=molecular)molecular=R(0);
-            if(molecular>0){
-                const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
+            const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
+            if constexpr(Binary){
+                const int j=ctx.independent[0];
+                diff[j]=-mobility*grad[j];
+                diff[1-j]=-diff[j];
+                *binary={mu,mobility};
+            }
+            if(throughflow&&molecular>0){
                 speciesBias=equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility));
             }
         }
@@ -422,6 +442,7 @@ template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool l
     energy.add(f.stressWork);
     f.energy=energy.high;
     f.energyLow=energy.low;
+    if constexpr(Binary)return true;
     const R dk=R(.5)*(a.mu+a.rho*sstAlphaK(a.f1,in.model.sstCoefficients)*a.nut+
         b.mu+b.rho*sstAlphaK(b.f1,in.model.sstCoefficients)*b.nut);
     R faceK=(a.k+b.k)/R(2),gradientK=(b.k-a.k)/length;

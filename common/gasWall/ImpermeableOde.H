@@ -1,69 +1,30 @@
 #pragma once
-#include "WallLayerTransport.H"
+#include "OdeIntegral.H"
 
 namespace ugkwp { namespace gaswall { namespace detail {
 
 struct OdeResistance {
     double momentum,thermal,work;
-    UGKWP_GAS_HD void prepend(double a,double b,double h){
-        work+=h+a*thermal;
-        momentum+=a;
-        thermal+=b;
+    UGKWP_GAS_HD void prepend(OdeResistance other){
+        work+=other.work+other.momentum*thermal;
+        momentum+=other.momentum;
+        thermal+=other.thermal;
+    }
+    template<class Team> UGKWP_GAS_HD OdeResistance get(const Team& team,int src)const{
+        return {team.readLane(momentum,src),team.readLane(thermal,src),team.readLane(work,src)};
     }
 };
 
-template<class Team,int M> struct OdeColumn {
-    static constexpr bool serial=std::is_same<Team,SerialWallTeam>::value;
-    static constexpr int capacity=serial?M:(M+wallWarpWidth-1)/wallWarpWidth;
-    struct Row {
-        double prev,x,t,mu,mobility,tx,ty,heat,stressWork,k;
-        OdeResistance r;
-    };
-    Row row[capacity];
-    int start,span;
-    UGKWP_GAS_HD OdeColumn(const Team& team,int n){
-        span=capacity==1?1:(n+team.size()-1)/team.size();
-        start=team.rank()*span;
-    }
-    UGKWP_GAS_HD Row& operator[](int i){return row[capacity==1?0:i-start];}
-    template<double Row::*Field>
-    UGKWP_GAS_HD double left(const Team& team,int i)const{
-        if constexpr(serial)return row[i>0?i-1:0].*Field;
-        else{
-            if(capacity!=1&&i>start)return row[i-start-1].*Field;
-            return team.readLane(row[span-1].*Field,team.rank()>0?team.rank()-1:0);
-        }
-    }
-    UGKWP_GAS_HD OdeResistance integrate(const Team& team,int count){
-        for(int j=1;j<span;++j){
-            const auto& a=row[j-1].r;
-            row[j].r.prepend(a.momentum,a.thermal,a.work);
-        }
-        auto& r=row[span-1].r;
-        if constexpr(serial)return r;
-        else{
-            const int groups=(count+span-1)/span;
-            auto get=[&](int src){
-                return OdeResistance{team.readLane(r.momentum,src),team.readLane(r.thermal,src),team.readLane(r.work,src)};
-            };
-            for(int stride=1;stride<groups;stride*=2){
-                const auto a=get(team.rank()<stride?0:team.rank()-stride);
-                if(team.rank()>=stride)r.prepend(a.momentum,a.thermal,a.work);
-            }
-            if(capacity!=1&&span>1){
-                const auto a=get(team.rank()>0?team.rank()-1:0);
-                if(team.rank()>0)for(int j=0;j+1<span;++j)row[j].r.prepend(a.momentum,a.thermal,a.work);
-            }
-            return get(groups-1);
-        }
-    }
+struct ImpermeableRow {
+    double prev,x,t,mu,mobility,tx,ty,heat,stressWork,k;
+    OdeResistance r;
 };
 
 template<class R,int M,class T,class Team>
 UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const WallModelConfig<R>& c,
     LayerContext<R,1,false>& ctx,WallWorkspace<R,1,M>& w,const Team& team,R tolerance,
     R laminarStress,R& norm,int& updates,bool& converged){
-    using Column=OdeColumn<Team,M>;
+    using Column=OdeColumn<Team,M,ImpermeableRow>;
     using Row=typename Column::Row;
     const auto& sp=in.model.thermo.species[0];
     const auto* cpdata=in.model.thermo.coefficients+sp.coefficientOffset;
@@ -79,7 +40,7 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const Wa
     const double edge=double(in.matching.temperature)-in.temperature;
     const double gasR=universalGasConstant<double>()/sp.molarMass;
     double stress=ctx.equilibriumWallStress;
-    double lastDefect=0,lastEstimate=0;
+    OdeStressUpdate update;
     for(int i=start;i<end;++i){
         auto& p=a[i];
         p.prev=0;p.x=0;
@@ -172,14 +133,7 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const Wa
         const double scale=speed2/(sum.momentum*sum.momentum);
         const double q=in.adiabatic?0:(in.prescribedTemperatureLow-edge-scale*sum.work)/sum.thermal;
         const double wall=in.adiabatic?edge+scale*sum.work:double(in.prescribedTemperatureLow);
-        const double estimate=speed/sum.momentum,defect=estimate-stress;
-        double weight=0;
-        if(it>0&&abs(defect)<abs(lastDefect)){
-            const double correction=defect/(lastDefect-defect);
-            if(abs(correction)<=1&&estimate+correction*(estimate-lastEstimate)>0)weight=correction;
-        }
-        stress=estimate+weight*(estimate-lastEstimate);
-        lastDefect=defect;lastEstimate=estimate;
+        const double weight=update.advance(stress,speed/sum.momentum,it);
         for(int i=start;i<end;++i){
             auto& p=a[i];
             p.x=i==n-1?1:p.r.momentum/sum.momentum;
