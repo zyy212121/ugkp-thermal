@@ -20,9 +20,13 @@ inline bool configureSingleGasWallThermo(const State& state,Model& model){
 template<bool Single=false,class State,class R,int N> UGKWP_GAS_HD inline bool recoverWallMatching(
  const State& s,const int* cells,const R* weights,int count,bool sst,
  gaswall::WallMatchingState<R,N>& out,R& pressure){
-    using E=std::conditional_t<Single,R,typename std::common_type<double,GasEnergyScalar<State>>::type>;
+    using E=typename std::common_type<double,GasEnergyScalar<State>>::type;
     constexpr int M=N+6;
     E anchor[M]{},value[M]{};
+    E lower[3]{},upper[3]{},blend[5]{},positive=0;
+    const auto thermal=[](const E* q){
+        return q[4]-(q[1]*q[1]+q[2]*q[2]+q[3]*q[3])/(2*q[0]);
+    };
     for(int j=0;j<count;++j){const int cell=cells[j];E q[M]{};
         const E density=s.rho[cell];
         if constexpr(Single) {
@@ -43,6 +47,17 @@ template<bool Single=false,class State,class R,int N> UGKWP_GAS_HD inline bool r
         q[N]=s.rhoUx[cell];q[N+1]=s.rhoUy[cell];q[N+2]=s.rhoUz[cell];q[N+3]=s.rhoE[cell];
         if(sst){q[N+4]=s.rhoK[cell];q[N+5]=s.rhoOmega[cell];
             if(!(q[N+4]>=0&&q[N+5]>0&&density>0))return false;}
+        if constexpr(Single){
+            if(!(density>0))return false;
+            const E w=weights[j]>0?E(weights[j]):0;
+            positive+=w;
+            for(int k=0;k<5;++k)blend[k]+=w*q[k];
+            const E e=thermal(q),bounds[]={density,e,e/density};
+            for(int k=0;k<3;++k){
+                if(!j || bounds[k]<lower[k])lower[k]=bounds[k];
+                if(!j || bounds[k]>upper[k])upper[k]=bounds[k];
+            }
+        }
         for(int k=0;k<M;++k){
             if(!gasFinite(q[k]))return false;
             if(j==0)anchor[k]=q[k];
@@ -56,6 +71,40 @@ template<bool Single=false,class State,class R,int N> UGKWP_GAS_HD inline bool r
         else return ::nextafter(value,0.0);
     };
     E alpha=1;
+    if constexpr(Single){
+        const auto admissible=[&](E a){
+            E q[5];
+            for(int k=0;k<5;++k)q[k]=::fma(a,value[k]-anchor[k],anchor[k]);
+            if(!(q[0]>0))return false;
+            const E e=thermal(q);
+            return e>=lower[1] && e<=upper[1] && e/q[0]>=lower[2] && e/q[0]<=upper[2];
+        };
+        const auto densityLimit=[&](){
+            const E delta=value[0]-anchor[0];
+            if(value[0]<lower[0] && delta<0)return ::fmax(E(0),(lower[0]-anchor[0])/delta);
+            if(value[0]>upper[0] && delta>0)return ::fmax(E(0),(upper[0]-anchor[0])/delta);
+            return E(1);
+        };
+        if(value[0]<lower[0] || value[0]>upper[0] || !admissible(1)){
+            if(positive>0)for(int k=0;k<5;++k)anchor[k]=blend[k]/positive;
+            alpha=::fmin(E(1),densityLimit());
+            if(!admissible(alpha)){
+                if(!admissible(0)){
+                    const int i=cells[0];
+                    anchor[0]=s.rho[i];anchor[1]=s.rhoUx[i];anchor[2]=s.rhoUy[i];
+                    anchor[3]=s.rhoUz[i];anchor[4]=s.rhoE[i];
+                    alpha=::fmin(E(1),densityLimit());
+                }
+                E lo=0,hi=alpha;
+                for(int j=0;j<26;++j){
+                    const E mid=(lo+hi)*E(0.5);
+                    if(admissible(mid))lo=mid;
+                    else hi=mid;
+                }
+                alpha=lo;
+            }
+        }
+    }
     for(int k=0;k<N;++k){if(anchor[k]<0)return false;
         if(value[k]<0)alpha=gasThermoDetail::minValue(alpha,anchor[k]/(anchor[k]-value[k]));}
 
