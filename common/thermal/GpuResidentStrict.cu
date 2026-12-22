@@ -628,6 +628,7 @@ struct DeviceState
     int preBaseDirectoryReady = 0;
     bool particleLayoutDue = false;
     std::uint64_t lastParticleLayoutStep = 0;
+    std::uint64_t boundParticleLayoutStep = 0;
     int useSplitPreDirectory = 0;
     int preInjectionSegmentActive = 0;
     unsigned char* cellScanTempStorage = nullptr;

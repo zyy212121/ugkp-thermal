@@ -1,14 +1,22 @@
 #pragma once
 #include "gpu/ExecutionGraph.cuh"
 #include "ParticleSplitDirectory.cuh"
+#include "GpuParticleCellLayout.cuh"
 
 namespace ugkp { namespace thermal {
 namespace bound_particle_detail {
+struct LayoutClock {
+    __device__ bool operator()(const DeviceState& state,std::uint64_t& step)const{
+        step=state.boundParticleLayoutStep;
+        return true;
+    }
+};
 __global__ void prepare(DeviceState* state,const ugkwp::ParticleResidentInterval* interval,
     cudaGraphConditionalHandle initial,cudaGraphConditionalHandle retained){
     if(threadIdx.x||blockIdx.x)return;
     state->particleResidentInterval=*interval;
     const bool run=!diagnostics::hasFatal(state->diagnostics);
+    if(run)++state->boundParticleLayoutStep;
     cudaGraphSetConditional(initial,run&&!state->preBaseDirectoryReady);
     cudaGraphSetConditional(retained,run&&state->preBaseDirectoryReady);
 }
@@ -52,7 +60,9 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
         *state=saved;
     }
     cudaGraphNode_t completed=nullptr;
-    checked(cudaGraphAddEmptyNode(&completed,graph,branches.data(),branches.size()));return completed;
+    checked(cudaGraphAddEmptyNode(&completed,graph,branches.data(),branches.size()));
+    if(!state->csrCellLocalPathEnabled)return completed;
+    return appendParticleCellLayout(state,stream,bound_particle_detail::LayoutClock{},graph,completed);
 }
 int enqueueBoundParticleMirror(void* handle,BoundParticleMirror* output,cudaStream_t stream){
     auto* state=asState(handle);

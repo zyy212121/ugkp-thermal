@@ -6,6 +6,18 @@
 #include "ParticleSplitDirectory.cuh"
 #ifndef UGKWP_STEADY_APPLICATION
 #include "GpuParticleCellLayout.cuh"
+
+namespace {
+struct AdvanceParticleLayoutClock {
+    const ugkp::gpu::AdvanceState* state;
+    __device__ bool operator()(const DeviceState&,std::uint64_t& step)const{
+        using ugkp::gpu::AdvanceStage;
+        const auto stage=state->stage;
+        step=state->steps+(stage==AdvanceStage::gasParticle);
+        return stage==AdvanceStage::selectStep||stage==AdvanceStage::gasParticle;
+    }
+};
+}
 #endif
 
 #ifndef UGKP_ADVANCE_TRIAL_POLICY
@@ -97,7 +109,7 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
 #ifdef UGKWP_STEADY_APPLICATION
     appendSteadyAcceptance(state,owner,body,physicalDone,loop);
 #else
-    if(split)physicalDone=appendParticleCellLayout(state,owner,body,physicalDone);
+    if(split)physicalDone=appendParticleCellLayout(state,owner.stream,AdvanceParticleLayoutClock{owner.state},body,physicalDone);
     if(owner.extension)physicalDone=owner.extension->appendTo(body,physicalDone,owner.state,owner.request,owner.stream);
     appendRecorded(body,{physicalDone},owner.stream,[&]{
         completeThermalSegment<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,loop,owner.deviceProgress);

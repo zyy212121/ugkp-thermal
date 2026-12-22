@@ -16,20 +16,20 @@ __host__ __device__ __forceinline__ void visitResidentParticleColumns(DeviceStat
     forEachParticleColumn(s, [&](auto*& field, auto*&) { visit(field); });
 }
 
+template<class Clock>
 __global__ void selectParticleCellLayout
 (
-    DeviceState* sp, const ugkp::gpu::AdvanceState* clock,
+    DeviceState* sp, Clock clock,
     const unsigned columnCount
 )
 {
-    using ugkp::gpu::AdvanceStage;
     auto& s = *sp;
     const int n = *s.particleCountDevice;
-    const auto step = clock->steps + (clock->stage == AdvanceStage::gasParticle);
+    std::uint64_t step = 0;
     const auto last = s.lastParticleLayoutStep;
     const unsigned cost = 2*columnCount;
     if (!s.preBaseDirectoryReady || ugkp::diagnostics::hasFatal(s.diagnostics)
-        || (clock->stage != AdvanceStage::selectStep && clock->stage != AdvanceStage::gasParticle)
+        || !clock(s,step)
         || n < int(blockDim.x) || n < s.particleWorkGrid*s.particleBlockThreads
         || (last && (step <= last || step-last < cost)))
     {
@@ -99,9 +99,10 @@ __global__ void rebuildParticleCellLayout(DeviceState* sp)
     ParticleFieldExtension::remapPublished(s, s.compactPCellId, first, stride);
 }
 
+template<class Clock>
 cudaGraphNode_t appendParticleCellLayout
 (
-    DeviceState* s, ugkp::gpu::AdvanceGraphStorage& owner,
+    DeviceState* s, cudaStream_t stream, Clock clock,
     cudaGraph_t graph, cudaGraphNode_t previous
 )
 {
@@ -118,12 +119,12 @@ cudaGraphNode_t appendParticleCellLayout
 
     unsigned columns = 0;
     visitResidentParticleColumns(*s, [&](auto*) { ++columns; });
-    return appendRecorded(graph, {previous}, owner.stream, [&] {
-        selectParticleCellLayout<<<1,512,0,owner.stream>>>(s->deviceState, owner.state, columns);
+    return appendRecorded(graph, {previous}, stream, [&] {
+        selectParticleCellLayout<<<1,512,0,stream>>>(s->deviceState, clock, columns);
         checked(cudaGetLastError());
         void* args[] = {&s->deviceState};
         checked(cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(rebuildParticleCellLayout),
-            dim3(grid), dim3(block), args, 0, owner.stream));
+            dim3(grid), dim3(block), args, 0, stream));
     });
 }
 }
