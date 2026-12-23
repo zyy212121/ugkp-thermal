@@ -11,6 +11,7 @@ struct ParticleSolidContactPort {
     const GpuReal* knots=nullptr;
     int knotCount=0;
     const int* boundaryFaces=nullptr;
+    const ThermalPropertyResult* interfaceProperties=nullptr;
     int groups=0;
     const int* groupOffsets=nullptr;
     const int* groupRows=nullptr;

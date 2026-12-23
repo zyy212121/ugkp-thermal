@@ -83,7 +83,13 @@ int bindPrescribedParticleContact(DeviceState* s,const unsigned char* contactFac
 
 int bindParticleSolidContact(DeviceState* s,const ugkp::gpu::ThermalInterfaceStateDeviceView& view){
     if(!s->particleWallHeatTransferEnabled||!view.particleContact.groups)return 0;
-    if(prepareParticleContactRows(s,view.faces,&view.particleContact,nullptr))return 1;
+    const auto& port=view.particleContact;
+    if(s->coldWallSolidificationEnabled && s->coldWallSolidificationParameters.wallTransientResistance
+       && !(port.interfaceProperties && port.boundaryFaces && port.valueDelta)){
+        setLastErrorText("missing solid cell distance or interface properties for wall conduction");
+        return 1;
+    }
+    if(prepareParticleContactRows(s,view.faces,&port,nullptr))return 1;
     auto& wall=s->wallEnergy;
     auto& work=s->particleSolidContact;
     mapParticleContactRows<<<(view.faces+s->fixedFaceBlockThreads-1)/s->fixedFaceBlockThreads,s->fixedFaceBlockThreads>>>(

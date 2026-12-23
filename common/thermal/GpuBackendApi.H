@@ -1,3 +1,4 @@
+#include "ParticleDiameterSchedule.H"
 #include "ParticleGasDynamicsApi.H"
 #include "../wall/ShearDetachmentLaw.H"
 #include "BoundaryInjectionApi.H"
@@ -86,7 +87,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourcePz, const double* sourceUx, const double* sourceUy,
     const double* sourceUz, const double* sourceT, const double* sourceTheta,
     const double* sourceMassRate, const int* sourceThetaFunction=nullptr,
-    int diameterRows=0, const double* diameterTable=nullptr
+    int diameterRows=0, const ugkwp::InjectionDiameterKnot* diameterTable=nullptr
 );
 
 

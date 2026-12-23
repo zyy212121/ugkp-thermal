@@ -675,10 +675,15 @@ GpuSolidThermalCandidateSolver::solveCandidate
         auto equation=ugkp::gpu::residentImplicitThermalEquation
         (
             *residentDiffusion_,*sparse_,kappa,*candidate,Csec,oldTemperature(),deltaTExchange,true,
-            deviceFields.capacity,deviceProperties_->deviceCellAnchors(),deviceFields.readyStream,deviceFields.conductivity,true,nullptr,nullptr,deviceFields.conductivity+mesh_.nCells(),!prepareOnly
+            deviceFields.capacity,deviceProperties_->deviceCellAnchors(),deviceFields.readyStream,deviceFields.conductivity,true,nullptr,nullptr,deviceFields.conductivity+mesh_.nCells(),true
         );
         residentConvergence=residentDiffusion_->residentIteration();
         if(iteration==1&&residentConvergence){
+            if(prepareOnly){
+                residentDiffusion_->initializeBoundaryTemperature(initialBoundaryTemperature);
+                if(!ugkp::gpu::FoamImplicitDiffusion::residentPatchesSupported(*candidate))
+                    return GpuSolidThermalCandidate(candidate,0,0);
+            }
             const dictionary& linearControls=selectedLinearControls();
             if(equation.configureResidentLocalSolve(linearControls)){
                 const int coefficientPlan=deviceProperties_->prepareResidentEvaluation(propertyQueries,propertySources,
@@ -714,7 +719,6 @@ GpuSolidThermalCandidateSolver::solveCandidate
 
 
 
-                    residentDiffusion_->initializeBoundaryTemperature(initialBoundaryTemperature);
                     problem.deviceInterval=residentEnergy.interval;problem.diagnostics=context;
                     residentGraph_.reset(new ugkp::gpu::SolidThermalIterationGraph(*deviceProperties_,*residentDiffusion_,*sparse_,problem));
                     return GpuSolidThermalCandidate(candidate,0,0);
@@ -1747,11 +1751,11 @@ public:
     void mapSolidWallTemperatureToFluid(volScalarField& Tgas,bool publishOnly=false)
     {
         const bool particleContact = resident.particleWallHeatTransferEnabled();
-        const auto deviceInterface=publishOnly?ugkp::gpu::ThermalInterfaceStateDeviceView{}:
+        const auto deviceInterface=publishOnly||(!wallInitialised&&!particleContact)?ugkp::gpu::ThermalInterfaceStateDeviceView{}:
             solidCandidateSolver->interfaceState(particleContact,mapper->size(),radiationEnabled,resident.deviceDiagnostics());
         if(deviceInterface.enabled){
             resident.updateSolidInterfaceState(deviceInterface);
-            if(!fluidMesh.time().writeTime())return;
+            if(wallInitialised&&!fluidMesh.time().writeTime())return;
         }
         const bool uploadContact = particleContact && !publishOnly && !deviceInterface.enabled;
         List<scalarField> mappedWallEffusivity(uploadContact ? fluidMesh.boundary().size() : 0);
@@ -1856,7 +1860,6 @@ void GpuSolidThermalCoupler::initialiseWallTemperatureBeforeFirstAdvance
     volScalarField& Tgas
 )
 {
-    data_->mapSolidWallTemperatureToFluid(Tgas);
     if(!data_->threeRegion)data_->solidCandidateSolver->prepareResident(data_->Tsolid(),data_->resident.interfaceEnergyDeviceState(),data_->resident.deviceDiagnostics());
     else
     {
@@ -1884,6 +1887,7 @@ void GpuSolidThermalCoupler::initialiseWallTemperatureBeforeFirstAdvance
                 {data_->solidInterfaceMaxIterations,GpuReal(data_->solidInterfaceTemperatureTolerance),GpuReal(data_->solidInterfaceEnergyTolerance)},1,gasEnergy.interval));
         }
     }
+    data_->mapSolidWallTemperatureToFluid(Tgas);
     data_->wallInitialised = true;
 }
 

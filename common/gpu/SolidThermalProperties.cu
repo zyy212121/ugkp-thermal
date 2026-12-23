@@ -312,6 +312,7 @@ ThermalInterfaceStateDeviceView SolidThermalProperties::residentInterface()const
     result.particleContact.knots=d.knots.ptr;
     result.particleContact.knotCount=d.knotCount;
     result.particleContact.boundaryFaces=d.interfaceFaces.ptr;
+    result.particleContact.interfaceProperties=d.interfaceStatus.ptr;
     return result;
 }
 void SolidThermalProperties::enqueueResidentInterface(const double* temperature,

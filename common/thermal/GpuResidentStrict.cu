@@ -110,6 +110,7 @@ using ParticleFaceKinds = ugkp::particleTracking::ThermalFaceKinds;
 #include "../wall/GpuParticleWallContactHeat.H"
 #include "../wall/GpuFiniteWallContact.H"
 #include "../wall/GpuColdWallSolidification.H"
+#include "../wall/GpuOwnerWallHeat.H"
 #include "../wall/GpuColdWallThermalCarry.cuh"
 #include "../wall/GpuWallContactDirectory.cuh"
 
@@ -670,7 +671,7 @@ struct DeviceState
     GpuReal* sourceTheta = nullptr;
     int* sourceThetaFunction = nullptr;
     int diameterRows = 0;
-    double* diameterTable = nullptr;
+    ugkwp::InjectionDiameterKnot* diameterTable = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 
@@ -3453,7 +3454,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const double* sourceT,
     const double* sourceTheta,
     const double* sourceMassRate, const int* sourceThetaFunction,
-    int diameterRows, const double* diameterTable
+    int diameterRows, const ugkwp::InjectionDiameterKnot* diameterTable
 )
 {
 
@@ -3524,7 +3525,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     if(diameterRows<0 || (diameterRows && !diameterTable)) return 1;
     if(diameterRows)
     {
-        const size_t values=size_t(diameterRows)*4;
+        const size_t values=size_t(diameterRows);
         if(allocate(s->diameterTable,values,"allocate injection diameter table")
             || copyToDevice(s->diameterTable,diameterTable,values,"upload injection diameter table")) return 1;
         s->diameterRows=diameterRows;

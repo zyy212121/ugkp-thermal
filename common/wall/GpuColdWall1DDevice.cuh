@@ -39,7 +39,8 @@ __device__ bool advanceColdWall1DThermalGroup
     GpuReal& wallEnergyJ,
     const GpuTime gasExchangeDurationS = -1.0,
     const GpuReal wallTemperatureLow = GpuReal(0),
-    const GpuReal representedMassKg = GpuReal(0)
+    const GpuReal representedMassKg = GpuReal(0),
+    const GpuReal ownerHalfResistance = GpuReal(0)
 )
 {
 #include "GpuColdWall1DAdvance.inl"
@@ -52,6 +53,23 @@ __device__ inline GpuReal coldWallParcelAtWall(DeviceState& s,int i,int faceI,in
     unsigned mask,GpuTime dt,GpuReal wallTemperature,GpuReal wallLow=GpuReal(0))
 {
 #include "GpuColdWall1DInputs.inl"
+    GpuReal ownerHalfResistance=0;
+#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
+    if constexpr(conservativelyAccounted)
+    {
+        const auto& work=s.particleSolidContact;
+        const auto& port=work.port;
+        if(port.groups && s.coldWallSolidificationParameters.wallTransientResistance)
+        {
+            const int row=work.rowForFace[faceI];
+            const int boundary=port.boundaryFaces[row];
+            const GpuReal k=port.interfaceProperties[row].conductivity;
+            ownerHalfResistance=GpuReal(1)/(port.valueDelta[boundary]*k);
+            if(!(ownerHalfResistance>0 && std::isfinite(ownerHalfResistance)))
+                return std::numeric_limits<GpuReal>::quiet_NaN();
+        }
+    }
+#endif
     const bool valid = advanceColdWall1DThermalGroup<conservativelyAccounted>
     (
         s,
@@ -73,7 +91,7 @@ __device__ inline GpuReal coldWallParcelAtWall(DeviceState& s,int i,int faceI,in
         meanTemperature,
         frozenArea,
         wallEnergy,
-        dt,wallLow,s.pm[i]
+        dt,wallLow,s.pm[i],ownerHalfResistance
     );
     if (!valid)
     {

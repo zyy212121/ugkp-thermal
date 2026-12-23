@@ -147,23 +147,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     const double* planeD
 );
 
-extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
-(
-    void* handle,
-    int nBoundarySources,
-    const int* sourceCell,
-    const int* sourceFace,
-    const double* sourcePx,
-    const double* sourcePy,
-    const double* sourcePz,
-    const double* sourceUx,
-    const double* sourceUy,
-    const double* sourceUz,
-    const double* sourceT,
-    const double* sourceTheta,
-    const double* sourceMassRate, const int* sourceThetaFunction,
-    int diameterRows, const double* diameterTable
-);
+using ::ugkwpGpuResidentStrictUploadBoundarySources;
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
 (
@@ -3384,7 +3368,7 @@ protected:
     )
     {
         const auto injectionVelocity=readParticleInjectionVelocity(particleProperties);
-        std::vector<double> diameterTable;
+        std::vector<ugkwp::InjectionDiameterKnot> diameterTable;
         if(particleProperties.found("injectionDiameterTable"))
         {
             const List<scalarList> rows(particleProperties.lookup("injectionDiameterTable"));
@@ -3393,19 +3377,33 @@ protected:
             const scalar d=readScalar(particleProperties.lookup("dS"));
             const scalar lower=particleProperties.lookupOrDefault<scalar>("dMin",d);
             const scalar upper=particleProperties.lookupOrDefault<scalar>("dMax",d);
+            const label width=rows[0].size();
+            diameterTable.reserve(rows.size());
             forAll(rows,r)
             {
                 const auto& row=rows[r];
-                if(row.size()!=4 || !std::isfinite(row[0]) || !std::isfinite(row[3])
-                    || !(row[1]>0 && lower<=row[1] && row[1]<=row[2]
-                        && row[2]<=row[3] && row[3]<=upper)
-                    || (r && !(row[0]>rows[r-1][0])))
+                if((width!=4 && width!=8) || row.size()!=width)
                     FatalIOErrorInFunction(particleProperties)
-                        << "Expected increasing time and dMin <= lower <= scale <= upper <= dMax at injectionDiameterTable row "
+                        << "Expected uniform four- or eight-column injectionDiameterTable at row "
                         << r << exit(FatalIOError);
-                for(const auto value:row) diameterTable.push_back(value);
+                ugkwp::InjectionDiameterKnot knot{row[0],{row[1],row[2],row[3]},{},0};
+                if(width==8)
+                {
+                    knot.secondary={row[4],row[5],row[6]};
+                    knot.secondaryMassFraction=row[7];
+                }
+                if(!std::isfinite(knot.time) || (r && !(knot.time>diameterTable.back().time))
+                    || !ugkwp::validInjectionBand(knot.primary,lower,upper)
+                    || (width==8 && !ugkwp::validInjectionBand(knot.secondary,lower,upper))
+                    || !(knot.secondaryMassFraction>=0 && knot.secondaryMassFraction<=1))
+                    FatalIOErrorInFunction(particleProperties)
+                        << "Expected increasing time and dMin <= lower <= scale <= upper <= dMax "
+                        << "for each band, secondary mass fraction in [0,1] at injectionDiameterTable row "
+                        << r << exit(FatalIOError);
+                diameterTable.push_back(knot);
             }
-            Info<< "Inlet diameter schedule rows=" << rows.size() << nl;
+            Info<< "Inlet diameter schedule rows=" << rows.size()
+                << " modes=" << (width==8 ? 2 : 1) << nl;
         }
         check(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity
           (handle_,injectionVelocity.specified,injectionVelocity.value.x(),
@@ -3560,7 +3558,7 @@ protected:
                 sourceThetaField.begin(),
                 sourceMassRateField.begin(),
                 sourceThetaFunction.empty()?nullptr:sourceThetaFunction.data(),
-                int(diameterTable.size()/4),diameterTable.data()
+                int(diameterTable.size()),diameterTable.data()
             ),
             "upload GPU resident boundary particle sources"
         );
