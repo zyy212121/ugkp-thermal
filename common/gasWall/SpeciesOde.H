@@ -176,8 +176,46 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             local=max(local,abs(rest));
         }
         if(!team.all(gasFinite(R(local))))return false;
-        const double error=team.maximum(R(local));
+        double error=team.maximum(R(local));
         converged=team.all(local<=tolerance);
+        if(reacting&&(converged||it==c.maxIterations)){
+            // The reaction at the matching node is the only missing
+            // half-volume. Add it once to both flux and source before
+            // rounding. Test the actual exported N balances as well as
+            // the internal N-1 equations, including the dependent species.
+            const double dependent=team.sum(dependentIntegral);
+            R published=0;
+            if(start<n&&end>=n){
+                LayerPoint<double,N> match;
+                double state[N+4]{};
+                state[0]=ux;state[1]=uy;state[2]=edge;state[N+3]=1;
+                for(int j=0;j<K;++j)state[3+j]=in.matching.massFraction[ctx.independent[j]];
+                valid=pointState<true>(in,c,ctx,state,match,false,double(w.y[n-1]))&&pointReaction(in,match);
+                const double width=(double(w.y[n-1])-double(w.y[n-2]))*.5;
+                R imposedFlux[N];
+                if(src.suctionReference){
+                    R fractions[N];
+                    for(int s=0;s<N;++s)fractions[s]=R(mass[s]);
+                    wallSuctionFluxes(src,original,fractions,imposedFlux);
+                }else for(int s=0;s<N;++s)imposedFlux[s]=src.massFlux[s];
+                const auto store=[&](int s,double integral){
+                    const double terminal=width*match.source[s];
+                    const R reaction=R(integral+terminal);
+                    const R flux=R(a[n-1].flux[s]+terminal);
+                    const R balance=flux-imposedFlux[s]-reaction;
+                    valid=valid&&gasFinite(balance);
+                    published=max(published,abs(balance));
+                    w.residual[0][s]=reaction;
+                    w.residual[1][s]=flux;
+                };
+                store(ctx.dependent,dependent);
+                for(int j=0;j<K;++j)store(ctx.independent[j],sum.source[j]);
+            }
+            if(!team.all(valid))return false;
+            published=team.maximum(published);
+            error=max(error,double(published));
+            converged=converged&&published<=cfg.absoluteTolerance+cfg.relativeTolerance;
+        }
         if(converged||it==c.maxIterations){
             for(int i=start;i<end&&i<n;++i){
                 const auto& p=a[i];
@@ -187,21 +225,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 if(i>0)for(int s=0;s<N;++s)valid=valid&&gasFinite(R(p.flux[s]));
             }
             if(!team.all(valid&&gasFinite(R(local))&&gasFinite(R(stress))))return false;
-            // Reuse the source integral evaluated at the actual converged
-            // state. Re-evaluating reaction rates serially after rounding Y
-            // and T can move the published balance outside its tolerance.
-            // The two residual rows are free after accepting the profile.
-            if(reacting){
-                const double dependent=team.sum(dependentIntegral);
-                if(team.leader()){
-                    const auto save=[&](int s,double value){
-                        w.residual[0][s]=R(value);
-                        w.residual[1][s]=R(value-double(R(value)));
-                    };
-                    save(ctx.dependent,dependent);
-                    for(int j=0;j<K;++j)save(ctx.independent[j],sum.source[j]);
-                }
-            }
             norm=R(error);updates=it;
             original.equilibriumWallStress=R(stress);
             original.equilibriumWallTraction[0]=R(cx*stress);

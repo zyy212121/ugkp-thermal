@@ -88,6 +88,10 @@ template<int N> void permeation(double damkohler=.35){
     cfg.nodes=12;cfg.stretch=damkohler>1?R(2):R(1);
     cfg.relativeTolerance=R(8)*std::numeric_limits<R>::epsilon();
     cfg.absoluteTolerance=R(2)*std::numeric_limits<R>::epsilon();
+    if(damkohler>1){
+        cfg.relativeTolerance=std::min(cfg.relativeTolerance,R(1e-8));
+        cfg.absoluteTolerance=std::min(cfg.absoluteTolerance,R(1e-10));
+    }
     in.pressure=R(2e5);in.temperature=in.matching.temperature=R(600);
     in.normal[1]=1;in.ownerDistance=in.matchingDistance=R(.0008);
     in.model.conductivity=R(.05);in.model.viscosity=R(4.3e-5);
@@ -98,7 +102,9 @@ template<int N> void permeation(double damkohler=.35){
         species[k].coefficientOffset=3*k;
         species[k].molarMass=molarMass;
         species[k].minTemperature=1;species[k].maxTemperature=6000;
-        coeff[3*k]=R(1100);in.model.diffusivity[k]=D;
+        // The reacting pair has the same D. Inert species have a
+        // different D but remain uniform in the exact solution.
+        coeff[3*k]=R(1100);in.model.diffusivity[k]=damkohler>1&&k>=2?D*(k+1):D;
     }
     const double rho=double(in.pressure)*molarMass/(universalGasConstant<double>()*in.temperature);
     const double L=in.matchingDistance,ds=L/(cfg.nodes-1),scale=rho*D/L;
@@ -144,6 +150,8 @@ template<int N> void permeation(double damkohler=.35){
         near(out.conductiveHeatFlux,0,in.model.conductivity*in.temperature/L,"isothermal flux");
         for(int k=0;k<N;++k){
             near(out.speciesBalanceResidual[k],0,scale,"source balance");
+            if(std::abs(out.speciesBalanceResidual[k])>cfg.relativeTolerance+cfg.absoluteTolerance)
+                throw std::runtime_error("published source balance");
             if(mode)near(out.matchingSpeciesFlux[k],in.massFlux[k],scale,"permeation flux");
         }
         if(!mode){
