@@ -40,7 +40,7 @@ __device__ void updateGasBoundaryMirrors(GasState* sp,GPU_OPERATOR_TIME requeste
     {
         // A scheduled component can have a different mirror flag in each view.
         // Restore its prescribed value after updating the legacy view, as in two launches.
-        if(scheduled)evaluateResidentBoundary(*sp,face,time);
+        if(scheduled)evaluateResidentBoundary<false>(*sp,face,time);
     }
     if constexpr(riemann)mirrorGasBoundaryFace<true>(*sp,face);
 }

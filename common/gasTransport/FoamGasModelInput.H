@@ -265,6 +265,10 @@ public:
             <<" thermoHash="<<word(std::to_string(model_.thermoHash))
             <<" mechanismHash="<<word(std::to_string(mechanism_.mechanismHash))<<nl;
     }
+    void configureComposition(ugkp::boundary::Definition& boundary) const
+    {
+        if(active()) ugkp::boundary::foam::readComposition(mesh_,massFractions_,boundary);
+    }
     void uploadInitialSpecies(void* handle) const
     {
         if(!active()) return;

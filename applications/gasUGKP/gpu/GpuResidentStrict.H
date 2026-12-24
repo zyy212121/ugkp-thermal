@@ -632,7 +632,7 @@ protected:
             Tgas,
             RgasValue,
             strictOpenFoamGasBoundaries,
-            gasModel && gasModel->active(),
+            gasModel,
             enableParticleModule ? &theta : nullptr
         );
         if (enableParticleModule)
@@ -787,7 +787,7 @@ protected:
             Tgas,
             RgasValue,
             strictOpenFoamGasBoundaries,
-            gasModel && gasModel->active()
+            gasModel
         );
         uploadGasOnlyFields(rho, rhoU, rhoE, U, p, Tgas);
         if (gasModel) gasModel->uploadInitialSpecies(handle_);
@@ -2133,12 +2133,13 @@ protected:
         const volScalarField& Tgas,
         const scalar RgasValue,
         const bool strictOpenFoamGasBoundaries,
-        const bool mixtureThermodynamics = false,
+        const SharedGasModelInput* gasModel,
         const volScalarField* theta = nullptr
     )
     {
         auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
             strictOpenFoamGasBoundaries);
+        if(gasModel)gasModel->configureComposition(boundary);
         thetaProgram_.configure(boundary,theta);
         check(ugkwpGpuResidentStrictConfigureBoundaryProgram(handle_,&boundary),
             "configure shared resident gas boundary library");

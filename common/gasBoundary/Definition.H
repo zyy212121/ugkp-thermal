@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include "WedgeGeometry.H"
+#include "../gasTransport/GasBuildConfig.H"
 #include <utility>
 #include <limits>
 #include <type_traits>
@@ -39,7 +40,7 @@ inline Velocity velocityOperator(const std::string& name,bool fixesValue,bool in
     if(name=="zeroGradient")return Velocity::Extrapolated;
     return Velocity::unsupported;
 }
-enum class FunctionKind : int { Constant,Table,Polynomial };
+enum class FunctionKind : int { Constant,Table,Polynomial,FaceValue };
 enum class Bounds : int { Clamp,Repeat };
 enum Component : int { Density,Ux,Uy,Uz,Pressure,Temperature,SolidFraction,Components };
 template<class R> struct TermStorage {
@@ -70,9 +71,15 @@ struct Function {
     GpuReal constant=0;
 };
 struct Face {
+    static constexpr int extrapolateComposition=0;
+    static constexpr int fixedComposition=1;
+    static constexpr int compositionFunctionBase=2;
     int geometry=0,rhoMode=0,uMode=0,pMode=0,tMode=0;
     int solidMode=-1;
     int wave=0,compositionMode=-1;
+    UGKP_RESIDENT_BOUNDARY_HD int compositionFunction()const {
+        return compositionMode>=compositionFunctionBase?compositionMode-compositionFunctionBase:-1;
+    }
     GpuReal waveGamma=0,waveFieldInf=0,waveLInf=GPU_R(-1e30);
     GpuReal value[Components]{};
 
@@ -168,6 +175,9 @@ inline void validate(const Definition& d) {
             if(f.function[c]<-1||f.function[c]>=int(d.functions.size()))
                 throw std::runtime_error("boundary function index is invalid");
         }
+        const int start=f.compositionFunction();
+        if(start>=0 && start>int(d.functions.size())-ugkwp::compiledGasSpecies)
+            throw std::runtime_error("boundary composition function range is invalid");
         if(f.tMode==int(Scalar::Total)&&(!(f.temperatureGamma>1)||!std::isfinite(f.temperatureGamma)))
             throw std::runtime_error("totalTemperature requires finite gamma > 1");
         if(f.pMode==int(Scalar::Total)&&(!(f.pressureGamma>0)||!std::isfinite(f.pressureGamma)))
@@ -178,6 +188,7 @@ UGKP_RESIDENT_BOUNDARY_HD inline GpuReal evaluate(const View& v,int index,GpuTim
     if(index<0)return constant;
     const auto& f=v.functions[index];
     if(f.kind==FunctionKind::Constant)return f.constant;
+    if(f.kind==FunctionKind::FaceValue)return constant;
     const auto* a=v.terms+f.begin;
     if(f.kind==FunctionKind::Polynomial) {
         GpuReal value=0;const GpuReal physicalTime=GpuReal(time);

@@ -718,7 +718,10 @@ public:
             area[f]=metric.area;delta[f]=metric.delta;weight[f]=metric.weight;
             const auto& w=mesh.boundaryPrimitive[f];
             const bool inlet=mesh.gasBoundary?ugkp::boundary::prescribesInflow(mesh.gasBoundary->faces[f]):b==BoundaryKind::Inlet;
-            if(boundaryRebound)fixedY[f]=mesh.gasBoundary&&mesh.gasBoundary->faces[f].compositionMode>=0?mesh.gasBoundary->faces[f].compositionMode:inlet;
+            if(boundaryRebound){
+                const int mode=mesh.gasBoundary?mesh.gasBoundary->faces[f].compositionMode:-1;
+                fixedY[f]=mode<0?inlet:mode!=ugkp::boundary::Face::extrapolateComposition;
+            }
             if(boundaryRebound)for(int s=0;s<Ns;++s)Y[s*nf+f]=w.Y[s];
             if(!mesh.sstPatchModes.empty()&&n<0&&mesh.gasBoundary
                 &&mesh.gasBoundary->faces[f].geometry==int(ugkp::boundary::Geometry::Standard)){

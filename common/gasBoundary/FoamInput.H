@@ -26,7 +26,11 @@ inline bool canInjectParticles(const polyPatch& patch)
 }
 
 template<class Patch> dictionary configuration(const Patch& field) {
-    OStringStream os;field.write(os);IStringStream is(os.str());return dictionary(is);
+    OStringStream os;
+    os.precision(std::numeric_limits<scalar>::max_digits10);
+    field.write(os);
+    IStringStream is(os.str());
+    return dictionary(is);
 }
 inline int scalarMode(const word& type,bool fixes,bool strict) {
     if(type=="totalPressure"||type=="totalTemperature")return int(Scalar::Total);
@@ -137,13 +141,33 @@ inline bool retainFiniteEpsilonProgram(Definition& out,std::size_t functions,
     return finite;
 }
 inline void readComposition(const fvMesh& mesh,const PtrList<volScalarField>& Y,Definition& d) {
+    if(Y.empty())return;
     forAll(mesh.boundaryMesh(),patch) {
-        if(Y.empty())continue;
         const auto& pp=mesh.boundaryMesh()[patch];
         const bool fixed=Y[0].boundaryField()[patch].fixesValue();
-        forAll(Y,k)if(Y[k].boundaryField()[patch].fixesValue()!=fixed)
-            throw std::runtime_error("species must share one boundary composition policy on "+std::string(pp.name()));
-        for(int f=0;f<pp.size();++f)if(d.faces[pp.start()+f].compositionMode<0)d.faces[pp.start()+f].compositionMode=fixed?1:0;
+        bool scheduled=false;
+        forAll(Y,k) {
+            const auto& field=Y[k].boundaryField()[patch];
+            if(field.fixesValue()!=fixed)
+                throw std::runtime_error("species must share one boundary composition policy on "+std::string(pp.name()));
+            scheduled=scheduled||field.type()=="uniformFixedValue";
+        }
+        int mode=fixed?Face::fixedComposition:Face::extrapolateComposition;
+        if(scheduled && pp.size()) {
+            mode=Face::compositionFunctionBase+int(d.functions.size());
+            forAll(Y,k) {
+                const auto& field=Y[k].boundaryField()[patch];
+                if(field.type()=="uniformFixedValue") {
+                    if(appendFunction<scalar>(d,configuration(field),"uniformValue")<0)
+                        throw std::runtime_error("missing uniformValue for composition on "+std::string(pp.name()));
+                } else {
+                    Function unchanged;
+                    unchanged.kind=FunctionKind::FaceValue;
+                    d.functions.push_back(unchanged);
+                }
+            }
+        }
+        for(int i=0;i<pp.size();++i)d.faces[pp.start()+i].compositionMode=mode;
     }
 }
 template<class Field> void initialiseStaticPatches(Field& field) {
