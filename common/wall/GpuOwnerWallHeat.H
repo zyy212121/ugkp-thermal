@@ -35,22 +35,12 @@ struct OwnerWallResistance
         return halfCell*meanShape(GpuReal(diffusionTime/age));
     }
 
-    UGKP_OWNER_HEAT_HD static GpuReal logRemainder(GpuReal x)
-    {
-        if (std::fabs(x) < (sizeof(GpuReal)==4 ? GPU_R(.25) : GPU_R(.015625)))
-        {
-            const GpuReal z=x/(GPU_R(2)+x), z2=z*z;
-            return z*(GPU_R(2)*z2*(GPU_R(1./3)+z2*(GPU_R(.2)
-                 + z2*(GPU_R(1./7)+z2*GPU_R(1./9))))-x);
-        }
-        return wallInterfaceLog1pMinusX(x);
-    }
-
     UGKP_OWNER_HEAT_HD GpuReal earlyIntegral
     (GpuTime t0,GpuTime t1,GpuReal series,GpuTime scale) const
     {
-        const GpuReal a=GpuReal(std::sqrt(t0)/scale);
-        const GpuReal du=GpuReal((t1-t0)/((std::sqrt(t0)+std::sqrt(t1))*scale));
+        const GpuTime root0=std::sqrt(t0);
+        const GpuReal a=GpuReal(root0/scale);
+        const GpuReal du=GpuReal((t1-t0)/((root0+std::sqrt(t1))*scale));
         const GpuReal r=series/halfCell;
         const GpuReal p=GPU_R(.5)*std::sqrt(wallInterfacePi)+std::sqrt(GPU_R(.25)*wallInterfacePi+r);
         const GpuReal q=r/p;
@@ -58,7 +48,7 @@ struct OwnerWallResistance
         const GpuReal factor=GPU_R(2)*GpuReal(scale)*effusivity;
         if (q==0) return -factor*std::log1p(-x);
         const GpuReal y=du/(a+q);
-        return factor/(p+q)*(a*(x+y)-p*logRemainder(-x)-q*logRemainder(y));
+        return factor/(p+q)*(a*(x+y)-p*wallInterfaceLog1pMinusX(-x)-q*wallInterfaceLog1pMinusX(y));
     }
 
     UGKP_OWNER_HEAT_HD GpuReal gaussPair
@@ -108,5 +98,21 @@ struct OwnerWallResistance
     }
 };
 
+// A resolved solid stores an owner-cell mean. A prescribed wall stores a
+// surface temperature. The two reference temperatures require different
+// transient impedances, with the same particle and interface series terms.
+UGKP_OWNER_HEAT_HD inline GpuReal contactConductanceIntegral
+(
+    GpuReal area,GpuReal areaScale,GpuTime begin,GpuTime end,
+    GpuReal interfaceResistance,GpuReal particleResistance,
+    GpuReal effusivity,bool transient,GpuReal ownerHalfResistance=0
+)
+{
+    if (transient && ownerHalfResistance>0)
+        return OwnerWallResistance{ownerHalfResistance,effusivity}.conductanceIntegral(
+            area,areaScale,begin,end,interfaceResistance+particleResistance);
+    return wallInterfaceConductanceTimeIntegral(area,areaScale,begin,end,
+        interfaceResistance,particleResistance,effusivity,transient);
+}
 }
 #undef UGKP_OWNER_HEAT_HD

@@ -1,3 +1,4 @@
+#include "GpuOwnerWallHeat.H"
 #include "GpuPrecisionTypes.H"
 #include "GpuParticleCellReduction.cuh"
 #include "GpuColdWallThermalCarry.cuh"

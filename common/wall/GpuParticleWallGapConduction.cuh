@@ -1,28 +1,12 @@
 #pragma once
 #include "ParticleWallPlaneIndices.cuh"
-#include "../GpuParticleThermalCarry.H"
+#include "../GpuParticleThermalConsumers.H"
+#include "ParticleContactBudget.H"
 #include "ContactLedger.cuh"
 #include "../ParticleWallCoverage.H"
 #include "ParticleSpreadEligibility.H"
 
 constexpr GpuReal particleWallLensRatio = GpuReal(ugkp::spreadLensRatio);
-
-__device__ GpuReal particleWallLensConductanceDevice
-(
-    const GpuReal radius,
-    const GpuReal gap,
-    const GpuReal minimumGap,
-    const GpuReal conductivity
-)
-{
-    const GpuReal centre = radius + gap;
-    if (centre >= particleWallLensRatio*radius) return GpuReal(0);
-    const GpuReal annulus = (particleWallLensRatio*particleWallLensRatio - GpuReal(1))*radius*radius;
-    const GpuReal outerGap = annulus/(centre + sqrt(centre*centre - annulus));
-    const GpuReal innerGap = fmax(gap, minimumGap);
-    if (outerGap <= innerGap) return GpuReal(0);
-    return GpuReal(2)*GpuReal(OfPi)*conductivity*(innerGap - outerGap + centre*log(outerGap/innerGap));
-}
 
 struct ParticleWallLensCandidate
 {
@@ -87,8 +71,9 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     const GpuReal scale = ugkp::wallLensAreaScale(
         s.particleWallOccupiedContactArea[face], s.particleWallLensArea[face], GpuReal(s.magSf[face]));
     GpuReal conductance = scale
-       *particleWallLensConductanceDevice(radius, gap, minimumGap, GpuReal(s.couplingTransport[c].conductivity));
-    if (!(conductance > GpuReal(0))) return GpuReal(0);
+       *ugkp::contact::lensConductance(radius,gap,minimumGap,
+           GpuReal(s.couplingTransport[c].conductivity),particleWallLensRatio);
+    if (conductance == GpuReal(0)) return GpuReal(0);
     const GpuReal physicalMass = ugkwp::ParticleMaterial{s.rhoSolid}.sphereMass(s.pd[i]);
     const auto& work=s.particleSolidContact;
     const auto& port=work.port;
@@ -100,8 +85,8 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
         // updates the owner's temperature between solid solves.
         if(row>=0){
             const int owner=port.owners[port.boundaryFaces[row]];
-            wallTemperature=GpuReal(ugkwp::particleWallTemperature(s,face))
-                +(contactTemperature-port.cellTemperature[owner]);
+            wallTemperature=ugkp::contact::interfaceTemperature(
+                GpuReal(ugkwp::particleWallTemperature(s,face)),port.cellTemperature[owner],contactTemperature);
         }
     }
     if (!(wallTemperature>0) || !std::isfinite(wallTemperature))
@@ -112,7 +97,7 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
         return GpuReal(0);
     }
     const GpuReal projected=s.particleWallLensArea[face];
-    if(projected>0){
+    if(projected>0 && conductance>0 && std::isfinite(conductance)){
         GpuReal limit=0;
         if(row>=0){
             const int b=port.boundaryFaces[row];
@@ -127,15 +112,10 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
         if(limit>0)conductance=fmin(conductance,limit*(GpuReal(OfPi)*radius*radius/projected));
     }
     const auto caloric = particleCaloricDevice(s, i);
-    const GpuReal particleTemperature = GpuReal(s.pT[i]);
-    const GpuReal span = wallTemperature - particleTemperature;
-    if (span == GpuReal(0)) return GpuReal(0);
-    const GpuReal equilibriumHeat = GpuReal(caloric.enthalpyIncrement(particleTemperature, span));
-    const GpuReal transfer = -expm1(-conductance*dt*span/(physicalMass*equilibriumHeat));
     using Storage = typename std::decay<decltype(s.pT[i])>::type;
     ugkwp::ParticleThermalCarry<Storage> state{s.pT[i],readParticleHeatRemainder(s,i)};
-    const auto publication = ugkwp::publishParticleThermalHeat
-        (state, equilibriumHeat*transfer, Storage(s.TpMin), Storage(s.TpMax), caloric);
+    const auto publication=ugkwp::publishGapThermalHeat(state,wallTemperature,physicalMass,
+        GpuReal(s.pm[i]),conductance*dt,Storage(s.TpMin),Storage(s.TpMax),caloric);
     if (!publication.valid)
     {
         using namespace ugkp::diagnostics;
@@ -145,7 +125,8 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     }
     s.pT[i] = state.temperature;
     storeParticleHeatRemainder(s,i,state.specificEnthalpyResidual);
-    const GpuReal booked = -GpuReal(s.pm[i])*GpuReal(publication.acceptedSpecificHeat);
+    const GpuReal booked=publication.wallEnergy;
+    if (booked==0) return booked;
     if constexpr (conservativelyAccounted)
     {
         ugkp::gpu::addContactLedger(s.particleWallReflectedEnergy, s.nFaces, face, booked);

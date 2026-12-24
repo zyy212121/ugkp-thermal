@@ -16,6 +16,28 @@ struct Velocity {
     UGKP_CONTACT_HD GpuReal norm2() const {return x*x+y*y+z*z;}
 };
 
+// Preserve the published interface-to-cell temperature jump while pending
+// heat changes the owner cell between two solid solves.
+UGKP_CONTACT_HD inline GpuReal interfaceTemperature(
+    GpuReal publishedFace,GpuReal publishedOwner,GpuReal currentOwner)
+{
+    return publishedFace+(currentOwner-publishedOwner);
+}
+
+UGKP_CONTACT_HD inline GpuReal lensConductance(
+    GpuReal radius,GpuReal gap,GpuReal minimumGap,GpuReal conductivity,GpuReal ratio)
+{
+    const GpuReal centre=radius+gap;
+    if (centre>=ratio*radius) return 0;
+    const GpuReal annulus=(ratio*ratio-GpuReal(1))*radius*radius;
+    const GpuReal outer=annulus/(centre+std::sqrt(centre*centre-annulus));
+    const GpuReal inner=std::fmax(gap,minimumGap);
+    if (outer<=inner) return 0;
+    const GpuReal twoPi=GPU_R(6.283185307179586476925286766559);
+    // log1p retains a positive thin annulus at the edge of the contact patch.
+    return twoPi*conductivity*(centre*std::log1p((outer-inner)/inner)-(outer-inner));
+}
+
 struct LensMaterial {
     GpuReal conductivity=0,capacity=0;
     template<class Table>

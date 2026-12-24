@@ -154,10 +154,11 @@ def copy_one(source: Path, target: Path) -> None:
         if not target.exists() or source.read_bytes() != target.read_bytes():
             shutil.copy(source, target)
 
-def materialize(root: Path, bits: int) -> Path:
+def materialize(root: Path, bits: int, build_root: Path | None = None) -> Path:
     root = root.resolve()
     source_kind, source_commit = source_identity(root)
-    base = root / ".build" / "precision" / ("fp" + str(bits))
+    # Test production headers outside the developer's active build tree.
+    base = (build_root or root / ".build") / "precision" / ("fp" + str(bits))
     destination = base / "source"
     destination.mkdir(parents=True, exist_ok=True)
     selected = {rel: root / rel for rel in inputs(root, source_kind)}

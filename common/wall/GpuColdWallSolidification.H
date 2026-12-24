@@ -4,7 +4,8 @@
 #define GPU_THERMAL_GPU_COLD_WALL_SOLIDIFICATION_H
 
 #include "GpuAluminaProperties.H"
-#include "GpuWallInterfaceHeat.H"
+#include "GpuOwnerWallHeat.H"
+#include "../operators/ParticleExchangeHeat.H"
 
 #include <cmath>
 #include <limits>
@@ -298,10 +299,8 @@ GPU_COLD_WALL_HD inline bool coldWallGasSpecificEnthalpyIncrement
       ? coldWallApparentSpecificHeat(bulkTemperatureK, parameters)
       : enthalpyDifference/temperatureDifference;
 
-    const GpuReal relaxation = GpuReal(deltaTSeconds)
-      *gasConductanceWK/physicalMassKg/secantSpecificHeat;
-    specificEnthalpyIncrementJkg = enthalpyDifference
-      *static_cast<GpuReal>(-std::expm1(-relaxation));
+    specificEnthalpyIncrementJkg=ugkwp::relaxedSpecificEnthalpy(
+        enthalpyDifference,GpuReal(deltaTSeconds)*gasConductanceWK,physicalMassKg,secantSpecificHeat);
     return finiteColdWallValue(specificEnthalpyIncrementJkg);
 }
 
@@ -433,7 +432,7 @@ GPU_COLD_WALL_HD inline ColdWallSolidificationStep advanceColdWallProfile
             const GpuReal particleResistance =
                 GPU_R(0.5)*nodeThickness/bottomConductivity;
             const GpuReal conductanceIntegral =
-                wallInterfaceConductanceTimeIntegral
+                contactConductanceIntegral
                 (
                     wetArea,
                     thermalAreaFactor,

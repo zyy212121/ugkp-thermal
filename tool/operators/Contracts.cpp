@@ -1,0 +1,193 @@
+// Deterministic property checks of the production headers. No solver I/O.
+#include "GpuPrecisionTypes.H"
+#include "gasNumerics/TransportStability.H"
+#include "gasNumerics/GpuSstAlgebra.cuh"
+#include "GpuPairedParticleHeat.H"
+#include "ParticleCaloricHeatResponse.H"
+#include "GpuParticleThermalConsumers.H"
+#include "wall/ParticleContactBudget.H"
+#include "wall/ParticleSpreadEligibility.H"
+#include "wall/GpuOwnerWallHeat.H"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <random>
+
+using R=GpuReal;
+using L=long double;
+constexpr L eps=std::numeric_limits<R>::epsilon();
+static unsigned long long checks=0;
+static void check(bool ok, const char* name, int line) {
+    ++checks;
+    if (!ok) {
+        std::cerr<<"failed at "<<line<<" "<<name<<std::endl;
+        std::exit(1);
+    }
+}
+#define CHECK(x) check(bool(x), #x, __LINE__)
+static L relative(L x,L y) {
+    return std::abs(x-y)/std::max({std::abs(x),std::abs(y),L(1e-30)});
+}
+
+static void policy() {
+    using namespace ugkwp::transport;
+    for (int mask=0;mask<32;++mask) {
+        const Regime r{bool(mask&1),bool(mask&2),bool(mask&4),bool(mask&8),mask&16?1:37};
+        Policy p{};
+        CHECK(!r.resolve(.45,r.defaultDiffusionNumber(),r.donorSupported(),p));
+        CHECK(p.limitSstOutflow==((mask&7)==7));
+        CHECK((p.diffusionWeight>0)==((mask&27)==27));
+        CHECK(!r.resolve(.3,0.,0,p));
+        CHECK(!p.limitSstOutflow && p.diffusionWeight==0.);
+        CHECK(bool(r.resolve(.3,1.,0,p))==!r.diffusionSupported());
+        CHECK(bool(r.resolve(.3,0.,1,p))==!r.donorSupported());
+        CHECK(r.resolve(.3,0.,-1,p));
+        CHECK(r.resolve(.3,-.1,0,p));
+        CHECK(r.resolve(.3,std::numeric_limits<double>::quiet_NaN(),0,p));
+    }
+}
+
+static void transport() {
+    using namespace ugkwp::transport;
+    std::mt19937 gen(20261224);
+    std::uniform_real_distribution<double> a(0,1);
+    for(int it=0;it<60000;++it) {
+        const R h=std::exp(R(a(gen)*15-20)), v=std::exp(R(a(gen)*20-22));
+        const R rho=R(a(gen)*10+.01), floor=rho*R(1e-10);
+        const R stock=floor+std::exp(R(a(gen)*26-14)), q=R(a(gen)*1.e6);
+        const R decay=R(a(gen)*200/h);
+        const R out=R((stock+q*h)*v/h*(.1+10*a(gen)));
+        const R frac=implicitDonor(stock,q,decay,floor,h,v,out);
+        CHECK(std::isfinite(frac) && frac>=0 && frac<=1);
+        const L available=L(stock)+L(h)*q-(1+L(h)*decay)*floor;
+        const L sent=L(h)*frac*out/v;
+        CHECK(sent<=std::max(available,L(0))+8*eps*(stock+L(q)*h));
+        if(available>2*L(h)*out/v) CHECK(frac==1);
+        const R scale[]={frac,R(a(gen))};
+        const R flux=it%2?out:-out;
+        const R owner=directedFlux(flux,0,1,scale);
+        CHECK(owner==-directedFlux(-flux,1,0,scale));
+        CHECK(directedFlux(-out,0,-1,scale)==-out);
+        CHECK(directedFlux(out,0,-1,scale)==out*frac);
+
+        const R w=R(a(gen)), ml=R(a(gen)), mr=R(a(gen));
+        const auto e=interpolateEddy(w,ml,mr,R(1000),R(1200),R(.9));
+        const R g=conductance(R(.01),R(.03),e,R(700),R(1),R(1.5),R(5));
+        const L mu=L(w)*ml+(1-L(w))*mr;
+        const L k=(L(w)*ml*1000+(1-L(w))*mr*1200)/.9L;
+        const L diag=std::max(4*(mu+.01L)/3,(k+.03L)/700)*7.5L;
+        CHECK(relative(g,diag)<9*eps);
+        CHECK(relative(combinedCourant(R(.45),R(.45),h,g,rho*v),
+            .45L+.45L*h*diag/(L(rho)*v))<13*eps);
+    }
+    const auto base=ugkwp::defaultSstCoefficientsT<R>();
+    for (R c1 : {R(1),R(2),R(3),R(5),R(10),R(17)}) {
+        auto c=base; c.c1=c1;
+        const R prod=ugkwp::sstKProduction(R(2),R(3),R(1),R(1.e6),c);
+        CHECK(relative(prod,L(c1)*base.betaStar*6)<4*eps);
+        CHECK(ugkwp::sstKProduction(R(2),R(3),R(1),R(.01),c)==R(.01));
+        for(R div : {R(-13),R(0),R(41)}) for(R cross : {R(-123),R(100)}) {
+            const auto t=ugkwp::sstSplitSources(R(1.4),R(2),R(3),div,prod,R(12),R(4),
+                R(.4),R(.6),cross,c);
+            const auto w=ugkwp::sstOmegaSource(R(1.4),R(2),R(3),div,R(12),R(4),R(.4),R(.6),cross,c);
+            CHECK(t.kDecay>=0 && t.omegaDecay>=0 && t.kProduction>=0 && t.omegaProduction>=0);
+            CHECK(std::abs(t.omegaProduction-R(1.4)*3*t.omegaDecay-w)
+                <16*eps*(1+std::abs(w)+t.omegaProduction));
+        }
+    }
+}
+
+static void wall() {
+    using namespace Foam::gpuThermal;
+    using namespace ugkp::contact;
+    const ugkwp::ParticleCaloric law{};
+    L balance=0,maxJump=0;
+    int cases=0;
+    for(R d : {R(.5e-6),R(1e-6),R(3e-6),R(130e-6)})
+    for (R t : {R(300),R(410),R(900),R(2320),R(2327),R(3100),R(5000)})
+    for (R tw : {R(400),R(1300),R(2327),R(3500)})
+    for (R shift : {R(-25),R(0),R(20)})
+    for (R dt : {R(1.8e-7),R(2e-6),R(.00025)})
+    for (R fraction : {R(1),R(.25),R(.125),R(.0625)})
+    for (int n : {1,12,1000,100000}) {
+        const R mass=R(2800)*wallInterfacePi*d*d*d/R(6);
+        const R parcel=R(5e-8);
+        const R area=R(.0002076),delta=R(2000)/fraction,v=area*R(.001)*fraction;
+        const LensMaterial mat{8,1278000};
+        const R limit=lensConductanceLimit(area,delta,v,mat,dt,1,1);
+        const R g=lensConductance(R(.5)*d,R(0),R(1.45e-8),R(.22),R(ugkp::spreadLensRatio));
+        const R integral=std::min(g,limit*mass/(n*parcel))*dt;
+        auto s=ugkwp::ParticleThermalCarry<R>{t,0};
+        const R wallT=interfaceTemperature(tw,310,310+shift);
+        const auto publication=ugkwp::publishGapThermalHeat(s,wallT,mass,parcel,integral,R(300),R(5000),law);
+        const L wall=publication.wallEnergy;
+        CHECK(publication.valid && std::isfinite(wall) && wall*(t-wallT)>=0);
+        const L particle=(L(law.enthalpy(s.temperature))-law.enthalpy(t)+s.specificEnthalpyResidual)*parcel;
+        balance=std::max(balance,relative(particle,-wall));
+        CHECK(std::abs(particle+wall)<8*eps*(std::abs(wall)+L(parcel)*1e-6L));
+        const L jump=std::abs(wall)*n*(1/(L(area)*8*delta*dt)+1/(L(v)*1278000));
+        maxJump=std::max(maxJump,jump/std::max(1e-9L,std::abs(L(t)-wallT)));
+        CHECK(maxJump<.50002L);
+        ++cases;
+    }
+    auto s=ugkwp::ParticleThermalCarry<R>{600,0};
+    auto bad=ugkwp::publishGapThermalHeat(s,R(-1),R(1),R(1),R(1),R(300),R(5000),law);
+    CHECK(!bad.valid && s.temperature==600 && s.specificEnthalpyResidual==0);
+    bad=ugkwp::publishParticleWallEnergy(s,R(1e6),R(GPU_REAL_MAX),R(300),R(5000),law);
+    CHECK(!bad.valid && s.temperature==600 && s.specificEnthalpyResidual==0);
+    const auto clipped=ugkwp::publishParticleWallEnergy(s,R(1e9),R(.5),R(300),R(700),law);
+    CHECK(clipped.valid && s.temperature==700);
+    CHECK(relative(clipped.wallEnergy,-.5L*(law.enthalpy(700)-law.enthalpy(600)))<4*eps);
+    std::cout<<" heat_cases="<<cases<<" ledger_rel="<<balance<<" max_jump="<<maxJump;
+}
+
+static void wallResistance() {
+    using namespace Foam::gpuThermal;
+    // Reference in sqrt(age) cancels the singularity at age zero.
+    // Use long-double quadrature for small relative changes where the two
+    // terms of the analytic integral nearly cancel.
+    L worst=0;
+    for (double a:{0.,1.e-10,.003,4.,1.e5})
+    for (double duration:{1.e-9,2.e-5,.02,10.})
+    for (R series:{R(0),R(1.e-10),R(2.e-5),R(.03)}) {
+        const double b=a+duration;
+        const R eff=R(1540);
+        const R got=contactConductanceIntegral(1,1,a,b,series,0,eff,true);
+        const L c=std::sqrt(std::acos(-1.L))/eff, u0=std::sqrt(L(a));
+        const L du=L(b-a)/(std::sqrt(L(b))+u0);
+        // Integral of 2u/(R+c*u) du. Use quadrature when subtraction of
+        // its two analytic terms would lose significant digits.
+        L exact=0;
+        if (series==0) exact=2*du/c;
+        else if (c*du/(series+c*u0)>1e-3L)
+            exact=2*(du-series/c*std::log1p(c*du/(series+c*u0)))/c;
+        else {
+            const L nodes[]={.3399810435848562648026658L,.8611363115940525752239465L};
+            const L weights[]={.6521451548625461426269361L,.3478548451374538573730639L};
+            for(int i=0;i<2;++i) for (int sign:{-1,1}) {
+                const L u=u0+du*(1+sign*nodes[i])/2;
+                exact+=weights[i]*u/(series+c*u);
+            }
+            exact*=du;
+        }
+        worst=std::max(worst,relative(got,exact));
+        CHECK(std::isfinite(got) && got>0 && relative(got,exact)<64*eps);
+        const R half=R(1.e-4);
+        const auto owner=contactConductanceIntegral(1,1,a,b,series,0,eff,true,half);
+        const auto parts=contactConductanceIntegral(1,1,a,(a+b)/2,series,0,eff,true,half)
+            +contactConductanceIntegral(1,1,(a+b)/2,b,series,0,eff,true,half);
+        CHECK(std::isfinite(owner) && owner>0);
+        CHECK(relative(owner,parts)<(sizeof(R)==4?2e-5L:5e-12L));
+    }
+    CHECK(contactConductanceIntegral(1,1,0,0,0,0,1,true)==0);
+    CHECK(contactConductanceIntegral(1,1,0,1,2,0,1,false)==R(.5));
+    std::cout<<" resistance_rel="<<worst;
+}
+int main() {
+    std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
+    policy();transport();wall();wallResistance();
+    std::cout<<" checks="<<checks<<" PASS\n";
+}

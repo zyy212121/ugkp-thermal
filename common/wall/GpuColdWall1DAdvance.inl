@@ -165,27 +165,11 @@
             const ColdWallThermalReal particleResistance =
                 GPU_R(0.5)*nodeThickness/bottomConductivity;
             const ColdWallThermalReal ringConductanceIntegral =
-#ifdef UGKP_COUPLED_PARTICLE_SOLID_PORT
-                ownerHalfResistance>0
-              ? Foam::gpuThermal::OwnerWallResistance{ownerHalfResistance,wallEffusivity}
-                .conductanceIntegral
-                (
+                Foam::gpuThermal::contactConductanceIntegral(
                     ringWetArea,thermalAreaFactor,localAge0,localAge1,
-                    s.coldWallSolidificationParameters.interfaceResistanceM2KW+particleResistance
-                )
-              :
-#endif
-                Foam::gpuThermal::wallInterfaceConductanceTimeIntegral
-                (
-                    ringWetArea,
-                    thermalAreaFactor,
-                    localAge0,
-                    localAge1,
-                    s.coldWallSolidificationParameters.interfaceResistanceM2KW,
-                    particleResistance,
-                    wallEffusivity,
-                    s.coldWallSolidificationParameters.wallTransientResistance != 0
-                );
+                    s.coldWallSolidificationParameters.interfaceResistanceM2KW,particleResistance,
+                    wallEffusivity,s.coldWallSolidificationParameters.wallTransientResistance!=0,
+                    ownerHalfResistance);
             ringConductance = ringConductanceIntegral/(GpuReal(deltaTSeconds) + GPU_REAL_MIN);
             wallConductance = coldWall1DGroupSum(ringConductance, mask);
             previousBottomConductivity = bottomConductivity;

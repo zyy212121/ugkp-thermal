@@ -5,7 +5,7 @@
 #define GPU_THERMAL_GPU_FINITE_WALL_CONTACT_H
 
 #include "wall/FiniteWallContactImpact.H"
-#include "GpuWallInterfaceHeat.H"
+#include "GpuOwnerWallHeat.H"
 
 #include <cmath>
 #include <limits>
@@ -124,7 +124,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
         const GpuTime localAge1S = profileAge1S > firstWetAgeS
           ? profileAge1S - firstWetAgeS
           : GPU_R(0.0);
-        const GpuReal contribution = wallInterfaceConductanceTimeIntegral
+        const GpuReal contribution = contactConductanceIntegral
         (
             ringWetArea,
             contactAreaScale,

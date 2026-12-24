@@ -9,6 +9,23 @@
 
 namespace ugkwp
 {
+// Preserve weak exchanges even when 1-exp(-x) rounds to zero. Callers
+// supply either their caloric tangent or their chord through a phase change.
+template<class Real>
+UGKP_EXCHANGE_HEAT_HD inline Real thermalRelaxationFraction(Real x)
+{
+    return -std::expm1(-x);
+}
+
+template<class Real>
+UGKP_EXCHANGE_HEAT_HD inline Real relaxedSpecificEnthalpy
+(
+    Real equilibriumDifference, Real conductanceIntegral, Real mass, Real secantCp
+)
+{
+    return equilibriumDifference*thermalRelaxationFraction(conductanceIntegral/mass/secantCp);
+}
+
 
 template<class Real, class Caloric>
 UGKP_EXCHANGE_HEAT_HD inline Real boundedParticleExchangeHeat
@@ -42,7 +59,7 @@ UGKP_EXCHANGE_HEAT_HD inline Real particleExchangeHeatCoefficient
     if (!(conductancePerMassDt > Real(0))) return Real(0);
     const Real cp = Real(law.specificHeat(temperature));
     if (!(cp > Real(0))) return Real(0);
-    const Real coefficient = -cp*std::expm1(-conductancePerMassDt/cp);
+    const Real coefficient = cp*thermalRelaxationFraction(conductancePerMassDt/cp);
     if (seen == temperature || (coefficient <= Real(law.solidCp)
         && seen >= minimum && seen <= maximum)) return coefficient;
     const Real heat = boundedParticleExchangeHeat
