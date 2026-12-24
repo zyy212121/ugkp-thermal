@@ -1,5 +1,6 @@
 // Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
+#include "../applications/CHMT/ablation/DrySurfaceComposition.H"
 #include "../applications/CHMT/materials/dry/PoreTransport.H"
 #include "../applications/CHMT/materials/CondensedPacking.H"
 #include "gasBoundary/Wire.H"
@@ -449,7 +450,32 @@ static void packing() {
     }
 }
 
+template<int N> static void surfaceComposition(){
+    for(R slope:{R(.5),R(1),R(2),R(4),R(9)}){
+        chmt::DrySurfaceCompositionStep<R,N> step;
+        R target[N],x[N],trace[N];
+        for(int s=0;s<N;++s)x[s]=target[s]=s?R(.125):1-R(.125)*(N-1);
+        if constexpr(N>1){x[1]+=R(.001);x[0]-=R(.001);}
+        R change=1;
+        for(int it=0;it<16&&change>R(8)*eps;++it){
+            for(int s=0;s<N;++s){
+                trace[s]=target[s]-slope*(x[s]-target[s]);
+                CHECK(trace[s]>=0&&trace[s]<=1);
+            }
+            change=step.advance(x,trace,R(.5),false);
+            R sum=0;
+            for(int s=0;s<N;++s){CHECK(x[s]>=0&&x[s]<=1);sum+=x[s];}
+            CHECK(std::abs(sum-1)<=N*eps);
+        }
+        CHECK(change<=R(8)*eps);
+        for(int s=0;s<N;++s)CHECK(std::abs(x[s]-target[s])<=R(8)*eps);
+        const R old=x[0];
+        CHECK(step.advance(x,trace,R(.5),true)==0&&x[0]==old);
+    }
+}
+
 int main() {
+    surfaceComposition<1>();surfaceComposition<2>();surfaceComposition<3>();surfaceComposition<5>();
     packing();pores<1>();pores<2>();pores<3>();pores<5>();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
     policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
