@@ -91,7 +91,8 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
 
 template<class R,int N,int M,class TableReal,class Team=SerialWallTeam,bool AllowSst>
 UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,const Team& team=Team{},bool hasFluxes=false){
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,const Team& team=Team{},
+ bool hasFluxes=false,bool suppliedRhs=false){
     constexpr int B=N+4;
     if(hasFluxes){
         for(int i=team.rank();i+1<c.nodes;i+=team.size()){
@@ -101,7 +102,7 @@ UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
         }
         team.sync();
     }
-    for(int entry=team.rank();entry<c.nodes*B;entry+=team.size())
+    if(!suppliedRhs)for(int entry=team.rank();entry<c.nodes*B;entry+=team.size())
         w.delta[entry/B][entry%B]=-w.residual[entry/B][entry%B];
     for(int entry=team.rank();entry<B*B;entry+=team.size())
         w.upper[c.nodes-1][entry/B][entry%B]=R(0);

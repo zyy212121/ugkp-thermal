@@ -38,7 +38,7 @@ template<int N> struct SpeciesRow {
 // Use the binary analytic mobility when available. For N>2 solve the
 // same N-1 equations by preconditioned flux integration. The full block
 // Newton solver remains available for strong throughflow, stiff kinetics
-// and unsupported thermodynamic inputs. No trial is written to w.
+// and unsupported thermodynamic inputs. Block refinement retains its last admissible iterate.
 template<class R,int N,int M,class T,class Team>
 UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallModelConfig<R>& cfg,
     LayerContext<R,N,false>& original,WallWorkspace<R,N,M>& w,const Team& team,R tolerance,
@@ -73,6 +73,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         }
     }
     OdeStressUpdate update;
+    bool block=false;
     double previous=std::numeric_limits<double>::infinity();
     for(int it=0;it<=c.maxIterations;++it){
         ctx.equilibriumWallStress=stress;ctx.equilibriumWallTraction[0]=cx*stress;ctx.equilibriumWallTraction[1]=cy*stress;
@@ -128,6 +129,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             imposed[j]=wallSpeciesBoundaryFlux(in,slope,s,mass[s]);
         }
         const double mx=max(ctx.scale[0],stress),my=max(ctx.scale[1],stress);
+        if(reacting&&team.leader())for(int j=0;j<N+4;++j)w.delta[n-1][j]=0;
         double local=0;
         for(int i=start;i<end;++i){
             auto& p=a[i];
@@ -139,9 +141,16 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 if(i>0&&i<n){
                     const double delta=p.flux[s]-(i==1?imposed[j]:g)-p.r.source[j];
                     local=max(local,abs(delta)/ctx.scale[3+j]);
+                    if(reacting)w.delta[i-1][3+j]=R(-delta/ctx.scale[3+j]);
                 }
             }
             if(i==0||i>=n)continue;
+            if(reacting){
+                w.delta[i-1][0]=i>1?R((tx-p.tx)/mx):R(0);
+                w.delta[i-1][1]=i>1?R((ty-p.ty)/my):R(0);
+                w.delta[i-1][2]=i>1?R((h-p.energy)/ctx.scale[2]):R(0);
+                w.delta[i-1][N+2]=w.delta[i-1][N+3]=0;
+            }
             if(i==1&&c.equilibriumKappa!=0){
                 const double measured=std::hypot(p.tx,p.ty);
                 const double scale=max(double(laminarStress),max(measured,stress));
@@ -219,7 +228,11 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         // For stiff mixtures switch to the block solve on stagnation,
         // or at mid-budget unless the next Picard step predicts convergence.
         const bool slow=2*(it+1)>=c.maxIterations&&error*error>previous*tolerance;
-        if((reacting||N>2)&&(error>=previous||slow))return false;
+        if(!reacting&&N>2&&(error>=previous||slow))return false;
+        if(reacting&&(error>=previous||slow)){
+            if(block&&error>=previous)return false;
+            block=true;
+        }
         previous=error;
         if(!(sum.m>0&&sum.h>0&&sum.y>0&&sum.y*slope<1&&abs(ctx.mass)*max(sum.m,sum.y)<1))return false;
         const double estimate=-sum.dm/sum.m;
@@ -230,12 +243,50 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             change[j]=(sum.y*imposed[j]-sum.dy[j])/(1-sum.y*slope);
             g[j]=imposed[j]+slope*change[j];
         }
+        if(reacting&&!block){
+            bool feasible=true;
+            for(int i=start;i<end&&i<n-1;++i){
+                const auto& p=a[i];
+                double total=0;
+                for(int j=0;j<K;++j){
+                    const double next=p.y[j]+(change[j]+p.r.dy[j]-p.r.y*g[j]);
+                    feasible=feasible&&next>=0;total+=next;
+                }
+                feasible=feasible&&total<=1;
+            }
+            block=!team.all(feasible);
+        }
+        if(block){
+            // Stiff chemistry can violate the simplex with a Picard step.
+            // Reuse the existing warp block solve as a preconditioner.
+            // Difference the Jacobian against its own rounded baseline,
+            // but drive it with the defect of the unrounded column.
+            auto jac=original;
+            jac.equilibriumWallStress=R(stress);
+            jac.equilibriumWallTraction[0]=R(cx*stress);
+            jac.equilibriumWallTraction[1]=R(cy*stress);
+            jac.scale[0]=R(mx);jac.scale[1]=R(my);
+            for(int i=start;i<end&&i<n;++i){
+                const auto& p=a[i];
+                w.state[i][0]=R(cx*p.u);w.state[i][1]=R(cy*p.u);
+                w.state[i][2]=jac.temperatureCoordinate.departure(w.y[i],R(p.t));
+                for(int j=0;j<K;++j)w.state[i][3+j]=R(p.y[j]);
+            }
+            team.sync();
+            auto trial=src;trial.diagnostics=nullptr;trial.model.thermo.diagnostics=nullptr;
+            R baseline;
+            const bool share=n<team.size();
+            if(!allResidual(trial,cfg,jac,w.state,w.y,w.residual,baseline,team,
+                static_cast<const WallInput<R,N,T>*>(nullptr),nullptr,true,share?w.upper:nullptr)
+                ||!newtonStep(trial,cfg,jac,w,team,share,true))return false;
+        }
         for(int i=start;i<end&&i<n-1;++i){
             auto& p=a[i];const auto& z=p.r;
-            p.u+=z.dm+z.m*estimate;p.t+=z.dh-z.h*heat;
+            p.u+=block?cx*w.delta[i][0]+cy*w.delta[i][1]:z.dm+z.m*estimate;
+            p.t+=block?w.delta[i][2]:z.dh-z.h*heat;
             double total=0;
             for(int j=0;j<K;++j){
-                p.y[j]+=change[j]+z.dy[j]-z.y*g[j];
+                p.y[j]+=block?w.delta[i][3+j]:change[j]+z.dy[j]-z.y*g[j];
                 valid=valid&&p.y[j]>=0;
                 total+=p.y[j];
             }
