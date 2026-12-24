@@ -13,7 +13,7 @@ template<class Cell> __global__ void refreshEdges(Cell* sp,Work w) {
     if(i<0 || i>=s.nCells || j<0 || j>=s.nCells) {
         gasStencilIndexFailure(s,i,i<0||i>=s.nCells?i:j,30021);return;
     }
-    w.edge[f]=gasDiffusiveConductance(s,f,i,j);
+    w.edge[f]=gasDiffusiveConductance<false>(s,f,i,j);
 }
 
 __device__ inline void addCell(Work w,int c) {

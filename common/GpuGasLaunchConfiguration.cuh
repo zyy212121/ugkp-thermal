@@ -23,6 +23,7 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
         fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Mixture,Cell>);
         if(turbulenceModel==3)
         {
+            fitWorkBlock("gpuFaceBlockThreads",faces,computeGasCourantFieldKernel<Cell,true,true>);
             fitWorkBlock("gpuCellBlockThreads",cells,recoverSstPrimitivesKernel<Cell>);
             fitWorkBlock("gpuCellBlockThreads",cells,applySstWallFunctionStateKernel<Cell>);
             fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell>);

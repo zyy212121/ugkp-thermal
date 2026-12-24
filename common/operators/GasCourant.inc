@@ -1,4 +1,4 @@
-template<class GasState>
+template<bool AlgebraicWall,class GasState>
 __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
 (
     const GasState& s, int f, int owner, int neighbour
@@ -26,7 +26,7 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
         if(kind!=2){
             eddy=ugkwp::transport::interpolateEddy<R>(w,s.rho[owner]*s.nut[owner],
                 s.rho[right]*s.nut[right],cpL,cpR,s.turbulentPrandtl);
-        }else if(ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment)){
+        }else if constexpr(AlgebraicWall){
             const auto wall=evaluateCompressibleSstWallFace(s,f,owner,mu);
             if(!wall.valid)return ugkwp::gasThermoDetail::invalidValue<R>();
             eddy={wall.dynamicViscosity,fmax(wall.excessConductivity,R(0))};
@@ -44,7 +44,7 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
     return diagonal;
 }
 
-template<class GasState, bool WithDiffusion=false>
+template<class GasState, bool WithDiffusion=false, bool AlgebraicWall=false>
 __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false,
     GPU_OPERATOR_REAL* internalEdge=nullptr,const int* pureSpecies=nullptr)
 {
@@ -158,7 +158,7 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
     if constexpr (WithDiffusion) {
         using R=GPU_OPERATOR_REAL;
         const int other=coupledFaceNeighbour(s,f);
-        const R g=gasDiffusiveConductance(s,f,own,other);
+        const R g=gasDiffusiveConductance<AlgebraicWall>(s,f,own,other);
         R species=0;
         constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
         if constexpr(N>1){

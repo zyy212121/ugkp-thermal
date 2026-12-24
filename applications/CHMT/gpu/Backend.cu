@@ -120,7 +120,7 @@ struct Backend {
     bool movingWindow=false,residentTrajectoryAdvanced=false,acceptedGeometryChanged=false;
     WindowTime elapsed{};Real nextGasSeed=0;bool microGeometryPrepared=false;int gasStageIndex=0;
     int nCells=0,nFaces=0,nInternalFaces=0,fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads,fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
-    int hostTurbulenceModel=0,hostGasFluxScheme=1,hostGasTimeIntegrator=1,hasPeriodicFaces=0;
+    int hostTurbulenceModel=0,sstWallTreatment=0,hostGasFluxScheme=1,hostGasTimeIntegrator=1,hasPeriodicFaces=0;
     ugkwp::GasSpeciesState<PhysicalReal,Ns> gasSpecies;
     ugkwp::GasGeometryState<Real> gasGeometry;
     ugkwp::GasBoundaryLayerState<PhysicalReal> gasBoundaryLayer;
@@ -145,9 +145,10 @@ struct Backend {
 inline void bindSharedGasStorage(Backend& b){
     const auto& view=b.storage.hostView();
     b.preparedWallReady=false;
-    if(b.deviceState!=b.storage.deviceView()||b.nCells!=view.nCells
+    if(b.deviceState!=b.storage.deviceView()||b.sstWallTreatment!=view.sstWallTreatment||b.nCells!=view.nCells
         ||b.nFaces!=view.nFaces||b.nInternalFaces!=view.nInternalFaces)
         b.gasGraphDt=std::numeric_limits<Real>::quiet_NaN();
+    b.sstWallTreatment=view.sstWallTreatment;
     b.gasSpecies=view.gasSpecies;b.gasBoundaryLayer=view.gasBoundaryLayer;b.gasGeometry=view.gasGeometry;
     b.deviceState=b.storage.deviceView();b.nCells=view.nCells;b.nFaces=view.nFaces;b.nInternalFaces=view.nInternalFaces;
 }
@@ -159,7 +160,7 @@ inline void validateCoupledGraphBindings(Backend& b){
         b.interfaceProgress.data(),b.interfaceStageWall.data(),b.interfaceWallChanged.data(),
         b.interfacePhysics.data(),b.interfaceRecords.data(),b.coupledInterval.data()};
     const std::vector<int> shape={b.nCells,b.nFaces,b.nInternalFaces,b.fixedCellBlockThreads,
-        b.fixedFaceBlockThreads,b.hostTurbulenceModel,b.hostGasFluxScheme,b.hostGasTimeIntegrator,
+        b.fixedFaceBlockThreads,b.hostTurbulenceModel,b.sstWallTreatment,b.hostGasFluxScheme,b.hostGasTimeIntegrator,
         b.hasPeriodicFaces,int(b.interfaceFaces.size()),int(b.interfaceCells.size()),
         int(b.gasBoundaryLayer.enabled),b.gasBoundaryLayer.count,model.workspaceCount,
         model.workspaceCapacity,int(model.config.model),model.config.nodes,

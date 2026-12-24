@@ -48,7 +48,8 @@ struct Host {
 __device__ bool isPeriodicFace(const Cells&,int) {return false;}
 __device__ bool gasCoupledFaceStorageAvailable(const Cells&,int) {return true;}
 __device__ int coupledFaceNeighbour(const Cells& s,int f) {return s.faceNeighbour[f];}
-__device__ Scalar gasDiffusiveConductance(const Cells& s,int f,int,int) {return s.g[f];}
+template<bool AlgebraicWall>
+__device__ Scalar gasDiffusiveConductance(const Cells& s,int f,int,int) {static_assert(!AlgebraicWall);return s.g[f];}
 template<class V>
 __device__ void gasCellPhysicalDiagnostic(const Cells& s,int c,unsigned op,
     ugkp::diagnostics::Code code,V value) {
