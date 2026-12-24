@@ -25,6 +25,32 @@ UGKWP_GAS_HD inline R closeSpeciesTotal(R (&x)[N],int carrier,R total) noexcept
     return value;
 }
 
+template<int N,class R>
+UGKWP_GAS_HD inline R speciesFluxTolerance(R total,R magnitude) noexcept
+{
+    return R(8*N)*std::numeric_limits<R>::epsilon()*std::max(std::abs(total),magnitude);
+}
+
+template<class R,int N>
+UGKWP_GAS_HD inline bool reconcileSpeciesFlux(
+    R (&flux)[N],R total,R allowance,const R* partial,int cells,int forward,int reverse) noexcept
+{
+    int carrier=N-1;
+    R largest=std::abs(flux[carrier]);
+    for(int k=0;k<N-1;++k){
+        const R magnitude=std::abs(flux[k]);
+        if(magnitude>largest){carrier=k;largest=magnitude;}
+    }
+    const R original=flux[carrier];
+    const R replacement=closeSpeciesTotal(flux,carrier,total);
+    const int donor=replacement>0?forward:reverse;
+    if(std::abs(replacement-original)<=allowance &&
+       (replacement==0 || (donor>=0 && donor<cells && partial[carrier*cells+donor]>0)))
+        return true;
+    flux[carrier]=original;
+    return false;
+}
+
 struct PureSpeciesStencil {
     int carrier;
     template<class R> UGKWP_GAS_HD void observeOther(R partial) noexcept {

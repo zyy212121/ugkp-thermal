@@ -167,11 +167,9 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
         setLastError("computeGasInternalFaceFluxKernel launch", err);
         return 1;
     }
-    if (s->hasPeriodicFaces != 0)
+    if (s->hasPeriodicFaces && boundaryGrid>0)
     {
-        enforcePeriodicGasFluxAntisymmetryKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-        (
-            s->deviceState,nativeRefinement);
+        enforcePeriodicGasFluxAntisymmetryKernel<<<boundaryGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
@@ -208,11 +206,9 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
         return 1;
     }
     if (GasHostPolicy::accumulateWallEnergy(s, ledgerDt) != 0) return 1;
-    if (s->hasPeriodicFaces != 0)
+    if (s->hasPeriodicFaces && boundaryGrid>0)
     {
-        enforcePeriodicGasFluxAntisymmetryKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-        (
-            s->deviceState,nativeRefinement);
+        enforcePeriodicGasFluxAntisymmetryKernel<<<boundaryGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
@@ -245,12 +241,9 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             setLastError("computeSstFaceFluxKernel launch", err);
             return 1;
         }
-        if (s->hasPeriodicFaces != 0)
+        if (s->hasPeriodicFaces && boundaryGrid>0)
         {
-            enforcePeriodicSstFluxAntisymmetryKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-            (
-                s->deviceState
-            );
+            enforcePeriodicSstFluxAntisymmetryKernel<<<boundaryGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState);
             err = cudaGetLastError();
             if (err != cudaSuccess)
             {

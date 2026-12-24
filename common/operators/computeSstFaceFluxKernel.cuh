@@ -1,5 +1,7 @@
 #pragma once
 #include "GpuWallEnergySink.cuh"
+#include "periodicFaceFlux.cuh"
+#include "gasTransport/SpeciesBalance.H"
 #include "CompressibleSstWallFace.cuh"
 #include <limits>
 #include "gasTransport/GasPseudoTime.H"
@@ -293,30 +295,6 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
 }
 
 template<class GasState>
-__global__ void enforcePeriodicSstFluxAntisymmetryKernel(GasState* sp)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    const int f = blockIdx.x*blockDim.x + threadIdx.x;
-    if (!isPeriodicFace(s, f))
-    {
-        return;
-    }
-    const int pair = s.facePeriodicPair[f];
-    if (f > pair)
-    {
-        return;
-    }
-    const GPU_OPERATOR_REAL rhoK = GPU_OPERATOR_R(0.5)*(s.sstPhiRhoK[f] - s.sstPhiRhoK[pair]);
-    const GPU_OPERATOR_REAL rhoOmega =
-        GPU_OPERATOR_R(0.5)*(s.sstPhiRhoOmega[f] - s.sstPhiRhoOmega[pair]);
-    s.sstPhiRhoK[f] = rhoK;
-    s.sstPhiRhoOmega[f] = rhoOmega;
-    s.sstPhiRhoK[pair] = -rhoK;
-    s.sstPhiRhoOmega[pair] = -rhoOmega;
-}
-
-template<class GasState>
 __device__ GPU_OPERATOR_REAL sstKProductionForCell
 (
     const GasState& s,
@@ -492,8 +470,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 trial[k]+=openSign*flux;faceSum+=flux;faceMagnitude+=fabs(flux);
             }
             const GPU_OPERATOR_REAL massFlux=s.gasPhiRho[faceI];
-            const GPU_OPERATOR_REAL faceBound=GPU_OPERATOR_R(8*Ns)*roundoff
-                *fmax(fabs(massFlux),faceMagnitude);
+            const auto faceBound=ugkwp::speciesFluxTolerance<Ns>(massFlux,faceMagnitude);
             if(!ugkwp::gasFinite(massFlux))
             {gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::NonFinite,massFlux);
                 ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
