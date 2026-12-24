@@ -18,9 +18,7 @@ inline void validateZeroParticleFraction(const volScalarField& eps, bool steadyG
     {
         const auto& field=eps.boundaryField()[patch];
         const auto& pp=field.patch().patch();
-        if (pp.coupled() || isA<wallPolyPatch>(pp) || isA<emptyPolyPatch>(pp)
-            || isA<wedgePolyPatch>(pp) || isA<symmetryPolyPatch>(pp) || isA<symmetryPlanePolyPatch>(pp))
-            continue;
+        if (!canInjectParticles(pp)) continue;
 
         const auto requireZero=[&](scalar value,const char* entry,label index)
         {

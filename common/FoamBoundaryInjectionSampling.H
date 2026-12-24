@@ -43,10 +43,7 @@ void uploadFoamBoundarySources
     forAll(mesh.boundaryMesh(),patchI)
     {
         const auto& patch=mesh.boundaryMesh()[patchI];
-        if (!patch.size() || patch.coupled() || isA<wallPolyPatch>(patch)
-            || isA<emptyPolyPatch>(patch) || isA<wedgePolyPatch>(patch)
-            || isA<symmetryPolyPatch>(patch) || isA<symmetryPlanePolyPatch>(patch))
-            continue;
+        if (!patch.size() || !ugkp::boundary::foam::canInjectParticles(patch)) continue;
         patches.push_back(patchI);
         count+=patch.size();
     }

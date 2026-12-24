@@ -17,6 +17,14 @@
 namespace ugkp { namespace boundary {
 namespace foam {
 using namespace Foam;
+
+inline bool canInjectParticles(const polyPatch& patch)
+{
+    return !patch.coupled() && !isA<wallPolyPatch>(patch)
+        && !isA<emptyPolyPatch>(patch) && !isA<wedgePolyPatch>(patch)
+        && !isA<symmetryPolyPatch>(patch) && !isA<symmetryPlanePolyPatch>(patch);
+}
+
 template<class Patch> dictionary configuration(const Patch& field) {
     OStringStream os;field.write(os);IStringStream is(os.str());return dictionary(is);
 }
