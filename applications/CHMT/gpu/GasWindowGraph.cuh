@@ -242,7 +242,11 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
     const bool currentComposition=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
         &&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
         &&b.gasSpecies.mode!=ugkwp::GasMode::MixtureChemistry;
-    const bool courantPrimitives=currentComposition&&!b.movingWindow;
+    // Caloric recovery reads conservative fields, never moving metrics.
+    // The mirrors, gradients and SST conductances still require the
+    // geometry corresponding to the actual selected step.
+    const auto available=!currentComposition ? transport::GasStageInputs::Conservative
+        : b.movingWindow ? transport::GasStageInputs::Primitive : transport::gasCourantInputs(b);
     cudaGraph_t cfl=nullptr;const auto refreshed=addIf(body,refresh,{referenceGeometry},cfl);
     appendRecorded(cfl,{},stream,[&]{
         if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,
@@ -266,7 +270,7 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
             if(!b.storage.clearTrialStatus())throw std::runtime_error(b.storage.error());
             if(b.particles.active()&&ugkp::thermal::prepareParticleGasInterval(b.particles.owner(),stream))
                 throw std::runtime_error("prepare bound particle contact geometry");
-            if(transport::advancePreparedGasTransport<transport::CoupledTrialPolicy>(&b,Real(1),Real(0),false,courantPrimitives)
+            if(transport::advancePreparedGasTransport<transport::CoupledTrialPolicy>(&b,Real(1),Real(0),false,available)
                 ||transport::CoupledTrialPolicy::validate(&b))throw std::runtime_error(b.error.empty()?transport::lastError:b.error);
             if(b.particles.active()&&count){const auto surface=b.particles.surface();
                 publishParticleMaterialSurfaceKernel<<<(count+b.fixedFaceBlockThreads-1)/b.fixedFaceBlockThreads,b.fixedFaceBlockThreads,0,stream>>>(count,

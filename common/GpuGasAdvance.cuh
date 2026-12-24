@@ -19,6 +19,17 @@ GasStageInputs gasCourantInputs(const Host& state)
         ? GasStageInputs::CourantSst : GasStageInputs::Courant;
 }
 
+// A graph submission can be entered after upload, output or restart. Its
+// first recovery belongs before the loop. Every accepted gas-only step
+// recovers its own terminal state. External extensions can change that state.
+template<class Host>
+bool carryGasPrimitives(const Host& state)
+{
+    return state.advanceRecording && state.advanceGraph && state.advanceGraph->pureGas
+        && !state.advanceGraph->extension && !ugkwp::gasBoundaryLayerEnabled(state)
+        && state.gasSpecies.mode==ugkwp::GasMode::MixtureFrozen;
+}
+
 template<class Host>
 GasStageInputs pureGasStageInputs(const Host& state)
 {
@@ -29,7 +40,7 @@ GasStageInputs pureGasStageInputs(const Host& state)
     if(state.advanceRecording && state.advanceGraph && state.advanceGraph->pureGas
         && fresh && !ugkwp::gasBoundaryLayerEnabled(state))
         return gasCourantInputs(state);
-    return GasStageInputs::Conservative;
+    return carryGasPrimitives(state) ? GasStageInputs::Primitive : GasStageInputs::Conservative;
 }
 
 template<class GasHostState>
@@ -711,11 +722,12 @@ int prepareGasTrialTransport(GasHostState* s,const GasHostPolicy::Time dt,
 
 template<class TrialPolicy,class State>
 int advancePreparedGasTransport(State* state,GasHostPolicy::Time dt,GasHostPolicy::Time time,
-    bool nativeRefinement=false,bool freshCourant=false){
-    if(prepareGasTrialTransport<TrialPolicy>(state,dt,time,nativeRefinement,freshCourant))return 1;
+    bool nativeRefinement=false,GasStageInputs available=GasStageInputs::Conservative){
+    if(prepareGasTrialTransport<TrialPolicy>(state,dt,time,nativeRefinement,
+        available!=GasStageInputs::Conservative))return 1;
     const bool retained=ugkwp::GasStateTraits<State>::speciesCount>0&&!ugkwp::gasBoundaryLayerEnabled(*state);
-    const auto inputs=freshCourant ? gasCourantInputs(*state)
-        : retained ? GasStageInputs::Primitive : GasStageInputs::Conservative;
+    const auto inputs=retained && available==GasStageInputs::Conservative
+        ? GasStageInputs::Primitive : available;
     return advanceGasFluxScheduled(state,dt,time,nativeRefinement,inputs);
 }
 
@@ -755,13 +767,13 @@ int advanceGasTrial
     GasHostState* s,
     const GasHostPolicy::Time dt,
     const GasHostPolicy::Time simulationTime,
-    const bool nativeRefinement=false, const bool freshCourant=false
+    const bool nativeRefinement=false, GasStageInputs available=GasStageInputs::Conservative
 )
 {
     ugkwp::invalidateGasBoundaryLayerPreparation(*s);
     if (TrialPolicy::begin(s) != 0)
     { ugkwp::invalidateGasBoundaryLayerPreparation(*s); return 1; }
-    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement,freshCourant) != 0
+    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement,available) != 0
         || (!nativeRefinement && validateGasTrialState<TrialPolicy>(s,nativeRefinement,0) != 0)
         || applyGasTrialSources<TrialPolicy>(s,dt,nativeRefinement,0) != 0
         || finaliseGasTrialSources<TrialPolicy>(s,dt,nativeRefinement) != 0
@@ -781,9 +793,9 @@ int advanceGasRequestedInterval(Host* state,GasHostPolicy::Time dt,GasHostPolicy
     // The resident policy validates without changing the gas state.
     // A chemistry half-step or an intervening particle update invalidates
     // the primitives. The pure gas graph already enforces a fresh sample.
-    const bool fresh=state->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
-        &&pureGasStageInputs(*state)!=GasStageInputs::Conservative;
-    const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false,fresh)
+    const auto available=state->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
+        ? pureGasStageInputs(*state) : GasStageInputs::Conservative;
+    const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false,available)
         || TrialPolicy::commitInterval(state);
     const int diagnostics=TrialPolicy::complete(state);
     return rc || diagnostics;

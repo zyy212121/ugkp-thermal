@@ -38,7 +38,7 @@ extern "C" int ugkwpGpuResidentStrictPrepareSteadyStep(void* handle,double coura
     DeviceState* s=asState(handle);
     if(validateState(s,"prepare steady local time"))return 1;
     if(computeGasCurrentCourantField(s,1.0,s->gasSteadyBoundaryTime,
-        s->fixedCellBlockThreads,s->fixedFaceBlockThreads,s->gasCaptureStream,courant,maximumDt))return 1;
+        s->fixedCellBlockThreads,s->fixedFaceBlockThreads,s->gasCaptureStream,courant,maximumDt,false,carryGasPrimitives(*s)))return 1;
     if(s->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy && SharedGasTrialPolicy::validate(s))return 1;
     return 0;
 }

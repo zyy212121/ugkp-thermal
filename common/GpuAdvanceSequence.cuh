@@ -53,6 +53,11 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
     const auto start=appendRecorded(owner.graph,{},owner.stream,[&]{
         checked(cudaMemcpyAsync(owner.request,owner.hostRequest,sizeof(AdvanceRequest),cudaMemcpyHostToDevice,owner.stream));
         beginAdvanceSubmission<<<1,1,0,owner.stream>>>(owner.state,owner.request,state->diagnostics,loop);
+        if(carryGasPrimitives(*state)) {
+            const int block=state->fixedCellBlockThreads;
+            recoverGasPrimitivesKernel<<<(state->nCells+block-1)/block,block,0,owner.stream>>>(state->deviceState);
+            checked(cudaGetLastError());
+        }
     });
     cudaGraph_t body=nullptr;const auto advanced=addWhile(owner.graph,loop,{start},body);
 #ifdef UGKWP_STEADY_APPLICATION
@@ -71,7 +76,7 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
         appendRecorded(cfl,{},owner.stream,[&]{
             const bool reuse=owner.pureGas&&!ugkwp::gasBoundaryLayerEnabled(*state);
             if(computeGasCurrentCourantField(state,1.0,0.0,state->fixedCellBlockThreads,
-                state->fixedFaceBlockThreads,owner.stream,0,0,reuse))
+                state->fixedFaceBlockThreads,owner.stream,0,0,reuse,carryGasPrimitives(*state)))
                 throw std::runtime_error(lastError);
             advanceMaximum(state->gasFluxPositivityScale,state->nCells,state->reductionBlockThreads,owner);
             if(state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy&&SharedGasTrialPolicy::validate(state))

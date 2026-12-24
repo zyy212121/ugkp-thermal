@@ -9,19 +9,21 @@ int computeGasCurrentCourantField
 (
     GasHostState* s, Time dt, Time scheduleTime,
     int cellBlock, int faceBlock, cudaStream_t stream,
-    double localCourant=0, double localCap=0, bool reuseStencil=false
+    double localCourant=0, double localCap=0, bool reuseStencil=false, bool primitivesReady=false
 )
 {
     const int cellGrid = (s->nCells + cellBlock - 1)/cellBlock;
     const int faceGrid = (s->nFaces + faceBlock - 1)/faceBlock;
     const int allFaceGrid = (s->nFaces - s->nInternalFaces + faceBlock - 1)/faceBlock;
 
-    recoverGasPrimitivesKernel<<<cellGrid, cellBlock, 0, stream>>>(s->deviceState);
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("recoverGasPrimitivesKernel launch for gas Courant", err);
-        return 1;
+    cudaError_t err=cudaSuccess;
+    if(!primitivesReady) {
+        recoverGasPrimitivesKernel<<<cellGrid, cellBlock, 0, stream>>>(s->deviceState);
+        err=cudaGetLastError();
+        if(err!=cudaSuccess) {
+            setLastError("recoverGasPrimitivesKernel launch for gas Courant",err);
+            return 1;
+        }
     }
 
     if (allFaceGrid > 0)
