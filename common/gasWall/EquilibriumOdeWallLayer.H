@@ -1,6 +1,6 @@
 #pragma once
 #include "ImpermeableOde.H"
-#include "FrozenOde.H"
+#include "SpeciesOde.H"
 
 namespace ugkwp { namespace gaswall {
 
@@ -108,8 +108,8 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
     {
         bool converged=false;
         bool solved=solveImpermeableOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged);
-        if constexpr(N==2)
-            if(!solved)solved=solveFrozenOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged);
+        if constexpr(N>1)
+            if(!solved)solved=solveSpeciesOde(in,c,ctx,w,team,tolerance,laminarStress,norm,updates,converged);
         if(solved){
             bool published=false;
             if(team.leader()){

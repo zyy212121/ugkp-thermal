@@ -23,6 +23,14 @@ template<class Team,int M,class State> struct OdeColumn {
             return team.readLane(row[span-1].*Field,team.rank()>0?team.rank()-1:0);
         }
     }
+    template<int N,double (Row::*Field)[N]>
+    UGKWP_GAS_HD double left(const Team& team,int i,int k)const{
+        if constexpr(serial)return (row[i>0?i-1:0].*Field)[k];
+        else{
+            if(capacity!=1&&i>start)return (row[i-start-1].*Field)[k];
+            return team.readLane((row[span-1].*Field)[k],team.rank()>0?team.rank()-1:0);
+        }
+    }
     UGKWP_GAS_HD Integral integrate(const Team& team,int count){
         for(int j=1;j<span;++j){
             const auto& a=row[j-1].r;

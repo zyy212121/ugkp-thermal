@@ -362,7 +362,7 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF void
     const R domega=left.z>0&&right.z>0?(centered?centeredDerivative(left.omega,p.omega,right.omega,leftSpacing,hr):(right.omega-left.omega)/length):-R(2)*dz/(p.z*p.z*p.z);
     applySstGradients(in,y,du0,du1,dv,dk,domega,p);
 }
-template<class R> struct BinaryLayerMobility {
+template<class R> struct IntervalMobility {
     R momentum,species;
 };
 template<class R,int N> struct LayerFlux {
@@ -378,41 +378,48 @@ template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline R physicalLayerEnergyF
     for(int d=0;d<2;++d)energy.addProduct(ctx.wallU[d],f.momentum[d]+ctx.mass*ctx.wallU[d]/R(2));
     return energy.high;
 }
-template<bool Binary=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
+template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
  const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false,
- BinaryLayerMobility<R>* binary=nullptr){
+ IntervalMobility<R>* integral=nullptr){
     if(length==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10011,length);
     const R rho=(a.rho+b.rho)/R(2),nut=(a.nut+b.nut)/R(2),T=(a.T+b.T)/R(2);
     R Y[N],grad[N],diff[N],diffEnthalpy=0;
     for(int j=0;j<N;++j){Y[j]=(a.Y[j]+b.Y[j])/R(2);grad[j]=(b.Y[j]-a.Y[j])/length;}
     R localD[N];for(int j=0;j<N;++j)localD[j]=wallMolecularDiffusivity(in,j,T,in.pressure);
-    static_assert(!Binary||(N==2&&!AllowSst));
-    if constexpr(!Binary){
+    static_assert(!Integral||(N>=2&&!AllowSst));
+    if constexpr(!Integral||N!=2){
         bool diffusionAvailable=false;
-        const bool diffusionValid=correctedSpeciesDiffusion(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
+        const bool diffusionValid=correctedSpeciesDiffusion<false>(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
         if(!diffusionAvailable||!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
     }
     const R muA=a.mu+a.rho*a.nut,muB=b.mu+b.rho*b.nut;
     const R mu=transportConductance(muA,muB);
     const bool throughflow=c.model==BoundaryLayerModel::EquilibriumOde&&ctx.mass!=0;
     const R momentumBias=throughflow&&mu>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mu)):R(0);
-    const auto heat=wallIntervalConduction<Binary>(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
+    const auto heat=wallIntervalConduction<Integral>(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
     f.conductivity=heat.conductivity;
     f.thermal=heat.heat.high;
     const R thermalWeight=thermalWorkVelocityWeight(muA,muB,heat.leftMobility,heat.rightMobility);
     R kinetic=R(.5)*((a.normalVelocity+b.normalVelocity)/R(2))*((a.normalVelocity+b.normalVelocity)/R(2));
     R speciesBias=0;
     if constexpr(N>1){
-        if(throughflow||Binary){
+        if(throughflow||Integral){
             R molecular=localD[0];
             if constexpr(N==2)molecular=Y[1]*localD[0]+Y[0]*localD[1];
             else for(int j=1;j<N;++j)if(localD[j]!=molecular)molecular=R(0);
             const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
-            if constexpr(Binary){
+            if constexpr(Integral&&N==2){
                 const int j=ctx.independent[0];
                 diff[j]=-mobility*grad[j];
                 diff[1-j]=-diff[j];
-                *binary={mu,mobility};
+                *integral={mu,mobility};
+            }else if constexpr(Integral){
+                // Majorize the spectrum of (I - Y 1^T) diag(rho D)
+                // on the zero-sum subspace. Only the iteration uses this
+                // scalar. The residual keeps each corrected physical J_i.
+                R largest=localD[0];
+                for(int j=1;j<N;++j)largest=max(largest,localD[j]);
+                *integral={mu,rho*(largest+nut/c.turbulentSchmidt)};
             }
             if(throughflow&&molecular>0){
                 speciesBias=equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility));
@@ -442,7 +449,7 @@ template<bool Binary=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GA
     energy.add(f.stressWork);
     f.energy=energy.high;
     f.energyLow=energy.low;
-    if constexpr(Binary)return true;
+    if constexpr(Integral)return true;
     const R dk=R(.5)*(a.mu+a.rho*sstAlphaK(a.f1,in.model.sstCoefficients)*a.nut+
         b.mu+b.rho*sstAlphaK(b.f1,in.model.sstCoefficients)*b.nut);
     R faceK=(a.k+b.k)/R(2),gradientK=(b.k-a.k)/length;

@@ -21,7 +21,7 @@ UGKWP_GAS_HD inline void gasFaceSpeciesTransportProperties(const State& s,int f,
         diffusion[k]=gasLocalMolecularDiffusivity(s,k,temperature,pressure);
 }
 
-template<class Real, int Ns, class TableReal>
+template<bool WithEnthalpy=true,class Real, int Ns, class TableReal>
 UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
 (
     const Real (&massFraction)[Ns], const Real (&gradNormalArea)[Ns],
@@ -63,6 +63,17 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
     // Mixture-averaged correction velocity. Compute the dependent diffusive
     // flux by closure. Subtracting a common h avoids a large cancelling sum.
     projectDiffusiveFlux(massFraction,raw,sumRaw,flux);
+    // ODE walls add the same species flux with their interval enthalpies.
+    // They need no second set of evaluations at a single face temperature.
+    if constexpr(!WithEnthalpy){
+        for(int k=0;k<Ns;++k)if(!gasFinite(flux[k])){
+            gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,flux[k]);
+            return false;
+        }
+        enthalpyFlux=0;
+        if(evaluated)*evaluated=true;
+        return true;
+    }
     Real energy=0,reference=0;
     for(int k=0;k<Ns;++k) {
         gasThermoDetail::SpeciesValues<Real> values;
