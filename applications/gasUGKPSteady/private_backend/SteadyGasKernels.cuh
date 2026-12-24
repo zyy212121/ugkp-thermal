@@ -9,13 +9,13 @@ __global__ void steadyGasSpatialResidualKernel(DeviceState* sp)
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if(c>=s.nCells)return;
     constexpr int Ns=ugkwp::compiledGasSpecies;
-    double r[7+Ns]={};
-    double volumeFlux=0;
+    GpuReal r[7+Ns]={};
+    GpuReal volumeFlux=0;
     bool constrainedOmega=ugkwp::gasBoundaryLayerOwnerSlot(s,c)>=0;
     for(int j=0;j<s.cellPlaneCount[c];++j)
     {
         const int f=s.cellFaceId[s.cellPlaneStart[c]+j];
-        const double sign=s.faceOwner[f]==c?-1:1;
+        const GpuReal sign=s.faceOwner[f]==c?-1:1;
         r[0]+=sign*s.gasPhiRho[f];
         r[1]+=sign*s.gasPhiRhoUx[f];
         r[2]+=sign*s.gasPhiRhoUy[f];
@@ -46,10 +46,10 @@ __global__ void steadyGasSpatialResidualKernel(DeviceState* sp)
     r[4]+=s.rhoUx[c]*s.gravityX+s.rhoUy[c]*s.gravityY+s.rhoUz[c]*s.gravityZ;
     if(s.sstConfigured)
     {
-        double sourceK=0,sourceOmega=0;
-        if(!sstSourcesForCell(s,c,volumeFlux/s.V[c],sourceK,sourceOmega))return;
+        GpuReal sourceK=0,sourceOmega=0;
+        if(!sstSourcesForCell(s,c,GpuReal(volumeFlux/s.V[c]),sourceK,sourceOmega))return;
         r[5+Ns]+=sourceK;
         r[6+Ns]=constrainedOmega?0:r[6+Ns]+sourceOmega;
     }
-    for(int k=0;k<7+Ns;++k)s.gasSteadyResidual[k*s.nCells+c]=fabs(r[k]);
+    for(int k=0;k<7+Ns;++k)s.gasSteadyResidual[k*s.nCells+c]=std::fabs(r[k]);
 }

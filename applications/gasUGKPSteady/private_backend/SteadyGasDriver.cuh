@@ -21,7 +21,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureSteady(void* handle,double boundar
     if(!s->gasSteadyMaximumWorkspace&&allocate(s->gasSteadyMaximumWorkspace,
         size_t(ugkwp::componentMaximumParts(s->nCells)+1)*(7+ugkwp::compiledGasSpecies),
         "allocate batched residual reduction"))return 1;
-    const auto error=cudaMemset(s->gasPseudoDt,0,s->nCells*sizeof(double));
+    const auto error=cudaMemset(s->gasPseudoDt,0,s->nCells*sizeof(*s->gasPseudoDt));
     if(error!=cudaSuccess){setLastError("initialize local pseudo time",error);return 1;}
     if(syncSteadyMember(s,&DeviceState::gasSteadyMode,"sync steady gasSteadyMode"))return 1;
     if(syncSteadyMember(s,&DeviceState::gasSteadyBoundaryFrozen,"sync steady gasSteadyBoundaryFrozen"))return 1;
@@ -60,12 +60,19 @@ extern "C" int ugkwpGpuResidentStrictSteadyResidual(void* handle,double* residua
     const auto error=cudaGetLastError();
     if(error!=cudaSuccess){setLastError("steady spatial residual",error);return 1;}
     constexpr int components=7+ugkwp::compiledGasSpecies;
+    GpuReal values[components];
+    void* destination=std::is_same_v<GpuReal,double>
+        ? static_cast<void*>(residual) : static_cast<void*>(values);
     auto reductionError=ugkwp::batchedComponentMaximum(s->gasSteadyResidual,s->nCells,
         components,s->gasSteadyMaximumWorkspace,s->gasCaptureStream);
-    if(reductionError==cudaSuccess)reductionError=cudaMemcpyAsync(residual,
+    if(reductionError==cudaSuccess)reductionError=cudaMemcpyAsync(destination,
         s->gasSteadyMaximumWorkspace+size_t(ugkwp::componentMaximumParts(s->nCells))*components,
-        components*sizeof(double),cudaMemcpyDeviceToHost,s->gasCaptureStream);
+        components*sizeof(GpuReal),cudaMemcpyDeviceToHost,s->gasCaptureStream);
     if(reductionError!=cudaSuccess){setLastError("publish batched steady residual",reductionError);return 1;}
     exportSteadyValidationSnapshot(s);
-    return SharedGasTrialPolicy::complete(s);
+    const int completion=SharedGasTrialPolicy::complete(s);
+    if(completion)return completion;
+    if constexpr(!std::is_same_v<GpuReal,double>)
+        for(int k=0;k<components;++k)residual[k]=static_cast<double>(values[k]);
+    return 0;
 }
