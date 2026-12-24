@@ -1839,7 +1839,12 @@ int applyGasGravitySource
     return 0;
 }
 
-#include "../../gasUGKP/private_backend/SharedGasTrialPolicy.cuh"
+inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinement)
+{
+    const int block=s->fixedCellBlockThreads;
+    return applyGasGravitySource(s,(s->nCells+block-1)/block,block,dt,nativeRefinement);
+}
+#include "gasTransport/ResidentGasTrial.cuh"
 
 #ifndef UGKWP_STEADY_APPLICATION
 #include "operators/recoverPrimitivesKernel.cuh"
@@ -2820,17 +2825,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 
     if (s->gasSpecies.mode != ugkwp::GasMode::SingleLegacy)
     {
-        if (!s->gasSpeciesUploaded)
-        {
-            setLastErrorText("mixture advance requires initialized species state");
-            return 1;
-        }
-        const GasRequestedIntervalControls<double> controls;
-        const int result=advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime,controls);
-
-
-        const int completion=SharedGasTrialPolicy::complete(s);
-        return result||completion;
+        return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
     }
 #ifndef UGKP_DEVELOPMENT_PROBES
     if (s->gasGraphMode < 0)

@@ -73,8 +73,7 @@ void appendSteadyCycle(DeviceState* state,ugkp::gpu::AdvanceGraphStorage& owner,
     state->gasGraphMode=0;
     ugkwp::invalidateGasBoundaryLayerPreparation(*state);
     appendRecorded(pseudo,{},owner.stream,[&]{
-        const bool mixture=state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy;
-        if(ugkwpGpuResidentStrictAdvanceGasOnly(state,1.0,mixture?0.0:1.0))
+        if(ugkwpGpuResidentStrictAdvanceGasOnly(state,1.0,1.0))
             throw std::runtime_error(lastError);
     });
     const auto accepted=appendRecorded(graph,{advanced},owner.stream,[&]{

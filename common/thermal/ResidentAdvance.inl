@@ -16,7 +16,14 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     s->restartHistory.finishRestore();
 
 
-    if(ugkwp::mixtureGasActive(*s))return advanceChtSharedGas(s,dt,simulationTime);
+    const bool pairedMixture=ugkwp::mixtureGasActive(*s)&&s->particlesMayBePresent;
+    if (ugkwp::mixtureGasActive(*s) && !pairedMixture)
+        return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
+    if (pairedMixture && s->gasSpecies.mode!=ugkwp::GasMode::MixtureFrozen) {
+        setLastErrorText("coupling to parcels requires a frozen gas mixture");
+        return 1;
+    }
+    if (pairedMixture && SharedGasTrialPolicy::beginInterval(s))return 1;
     if (publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
     {
         return 1;
@@ -32,7 +39,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     if (s->gasGraphMode && !s->particlesMayBePresent && !s->gravityEnabled)
     {
         if(advancePureGasGraph(s,dt,simulationTime-dt))return 1;
-        return ChtSpeciesTrialPolicy::commitInterval(s);
+        return SharedGasTrialPolicy::commitInterval(s);
     }
 #endif
 
@@ -115,7 +122,8 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
 
-    if(ChtSpeciesTrialPolicy::commitInterval(s))return 1;
+    if (pairedMixture && SharedGasTrialPolicy::validate(s))return 1;
+    if (SharedGasTrialPolicy::commitInterval(s))return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeBoundary);
 
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -128,5 +136,5 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #undef UGKP_DEV_PROBE_ENTER
 #undef UGKP_DEV_PROBE_LEAVE
 
-    return 0;
+    return pairedMixture?SharedGasTrialPolicy::complete(s):0;
 }

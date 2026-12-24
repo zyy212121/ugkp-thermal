@@ -97,7 +97,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {2508,"common/gasTransport/GasBoundaryLayerEvaluation.H","publishGasBoundaryLayerOutput",43,"negative boundary trace temperature"},
         {2510,"common/gasTransport/GasBoundaryLayerModelState.H","prepareGasBoundaryLayerInput",298,"wall matching state is inadmissible"},
         {2511,"common/gasTransport/GasBoundaryLayerModelState.H","evaluateGasBoundaryLayerSlot",381,"wall solve could not publish an admissible state; component is wall solver status"},
-        {2509,"applications/gasUGKP/private_backend/SharedGasTrialPolicy.cuh","validate",22,"stream-ordered missing operator check"},
+        {2509,"common/gasTransport/ResidentGasTrial.cuh","validate",22,"stream-ordered missing operator check"},
         {2600,"common/gasTransport/GasGeometryValidation.H","gasRecordTransportDiagnostic",12,"unambiguous legacy transport failure"},
         {2601,"common/operators/computeRiemannGasFaceFluxDevice.cuh","computeRiemannGasFaceFluxDevice",522,"nonfinite gas flux component"},
         {2602,"common/operators/computeRiemannGasFaceFluxDevice.cuh","computeRiemannGasFaceFluxDevice",31,"invalid gas face index/storage"},

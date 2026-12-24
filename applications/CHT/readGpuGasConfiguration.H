@@ -49,14 +49,6 @@ const dictionary* gpuSolutionControls =
 
 SharedGasModelInput sharedGasModel(runTime,mesh);
 
-if (sharedGasModel.model().mode != ugkwp::GasMode::SingleLegacy)
-{
-    FatalErrorInFunction
-        << "CHT supports single-component gas, with or without particles. "
-        << "Use CHMT for frozen-mixture material coupling."
-        << exit(FatalError);
-}
-
 MolecularTransportInput molecularTransport(runTime,mesh,physicalProperties,sharedGasModel.model());
 const auto gasThermoInput=Foam::readGasThermoInput
     (physicalProperties,molecularTransport.config(),sharedGasModel.active());
@@ -454,5 +446,5 @@ boundaryLayerInput.configureSolverControls(runTime,mesh.name());
 if(boundaryLayerInput.active()){sstWallTreatment=2;sstWallTreatmentName="boundaryLayer";}
 sharedGasModel.validateNumerics(gasFluxScheme,gasReconstruction,gasLimiter,gasTimeIntegrator,
     gasTurbulenceModel,!gpuScheduling.pureGasOnly,sstWallTreatment,boundaryLayerInput.model(),
-    false);
+    true);
 #endif

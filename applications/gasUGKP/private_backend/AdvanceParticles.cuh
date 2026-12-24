@@ -307,7 +307,8 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #undef UGKP_DEV_PROBE_ENTER
 #undef UGKP_DEV_PROBE_LEAVE
 
-    if(pairedMixture&&SharedGasTrialPolicy::complete(s))return 1;
+    if(pairedMixture && (SharedGasTrialPolicy::validate(s)
+        || SharedGasTrialPolicy::commitInterval(s) || SharedGasTrialPolicy::complete(s)))return 1;
 
     return 0;
 }

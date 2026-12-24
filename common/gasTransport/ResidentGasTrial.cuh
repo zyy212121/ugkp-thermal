@@ -1,18 +1,20 @@
 #pragma once
 
-
-
-
-
 #include "gasTransport/ResidentWallHistory.inl"
 struct SharedGasTrialPolicy
 {
-    static int beginInterval(DeviceState* s) { return s->gasModelPoisoned?1:0; }
+    static int beginInterval(DeviceState* s)
+    {
+        if (!s->gasSpeciesUploaded) {
+            setLastErrorText("mixture advance requires initialized species state");
+            return 1;
+        }
+        return s->gasModelPoisoned;
+    }
     static int begin(DeviceState* s) { return s->gasModelPoisoned?1:0; }
     static int applySources(DeviceState* s,double dt,bool nativeRefinement=false)
     {
-        const int block=s->fixedCellBlockThreads;
-        return applyGasGravitySource(s,(s->nCells+block-1)/block,block,dt,nativeRefinement);
+        return applyResidentGasBodyForce(s,dt,nativeRefinement);
     }
     static int validate(DeviceState* s,bool=false)
     {
@@ -27,7 +29,6 @@ struct SharedGasTrialPolicy
     {
 
         if(s->advanceRecording)return 0;
-
 
         const auto error=s->diagnosticOwner
             ?s->diagnosticOwner->observeCompletedWork(s->gasCaptureStream)

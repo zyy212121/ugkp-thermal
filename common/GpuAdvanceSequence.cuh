@@ -20,9 +20,6 @@ struct AdvanceParticleLayoutClock {
 }
 #endif
 
-#ifndef UGKP_ADVANCE_TRIAL_POLICY
-#define UGKP_ADVANCE_TRIAL_POLICY SharedGasTrialPolicy
-#endif
 namespace {
 #ifndef UGKWP_STEADY_APPLICATION
 template<class State> void prepareAdvanceDirectoryMirror(State& state,int base){
@@ -75,7 +72,7 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
             if(computeGasCurrentCourantField(state,1.0,0.0,state->fixedCellBlockThreads,state->fixedFaceBlockThreads,owner.stream))
                 throw std::runtime_error(lastError);
             advanceMaximum(state->gasFluxPositivityScale,state->nCells,state->reductionBlockThreads,owner);
-            if(state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy&&UGKP_ADVANCE_TRIAL_POLICY::validate(state))
+            if(state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy&&SharedGasTrialPolicy::validate(state))
                 throw std::runtime_error(lastError);
         });
     }
@@ -95,9 +92,8 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
             state->particleCaptureRoot=owner.graph;prepareAdvanceDirectoryMirror(*state,base);
             ugkwp::invalidateGasBoundaryLayerPreparation(*state);
             appendRecorded(physical,{},owner.stream,[&]{
-                const bool mixtureOnly=owner.pureGas&&state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy;
                 const int result=owner.pureGas
-                    ?ugkwpGpuResidentStrictAdvanceGasOnly(state,1.0,mixtureOnly?0.0:1.0)
+                    ?ugkwpGpuResidentStrictAdvanceGasOnly(state,1.0,1.0)
                     :ugkwpGpuResidentStrictAdvance(state,1.0,1.0);
                 if(result)throw std::runtime_error(lastError);
                 finishPhysicalSegmentStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,
@@ -242,7 +238,6 @@ int ugkp::gpu::bindAdvanceExtension(void* handle,std::shared_ptr<AdvanceExtensio
         owner.task.wait();owner.clearGraph();owner.extension=std::move(extension);return 0;
     }catch(const std::exception& error){setLastErrorText(error.what());return 1;}
 }
-#undef UGKP_ADVANCE_TRIAL_POLICY
 extern "C" void ugkwpGpuResidentStrictReleaseAdvance(void* handle) noexcept{
     auto* state=asState(handle);if(state)releaseAdvanceSequence(state);
 }

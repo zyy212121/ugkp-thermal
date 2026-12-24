@@ -765,23 +765,14 @@ int advanceGasTrial
     return 0;
 }
 
-template<class Time>
-struct GasRequestedIntervalControls
+// The resident API and graph both pass the end of the requested interval.
+// The transport stages consume its beginning, including on the mixture path.
+template<class TrialPolicy,class Host>
+int advanceGasRequestedInterval(Host* state,GasHostPolicy::Time dt,GasHostPolicy::Time end)
 {
-
-};
-
-template<class TrialPolicy, class GasHostState>
-int advanceGasRequestedInterval
-(
-    GasHostState* s,
-    const GasHostPolicy::Time requestedDt,
-    const GasHostPolicy::Time simulationTime,
-    const GasRequestedIntervalControls<GasHostPolicy::Time>& controls
-)
-{
-    (void)controls;
-    if (TrialPolicy::beginInterval(s) != 0) return 1;
-    if (advanceGasTrial<TrialPolicy>(s,requestedDt,simulationTime,false) != 0) return 1;
-    return TrialPolicy::commitInterval(s);
+    if (TrialPolicy::beginInterval(state)) return 1;
+    const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false)
+        || TrialPolicy::commitInterval(state);
+    const int diagnostics=TrialPolicy::complete(state);
+    return rc || diagnostics;
 }

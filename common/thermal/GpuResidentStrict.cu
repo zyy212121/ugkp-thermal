@@ -3023,42 +3023,17 @@ extern "C" const char* ugkwpGpuResidentStrictLastError
 
 #include "../GpuGasAdvance.cuh"
 #include "GpuLaunchOccupancy.cuh"
-#include "gasTransport/ResidentWallHistory.inl"
-struct ChtSpeciesTrialPolicy {
-    static int beginInterval(DeviceState* s){return s->gasModelPoisoned||!s->gasSpeciesUploaded;}
-    static int begin(DeviceState* s){return s->gasModelPoisoned;}
-    static int commit(DeviceState* s){return s->gasModelPoisoned;}
-    static int commitInterval(DeviceState* s){
-        if(s->gasBoundaryLayer.enabled&&s->gasBoundaryLayerModel.acceptedHistory){
-            commitAcceptedWallHistory<<<(s->gasBoundaryLayer.count+s->fixedFaceBlockThreads-1)/s->fixedFaceBlockThreads,s->fixedFaceBlockThreads,0,s->gasCaptureStream>>>(s->deviceState);
-            const auto e=cudaGetLastError();if(e!=cudaSuccess){setLastError("commit CHT wall history",e);return 1;}}
-        return s->gasModelPoisoned;
-    }
-    static const GpuReal* stageVolumes(DeviceState* s,bool){return s->V;}
-    static int applySources(DeviceState* s,double dt){
-        if(s->gravityEnabled){const int b=s->fixedCellBlockThreads;
-            applyGasGravityKernel<<<(s->nCells+b-1)/b,b,0,s->gasCaptureStream>>>(s->deviceState,dt);
-            const auto e=cudaGetLastError();if(e!=cudaSuccess){setLastError("mixture gravity",e);return 1;}}
-        return 0;
-    }
-    static int validate(DeviceState* s){
-        const auto e=ugkwp::enqueueGasStatusCheck(s->gasSpecies.cellStatus,s->nCells,s->gasSpecies.faceStatus,s->nFaces,
-            s->diagnostics,s->gasStatusFirstUnavailable,2630,26,s->gasCaptureStream);
-        if(e!=cudaSuccess){setLastError("CHT species stage",e);return 1;}return 0;
-    }
-};
-
-
-int advanceChtSharedGas(DeviceState* s,double dt,double simulationTime){
-    if(s->particlesMayBePresent){setLastErrorText("mixture particle inventory coupling is not implemented");return 1;}
-
-
-    const int rc=advanceGasRequestedInterval<ChtSpeciesTrialPolicy>(s,dt,simulationTime-dt,GasRequestedIntervalControls<double>{});
-    if(s->advanceRecording)return rc;
-    const auto e=s->diagnosticOwner->observeCompletedWork(s->gasCaptureStream);
-    if(e!=cudaSuccess){setLastError("complete CHT species transport",e);return 1;}
-    return s->diagnosticOwner->dispatchPending()||rc;
+inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool)
+{
+    if(!s->gravityEnabled)return 0;
+    const int b=s->fixedCellBlockThreads;
+    applyGasGravityKernel<<<(s->nCells+b-1)/b,b,0,s->gasCaptureStream>>>(s->deviceState,dt);
+    const auto e=cudaGetLastError();
+    if(e!=cudaSuccess){setLastError("mixture gravity",e);return 1;}
+    return 0;
 }
+#include "gasTransport/ResidentGasTrial.cuh"
+
 
 extern "C" int ugkwpGpuResidentStrictCreate
 (
@@ -4129,7 +4104,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureSst
     return 0;
 }
 
-using ResidentCourantTrialPolicy=ChtSpeciesTrialPolicy;
+using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
 
 namespace { int refreshParticleGeometryMoments(DeviceState*); }
@@ -4697,7 +4672,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
     s->restartHistory.finishRestore();
 
 
-    if(ugkwp::mixtureGasActive(*s))return advanceChtSharedGas(s,dt,simulationTime);
+    if(ugkwp::mixtureGasActive(*s))return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
     if (publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
     {
         return 1;
@@ -4733,7 +4708,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
         }
     }
     if(finaliseGasBoundaryStage(s,dt,simulationTime))return 1;
-    return ChtSpeciesTrialPolicy::commitInterval(s);
+    return SharedGasTrialPolicy::commitInterval(s);
 }
 
 extern "C" int ugkwpGpuResidentStrictDownloadFields
@@ -6375,5 +6350,4 @@ gpu::ExecutionGraphNode appendThermalParticleMoments(void* handle,gpu::Execution
 }
 }}
 
-#define UGKP_ADVANCE_TRIAL_POLICY ChtSpeciesTrialPolicy
 #include "../GpuAdvanceSequence.cuh"

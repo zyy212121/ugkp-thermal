@@ -146,12 +146,17 @@ class SharedGasModelInput
 public:
     SharedGasModelInput(const Time& time,const fvMesh& mesh):mesh_(mesh)
     {
-        const fileName modelPath=time.path()/time.constant()/"gasModelProperties";
-        if(!isFile(modelPath)) return;
+        // Prefer a region dictionary. A shared case-level file is also valid
+        // for multi-region cases and matches the CHMT gas-model convention.
+        const IOobject local("gasModelProperties",time.constant(),mesh,
+            IOobject::MUST_READ,IOobject::NO_WRITE,false);
+        const IOobject shared("gasModelProperties",time.constant(),time,
+            IOobject::MUST_READ,IOobject::NO_WRITE,false);
+        const auto& source=isFile(local.objectPath(false))?local:shared;
+        if(!isFile(source.objectPath(false))) return;
         try
         {
-            IOdictionary dictionary(IOobject("gasModelProperties",time.constant(),mesh,
-                IOobject::MUST_READ,IOobject::NO_WRITE,false));
+            IOdictionary dictionary(source);
             ugkp::solverControls::applyGasSolverControlOverrides(dictionary,time,mesh.name());
             OStringStream output;output.precision(std::numeric_limits<double>::max_digits10);
             static_cast<const Foam::dictionary&>(dictionary).write(output,false);
