@@ -318,6 +318,7 @@ template<class Archive> void visit(Archive& a,Budget& x){visitBudgetFields(a,x);
 template<class Archive> void visit(Archive& a,const Budget& x){visitBudgetFields(a,x);}
 template<class Archive,class Value> void visitSstConfigFields(Archive& a,Value& x){
     a(x.a1);
+    a(x.b1);
     a(x.betaStar);
     a(x.beta1);
     a(x.beta2);

@@ -78,7 +78,7 @@ inline bool validatePhysicsConfig(const PhysicsConfig& p,std::string& error) {
     if(p.spatialOrder!=1&&p.spatialOrder!=2){error="chmt.material.reconstruction spatialOrder must be 1 or 2";return false;}
     if(p.enableSst){
         const auto& s=p.sst;
-        const double constants[]={double(s.a1),double(s.betaStar),double(s.beta1),double(s.beta2),double(s.gamma1),double(s.gamma2),double(s.sigmaK1),double(s.sigmaK2),
+        const double constants[]={double(s.a1),double(s.b1),double(s.betaStar),double(s.beta1),double(s.beta2),double(s.gamma1),double(s.gamma2),double(s.sigmaK1),double(s.sigmaK2),
             double(s.sigmaOmega1),double(s.sigmaOmega2),double(s.turbulentPrandtl),double(s.turbulentSchmidt),double(s.productionLimit)};
         for(double value:constants)if(!positive(value)){error="SST model constants must be positive";return false;}
         if(!nonnegative(s.minimumK)||!nonnegative(s.minimumOmega)){error="SST minimumK and minimumOmega must be nonnegative";return false;}

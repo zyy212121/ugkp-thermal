@@ -178,6 +178,14 @@ static void transport() {
     }
     const auto base=ugkwp::defaultSstCoefficientsT<R>();
     CHECK(base.c1==R(10) && base.b1==R(1));
+    ugkwp::SstModelInput<double> supplied;
+    supplied.b1=2;
+    supplied.productionLimit=3;
+    auto configured=base;
+    ugkwp::configureSstModel(configured,supplied);
+    CHECK(configured.b1==R(2) && configured.c1==R(3));
+    CHECK(2*ugkwp::sstNut<R>(R(1),R(1),R(64),R(1),configured)
+        ==ugkwp::sstNut<R>(R(1),R(1),R(64),R(1),base));
     CHECK(ugkwp::waleNut(R(.5),R(.01),R(0),R(0),R(1.e-25))==0);
     for(int i=-6;i<=8;++i) {
         const R scale=std::pow(R(10),R(i));

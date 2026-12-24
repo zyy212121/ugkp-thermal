@@ -4,7 +4,6 @@ scalar turbulentPrandtl = scalar(0.9);
 scalar waleCw = scalar(0.325);
 scalar smagorinskyCs = scalar(0.17);
 ugkp::solverControls::FoamSstCoefficients sstCoefficients;
-scalar sstB1 = scalar(1.0);
 word sstWallTreatmentName("lowRe");
 label sstWallTreatment = 0;
 scalar sstWallKappa = scalar(0.41);
@@ -56,7 +55,6 @@ if (!momentumTransportProperties.empty())
             const dictionary modelCoeffs =
                 ras.subOrEmptyDict("kOmegaSSTCoeffs");
             ugkp::solverControls::readSstCoefficients(modelCoeffs,sstCoefficients);
-            sstB1 = modelCoeffs.lookupOrDefault<scalar>("b1", scalar(1.0));
             sstWallTreatmentName =
                 modelCoeffs.lookupOrDefault<word>("wallTreatment", "lowRe");
             sstWallKappa =

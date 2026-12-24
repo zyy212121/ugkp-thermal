@@ -260,7 +260,7 @@ int main(int argc, char *argv[])
                 sstCoefficients.gamma1,
                 sstCoefficients.gamma2,
                 sstCoefficients.a1,
-                sstB1,
+                sstCoefficients.b1,
                 sstCoefficients.productionLimit,
                 sstCoefficients.minimumK,
                 sstCoefficients.minimumOmega,

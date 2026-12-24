@@ -21,11 +21,8 @@ inline Foam::word rasModel(const Foam::dictionary& ras,const Foam::word& fallbac
     return fallback.empty() ? Foam::word(ras.lookup("model")) : ras.lookupOrDefault<Foam::word>("model",fallback);
 }
 
-struct FoamSstCoefficients {
-    using D=ugkwp::SstDefaults<Foam::scalar>;
-    Foam::scalar sigmaK1=D::alphaK1,sigmaK2=D::alphaK2,sigmaOmega1=D::alphaOmega1,sigmaOmega2=D::alphaOmega2;
-    Foam::scalar beta1=D::beta1,beta2=D::beta2,betaStar=D::betaStar,gamma1=D::gamma1,gamma2=D::gamma2;
-    Foam::scalar a1=D::a1,productionLimit=D::c1,minimumK=1e-12,minimumOmega=1e-6;
+struct FoamSstCoefficients : ugkwp::SstModelInput<Foam::scalar> {
+    Foam::scalar minimumK=1e-12,minimumOmega=1e-6;
 };
 
 template<class Coefficients>
@@ -44,6 +41,7 @@ inline void readSstCoefficients(const Foam::dictionary& input,Coefficients& sst)
     read("gamma1",sst.gamma1);
     read("gamma2",sst.gamma2);
     read("a1",sst.a1);
+    read("b1",sst.b1);
     read("c1",sst.productionLimit);
     read("kMin",sst.minimumK);
     read("omegaMin",sst.minimumOmega);

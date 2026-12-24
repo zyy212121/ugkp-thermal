@@ -59,7 +59,7 @@ UGKWP_SST_HD inline void configureSstModel(SstCoefficientsT<R>& target, const Co
 {
     target=SstCoefficientsT<R>{R(s.sigmaK1),R(s.sigmaK2),R(s.sigmaOmega1),R(s.sigmaOmega2),
         R(s.beta1),R(s.beta2),R(s.betaStar),R(s.gamma1),R(s.gamma2),R(s.a1),
-        SstDefaults<R>::b1,R(s.productionLimit)};
+        R(s.b1),R(s.productionLimit)};
 }
 
 UGKWP_SST_HD inline SstCoefficients defaultSstCoefficients()

@@ -5,6 +5,7 @@
 #include "mechanics/Options.H"
 #include "NumericalControls.H"
 #include "../../../common/gasNumerics/GasScalarSolverControls.H"
+#include "../../../common/gasNumerics/SstModel.H"
 #include "../../../common/thermal/ParticleNumericalControls.H"
 #include "../../../common/thermal/ParticleInletConfiguration.H"
 #include "../../../common/thermal/ParticlePhaseConfiguration.H"
@@ -16,11 +17,8 @@
 #include <string>
 
 namespace chmt {
-struct SstConfig {
-    using D=ugkwp::SstDefaults<PhysicalReal>;
-    PhysicalReal a1=D::a1,betaStar=D::betaStar,beta1=D::beta1,beta2=D::beta2,gamma1=D::gamma1,gamma2=D::gamma2;
-    PhysicalReal sigmaK1=D::alphaK1,sigmaK2=D::alphaK2,sigmaOmega1=D::alphaOmega1,sigmaOmega2=D::alphaOmega2;
-    PhysicalReal turbulentPrandtl=0.9,turbulentSchmidt=0.7,productionLimit=D::c1;
+struct SstConfig : ugkwp::SstModelInput<PhysicalReal> {
+    PhysicalReal turbulentPrandtl=0.9,turbulentSchmidt=0.7;
     PhysicalReal minimumK=0,minimumOmega=0;
 };
 struct MaterialPolicyConfig {
