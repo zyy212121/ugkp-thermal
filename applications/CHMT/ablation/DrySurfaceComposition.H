@@ -38,10 +38,37 @@ struct DrySurfaceCompositionStep {
             }
             current[j]=next;
             current[1-j]=Scalar(1)-next;
+        }else if constexpr(Ns==1){
+            current[0]=closed[0];
         }else{
-            for(int s=0;s<Ns;++s)
-                current[s]=relaxation==Scalar(.5)?Scalar(.5)*(current[s]+closed[s])
-                    :(Scalar(1)-relaxation)*current[s]+relaxation*closed[s];
+            // Use one step for the whole simplex. The previous largest residual
+            // gives a scalar secant prediction without an N by N Jacobian. Only
+            // accelerate a contracting direction and never extrapolate the trace.
+            Scalar fraction=relaxation;
+            if(independent>=0){
+                const Scalar u=current[independent],f=closed[independent]-u;
+                if(f!=defect){
+                    const Scalar value=(previous-u)/(f-defect);
+                    if(finite(value)&&value>fraction)fraction=minValue(Scalar(1),value);
+                }
+            }
+            independent=0;
+            for(int s=1;s<Ns;++s)
+                if(absValue(closed[s]-current[s])>absValue(closed[independent]-current[independent]))
+                    independent=s;
+            previous=current[independent];defect=closed[independent]-previous;
+            // Adjacent floating point endpoints can have no representable
+            // midpoint. Retry the full admissible vector, keeping the original
+            // residual for the convergence test. Do not clip species separately.
+            bool moved=false;
+            for(int s=0;s<Ns;++s){
+                const Scalar u=current[s],d=closed[s]-u;
+                const Scalar next=fraction==1?closed[s]:std::fma(fraction,d,u);
+                moved=moved||next!=u;
+                current[s]=next;
+            }
+            if(!moved&&change>0)
+                for(int s=0;s<Ns;++s)current[s]=closed[s];
         }
         return change;
     }

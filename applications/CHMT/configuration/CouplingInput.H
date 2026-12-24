@@ -60,17 +60,12 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     gasProperties.Foam::dictionary::write(expanded,false);
     candidate.gasModel=ugkwp::parseGasModelProperties(expanded.str());
     ugkp::solverControls::reportGasSolverControls(candidate.gasModel,time,gasRegion);
-    if(candidate.gasModel.mode!=ugkwp::GasMode::MixtureFrozen)
-        throw std::runtime_error("CHMT requires frozen multicomponent gas; volumetric chemistry and single-component modes are not application capabilities. Surface reactions and pyrolysis remain available.");
+    // CHMT always needs named species for pore exchange, even with N=1.
+    // The shared gas advance applies both chemistry half steps. Its capability
+    // check still rejects unpaired chemistry/particle configurations.
+    if(candidate.gasModel.mode==ugkwp::GasMode::SingleLegacy)
+        throw std::runtime_error("CHMT requires named species. Use mixtureFrozen (also for N=1) or mixtureChemistry.");
 
-    if(candidate.gasModel.mode==ugkwp::GasMode::SingleLegacy){
-        Foam::IOdictionary metadata(Foam::IOobject("materialGasProperties",time.constant(),time,
-            Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE));
-        Foam::OStringStream canonical;canonical.precision(std::numeric_limits<double>::max_digits10);
-        metadata.Foam::dictionary::write(canonical,false);
-        candidate.gasModel=ugkwp::parseGasModelProperties(canonical.str());
-            candidate.gasModel.mode=ugkwp::GasMode::SingleLegacy;
-    }
     candidate.model=readModel(d,candidate.gasModel);
     readSolidMechanics(d,*candidate.solidMesh,candidate.model);
     Foam::uniformDimensionedVectorField gravityField
