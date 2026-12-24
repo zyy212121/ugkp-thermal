@@ -5,28 +5,55 @@
 #include "coupling/IntervalContracts.H"
 #include "../../../common/gasWall/WallGeometryBuilder.H"
 #include <memory>
+#include "../../../common/gasTransport/GasModelCast.H"
 namespace chmt {
-
 
 class WallClosureHost {
     ugkwp::gaswall::WallGeometryCache<Real> cache_;
-    std::unique_ptr<ugkwp::gaswall::WallWorkspace<Real,Ns,24>> smallWorkspace_;
-    std::unique_ptr<ugkwp::gaswall::WallWorkspace<Real,Ns,48>> mediumWorkspace_;
-    std::unique_ptr<ugkwp::gaswall::WallWorkspace<Real,Ns,128>> largeWorkspace_;
+    std::unique_ptr<ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,24>> smallWorkspace_;
+    std::unique_ptr<ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,48>> mediumWorkspace_;
+    std::unique_ptr<ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,128>> largeWorkspace_;
     ugkwp::gaswall::WallStatus failureStatus_;
     ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions_;
-    static ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions(const ugkwp::gaswall::WallModelConfig<Real>&){
+    static ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions(const ugkwp::gaswall::WallModelConfig<PhysicalReal>&){
         ugkwp::gaswall::WallGeometryOptions<Real> options;options.constructQuadrature=false;
         return options;
+    }
+    std::vector<std::vector<EnergyReal>> physicalDistance_,physicalWeight_;
+
+    std::vector<ugkwp::GasReactionData<EnergyReal>> physicalReactions_;
+    std::vector<ugkwp::GasStoichTerm<EnergyReal>> physicalReactants_,physicalProducts_;
+    std::vector<ugkwp::GasColliderEfficiency<EnergyReal>> physicalEfficiencies_;
+    std::vector<EnergyReal> physicalBasis_;
+    template<class D,class S> static void copyPhysical(std::vector<D>& output,const S* input,int count) {
+        output.resize(input&&count>0?static_cast<std::size_t>(count):0);
+        for(std::size_t i=0;i<output.size();++i)output[i]=ugkwp::castGasModel<D>(input[i]);
+    }
+    template<class SourceReal> ugkwp::GasMechanismView<EnergyReal,Ns> physicalMechanism(const ugkwp::GasMechanismView<SourceReal,Ns>& source) {
+        if constexpr(std::is_same<SourceReal,EnergyReal>::value)return source;
+        else {
+            auto view=ugkwp::castGasMechanismViewMetadata<EnergyReal>(source);
+            copyPhysical(physicalReactions_,source.reactions,source.reactionCount);
+            copyPhysical(physicalReactants_,source.reactants,source.reactantTermCount);
+            copyPhysical(physicalProducts_,source.products,source.productTermCount);
+            copyPhysical(physicalEfficiencies_,source.efficiencies,source.efficiencyCount);
+            copyPhysical(physicalBasis_,source.stoichiometricBasis,Ns*source.independentRank);
+            view.reactions=source.reactions?physicalReactions_.data():nullptr;
+            view.reactants=source.reactants?physicalReactants_.data():nullptr;
+            view.products=source.products?physicalProducts_.data():nullptr;
+            view.efficiencies=source.efficiencies?physicalEfficiencies_.data():nullptr;
+            view.stoichiometricBasis=source.stoichiometricBasis?physicalBasis_.data():nullptr;
+            return view;
+        }
     }
     std::vector<int> faces_;
     MeshGeometryCache geometry_;
     bool ready_=false;
 public:
     const ugkwp::gaswall::WallStatus& failureStatus()const{return failureStatus_;}
-    void clearGeometry(){ready_=false;geometry_.clear();cache_.clear();}
+    void clearGeometry(){ready_=false;geometry_.clear();cache_.clear();physicalDistance_.clear();physicalWeight_.clear();}
     const std::vector<ugkwp::gaswall::WallGeometryDescriptor<Real>>& descriptors()const{return cache_.descriptors;}
-    bool matchesGeometry(const HostMesh& mesh,const std::vector<int>& faces,const ugkwp::gaswall::WallModelConfig<Real>& config)const{
+    bool matchesGeometry(const HostMesh& mesh,const std::vector<int>& faces,const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config)const{
         const auto options=geometryOptions(config);
         return ready_&&faces_==faces&&geometry_.matches(mesh)
             &&geometryOptions_.relativeTolerance==options.relativeTolerance&&geometryOptions_.maxRayCells==options.maxRayCells
@@ -35,7 +62,7 @@ public:
             &&geometryOptions_.profileStretch==options.profileStretch&&geometryOptions_.firstSegmentGaussOrder==options.firstSegmentGaussOrder;
     }
     bool prepareGeometry(const HostMesh& mesh,const std::vector<int>& faces,std::string& error,
-        const ugkwp::gaswall::WallModelConfig<Real>& config=defaultWallModel(),
+        const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config=defaultWallModel(),
         ugkp::diagnostics::DeviceContext* diagnostics=nullptr){
         if(matchesGeometry(mesh,faces,config)){error.clear();return true;}
         auto options=geometryOptions(config);options.diagnostics=diagnostics;
@@ -51,6 +78,12 @@ public:
         ugkwp::gaswall::WallStatus status;
         decltype(cache_) rebuilt;
         if(!rebuilt.rebuild(input,faces,status,options)){error="boundaryLayer unsupported geometry at face "+std::to_string(status.node)+" code "+std::to_string(int(status.code));return false;}
+        physicalDistance_.resize(rebuilt.descriptors.size());physicalWeight_.resize(rebuilt.descriptors.size());
+        for(std::size_t f=0;f<rebuilt.descriptors.size();++f){
+            const auto& d=rebuilt.descriptors[f];
+            physicalDistance_[f].assign(d.distance.begin(),d.distance.end());
+            physicalWeight_[f].assign(d.volumeWeight.begin(),d.volumeWeight.end());
+        }
         cache_=std::move(rebuilt);faces_=faces;geometry_.remember(mesh);geometryOptions_=options;ready_=true;error.clear();return true;
     }
     template<class Read> bool sampleWith(Read read,bool sst,std::vector<GasWallMatchingSample>& output,std::string& error)const{
@@ -63,11 +96,11 @@ public:
             sample.mechanicalPressure=owner.pressure;
             for(std::size_t j=0;j<d.matchingCells.size();++j){GasPrimitive gas;SstPrimitive turbulence;
                 if(!read(d.matchingCells[j],gas,turbulence)){error="wall matching state is unavailable at actual stage";return false;}
-                const Real weight=d.matchingWeights[j];sample.pressure+=weight*gas.pressure;
-                sample.state.temperature+=weight*gas.temperature;sample.state.velocity[0]+=weight*gas.velocity.x;
-                sample.state.velocity[1]+=weight*gas.velocity.y;sample.state.velocity[2]+=weight*gas.velocity.z;
-                for(int s=0;s<Ns;++s)sample.state.massFraction[s]+=weight*gas.Y[s];
-                if(sst){sample.state.k+=weight*turbulence.k;sample.state.omega+=weight*turbulence.omega;}
+                const EnergyReal weight=EnergyReal(d.matchingWeights[j]);sample.pressure+=weight*EnergyReal(gas.pressure);
+                sample.state.temperature+=weight*EnergyReal(gas.temperature);sample.state.velocity[0]+=weight*EnergyReal(gas.velocity.x);
+                sample.state.velocity[1]+=weight*EnergyReal(gas.velocity.y);sample.state.velocity[2]+=weight*EnergyReal(gas.velocity.z);
+                for(int s=0;s<Ns;++s)sample.state.massFraction[s]+=weight*EnergyReal(gas.Y[s]);
+                if(sst){sample.state.k+=weight*EnergyReal(turbulence.k);sample.state.omega+=weight*EnergyReal(turbulence.omega);}
             }
         }
         output=std::move(result);error.clear();return true;
@@ -83,11 +116,11 @@ public:
             if(state.gas.empty()||state.gasMesh.volumes.empty())return false;
             if(!recoverGas(state.gas[c],gasPhaseVolume(state,c),p,w,nullptr,c))return false;
             if(p.enableSst){if(state.sst.empty())return false;
-                t.k=state.sst[c].rhoK/state.gas[c].mass;t.omega=state.sst[c].rhoOmega/state.gas[c].mass;}
+                t.k=state.sst[c].rhoK/EnergyReal(state.gas[c].mass);t.omega=state.sst[c].rhoOmega/state.gas[c].mass;}
             return true;},p.enableSst,output,error);
     }
-    bool contexts(const std::vector<GasWallMatchingSample>& samples,const ugkwp::GasMechanismView<Real,Ns>& mechanism,
-        const ugkwp::gaswall::WallModelConfig<Real>& config,std::vector<GasWallClosureContext>& output,std::string& error,bool* numericalFailure=nullptr){
+    template<class SourceReal> bool contexts(const std::vector<GasWallMatchingSample>& samples,const ugkwp::GasMechanismView<SourceReal,Ns>& mechanism,
+        const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config,std::vector<GasWallClosureContext>& output,std::string& error,bool* numericalFailure=nullptr){
         if(numericalFailure)*numericalFailure=true;
         if((!ready_)||(samples.size()!=cache_.descriptors.size())){
             if(numericalFailure)*numericalFailure=samples.size()<=cache_.descriptors.size();
@@ -97,15 +130,17 @@ public:
         void* workspace=nullptr;int capacity=0;
         if(config.model!=ugkwp::gaswall::BoundaryLayerModel::ConstantTransport){
             if((config.nodes<2||config.nodes>128)){error="wall profile nodes outside supported range";return false;}
-            if(config.nodes<=24){if(!smallWorkspace_)smallWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<Real,Ns,24>);workspace=smallWorkspace_.get();capacity=24;}
-            else if(config.nodes<=48){if(!mediumWorkspace_)mediumWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<Real,Ns,48>);workspace=mediumWorkspace_.get();capacity=48;}
-            else{if(!largeWorkspace_)largeWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<Real,Ns,128>);workspace=largeWorkspace_.get();capacity=128;}
+            if(config.nodes<=24){if(!smallWorkspace_)smallWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,24>);workspace=smallWorkspace_.get();capacity=24;}
+            else if(config.nodes<=48){if(!mediumWorkspace_)mediumWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,48>);workspace=mediumWorkspace_.get();capacity=48;}
+            else{if(!largeWorkspace_)largeWorkspace_.reset(new ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,128>);workspace=largeWorkspace_.get();capacity=128;}
         }
+        const auto physical=physicalMechanism(mechanism);
         std::vector<GasWallClosureContext> result(samples.size());
         for(std::size_t f=0;f<samples.size();++f){auto& c=result[f];const auto& d=cache_.descriptors[f];
             if((!finite(samples[f].mechanicalPressure)||samples[f].mechanicalPressure<=0)){error="wall mechanical pressure snapshot is invalid";return false;}
-            c.workspace=workspace;c.workspaceCapacity=capacity;c.failureStatus=&failureStatus_;c.mechanism=mechanism;c.matching=samples[f].state;c.matchingPressure=samples[f].pressure;c.mechanicalPressure=samples[f].mechanicalPressure;
-            c.matchingDistance=d.matchingDistance;c.ownerDistance=d.ownerDistance;c.quadrature=d.quadrature();}
+            c.workspace=workspace;c.workspaceCapacity=capacity;c.failureStatus=&failureStatus_;c.mechanism=physical;c.matching=samples[f].state;c.matchingPressure=samples[f].pressure;c.mechanicalPressure=samples[f].mechanicalPressure;
+            c.matchingDistance=d.matchingDistance;c.ownerDistance=d.ownerDistance;c.quadrature.distance=physicalDistance_[f].data();c.quadrature.volumeWeight=physicalWeight_[f].data();
+            c.quadrature.count=static_cast<int>(physicalDistance_[f].size());c.quadrature.volume=EnergyReal(d.volume);c.quadrature.firstMoment=EnergyReal(d.firstMoment);}
         output=std::move(result);error.clear();return true;
     }
 };
