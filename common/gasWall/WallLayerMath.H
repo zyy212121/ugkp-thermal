@@ -8,18 +8,18 @@ template<class R> UGKWP_GAS_HD inline R centeredDerivative(R left,R center,R rig
 
 template<class R> UGKWP_GAS_HD inline R powerValue(R a,R b,R ya,R yb,R y){
     if(!(a>0&&b>0&&ya>0))return a+(b-a)*(y-ya)/(yb-ya);
-    const R exponent=::log(b/a)/::log(yb/ya);
-    return a*::exp(exponent*::log(y/ya));
+    const R exponent=std::log(b/a)/std::log(yb/ya);
+    return a*std::exp(exponent*std::log(y/ya));
 }
 template<class R> UGKWP_GAS_HD inline R powerGradient(R a,R b,R ya,R yb,R y){
     if(!(a>0&&b>0&&ya>0))return (b-a)/(yb-ya);
-    const R exponent=::log(b/a)/::log(yb/ya);
+    const R exponent=std::log(b/a)/std::log(yb/ya);
     return exponent*powerValue(a,b,ya,yb,y)/y;
 }
 template<class R> UGKWP_GAS_HD inline R powerIntegral(R a,R b,R ya,R yb,R lo,R hi){
-    const R exponent=::log(b/a)/::log(yb/ya),e=exponent+R(1);
-    const R value=powerValue(a,b,ya,yb,lo),logarithm=::log(hi/lo);
-    return value*lo*(e==R(0)?logarithm:(::expm1(e*logarithm)/e));
+    const R exponent=std::log(b/a)/std::log(yb/ya),e=exponent+R(1);
+    const R value=powerValue(a,b,ya,yb,lo),logarithm=std::log(hi/lo);
+    return value*lo*(e==R(0)?logarithm:(std::expm1(e*logarithm)/e));
 }
 template<class R> UGKWP_GAS_HD inline R omegaSquareAverage(R a,R b,R c,R ya,R yb,R yc){
     const R lo=(ya+yb)/R(2),hi=(yb+yc)/R(2);
@@ -68,65 +68,25 @@ template<class R> UGKWP_GAS_HD inline R omegaDestructionFit(R y,R faceLeft,R fac
 template<class R> UGKWP_GAS_HD inline R nearWallKShape(R y,R y1,R ell,R p,R advection){
     if(y<=0)return R(0);
     R shape;
-    if(ell<=0)shape=::pow(y/y1,p);
+    if(ell<=0)shape=std::pow(y/y1,p);
     else {const R exponent=R(2)*p-R(1);
-        const R numerator=-::expm1(-exponent*::log1p(y/ell));
-        const R denominator=-::expm1(-exponent*::log1p(y1/ell));
-        shape=::pow((y+ell)/(y1+ell),p)*numerator/denominator;}
-    return shape*::exp(advection*(y-y1));
+        const R numerator=-std::expm1(-exponent*std::log1p(y/ell));
+        const R denominator=-std::expm1(-exponent*std::log1p(y1/ell));
+        shape=std::pow((y+ell)/(y1+ell),p)*numerator/denominator;}
+    return shape*std::exp(advection*(y-y1));
 }
 template<class R> UGKWP_GAS_HD inline R nearWallKDerivative(R y,R y1,R ell,R p,R advection){
     const R shape=nearWallKShape(y,y1,ell,p,advection);
     if(ell<=0)return shape*(p/y+advection);
     const R exponent=R(2)*p-R(1);
-    const R correction=exponent/((y+ell)*::expm1(exponent*::log1p(y/ell)));
+    const R correction=exponent/((y+ell)*std::expm1(exponent*std::log1p(y/ell)));
     return shape*(p/(y+ell)+correction+advection);
 }
 template<class R> UGKWP_GAS_HD inline R nearWallKDerivativeAtWall(R y1,R ell,R p,R advection){
     if(ell<=0)return R(0);
-    const R exponent=R(2)*p-R(1),denominator=-::expm1(-exponent*::log1p(y1/ell));
-    return exponent/ell*::pow(ell/(y1+ell),p)/denominator*::exp(-advection*y1);
+    const R exponent=R(2)*p-R(1),denominator=-std::expm1(-exponent*std::log1p(y1/ell));
+    return exponent/ell*std::pow(ell/(y1+ell),p)/denominator*std::exp(-advection*y1);
 }
 
 
-template<class R> UGKWP_GAS_HD inline R logSlopeRemainder(R x){
-    if(::fabs(x)<=R(0.125)){
-      R q=R(1)/R(19);
-
-      q=R(1)/R(18)-x*q;
-      q=R(1)/R(17)-x*q;
-      q=R(1)/R(16)-x*q;
-      q=R(1)/R(15)-x*q;
-      q=R(1)/R(14)-x*q;
-      q=R(1)/R(13)-x*q;
-      q=R(1)/R(12)-x*q;
-      q=R(1)/R(11)-x*q;
-      q=R(1)/R(10)-x*q;
-      q=R(1)/R(9)-x*q;
-      q=R(1)/R(8)-x*q;
-      q=R(1)/R(7)-x*q;
-      q=R(1)/R(6)-x*q;
-      q=R(1)/R(5)-x*q;
-      q=R(1)/R(4)-x*q;
-      q=R(1)/R(3)-x*q;
-      q=R(1)/R(2)-x*q;
-      return q;
-    }
-    return (R(1)-::log1p(x)/x)/x;
-}
-
-
-
-template<class R> UGKWP_GAS_HD inline R logShearDerivative(R left,R center,R right,R hLeft,R hRight,R y){
-    if(y>hLeft){
-      const R qLeft=logSlopeRemainder(-hLeft/y);
-      const R qRight=logSlopeRemainder(hRight/y);
-
-
-      const R spacing=max(hLeft,hRight),a=hLeft/spacing,b=hRight/spacing;
-      const R weight=b*qRight/(a*qLeft+b*qRight);
-      return weight*(center-left)/hLeft+(R(1)-weight)*(right-center)/hRight;
-    }
-    return centeredDerivative(left,center,right,hLeft,hRight);
-}
 }}}

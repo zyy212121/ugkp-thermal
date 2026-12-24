@@ -163,7 +163,7 @@ inline void validateCoupledGraphBindings(Backend& b){
         b.fixedFaceBlockThreads,b.hostTurbulenceModel,b.hostGasFluxScheme,b.hostGasTimeIntegrator,
         b.hasPeriodicFaces,int(b.interfaceFaces.size()),int(b.interfaceCells.size()),
         int(b.gasBoundaryLayer.enabled),b.gasBoundaryLayer.count,model.workspaceCount,
-        model.workspaceCapacity,int(model.config.model),model.config.nodes,int(model.conservative.enabled),
+        model.workspaceCapacity,int(model.config.model),model.config.nodes,
         int(b.gasSpecies.mode),int(b.model.physics.material.enableSurfaceReactions),
         int(b.model.physics.material.enablePoreOutflow)};
     if(pointers!=b.graphPointers||shape!=b.graphShape){

@@ -10,7 +10,7 @@
 #include "gasTransport/GasPseudoTime.H"
 #include "gasTransport/MixtureCaloricPrimitive.H"
 #include "gasTransport/GasBoundaryLayerHost.H"
-#include "gasTransport/GasConservativeMatching.H"
+#include "gasTransport/GasFaceInterpolation.H"
 #include "gasTransport/GasCapabilities.H"
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/SpeciesDiffusion.H"

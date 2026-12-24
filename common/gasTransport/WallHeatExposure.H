@@ -26,9 +26,6 @@ UGKWP_GAS_HD inline bool usesExplicitWallHeat(const State& s, int f)
     if (gasBoundaryLayerFaceSlot(s, f) >= 0)
         return GasStateTraits<State>::speciesCount == 1 && !mixtureGasActive(s)
             && s.gasBoundaryLayerModel.config.model == gaswall::BoundaryLayerModel::EquilibriumOde;
-    const auto& projection = s.gasBoundaryLayerModel.conservative;
-    if (projection.enabled && projection.faceSlot[f] >= 0)
-        return !projection.active[projection.faceSlot[f]];
     return true;
 }
 

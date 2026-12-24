@@ -2174,7 +2174,6 @@ constexpr GpuReal mobilePackingJacobiOmega = GPU_R(0.8);
 #include "../gasNumerics/GpuPackingProjectionCooperative.cuh"
 
 #include "operators/evaluateGasBoundaryLayerKernel.cuh"
-#include "gasTransport/ResidentWallProjection.cuh"
 #include "../GpuGasHostPolicy.cuh"
 #include "gasTransport/ResidentWallLaunch.inl"
 

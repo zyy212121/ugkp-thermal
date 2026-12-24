@@ -10,7 +10,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
  WallWorkspace<R,N,M>& w,WallOutput<R,N>& output,WallStatus& status,
  const Team& team=Team{},const R* accepted=nullptr,R acceptedStress=0){
     using namespace detail;
-    auto c=controls;c.enableSst=false;c.coherentDiscretization=false;
+    auto c=controls;c.enableSst=false;
     auto in=originalInput;in.model.thermo.diagnostics=in.diagnostics;
     in.integrateOwnerKSource=false;in.volumeSstClosure=false;
     if(!prepareReactingWallInput<M>(in,c,status,team))return false;

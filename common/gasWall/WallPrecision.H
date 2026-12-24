@@ -28,7 +28,7 @@ template<class R=WallReal,class S> UGKWP_GAS_HD inline WallModelConfig<R> wallCo
     dst.relativeTolerance=src.relativeTolerance;dst.absoluteTolerance=src.absoluteTolerance;dst.stretch=src.stretch;
     dst.localStressCorrection=src.localStressCorrection;
     dst.equilibriumKappa=src.equilibriumKappa;dst.equilibriumAPlus=src.equilibriumAPlus;
-    dst.turbulentPrandtl=src.turbulentPrandtl;dst.turbulentSchmidt=src.turbulentSchmidt;dst.enableSst=src.enableSst;dst.coherentDiscretization=src.coherentDiscretization;return dst;
+    dst.turbulentPrandtl=src.turbulentPrandtl;dst.turbulentSchmidt=src.turbulentSchmidt;dst.enableSst=src.enableSst;return dst;
 }
 template<class S,int N> UGKWP_GAS_HD inline bool publishWallPrecision(const WallInput<S,N>& in,const WallOutput<WallReal,N>& src,WallOutput<S,N>& output){
     WallOutput<S,N> dst;

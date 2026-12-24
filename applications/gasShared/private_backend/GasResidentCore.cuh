@@ -1860,7 +1860,6 @@ inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinem
 #endif
 } // namespace
 
-#include "../../gasUGKP/private_backend/ConservativeWallProjection.cuh"
 #include "../../../common/GpuGasHostPolicy.cuh"
 
 #include "gasTransport/ResidentWallLaunch.inl"

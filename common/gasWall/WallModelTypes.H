@@ -29,7 +29,6 @@ template<class R> struct WallModelConfig {
     bool enableSst=false;
 
 
-    bool coherentDiscretization=false;
 };
 template<class R,int N> struct WallMatchingState {
     R temperature=0,velocity[3]{},massFraction[N]{},k=0,omega=0;

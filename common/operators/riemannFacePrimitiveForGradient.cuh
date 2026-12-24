@@ -1,7 +1,7 @@
 #pragma once
 #include "gasStencilDiagnostics.cuh"
 #include "GpuCellNeighbour.cuh"
-#include "gasTransport/GasConservativeMatching.H"
+#include "gasTransport/GasFaceInterpolation.H"
 
 template<class GasState>
 __device__ GasPrimDevice gradientCellPrimitive(const GasState& s,int c)

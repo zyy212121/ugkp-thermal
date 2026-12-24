@@ -10,13 +10,6 @@ __device__ bool sstSourceTermsForCell
     GPU_OPERATOR_REAL& decayOmega
 )
 {
-    if constexpr(ugkwp::GasConservativeWallCapability<GasState>::value){
-        if(ugkwp::conservativeWallCellReady(s,c)){
-            sourceK=s.gasBoundaryLayerModel.conservative.sourceK[c];
-            sourceOmega=s.gasBoundaryLayerModel.conservative.sourceOmega[c];
-            return true;
-        }
-    }
     GPU_OPERATOR_REAL traceGradU = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL s2 = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL gByNu = GPU_OPERATOR_R(0.0);

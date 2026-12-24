@@ -11,7 +11,7 @@ template<class R,class TableReal> UGKWP_GAS_HD inline R nasaCpIntegral(const Tab
 template<class R,int N,class TableReal> UGKWP_GAS_HD inline R speciesEnthalpyBranchJumpAs(int species,const SpeciesThermoView<TableReal,N>& thermo){
  const auto& sp=thermo.species[species];if(sp.model==SpeciesThermoModel::LinearCp)return R(0);
  const TableReal* coefficients=thermo.coefficients+sp.coefficientOffset;
- using Acc=typename std::conditional<(sizeof(R)<sizeof(double)),double,R>::type;
+ using Acc=typename std::conditional<(sizeof(R)<sizeof(GpuReal)),GpuReal,R>::type;
  Acc difference[6];for(int j=0;j<6;++j)difference[j]=Acc(coefficients[j+7])-Acc(coefficients[j]);
  const Acc mid=Acc(sp.midTemperature);
  return R(difference[5]+mid*(difference[0]+mid*(difference[1]/Acc(2)+mid*(difference[2]/Acc(3)+mid*(difference[3]/Acc(4)+mid*difference[4]/Acc(5))))));

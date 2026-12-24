@@ -7,7 +7,6 @@
 #include <cfloat>
 #include "gasStencilDiagnostics.cuh"
 #include "gasTransport/GasStateView.H"
-#include "gasTransport/GasConservativeWallAccess.H"
 #include "gasTransport/GasCapabilities.H"
 #include "gasTransport/MixtureThermo.H"
 #include "gasTransport/GasGeometryValidation.H"
@@ -76,15 +75,6 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
         return;
     }
 
-    if constexpr(ugkwp::GasConservativeWallCapability<GasState>::value){
-        const auto&d=s.gasBoundaryLayerModel.conservative;
-        if(d.enabled&&d.faceSlot&&d.faceSlot[f]>=0&&d.active[d.faceSlot[f]]&&ugkwp::gasBoundaryLayerSlotReady(s,d.faceSlot[f])){
-            const auto&v=d.face[3*d.faceSlot[f]+d.faceIndex[f]];
-            s.sstPhiRhoK[f]=s.gasPhiRho[f]*v.kUpwind+v.orientation*v.diffusion[5];
-            s.sstPhiRhoOmega[f]=s.gasPhiRho[f]*v.omegaUpwind+v.orientation*v.diffusion[6];
-            return;
-        }
-    }
     if(!gasCoupledFaceStorageAvailable(s,f))
     {ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return;}
     if(f>=s.nInternalFaces && !isPeriodicFace(s,f))

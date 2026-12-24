@@ -322,5 +322,3 @@ inline auto makeGasStateView(const State& state)
 }
 
 }
-
-#include "GasConservativeWallAccess.H"
