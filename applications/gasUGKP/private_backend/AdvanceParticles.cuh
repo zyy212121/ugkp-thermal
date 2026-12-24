@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../common/gasTransport/ParcelGasStages.cuh"
 #include "../../../common/GpuCollisionStep.cuh"
 #include "../../../common/GpuParticleCompaction.cuh"
 
@@ -16,15 +17,10 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
     s->restartHistory.finishRestore();
-    if(s->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy
-        && !(s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen && s->particlesMayBePresent)
-    )
-    {
-
-        if(s->particlesMayBePresent)
-        {setLastErrorText("selected mixture particle thermal and void-fraction coupling has no implementation");return 1;}
-        return ugkwpGpuResidentStrictAdvanceGasOnly(handle,dt,simulationTime);
-    }
+    const bool pairedMixture=ugkwp::mixtureGasActive(*s)&&s->particlesMayBePresent;
+    if (ugkwp::mixtureGasActive(*s) && !pairedMixture)
+        return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
+    if (pairedMixture && SharedGasTrialPolicy::beginInterval(s))return 1;
     if (
         s->gasSpecies.mode==ugkwp::GasMode::SingleLegacy
         && publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
@@ -71,7 +67,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #endif
 
     UGKP_DEV_PROBE_ENTER(ProbeGasFlux);
-    if (advanceGasFluxScheduled(s, dt, simulationTime-dt) != 0)
+    if (advanceParcelGasTransport<SharedGasTrialPolicy>(s,dt,simulationTime-dt) != 0)
     {
         return 1;
     }
@@ -86,7 +82,6 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     UGKP_DEV_PROBE_LEAVE(ProbeGasFlux);
 
     const bool skipParticlePath = !s->particlesMayBePresent || s->particleCapacity<=0;
-    const bool pairedMixture=s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen && !skipParticlePath;
 
     auto submitParticles=[&](double dt,double simulationTime)->int {
     const auto stream=ugkp::gpu::particleRecordingStream(s);
@@ -290,7 +285,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 #endif
 
     UGKP_DEV_PROBE_ENTER(ProbeBoundary);
-    if (finaliseGasBoundaryStage(s, dt, simulationTime) != 0)
+    if (finishParcelGasTransport<SharedGasTrialPolicy>(s,dt,simulationTime) != 0)
     {
         return 1;
     }

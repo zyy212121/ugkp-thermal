@@ -1,3 +1,4 @@
+#include "../gasTransport/ParcelGasStages.cuh"
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
     void* handle,
@@ -14,15 +15,9 @@ extern "C" int ugkwpGpuResidentStrictAdvance
         return 1;
     }
     s->restartHistory.finishRestore();
-
-
     const bool pairedMixture=ugkwp::mixtureGasActive(*s)&&s->particlesMayBePresent;
     if (ugkwp::mixtureGasActive(*s) && !pairedMixture)
         return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
-    if (pairedMixture && s->gasSpecies.mode!=ugkwp::GasMode::MixtureFrozen) {
-        setLastErrorText("coupling to parcels requires a frozen gas mixture");
-        return 1;
-    }
     if (pairedMixture && SharedGasTrialPolicy::beginInterval(s))return 1;
     if (publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
     {
@@ -77,7 +72,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     {
         return 1;
     }
-    if (advanceGasFluxScheduled(s, dt, simulationTime-dt) != 0)
+    if (advanceParcelGasTransport<SharedGasTrialPolicy>(s,dt,simulationTime-dt) != 0)
     {
         return 1;
     }
@@ -117,7 +112,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     )!=0)return 1;
 
     UGKP_DEV_PROBE_ENTER(ProbeBoundary);
-    if (finaliseGasBoundaryStage(s, dt, simulationTime) != 0)
+    if (finishParcelGasTransport<SharedGasTrialPolicy>(s,dt,simulationTime) != 0)
     {
         return 1;
     }

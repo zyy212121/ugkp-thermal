@@ -128,4 +128,16 @@ template<int N> void run(){
     std::cout<<"reactor fp="<<sizeof(R)*8<<" N="<<N<<" states="<<count<<" PASS\n";
 }
 }
-int main(){run<2>();run<3>();run<5>();}
+int main(){
+    GasCapabilityRequest config;
+    config.mode=GasMode::MixtureChemistry;
+    config.particleCoupling=true;
+    if(validateGasCapabilities(config))throw std::runtime_error("unpaired chemistry accepted");
+    config.pairedMixtureParticleCoupling=true;
+    if(!validateGasCapabilities(config))throw std::runtime_error("coupled chemistry rejected");
+    config.movingGeometry=true;
+    if(validateGasCapabilities(config))throw std::runtime_error("missing moving pore closure accepted");
+    config.residentParticleGeometry=true;
+    if(!validateGasCapabilities(config))throw std::runtime_error("moving pore closure rejected");
+    run<2>();run<3>();run<5>();
+}

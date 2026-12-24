@@ -64,7 +64,9 @@ UGKWP_GAS_HD inline GasCapabilityResult validateGasCapabilities(const GasCapabil
         return {GasTransportCode::UnsupportedConfiguration, "ALE particle void-fraction closure is not enabled"};
     if (r.mode == GasMode::SingleLegacy)
         return {GasTransportCode::Success, "legacy gas capabilities"};
-    if (r.particleCoupling && !(r.pairedMixtureParticleCoupling && r.mode==GasMode::MixtureFrozen))
+    if (r.mode!=GasMode::MixtureFrozen && r.mode!=GasMode::MixtureChemistry)
+        return {GasTransportCode::UnsupportedConfiguration, "unknown mixture gas mode"};
+    if (r.particleCoupling && !r.pairedMixtureParticleCoupling)
         return {GasTransportCode::UnsupportedConfiguration, "mixture particle thermal and void-fraction closure is not enabled"};
     return {GasTransportCode::Success, "mixture shared Rusanov, Kurganov/HLL, HLLC or SLAU2 with firstOrder or MUSCL"};
 }
