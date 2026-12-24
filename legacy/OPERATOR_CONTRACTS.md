@@ -123,6 +123,7 @@ $$r(\lambda)=\frac{T_n(1-\lambda/B)-1}{T_n(1+1/B)-1},\quad 0\le\lambda\le2B.$$
 ```bash
 python3 tool/operators/check.py --build-root "$CHECK_ROOT" --cuda
 python3 tool/operators/verify_species.py "$TEST_ROOT/transient" "$GAS_BINARY" "$N" --bits "$BITS"
+python3 tool/operators/verify_species.py "$TEST_ROOT/resolved" "$GAS_BINARY" "$N" --bits "$BITS" --shape 192 24 12 --profiles step muscl
 python3 tool/operators/verify_species.py "$TEST_ROOT/steady" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
 python3 tool/operators/verify_injection.py "$TEST_ROOT/injection" "$GAS_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/verify_steady_inputs.py "$INPUT_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS"

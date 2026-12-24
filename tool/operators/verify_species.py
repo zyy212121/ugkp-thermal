@@ -32,9 +32,11 @@ PROFILES = {
 }
 
 
-def run(root, binary, n, bits, steady, profile):
+def run(root, binary, n, bits, steady, profile, shape=None):
     directory = root/profile
     options = PROFILES[profile].copy()
+    if shape is not None:
+        options["shape"] = shape
     muscl = options.pop("muscl", False)
     create(directory, n, bits=bits, steady=steady, **options)
     if muscl:
@@ -65,8 +67,11 @@ def main():
     parser.add_argument("n", type=int)
     parser.add_argument("--bits", type=int, required=True, choices=(32, 64))
     parser.add_argument("--steady", action="store_true")
+    parser.add_argument("--shape", nargs=3, type=int, metavar=("NX", "NY", "NZ"))
     parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES))
     args = parser.parse_args()
+    if args.shape and min(args.shape) < 1:
+        parser.error("all grid dimensions must be positive")
     root = args.root.resolve()
     binary = args.binary.resolve(strict=True)
     root.mkdir(exist_ok=False, parents=True)
@@ -76,7 +81,7 @@ def main():
             if not args.profiles and profile in ("reactor", "parcels") and (args.steady or args.n < 2):
                 continue
             try:
-                record = run(root, binary, args.n, args.bits, args.steady, profile)
+                record = run(root, binary, args.n, args.bits, args.steady, profile, args.shape)
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 record = dict(case=profile, failed=[str(error)])
             print(json.dumps(record, allow_nan=False), file=out, flush=True)
