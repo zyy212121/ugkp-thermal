@@ -15,8 +15,8 @@ struct DrySurfaceCompositionStep {
         return N>2&&exhausted;
     }
 
-    CHMT_HD Scalar advance(Scalar (&current)[N],const Scalar (&closed)[N],Scalar relaxation,bool acceptedFlux){
-        if(acceptedFlux)return 0;
+    CHMT_HD Scalar advance(Scalar (&current)[N],const Scalar (&closed)[N],Scalar relaxation,bool fixedFlux){
+        if(fixedFlux)return 0;
         Scalar change=0;
         for(int s=0;s<N;++s)change=maxValue(change,absValue(closed[s]-current[s]));
         if constexpr(N==2){

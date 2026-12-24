@@ -82,12 +82,23 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     PhysicalReal wallClosureSpecies[Ns]{},wallClosureSpeed=0;
     PhysicalVec3 wallClosureVelocity{};
     const PhysicalReal superficial=surfaceDarcyVelocity(in,p,material,topT);
+    // The wall closure can change composition even at an impermeable
+    // reacting gas boundary. Iterate only if the material flux itself can
+    // depend on that composition. Always solve and publish the gas trace.
+    const bool reactive=in.ablating&&p.material.enableSurfaceReactions;
+    bool diffusive=false;
+    if(in.ablating&&in.hasSolid)for(int s=0;s<Ns;++s)
+        diffusive=diffusive||p.poreEffectiveDiffusivity[s]>0;
+    const bool swept=in.hasSolid&&material.porosity>0&&
+        (in.useSweptGeometry?in.solidSweptRate!=0:reactive);
+    const bool poreExchange=in.hasSolid&&(superficial!=0||diffusive||swept);
+    const bool iterate=!in.useAcceptedFlux&&(reactive||poreExchange);
     for (int iteration=0; iteration<p.numerics.surface.compositionMaximumIterations; ++iteration) {
         SurfacePhysicsResult trial;
         PhysicalReal poreConductance=0;
         EnergyReal trialPoreEnergy[Ns]{};
         GasPrimitive provisional;
-        if (!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},gasNormal,0,0,p,provisional,numericalFailure)) return false;
+        if (iterate&&!makeInterfacePrimitive(Y,topT,in.bulk.pressure,{},gasNormal,0,0,p,provisional,numericalFailure)) return false;
         if (in.useAcceptedFlux) {
             for (int s=0; s<Ns; ++s) {
                 trial.gasSpecies[s]=in.acceptedGasSpecies[s];
@@ -98,7 +109,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             }
             for (int c=0; c<Nc; ++c) trial.condensed[c]=in.acceptedCondensed[c];
         } else {
-            if (in.ablating && p.material.enableSurfaceReactions) {
+            if (reactive) {
                 if (!in.hasSolid) {if(numericalFailure)*numericalFailure=false;return false;}
                 const auto production=drySurfaceProduction(in,provisional,topT,p);
 
@@ -122,7 +133,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         }
         trial.solidWallSpeed=in.hasSolid && in.useSweptGeometry
             ? PhysicalReal(in.solidSweptRate)/in.solidArea : trial.solidSpeed;
-        if (!in.useAcceptedFlux && in.hasSolid) {
+        if (!in.useAcceptedFlux && poreExchange) {
             auto inside=dryAdapter::poreState(in.solid,material);
             dry::PoreFaceState<Ns> outside;
             outside.density=provisional.rho;outside.temperature=topT;
@@ -149,7 +160,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             }
         }
         PhysicalReal factor=1;
-        if (!in.useAcceptedFlux && in.dt>0) {
+        if (iterate && in.dt>0) {
             const PhysicalReal scale=in.area*PhysicalReal(in.dt);
             for (int c=0; c<Nc; ++c) {
                 const PhysicalReal loss=trial.condensed[c];
@@ -223,7 +234,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         }else if (!interfaceComposition(allSpecies,in.bulk.Y,in.bulk.pressure,topT,in.gasDistance,
             p,fluxTolerance,nextY)) return false;
         const auto change=composition.advance(Y,nextY,
-            PhysicalReal(p.numerics.surface.compositionRelaxation),in.useAcceptedFlux);
+            PhysicalReal(p.numerics.surface.compositionRelaxation),!iterate);
         if(iteration&&change>=compositionChange){
             if(composition.exhausted)break;
             continue;
@@ -242,7 +253,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
         if (!makeInterfacePrimitive(nextY,topT,in.bulk.pressure,in.baseVelocity,gasNormal,
             trial.gasWallSpeed,J/gasRatio,p,result.gasState,numericalFailure)) return false;
         compositionChange=change;
-        if (in.useAcceptedFlux||change<=p.tolerances.relativeMass+p.numerics.surface.compositionAbsoluteTolerance) { compositionConverged=true; break; }
+        if (!iterate||change<=p.tolerances.relativeMass+p.numerics.surface.compositionAbsoluteTolerance) { compositionConverged=true; break; }
         if(composition.exhausted)break;
     }
     if(!compositionConverged&&p.diagnostics){
