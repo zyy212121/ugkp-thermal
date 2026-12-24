@@ -435,7 +435,11 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
         if(throughflow||Integral){
             R molecular=localD[0];
             if constexpr(N==2)molecular=Y[1]*localD[0]+Y[0]*localD[1];
-            else for(int j=1;j<N;++j)if(localD[j]!=molecular)molecular=R(0);
+            // A common fitted advection weight preserves sum(F_i)=m
+            // because sum(delta Y_i)=0. For unequal diffusivities use
+            // the highest cell Peclet number, including turbulent mixing.
+            // Only advection is biased, each physical J_i stays distinct.
+            else for(int j=1;j<N;++j)molecular=min(molecular,localD[j]);
             const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
             if constexpr(Integral&&N==2){
                 const int j=ctx.independent[0];
@@ -448,8 +452,9 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
                 // scalar. The residual keeps each corrected physical J_i.
                 *integral={mu,transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt)};
             }
-            if(throughflow&&molecular>0){
-                speciesBias=equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility));
+            if(throughflow){
+                speciesBias=mobility>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility))
+                    :(ctx.mass>0?R(.5):R(-.5));
             }
         }
     }

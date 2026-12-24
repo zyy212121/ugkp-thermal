@@ -162,8 +162,62 @@ template<int N> void permeation(double damkohler=.35){
     }
     std::cout<<"permeable/reactive fp="<<8*sizeof(R)<<" N="<<N<<" Da="<<damkohler<<" PASS\n";
 }
+
+// A trace species is supplied by the wall and drawn into a porous
+// surface at the same time. A faster inert species has zero abundance.
+// The active pair has equal D, so the exponential solution is exact
+// even on a stretched grid with local |Pe| > 2.
+template<int N> void suction(){
+    static_assert(N>=3);
+    auto work=std::make_unique<WallWorkspace<R,N,M>>();
+    SpeciesThermoData<R> species[N]{};
+    R coeff[3*N]{};
+    WallInput<R,N> in;
+    WallModelConfig<R> cfg;
+    cfg.nodes=8;cfg.stretch=R(2);cfg.equilibriumKappa=0;cfg.maxIterations=80;
+    cfg.model=BoundaryLayerModel::EquilibriumOde;
+    cfg.relativeTolerance=R(32)*std::numeric_limits<R>::epsilon();
+    cfg.absoluteTolerance=R(4)*std::numeric_limits<R>::epsilon();
+    in.model.mode=GasMode::MixtureFrozen;
+    in.pressure=R(3.e5);in.temperature=in.matching.temperature=R(750);
+    in.normal[1]=1;in.ownerDistance=in.matchingDistance=R(.001);
+    in.model.conductivity=R(.06);in.model.viscosity=R(4.3e-5);
+    in.model.thermo={species,coeff,3*N};
+    const R D=R(1.e-5),molar=R(.029);
+    for(int k=0;k<N;++k){
+        species[k].coefficientOffset=3*k;
+        species[k].molarMass=molar;
+        species[k].minTemperature=1;species[k].maxTemperature=6000;
+        coeff[3*k]=R(1100);in.model.diffusivity[k]=k==1?D*3:D;
+        in.matching.massFraction[k]=k==N-1?1:0;
+    }
+    const double rho=double(in.pressure)*molar/(universalGasConstant<double>()*in.temperature);
+    const double L=in.matchingDistance;
+    const R mass=R(-16*rho*D/L),feed=-mass/R(50);
+    in.suctionReference=in.matching.massFraction;
+    in.suctionDiffusiveLoss=-mass/R(3);
+    in.massFlux[0]=feed;in.massFlux[N-1]=mass-feed;
+    WallOutput<R,N> out;
+    WallStatus status;
+    if(!evaluateEquilibriumOdeWallLayer(in,cfg,*work,out,status)||status.code!=WallCode::Success){
+        std::cerr<<"N="<<N<<" status="<<int(status.code)<<" residual="<<status.residual<<'\n';
+        throw std::runtime_error("strong suction");
+    }
+    const double m=double(in.massFlux[0])+in.massFlux[N-1],slope=m-in.suctionDiffusiveLoss;
+    const double decay=m/(rho*D),edge=std::exp(decay*L);
+    const double trace=feed/(m/(-std::expm1(-decay*L))-slope);
+    for(int i=0;i<cfg.nodes;++i){
+        const double y=trace*(std::exp(decay*work->y[i])-edge)/(1-edge);
+        near(work->state[i][3],y,1,"suction profile");
+        if(work->state[i][3]<0||work->state[i][3]>1)throw std::runtime_error("unbounded trace");
+    }
+    near(out.traceMassFraction[0],trace,1,"suction trace");
+    for(int k=0;k<N;++k)near(out.speciesBalanceResidual[k],0,-m,"suction balance");
+    std::cout<<"suction fp="<<8*sizeof(R)<<" N="<<N<<" PASS\n";
+}
 }
 int main(){
+    suction<3>();suction<5>();
     run<1>();run<2>();run<3>();run<5>();
     permeation<2>();permeation<3>();permeation<5>();
     permeation<2>(32);permeation<3>(32);permeation<5>(32);
