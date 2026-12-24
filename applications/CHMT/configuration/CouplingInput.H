@@ -145,7 +145,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     if(candidate.gasModel.mode==ugkwp::GasMode::MixtureChemistry){
         const auto mechanism=ugkwp::resolveGasMechanismPath(candidate.gasModel,std::string(time.path()/time.constant()));
         candidate.gasMechanism=ugkwp::readGasMechanismProperties<Ns>(mechanism,
-            candidate.gasModel.thermoView<Ns>(),candidate.gasModel.phase);
+            candidate.gasModel.thermoView<Ns>(),candidate.gasModel.phase,candidate.gasModel.speciesNames);
         candidate.model.physics.gasMechanismFingerprint=candidate.gasMechanism.mechanismHash;
         candidate.model.gasMechanismSourceSha256=candidate.gasMechanism.sourceSha256;
     }

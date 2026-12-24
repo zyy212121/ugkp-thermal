@@ -4,6 +4,10 @@
 
 
 #include "GasModel.H"
+#include "GasModelCast.H"
+#include "../PrecisionBuild.H"
+#include <algorithm>
+#include <type_traits>
 #include "MixtureThermo.H"
 #include "../chemistry/ChemistryTypes.H"
 #include <cerrno>
@@ -25,27 +29,33 @@ namespace ugkwp
 
 enum class GasDiffusionModel { None, Constant };
 
-struct GasModelConfiguration
+template<class Real> struct GasModelConfigurationStorage
 {
     GasMode mode = GasMode::SingleLegacy;
     std::vector<std::string> speciesNames;
-    std::vector<SpeciesThermoData<double>> species;
-    std::vector<double> coefficients;
+    std::vector<SpeciesThermoData<Real>> species;
+    std::vector<Real> coefficients;
     std::vector<std::string> elementNames;
-    std::vector<double> elementComposition;
+    std::vector<Real> elementComposition;
     GasDiffusionModel diffusionModel = GasDiffusionModel::None;
-    std::vector<double> diffusionCoefficients;
-    double turbulentSchmidt = 0.7;
-    ChemistryControls<double> chemistryControls;
+    std::vector<Real> diffusionCoefficients;
+    Real turbulentSchmidt = Real(0.7);
+    ChemistryControls<Real> chemistryControls;
     std::string mechanism;
     std::string phase;
     std::uint64_t speciesOrderHash = 0;
     std::uint64_t thermoHash = 0;
 
     template<int Ns>
-    SpeciesThermoView<double, Ns> thermoView() const
+    SpeciesThermoView<Real, Ns> thermoView() const
     {
-        SpeciesThermoView<double, Ns> view;
+        static_assert(Ns>0,"a gas must have at least one species");
+        if (mode!=GasMode::SingleLegacy && (speciesNames.size()!=Ns || species.size()!=Ns
+                || diffusionCoefficients.size()!=Ns || elementComposition.size()!=Ns*elementNames.size()))
+            throw std::runtime_error("gasModelProperties: species count or table shape mismatch. "
+                "Dictionary has "+std::to_string(speciesNames.size())+" species, solver was built for "
+                +std::to_string(Ns)+". Select a matching UGKWP_GAS_SPECIES build.");
+        SpeciesThermoView<Real, Ns> view;
         view.species = species.data();
         view.coefficients = coefficients.data();
         view.coefficientCount = static_cast<int>(coefficients.size());
@@ -53,9 +63,49 @@ struct GasModelConfiguration
         view.elementComposition = elementComposition.empty() ? nullptr : elementComposition.data();
         view.speciesOrderHash = speciesOrderHash;
         view.thermoHash = thermoHash;
+        if (mode!=GasMode::SingleLegacy && validateSpeciesThermoView(view)!=ThermoStatus::Success)
+            throw std::runtime_error("gasModelProperties: invalid species thermo data");
         return view;
     }
 };
+
+
+// Input and fingerprints use the original double values. Round the accepted
+// tables once, before uploading. All applications share this parser.
+using GasTableReal=std::conditional_t<ugkp::precision::compiledBits==32,float,double>;
+using GasModelConfiguration = GasModelConfigurationStorage<GasTableReal>;
+
+template<class D, class S>
+inline std::vector<D> castGasModelTable(const std::vector<S>& input)
+{
+    std::vector<D> output;
+    output.reserve(input.size());
+    for (const auto& value : input) output.push_back(castGasModel<D>(value));
+    return output;
+}
+
+template<class D, class S>
+inline GasModelConfigurationStorage<D> castGasModelConfiguration
+(const GasModelConfigurationStorage<S>& input)
+{
+    GasModelConfigurationStorage<D> out;
+    out.mode=input.mode;
+    out.speciesNames=input.speciesNames;
+    out.species=castGasModelTable<SpeciesThermoData<D>>(input.species);
+    out.coefficients=castGasModelTable<D>(input.coefficients);
+    out.elementNames=input.elementNames;
+    out.elementComposition=castGasModelTable<D>(input.elementComposition);
+    out.diffusionModel=input.diffusionModel;
+    out.diffusionCoefficients=castGasModelTable<D>(input.diffusionCoefficients);
+    out.turbulentSchmidt=static_cast<D>(input.turbulentSchmidt);
+    out.chemistryControls=castChemistryControls<D>(input.chemistryControls);
+    out.mechanism=input.mechanism;
+    out.phase=input.phase;
+    out.speciesOrderHash=input.speciesOrderHash;
+    out.thermoHash=input.thermoHash;
+    return out;
+}
+
 
 namespace gasModelIoDetail
 {
@@ -204,11 +254,17 @@ inline const std::vector<std::string>& list(const Dictionary& dict, const std::s
     if (!entry.list) throw error("'" + key + "' must be a list");
     return entry.values;
 }
+inline void uniqueNames(const std::vector<std::string>& names,const char* table)
+{
+    for (auto it=names.begin();it!=names.end();++it)
+        if (it->empty() || std::find(names.begin(),it,*it)!=it)
+            throw error(std::string(table)+" has an empty or duplicate name '"+*it+"'");
+}
 inline double number(const std::string& value, const std::string& key)
 {
     char* end = nullptr;
     const double result = std::strtod(value.c_str(), &end);
-    if (end != value.c_str() + value.size() || end == value.c_str())
+    if (end != value.c_str() + value.size() || end == value.c_str() || !std::isfinite(result))
         throw error("'" + key + "' must contain numeric values");
     return result;
 }
@@ -304,7 +360,7 @@ inline std::uint64_t speciesIdentity(const std::vector<std::string>& names)
     for (const auto& name : names) hashWord(hash, name);
     return hash;
 }
-inline void identities(GasModelConfiguration& model)
+inline void identities(GasModelConfigurationStorage<double>& model)
 {
     model.speciesOrderHash = speciesIdentity(model.speciesNames);
     model.thermoHash = model.speciesOrderHash;
@@ -329,14 +385,15 @@ inline void identities(GasModelConfiguration& model)
 inline GasModelConfiguration parseGasModelProperties(const std::string& text, bool present = true)
 {
     using namespace gasModelIoDetail;
-    GasModelConfiguration model;
-    if (!present) return model;
+
+    GasModelConfigurationStorage<double> model;
+    if (!present) return castGasModelConfiguration<GasTableReal>(model);
     Tokens tokens(text);
     const Dictionary dict = tokens.dictionary();
     const std::string mode = word(dict, "gasMode");
     if (mode == "single")
     {
-        return model;
+        return castGasModelConfiguration<GasTableReal>(model);
     }
     if (mode == "mixtureFrozen") model.mode = GasMode::MixtureFrozen;
     else if (mode == "mixtureChemistry") model.mode = GasMode::MixtureChemistry;
@@ -353,6 +410,7 @@ inline GasModelConfiguration parseGasModelProperties(const std::string& text, bo
     if(dict.count("solverControlOverrides"))
         applySolverControlOverrides(subdict(dict,"solverControlOverrides"),model.chemistryControls);
     model.speciesNames = list(dict, "species");
+    uniqueNames(model.speciesNames,"species");
     if (model.speciesNames.empty()) throw error("species list must not be empty");
     for (const std::string& name : model.speciesNames)
     {
@@ -363,6 +421,7 @@ inline GasModelConfiguration parseGasModelProperties(const std::string& text, bo
     if (dict.count("elements"))
     {
         model.elementNames = list(dict, "elements");
+        uniqueNames(model.elementNames,"elements");
     }
     for (const std::string& name : model.speciesNames)
     {
@@ -378,7 +437,7 @@ inline GasModelConfiguration parseGasModelProperties(const std::string& text, bo
         sp.referencePressure = data.count("referencePressure") ? scalar(data, "referencePressure") : 101325;
         const std::vector<double> coefficients = numbers(data, "coefficients");
         const std::size_t expected = sp.model == SpeciesThermoModel::LinearCp ? 3 : 14;
-        if (coefficients.size() < expected) throw error("wrong thermo coefficient count for " + name);
+        if (coefficients.size() != expected) throw error("wrong thermo coefficient count for " + name);
         if (sp.model == SpeciesThermoModel::NASA7)
         {
             if (!data.count("referencePressure")) throw error("NASA7 requires explicit referencePressure for " + name);
@@ -402,7 +461,7 @@ inline GasModelConfiguration parseGasModelProperties(const std::string& text, bo
         if (!model.elementNames.empty())
         {
             const auto atoms = numbers(data, "atoms");
-            if (atoms.size() < model.elementNames.size()) throw error("atoms count differs from elements for " + name);
+            if (atoms.size() != model.elementNames.size()) throw error("atoms count differs from elements for " + name);
             model.elementComposition.insert(model.elementComposition.end(), atoms.begin(), atoms.begin()+model.elementNames.size());
         }
     }
@@ -413,13 +472,21 @@ inline GasModelConfiguration parseGasModelProperties(const std::string& text, bo
     {
         model.diffusionModel = GasDiffusionModel::Constant;
         model.diffusionCoefficients = numbers(diffusion, "coefficients");
-        if (model.diffusionCoefficients.size() < model.species.size())
+        if (model.diffusionCoefficients.size() != model.species.size())
             throw error("diffusion coefficients must match the exact species count/order");
     }
     else if (diffusionTag != "none") throw error("unsupported diffusion model '" + diffusionTag + "'");
     if (diffusion.count("turbulentSchmidt")) model.turbulentSchmidt = scalar(diffusion, "turbulentSchmidt");
+    if (!(model.turbulentSchmidt>0) || !(GasTableReal(model.turbulentSchmidt)>0)
+        || !std::isfinite(GasTableReal(model.turbulentSchmidt)))
+        throw error("turbulentSchmidt must be finite and positive");
+    for (auto d:model.diffusionCoefficients)
+        if (d<0 || !std::isfinite(GasTableReal(d)))
+            throw error("diffusion coefficients must be finite and nonnegative");
+    for (auto c:model.coefficients)
+        if (!std::isfinite(GasTableReal(c))) throw error("thermo coefficient outside solver range");
     identities(model);
-    return model;
+    return castGasModelConfiguration<GasTableReal>(model);
 }
 
 inline GasModelConfiguration readGasModelProperties(const std::string& path)

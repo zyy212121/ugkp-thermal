@@ -22,7 +22,7 @@ def main():
     env = {**os.environ, "TMPDIR": str(output), "TEMP": str(output), "TMP": str(output)}
     for bits in (32, 64):
         source = materialize(ROOT, bits, output)
-        for name in ("Contracts", "WallContracts"):
+        for name in ("Contracts", "WallContracts", "SpeciesInput"):
             host = output / f"{name.lower()}-{bits}"
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-O2",
                             "-I", source / "common", ROOT / "tool/operators" / (name + ".cpp"), "-o", host],

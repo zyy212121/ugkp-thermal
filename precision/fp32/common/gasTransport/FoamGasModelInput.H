@@ -134,9 +134,6 @@ public:
             model_=ugkwp::parseGasModelProperties(modelText_);
             ugkp::solverControls::reportGasSolverControls(model_,time,mesh.name());
             if(!active()) return;
-            if(model_.speciesNames.size()<ugkwp::compiledGasSpecies
-                || model_.species.size()<ugkwp::compiledGasSpecies)
-                throw std::runtime_error("missing species storage for compiled gas model");
             const auto thermo=model_.thermoView<ugkwp::compiledGasSpecies>();
             if(model_.mode==ugkwp::GasMode::MixtureChemistry)
             {
