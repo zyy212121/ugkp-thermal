@@ -55,13 +55,14 @@ int configureLaunchOccupancy(DeviceState* s)
     const size_t poolSharedBytes = 6u*static_cast<size_t>(warpCount)*sizeof(GpuReal);
     const size_t momentSharedBytes = 8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
 
-    int gasBlocks = 0;
-    const auto gasKernel=ugkwp::mixtureGasActive(*s)
-        ? computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Mixture,DeviceState>
-        : computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Single,DeviceState>;
-    if (queryKernelBlocksPerSm(gasBlocks, "occupancy query gas internal-face kernel",
-        gasKernel, s->fixedFaceBlockThreads, 0) != 0)
-        return 1;
+    const auto checkFlux=[&](auto interior,auto general){
+        int blocks=0;
+        const int threads=s->fixedFaceBlockThreads;
+        return queryKernelBlocksPerSm(blocks,"occupancy query gas face kernel",general,threads,0)
+            || (!s->hostGasReconstruction && s->nInternalFaces>0
+                && queryKernelBlocksPerSm(blocks,"occupancy query upwind interior kernel",interior,threads,0));
+    };
+    if(withGasFaceKernels<DeviceState>(s->hostTurbulenceModel,ugkwp::mixtureGasActive(*s),checkFlux))return 1;
 
     int pool = 0;
     int moments = 0;

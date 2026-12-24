@@ -65,7 +65,7 @@ __global__ void updateBothGasBoundaryMirrorsKernel(GasState* sp,GPU_OPERATOR_TIM
 
 #include "reconstructGasMixtureFace.cuh"
 
-template<ugkwp::FaceThermo Mode,class GasState>
+template<ugkwp::FaceThermo Mode,bool Upwind,class GasState>
 __device__ GasPrimDevice reconstructGasCellToFace
 (
     const GasState& s,
@@ -77,7 +77,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
 )
 {
     if(evaluated)*evaluated=false;
-    if(!gasReconstructionStorageAvailable(s,c,f))
+    if(!gasReconstructionStorageAvailable<Upwind>(s,c,f))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
         return GasPrimDevice{};
@@ -88,7 +88,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
             GasPrimDevice face=gasCellPrimitive(s,c);
             GPU_OPERATOR_REAL y[ugkwp::GasStateTraits<GasState>::speciesCount];
             bool complete=false;
-            if(!reconstructGasMixtureFace(s,c,f,face,
+            if(!reconstructGasMixtureFace<Upwind>(s,c,f,face,
                 reconstructedMassFractions?reconstructedMassFractions:y,
                 nativeRefinement,&complete,reconstructedGasConstant))
                 ugkwp::gasRecordFaceFailure(s,f,!nativeRefinement&&!complete
@@ -97,7 +97,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
             return face;
         }
     if(evaluated)*evaluated=true;
-    if (s.gasReconstruction != 1)
+    if (Upwind || s.gasReconstruction != 1)
     {
         return makeGasPrimDevice
         (

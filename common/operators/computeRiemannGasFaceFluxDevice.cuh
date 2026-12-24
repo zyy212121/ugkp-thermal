@@ -8,7 +8,7 @@
 #ifndef GPU_GAS_WALL_EXPOSURE
 #define GPU_GAS_WALL_EXPOSURE(s, f, neighbour, kind) GPU_OPERATOR_R(1.0)
 #endif
-template<bool IncludeTurbulence,ugkwp::FaceThermo Mode=ugkwp::FaceThermo::Resident,class GasState>
+template<bool IncludeTurbulence,ugkwp::FaceThermo Mode=ugkwp::FaceThermo::Resident,bool UpwindInterior=false,class GasState>
 __device__ bool computeRiemannGasFaceFluxDevice
 (
     const GasState& s,
@@ -35,7 +35,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage,2602,26,ugkp::diagnostics::Quantity::Index);
         return false;
     }
-    if (!s.faceOwner || !gasCoupledFaceStorageAvailable(s,f))
+    if (!s.faceOwner || (UpwindInterior ? !s.faceNeighbour : !gasCoupledFaceStorageAvailable(s,f)))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
         return false;
@@ -49,16 +49,19 @@ __device__ bool computeRiemannGasFaceFluxDevice
         return false;
     }
 
-    const int nei = coupledFaceNeighbour(s, f);
-    if(nei>=s.nCells || (nei<0 && !s.riemannBoundaryKind))
+    const int nei = UpwindInterior ? s.faceNeighbour[f] : coupledFaceNeighbour(s,f);
+    if(nei>=s.nCells || (nei<0 && (UpwindInterior || !s.riemannBoundaryKind)))
     {
         using namespace ugkp::diagnostics;
-        if(nei>=s.nCells && s.diagnostics)recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,10041,26,0,EntityKind::Face,f,-1,nei,0,0,Quantity::Index));
+        if((UpwindInterior || nei>=s.nCells) && s.diagnostics)
+            recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,10041,26,0,EntityKind::Face,f,-1,nei,0,0,Quantity::Index));
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
         return false;
     }
-    const int boundaryKind = nei >= 0 ? 0 : s.riemannBoundaryKind[f];
-    if(nei<0 && (boundaryKind==1 || boundaryKind==2) && s.riemannBoundaryTFix[f]
+    const int reconstruction=UpwindInterior?0:s.gasReconstruction;
+    const bool paired=UpwindInterior || nei>=0;
+    const int boundaryKind = paired ? 0 : s.riemannBoundaryKind[f];
+    if(!paired && (boundaryKind==1 || boundaryKind==2) && s.riemannBoundaryTFix[f]
         && !gasProducerScalarValid(s,own,s.riemannBoundaryT[f],30030,true))return false;
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
     {
@@ -71,13 +74,13 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);
                 return false;
             }
-            if (s.gasSpecies.cellStatus[own]!=0 || (nei>=0 && s.gasSpecies.cellStatus[nei]!=0))
+            if (s.gasSpecies.cellStatus[own]!=0 || (paired && s.gasSpecies.cellStatus[nei]!=0))
             { gasRecordEvaluatedFaceFailure(s,f,ugkwp::GasTransportCode::InvalidThermodynamics);return false; }
 
         }
     }
 
-    if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
+    if constexpr(!UpwindInterior && ugkwp::GasBoundaryLayerCapability<GasState>::value)
     {
         const int slot=ugkwp::gasBoundaryLayerFaceSlot(s,f);
         if(slot>=0&&!ordinaryInviscid)
@@ -109,7 +112,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 energyFluxArea=exchange.energy;
 
                 bool localAvailable=false;
-                const GasPrimDevice local=reconstructGasCellToFace<Mode>(s,own,f,nativeRefinement,&localAvailable);
+                const GasPrimDevice local=reconstructGasCellToFace<Mode,UpwindInterior>(s,own,f,nativeRefinement,&localAvailable);
                 if(!localAvailable){if(!nativeRefinement)ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return false;}
                 GPU_OPERATOR_REAL meshNormal=GPU_OPERATOR_R(0.0);
                 if(!finiteDevice(exchange.matchingPressure)
@@ -142,9 +145,9 @@ __device__ bool computeRiemannGasFaceFluxDevice
     GPU_OPERATOR_GEOMETRY mappedNeiCx = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_GEOMETRY mappedNeiCy = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_GEOMETRY mappedNeiCz = GPU_OPERATOR_R(0.0);
-    if (nei >= 0)
+    if (paired)
     {
-        periodicMappedCellCentre
+        periodicMappedCellCentre<UpwindInterior>
         (
             s, f, nei, mappedNeiCx, mappedNeiCy, mappedNeiCz
         );
@@ -167,7 +170,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 return false;
             }
             if(ugkwp::gasFaceFailure(s,f)!=0 || ugkwp::gasCellFailure(s,own)!=0
-                || (nei>=0 && ugkwp::gasCellFailure(s,nei)!=0))
+                || (paired && ugkwp::gasCellFailure(s,nei)!=0))
             {
                 numericalSuccess=false;
                 if((nativeRefinement || ugkwp::gasFaceFailure(s,f)==0)
@@ -191,7 +194,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
     GPU_OPERATOR_REAL rightY[faceSpeciesCount>0?faceSpeciesCount:1];
     GPU_OPERATOR_REAL leftGasConstant=GPU_OPERATOR_R(0.0),rightGasConstant=GPU_OPERATOR_R(0.0);
     bool leftReconstructionEvaluated=false,rightReconstructionEvaluated=false;
-    GasPrimDevice left = reconstructGasCellToFace<Mode>(s,own,f,nativeRefinement,
+    GasPrimDevice left = reconstructGasCellToFace<Mode,UpwindInterior>(s,own,f,nativeRefinement,
         &leftReconstructionEvaluated,leftY,&leftGasConstant);
     if(ugkp::diagnostics::hasFatal(s.diagnostics))return false;
     GasPrimDevice right = left;
@@ -229,12 +232,12 @@ __device__ bool computeRiemannGasFaceFluxDevice
     else
     {
 
-        right = nei >= 0
-          ? reconstructGasCellToFace<Mode>(s,nei,f,nativeRefinement,&rightReconstructionEvaluated,rightY,&rightGasConstant)
-          : (ugkwp::faceMixture<Mode>(s) && s.gasReconstruction==1)
+        right = paired
+          ? reconstructGasCellToFace<Mode,UpwindInterior>(s,nei,f,nativeRefinement,&rightReconstructionEvaluated,rightY,&rightGasConstant)
+          : (ugkwp::faceMixture<Mode>(s) && reconstruction==1)
             ? left : riemannExteriorStateForFace(s, f, left,nativeRefinement);
         if(ugkp::diagnostics::hasFatal(s.diagnostics))return false;
-        if (s.gasReconstruction == 1 && nei >= 0 && !ugkwp::faceMixture<Mode>(s))
+        if (reconstruction == 1 && paired && !ugkwp::faceMixture<Mode>(s))
         {
             const ugkpriemann::Primitive ownerCentre
             {
@@ -352,7 +355,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 GPU_OPERATOR_R(0.0),
                 GPU_OPERATOR_R(1.0)
             );
-            if (nei >= 0)
+            if (paired)
             {
                 hllcAdcOmega = fmin
                 (
@@ -373,17 +376,17 @@ __device__ bool computeRiemannGasFaceFluxDevice
             if (ugkwp::faceMixture<Mode>(s))
             {
                 if(!ugkwp::mixtureGasFluxImplemented(s.gasFluxScheme)
-                    || (s.gasReconstruction!=0 && s.gasReconstruction!=1))
+                    || (reconstruction!=0 && reconstruction!=1))
                 {
                     using namespace ugkp::diagnostics;
                     recordFatal(s.diagnostics,makeRecord(Code::MissingOperator,10042,26,0,
-                        EntityKind::Face,f,s.gasFluxScheme,s.gasReconstruction));
+                        EntityKind::Face,f,s.gasFluxScheme,reconstruction));
                     ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::UnsupportedConfiguration);
                     return false;
                 }
 
-                if(s.gasReconstruction==1 && (!leftReconstructionEvaluated
-                    || (nei>=0 && !rightReconstructionEvaluated)))
+                if(reconstruction==1 && (!leftReconstructionEvaluated
+                    || (paired && !rightReconstructionEvaluated)))
                 {ugkwp::gasRecordFaceFailure(s,f,!nativeRefinement?ugkwp::GasTransportCode::InvalidStorage:ugkwp::GasTransportCode::InvalidThermodynamics);return false;}
 
                 ugkpriemann::Conservative leftConserved
@@ -392,9 +395,9 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 GPU_OPERATOR_REAL leftSpecies[Ns],rightSpecies[Ns];
                 for(int k=0;k<Ns;++k)leftSpecies[k]=s.gasSpecies.rho[k*s.nCells+own];
                 GPU_OPERATOR_REAL leftSound=s.gasSpecies.soundSpeed[own];
-                GPU_OPERATOR_REAL rightSound=s.gasSpecies.soundSpeed[nei>=0?nei:own];
+                GPU_OPERATOR_REAL rightSound=s.gasSpecies.soundSpeed[paired?nei:own];
                 ugkpriemann::Conservative rightConserved{};
-                if(nei>=0)
+                if(paired)
                 {
                     rightConserved=ugkpriemann::Conservative{{GPU_OPERATOR_REAL(s.rho[nei]),GPU_OPERATOR_REAL(s.rhoUx[nei]),GPU_OPERATOR_REAL(s.rhoUy[nei]),GPU_OPERATOR_REAL(s.rhoUz[nei]),GPU_OPERATOR_REAL(s.rhoE[nei])}};
                     for(int k=0;k<Ns;++k)rightSpecies[k]=s.gasSpecies.rho[k*s.nCells+nei];
@@ -403,7 +406,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 {
                     if(s.gasSpecies.faceStatus[f]!=0){return false;}
                     GPU_OPERATOR_REAL boundaryY[Ns];
-                    if(s.gasReconstruction==1)
+                    if(reconstruction==1)
                     {
                         for(int k=0;k<Ns;++k)boundaryY[k]=leftY[k];
                         right=riemannBoundaryState(s,f,left,boundaryY,nativeRefinement);
@@ -427,7 +430,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                         mixtureEnergy
                         +GPU_OPERATOR_R(0.5)*right.rho*(right.ux*right.ux+right.uy*right.uy+right.uz*right.uz)}};
                 }
-                if(s.gasReconstruction==1)
+                if(reconstruction==1)
                 {
                     for(int k=0;k<Ns;++k)leftSpecies[k]=left.rho*leftY[k];
                     GPU_OPERATOR_REAL leftEnergy,cv;bool leftThermoEvaluated=false;
@@ -439,7 +442,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                         leftEnergy
                         +GPU_OPERATOR_R(0.5)*left.rho*(left.ux*left.ux+left.uy*left.uy+left.uz*left.uz)}};
                     leftSound=sqrt((cv+leftGasConstant)/cv*leftGasConstant*left.T);
-                    if(nei>=0)
+                    if(paired)
                     {
                         for(int k=0;k<Ns;++k)rightSpecies[k]=right.rho*rightY[k];
                         GPU_OPERATOR_REAL rightEnergy,cvright;bool rightThermoEvaluated=false;
@@ -527,7 +530,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         if (mixtureEvaluated) {}
         else if (scheme == ugkpriemann::Scheme::SLAU2_2)
         {
-            const int gradientNeighbour = nei >= 0 ? nei : own;
+            const int gradientNeighbour = paired ? nei : own;
             result = ugkpriemann::slau22FluxUnitNormal
             (
                 leftRiemann,
@@ -589,7 +592,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         momentumFluxY = result.flux[2];
         momentumFluxZ = result.flux[3];
         energyFlux = result.flux[4];
-        if (s.gasReconstruction == 2 && nei >= 0 && !ugkwp::faceMixture<Mode>(s))
+        if (reconstruction == 2 && paired && !ugkwp::faceMixture<Mode>(s))
         {
 
             const GPU_OPERATOR_REAL ownerVelocitySquared =
@@ -719,7 +722,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         GPU_OPERATOR_REAL normalTemperatureGradient =
             gradTX*nx + gradTY*ny + gradTZ*nz;
 
-        if (nei >= 0)
+        if (paired)
         {
             const GPU_OPERATOR_REAL ownerWeight =
                 clampRange(s.faceWeight[f], GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
@@ -919,7 +922,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         if constexpr (IncludeTurbulence)
         {
             bool subgridEvaluated=false;
-            gasFaceSubgridTransportProperties
+            gasFaceSubgridTransportProperties<UpwindInterior>
             (
                 s,
                 f,
@@ -968,7 +971,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             GPU_OPERATOR_REAL faceUx = GPU_OPERATOR_R(0.5)*(left.ux + right.ux);
             GPU_OPERATOR_REAL faceUy = GPU_OPERATOR_R(0.5)*(left.uy + right.uy);
             GPU_OPERATOR_REAL faceUz = GPU_OPERATOR_R(0.5)*(left.uz + right.uz);
-            if (nei >= 0)
+            if (paired)
             {
                 const GPU_OPERATOR_REAL ownerWeight =
                     clampRange(s.faceWeight[f], GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
@@ -982,7 +985,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             if
             (
                 boundaryKind == 2
-             || (nei < 0 && useRiemannBoundaryVelocity(s, f, left))
+             || (!paired && useRiemannBoundaryVelocity(s, f, left))
             )
             {
                 faceUx = right.ux;
@@ -991,7 +994,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             }
             const ugkptransport::Vector3 faceVelocity{faceUx, faceUy, faceUz};
             GPU_OPERATOR_REAL stressWork = ugkptransport::dot(traction, faceVelocity);
-            if (nei >= 0)
+            if (paired)
             {
                 ugkptransport::limitViscousTransfer<GPU_OPERATOR_REAL>
                 (
@@ -1046,7 +1049,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             {
                 const int o=k*s.nCells+own;
                 const GPU_OPERATOR_REAL yo=s.gasSpecies.rho[o]/s.rho[own];
-                if(nei>=0)
+                if(paired)
                 {
                     const int n=k*s.nCells+nei;
                     const GPU_OPERATOR_REAL yn=s.gasSpecies.rho[n]/s.rho[nei];

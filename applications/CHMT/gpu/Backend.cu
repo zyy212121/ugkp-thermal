@@ -120,7 +120,7 @@ struct Backend {
     bool movingWindow=false,residentTrajectoryAdvanced=false,acceptedGeometryChanged=false;
     WindowTime elapsed{};Real nextGasSeed=0;bool microGeometryPrepared=false;int gasStageIndex=0;
     int nCells=0,nFaces=0,nInternalFaces=0,fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads,fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
-    int hostTurbulenceModel=0,sstWallTreatment=0,hostGasFluxScheme=1,hostGasTimeIntegrator=1,hasPeriodicFaces=0;
+    int hostTurbulenceModel=0,sstWallTreatment=0,hostGasFluxScheme=1,hostGasReconstruction=0,hostGasTimeIntegrator=1,hasPeriodicFaces=0;
     ugkwp::GasSpeciesState<PhysicalReal,Ns> gasSpecies;
     ugkwp::GasGeometryState<Real> gasGeometry;
     ugkwp::GasBoundaryLayerState<PhysicalReal> gasBoundaryLayer;
@@ -160,7 +160,7 @@ inline void validateCoupledGraphBindings(Backend& b){
         b.interfaceProgress.data(),b.interfaceStageWall.data(),b.interfaceWallChanged.data(),
         b.interfacePhysics.data(),b.interfaceRecords.data(),b.coupledInterval.data()};
     const std::vector<int> shape={b.nCells,b.nFaces,b.nInternalFaces,b.fixedCellBlockThreads,
-        b.fixedFaceBlockThreads,b.hostTurbulenceModel,b.sstWallTreatment,b.hostGasFluxScheme,b.hostGasTimeIntegrator,
+        b.fixedFaceBlockThreads,b.hostTurbulenceModel,b.sstWallTreatment,b.hostGasFluxScheme,b.hostGasReconstruction,b.hostGasTimeIntegrator,
         b.hasPeriodicFaces,int(b.interfaceFaces.size()),int(b.interfaceCells.size()),
         int(b.gasBoundaryLayer.enabled),b.gasBoundaryLayer.count,model.workspaceCount,
         model.workspaceCapacity,int(model.config.model),model.config.nodes,
@@ -594,7 +594,8 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     if(b->host.accepted.gasTemperature.empty()){
         if(!b->storage.read(v.Tgas,b->nCells,b->host.accepted.gasTemperature)){error=b->storage.error();return nullptr;}
     }
-    b->hostTurbulenceModel=options.turbulenceModel;b->hostGasFluxScheme=options.fluxScheme;b->hostGasTimeIntegrator=options.timeIntegrator;
+    b->hostTurbulenceModel=options.turbulenceModel;b->hostGasFluxScheme=options.fluxScheme;
+    b->hostGasReconstruction=options.reconstruction;b->hostGasTimeIntegrator=options.timeIntegrator;
     for(auto kind:state.gasMesh.boundaryKind)if(kind==BoundaryKind::Periodic)b->hasPeriodicFaces=1;
     b->host.residentParticles=b->particles.active();
     b->residentAcceptedEndpoint=true;

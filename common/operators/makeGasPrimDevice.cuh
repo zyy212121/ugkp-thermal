@@ -54,13 +54,13 @@ __device__ bool gasCoupledFaceStorageAvailable(const GasState& s,const int f)
     return pair<s.nInternalFaces || pair>=s.nFaces || s.faceNeighbour;
 }
 
-template<class GasState>
+template<bool Upwind,class GasState>
 __device__ bool gasReconstructionStorageAvailable(const GasState& s,const int c,const int f)
 {
     if(c<0 || c>=s.nCells || f<0 || f>=s.nFaces
         || !s.rho || !s.Ux || !s.Uy || !s.Uz || !s.p
         || (ugkwp::mixtureGasActive(s) && !s.Tgas))return false;
-    if(s.gasReconstruction!=1)return true;
+    if(Upwind || s.gasReconstruction!=1)return true;
     if(f>=s.nInternalFaces)
     {
         if(!s.facePeriodicPair)return false;
@@ -380,7 +380,7 @@ __device__ int coupledFaceNeighbour(const GasState& s, const int f)
       ? s.faceNeighbour[f] : -1;
 }
 
-template<class GasState>
+template<bool Internal=false,class GasState>
 __device__ void periodicMappedCellCentre
 (
     const GasState& s,
@@ -394,7 +394,7 @@ __device__ void periodicMappedCellCentre
     x = s.Cx[c];
     y = s.Cy[c];
     z = s.Cz[c];
-    if (isPeriodicFace(s, f) && c == s.faceNeighbour[f])
+    if (!Internal && isPeriodicFace(s, f) && c == s.faceNeighbour[f])
     {
         x += s.facePeriodicDx[f];
         y += s.facePeriodicDy[f];

@@ -4,7 +4,7 @@
 #include "gasTransport/MixtureThermo.H"
 #include "gasTransport/GasGeometryValidation.H"
 
-template<class GasState>
+template<bool Internal,class GasState>
 __device__ void gasFaceSubgridTransportProperties
 (
     const GasState& s,
@@ -51,7 +51,7 @@ __device__ void gasFaceSubgridTransportProperties
         if(evaluated)*evaluated=true;
         return;
     }
-    if(nei>=0)
+    if(Internal || nei>=0)
     {
         GPU_OPERATOR_REAL cpOwner=s.gasCp,cpNeighbour=s.gasCp;
         if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)

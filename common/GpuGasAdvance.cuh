@@ -127,8 +127,8 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             return 1;
         }
     }
+    using CellState=std::remove_pointer_t<decltype(s->deviceState)>;
     if (s->hostTurbulenceModel==0) {
-        using CellState=std::remove_pointer_t<decltype(s->deviceState)>;
         computeGasGradientLimiterKernel<CellState,true><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
     } else {
         computeGasGradientLimiterKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
@@ -150,18 +150,21 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
     {
         return 0;
     }
-    const auto launchFaces=[&](auto turbulence){
-        constexpr bool turbulent=decltype(turbulence)::value;
-        if(ugkwp::mixtureGasActive(*s))
-            computeGasInternalFaceFluxKernel<turbulent,ugkwp::FaceThermo::Mixture>
-                <<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement);
-        else
-            computeGasInternalFaceFluxKernel<turbulent,ugkwp::FaceThermo::Single>
-                <<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement);
+    const int firstFace=s->hostGasReconstruction==0?s->nInternalFaces:0;
+    const int interiorGrid=firstFace>0?1+(firstFace-1)/faceBlock:0;
+    const int generalGrid=firstFace?boundaryGrid:faceGrid;
+    const auto launchFaces=[&](auto interior,auto general){
+        if(interiorGrid>0){
+            interior<<<interiorGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement,0);
+            err=cudaGetLastError();
+            if(err!=cudaSuccess)return;
+        }
+        if(generalGrid>0){
+            general<<<generalGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement,firstFace);
+            err=cudaGetLastError();
+        }
     };
-    if(s->hostTurbulenceModel==0)launchFaces(std::false_type{});
-    else launchFaces(std::true_type{});
-    err = cudaGetLastError();
+    withGasFaceKernels<CellState>(s->hostTurbulenceModel,ugkwp::mixtureGasActive(*s),launchFaces);
     if (err != cudaSuccess)
     {
         setLastError("computeGasInternalFaceFluxKernel launch", err);

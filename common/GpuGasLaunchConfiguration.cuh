@@ -10,17 +10,17 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
     fitWorkBlock("gpuCellBlockThreads",cells,computeGasPrimitiveGradientsKernel<Cell>);
     fitWorkBlock("gpuCellBlockThreads",cells,computeGasConvectiveCourantByCellKernel<Cell,true>);
     fitWorkBlock("gpuFaceBlockThreads",faces,computeGasCourantFieldKernel<Cell,true>);
+    const auto fitFaces=[&](auto interior,auto general){
+        fitWorkBlock("gpuFaceBlockThreads",faces,interior);
+        fitWorkBlock("gpuFaceBlockThreads",faces,general);
+    };
+    withGasFaceKernels<Cell>(turbulenceModel,false,fitFaces);
+    withGasFaceKernels<Cell>(turbulenceModel,true,fitFaces);
     if(turbulenceModel==0)
-    {
         fitWorkBlock("gpuCellBlockThreads",cells,computeGasGradientLimiterKernel<Cell,true>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<false,ugkwp::FaceThermo::Single,Cell>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<false,ugkwp::FaceThermo::Mixture,Cell>);
-    }
     else
     {
         fitWorkBlock("gpuCellBlockThreads",cells,computeGasGradientLimiterKernel<Cell,false>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Single,Cell>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Mixture,Cell>);
         if(turbulenceModel==3)
         {
             fitWorkBlock("gpuFaceBlockThreads",faces,computeGasCourantFieldKernel<Cell,true,true>);

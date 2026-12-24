@@ -9,7 +9,7 @@
 
 
 
-template<class GasState>
+template<bool Upwind=false,class GasState>
 __device__ bool reconstructGasMixtureFace
 (
     const GasState& s, const int c, const int f,
@@ -19,8 +19,8 @@ __device__ bool reconstructGasMixtureFace
 {
     if(evaluated)*evaluated=false;
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-    if(!gasReconstructionStorageAvailable(s,c,f) || !massFractions || !s.gasSpecies.rho
-        || (s.gasReconstruction==1 && (!s.gasSpecies.thermo.species
+    if(!gasReconstructionStorageAvailable<Upwind>(s,c,f) || !massFractions || !s.gasSpecies.rho
+        || (!Upwind && s.gasReconstruction==1 && (!s.gasSpecies.thermo.species
             || !s.gasSpecies.limiter || !s.gasSpecies.gradX || !s.gasSpecies.gradY || !s.gasSpecies.gradZ)))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
@@ -34,7 +34,7 @@ __device__ bool reconstructGasMixtureFace
         return false;
     const int dependent=ugkwp::largestSpecies(yc);
     (void)nativeRefinement;
-    if(s.gasReconstruction!=1)
+    if(Upwind||s.gasReconstruction!=1)
     {output=centre;for(int k=0;k<Ns;++k)massFractions[k]=yc[k];if(evaluated)*evaluated=true;return true;}
     if(!gasCoupledFaceStorageAvailable(s,f))
     {
