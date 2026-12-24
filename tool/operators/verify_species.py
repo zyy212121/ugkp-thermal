@@ -54,10 +54,10 @@ def run(root, binary, n, bits, steady, profile, shape=None):
         subprocess.run([str(binary)], cwd=directory, env=env, stdout=output,
                        stderr=subprocess.STDOUT, check=True)
     text = log.read_text()
-    mode = 2 if profile in ("reactor", "parcels") else 1
+    mode = 2 if profile == "reactor" or (profile == "parcels" and n > 1) else 1
     if f"Ns={n} mode={mode}" not in text:
         raise ValueError("missing mixture execution")
-    check = audit(directory)
+    check = audit(directory, parcels=profile == "parcels")
     if options.get("adaptive"):
         if not math.isclose(float(check["time"]), 4e-6, rel_tol=1e-12):
             raise ValueError("adaptive run stopped before its end time")
@@ -87,10 +87,11 @@ def main():
     failures = 0
     with (root/"audit.jsonl").open("w") as out:
         for profile in args.profiles or PROFILES:
-            if not args.profiles and args.steady and PROFILES[profile].get("adaptive"):
-                continue
-            if not args.profiles and profile in ("reactor", "parcels") and (args.steady or args.n < 2):
-                continue
+            if not args.profiles:
+                if args.steady and (PROFILES[profile].get("adaptive") or profile in ("reactor", "parcels")):
+                    continue
+                if args.n < 2 and profile == "reactor":
+                    continue
             try:
                 record = run(root, binary, args.n, args.bits, args.steady, profile, args.shape)
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:

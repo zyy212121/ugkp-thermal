@@ -26,7 +26,7 @@ def field(path, cells):
     return v.reshape(cells, width).T if width > 1 else v.reshape(cells)
 
 
-def audit(root):
+def audit(root, *, parcels=None):
     mesh = (root/"system/blockMeshDict").read_text()
     cells = int(np.prod([int(x) for x in re.search(r"hex\s*\([^)]*\)\s*\(([^)]+)", mesh)[1].split()]))
     output = max((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"[0-9e+.\-]+", p.name)), key=lambda p: float(p.name))
@@ -91,7 +91,10 @@ def audit(root):
     result["failed"] = [k for k, tol in limits.items() if k in result and not np.all(np.abs(result[k]) <= tol)]
     if result["yMin"] < 0 or result["rhoYMin"] < 0 or result["yMax"] > 1+4*eps:
         result["failed"].append("positivity")
-    if reacting and not closed:
+    if parcels is None:
+        parcels = not steady and not closed and bool(re.search(
+            r"\bparticleTemperatureTransport\s+true\s*;", (root/"constant/particleProperties").read_text()))
+    if parcels:
         with (output/"gpuResidentStrictParticles.dat").open("rb") as f:
             result["parcels"] = int(f.readline().split()[1])
         void = field(output/"epsilonS", cells)
@@ -101,7 +104,7 @@ def audit(root):
                 or void.min() < 0 or void.max() >= 1 or not np.isfinite(tp[active]).all()
                 or not (tp[active] < 900).any() or not (tp[active] > 600).any()):
             result["failed"].append("missing parcel heat exchange")
-        if not (y[0].mean() < y0[0].mean() and y[1].mean() > y0[1].mean()):
+        if reacting and not (y[0].mean() < y0[0].mean() and y[1].mean() > y0[1].mean()):
             result["failed"].append("missing coupled chemistry")
     return result
 

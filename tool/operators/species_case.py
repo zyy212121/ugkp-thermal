@@ -23,7 +23,9 @@ def create(root, n, *, bits=32, steady=False, shape=(48, 4, 2), variant="smooth"
     root.mkdir(exist_ok=False, parents=True)
     fields, constant, system = (root/i for i in ("0", "constant", "system"))
     parcels = variant == "parcels"
-    chemistry = variant == "reactor" or parcels
+    if parcels and steady:
+        raise ValueError("particle injection requires a transient solver")
+    chemistry = variant == "reactor" or (parcels and n > 1)
     if chemistry and (n < 2 or steady):
         raise ValueError("the split-chemistry time test requires transient gas with at least two species")
     opened = variant == "inlet" or parcels
