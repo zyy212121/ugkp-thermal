@@ -403,17 +403,13 @@ public:
         check(ugkp::gpu::collectFoamAdvance(handle_,report,time),"collect device advance");return report;
     }
 #ifdef UGKWP_STEADY_APPLICATION
-    void configureSteadyAdvance(const ugkp::gpu::SteadyAdvanceControls& controls,const scalarField& scales=scalarField()){
+    void configureSteadyAdvance(const ugkp::gpu::SteadyAdvanceControls& controls,const scalarField& scales){
         check(ugkwpGpuResidentStrictConfigureSteadyAdvance(handle_,&controls,scales.begin(),scales.size()),
             "configure device steady criteria");
     }
     void collectSteadyResidual(scalarField& values){
         values.setSize(7+ugkwp::compiledGasSpecies);
         check(ugkwpGpuResidentStrictCollectSteadyResidual(handle_,values.begin()),"collect steady residual report");
-    }
-    GpuSteadySamplingReport collectSteadyWindow(){
-        GpuSteadySamplingReport report;
-        check(ugkwpGpuResidentStrictCollectSteadyWindow(handle_,&report),"collect steady statistics report");return report;
     }
 #endif
     template<class Real>
@@ -2798,25 +2794,6 @@ class GpuParticleResidentSolver
 public:
     void downloadSharedGasSpecies(SharedGasModelInput& model,const volScalarField& rho)
     { model.downloadSpecies(handle_,rho); }
-#ifdef UGKWP_STEADY_APPLICATION
-    void configureSteadySampling(scalar time,std::uint64_t completedSamples=0)
-    { check(ugkwpGpuResidentStrictConfigureSteadySamplingFromRestart(handle_,time,completedSamples),"configure particle steady sampling"); }
-    void beginSamplingWindow()
-    { check(ugkwpGpuResidentStrictBeginSamplingWindow(handle_),"begin steady sampling window"); }
-    void accumulateSamplingWindow(scalar dt)
-    { check(ugkwpGpuResidentStrictAccumulateSamplingWindow(handle_,dt),"accumulate steady sampling window"); }
-    GpuSteadySamplingReport finishSamplingWindow(scalar duration)
-    {
-        GpuSteadySamplingReport result;
-        check(ugkwpGpuResidentStrictFinishSamplingWindow(handle_,duration,&result),"finish steady sampling window");
-        return result;
-    }
-    void downloadSamplingMean(scalarField& values)
-    {
-        values.setSize(GpuSteadySamplingReport::fields*hostMirrorCells_);
-        check(ugkwpGpuResidentStrictDownloadSamplingMean(handle_,values.begin()),"download steady window mean");
-    }
-#endif
     void initialise
     (
         const Time& runTime,

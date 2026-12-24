@@ -120,8 +120,8 @@ while (runTime.run())
             ugkp::gpu::mirrorGasTurbulence(resident,runTime,gasTurbulenceModel,k,omega,nut);
             return []{};
         },[&]{enqueueSteadyBoundary();advancePending=true;},[&]{
-            const SteadyRestartState checkpoint{steadyBoundaryTime,0,
-                gasSteadyRestart.sampleCount+std::uint64_t(steadyIteration)};
+            const SteadyRestartState checkpoint{steadyBoundaryTime,
+                gasSteadyRestart.iterations+std::uint64_t(steadyIteration)};
             const bool clockWritten = writeSteadyRestartState(
                 (runTime.path()/runTime.timeName()/"steadyState.dat").c_str(),checkpoint);
             return clockWritten;

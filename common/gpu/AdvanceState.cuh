@@ -138,7 +138,7 @@ __global__ void beginAdvanceSubmission(AdvanceState* state,const AdvanceRequest*
         state->progressCount=0;
         const auto interval=request->progressInterval;
         state->nextProgressStep=interval ? state->steps+interval-state->steps%interval : 0;
-        state->residualReady=false;state->windowReady=false;
+        state->residualReady=false;
     }
     state->capacityResuming=false;
 
@@ -168,7 +168,7 @@ __global__ void prepareAdvanceCourant(State* physics,AdvanceState* state,const A
         state->acceptedSequence+1,state->steps+1,state->time+state->dt);
     cudaGraphSetConditional(refresh,1);
 }
-template<class State>
+template<bool Particles=true,class State>
 __device__ inline void prepareAdvanceStep(State* physics,AdvanceState* state,const AdvanceRequest* request,const double* maximum){
     if(state->stage!=AdvanceStage::selectStep)return;
     state->previousDt=state->dt;
@@ -215,10 +215,12 @@ __device__ inline void prepareAdvanceStep(State* physics,AdvanceState* state,con
     gas.end=state->clock==AdvanceClock::physical&&!state->boundaryFrozen?state->intervalEnd:__dadd_rn(gas.begin,physicsDt);
     gas.middle=__dadd_rn(gas.begin,__dmul_rn(0.5,physicsDt));
     gas.active=true;gas.frozen=state->boundaryFrozen;
-    auto& particles=physics->particleResidentInterval;
-    particles.dt=physicsDt;particles.end=state->boundaryFrozen?state->boundaryTime:state->intervalEnd;
-    particles.active=true;particles.positionSequenceEnabled=state->clock==AdvanceClock::sampling;
-    particles.positionSequence=state->positionSequence+1;
+    if constexpr (Particles) {
+        auto& particles=physics->particleResidentInterval;
+        particles.dt=physicsDt;particles.end=state->intervalEnd;
+        particles.active=true;
+        particles.positionSequence=state->positionSequence+1;
+    }
     if(physics->diagnostics)diagnostics::beginOperation(*physics->diagnostics,
         state->acceptedSequence+1,state->steps+1,state->intervalEnd);
 }
@@ -234,16 +236,9 @@ template<class State>
 __global__ void selectAdvanceStep(State* physics,AdvanceState* state,const AdvanceRequest* request,
     const double* maximum,cudaGraphConditionalHandle initial,cudaGraphConditionalHandle retained,bool split){
     prepareAdvanceStep(physics,state,request,maximum);
-#ifndef UGKWP_STEADY_APPLICATION
-    enterPhysicalBranch(physics,*state,initial,retained,split);
-#endif
-}
-template<class State>
-__global__ void enterSteadyPhysicalBranch(State* physics,const AdvanceState* state,
-    cudaGraphConditionalHandle initial,cudaGraphConditionalHandle retained,bool split){
     enterPhysicalBranch(physics,*state,initial,retained,split);
 }
-template<class State>
+template<bool Particles=true,class State>
 __device__ inline void commitPhysicalStep(State* physics,AdvanceState* state,const AdvanceRequest* request,
     AdvanceProgressPoint* progress){
     if(!diagnostics::hasFatal(physics->diagnostics)&&state->stop==AdvanceStop::running){
@@ -253,10 +248,10 @@ __device__ inline void commitPhysicalStep(State* physics,AdvanceState* state,con
             progress[state->progressCount++]={state->steps,state->time,state->clockDt};
             state->nextProgressStep+=request->progressInterval;
         }
-        if(state->clock==AdvanceClock::sampling){state->samplingTime=__dadd_rn(state->samplingTime,state->dt);++state->positionSequence;}
         state->stage=AdvanceStage::selectStep;
     }
-    physics->gasResidentInterval.active=false;physics->particleResidentInterval.active=false;
+    physics->gasResidentInterval.active=false;
+    if constexpr (Particles) physics->particleResidentInterval.active=false;
 
 }
 template<class State>

@@ -43,16 +43,23 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
         state->transportScratch=owner.parabolic.prepare(
             state->nCells,state->nInternalFaces,state->fixedCellBlockThreads);
     checked(cudaGraphCreate(&owner.graph,0));
+    cudaGraphConditionalHandle loop{};
+    checked(cudaGraphConditionalHandleCreate(&loop,owner.graph,0,cudaGraphCondAssignDefault));
+#ifndef UGKWP_STEADY_APPLICATION
     const bool split=state->particlesMayBePresent && state->csrCellLocalPathEnabled && !owner.pureGas;
-    cudaGraphConditionalHandle loop,initial,retained{};
-    for(auto handle:{&loop,&initial})
-        checked(cudaGraphConditionalHandleCreate(handle,owner.graph,0,cudaGraphCondAssignDefault));
+    cudaGraphConditionalHandle initial{},retained{};
+    checked(cudaGraphConditionalHandleCreate(&initial,owner.graph,0,cudaGraphCondAssignDefault));
     if(split)checked(cudaGraphConditionalHandleCreate(&retained,owner.graph,0,cudaGraphCondAssignDefault));
+#endif
     const auto start=appendRecorded(owner.graph,{},owner.stream,[&]{
         checked(cudaMemcpyAsync(owner.request,owner.hostRequest,sizeof(AdvanceRequest),cudaMemcpyHostToDevice,owner.stream));
         beginAdvanceSubmission<<<1,1,0,owner.stream>>>(owner.state,owner.request,state->diagnostics,loop);
     });
     cudaGraph_t body=nullptr;const auto advanced=addWhile(owner.graph,loop,{start},body);
+#ifdef UGKWP_STEADY_APPLICATION
+    if(withCourant)throw std::logic_error("steady LTS selects its Courant step locally");
+    appendSteadyCycle(state,owner,body,loop);
+#else
     std::vector<cudaGraphNode_t> selectionInputs;
     if(withCourant){
         cudaGraphConditionalHandle refresh;
@@ -70,23 +77,15 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
                 throw std::runtime_error(lastError);
         });
     }
-#ifdef UGKWP_STEADY_APPLICATION
-    const auto selected=appendSteadyAdvancePreparation(state,owner,body,selectionInputs,initial,retained,split);
-#else
     const auto selected=appendRecorded(body,selectionInputs,owner.stream,[&]{
         selectAdvanceStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,
             owner.maximumWorkspace+owner.maximumParts,initial,retained,split);
     });
-#endif
     std::vector<cudaGraphNode_t> branches;
     for(int base=0;base<(split?2:1);++base){
         const auto segment=base?retained:initial;
         cudaGraph_t physical=nullptr;
-#ifdef UGKWP_STEADY_APPLICATION
-        branches.push_back(addIf(body,segment,{selected},physical));
-#else
         branches.push_back(addWhile(body,segment,{selected},physical));
-#endif
         const DeviceState saved=*state;
         try{
             state->advanceRecording=true;state->gasGraphMode=0;
@@ -99,11 +98,9 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
                     ?ugkwpGpuResidentStrictAdvanceGasOnly(state,1.0,mixtureOnly?0.0:1.0)
                     :ugkwpGpuResidentStrictAdvance(state,1.0,1.0);
                 if(result)throw std::runtime_error(lastError);
-#ifndef UGKWP_STEADY_APPLICATION
                 finishPhysicalSegmentStep<<<1,1,0,owner.stream>>>(state->deviceState,owner.state,owner.request,
                     owner.maximumWorkspace+owner.maximumParts,segment,split,base,bool(owner.extension),owner.deviceProgress);
                 checked(cudaGetLastError());
-#endif
             });
             ParticlePhaseGraph mirror;saveParticleDirectoryMirror(*state,mirror);
             owner.baseReady=mirror.baseReady;owner.splitActive=mirror.splitActive;owner.injectionActive=mirror.injectionActive;
@@ -111,9 +108,6 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
         *state=saved;
     }
     auto physicalDone=joinGraphTails(body,branches);
-#ifdef UGKWP_STEADY_APPLICATION
-    appendSteadyAcceptance(state,owner,body,physicalDone,loop);
-#else
     if(split)physicalDone=appendParticleCellLayout(state,owner.stream,AdvanceParticleLayoutClock{owner.state},body,physicalDone);
     if(owner.extension)physicalDone=owner.extension->appendTo(body,physicalDone,owner.state,owner.request,owner.stream);
     appendRecorded(body,{physicalDone},owner.stream,[&]{
@@ -219,10 +213,13 @@ extern "C" int ugkwpGpuResidentStrictCollectAdvanceProgress(void* handle,ugkp::g
             if(result->submissionSteps==1)++owner.singleStepBatches;
             owner.longestBatch=std::max(owner.longestBatch,result->submissionSteps);
         }
-        if(receipt.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
-        state->preBaseDirectoryReady=receipt.baseReady;collectAdvanceDirectoryMirror(*state,owner);
-        state->particlePhaseGraphs.positionSequence=result->positionSequence;
-        state->particlePhaseGraphs.submitted=false;state->gasGraphIntervalSubmitted=false;
+        if(!owner.pureGas) {
+            if(receipt.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
+            state->preBaseDirectoryReady=receipt.baseReady;collectAdvanceDirectoryMirror(*state,owner);
+            state->particlePhaseGraphs.positionSequence=result->positionSequence;
+            state->particlePhaseGraphs.submitted=false;
+        }
+        state->gasGraphIntervalSubmitted=false;
         ugkwp::invalidateGasBoundaryLayerPreparation(*state);
         state->diagnosticOwner->consumeCompletedSnapshot(receipt.diagnostics);
         return state->diagnosticOwner->dispatchPending()||result->stop==AdvanceStop::fatal?1:0;

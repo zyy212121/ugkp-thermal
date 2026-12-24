@@ -5,10 +5,9 @@
 #include "FoamSolverScheme.H"
 #include "FoamGasTimeStepControls.H"
 #include "FoamMomentumTransportInput.H"
-#include "FoamParticleSolverControls.H"
+#include "GpuSchedulingConfiguration.H"
 #include "gasNumerics/FoamGasScalarSolverControls.H"
 #include <type_traits>
-#include "FoamParticleDiameterDistribution.H"
 #include "fvCFD.H"
 #include "physicoChemicalConstants.H"
 #include "zeroGradientFvPatchFields.H"
@@ -25,7 +24,6 @@
 #ifdef UGKWP_USE_CUDA
 #include "../gasUGKP/gpu/GpuResidentStrict.H"
 #include "gpu/GpuBoundarySchedule.H"
-#include "../gasUGKP/gpu/GpuDragModel.H"
 #include "autoPtr.H"
 #endif
 

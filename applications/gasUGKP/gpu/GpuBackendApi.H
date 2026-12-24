@@ -226,18 +226,8 @@ extern "C" int ugkwpGpuResidentStrictCollectDiagnostics(void*,ugkp::diagnostics:
 extern "C" void ugkwpGpuResidentStrictSetDiagnosticSink(void*,const ugkp::diagnostics::HostSink*);
 
 #ifdef UGKWP_STEADY_APPLICATION
-#include "../../gasUGKPSteady/gpu/GpuSteadySampling.H"
 extern "C" int ugkwpGpuResidentStrictConfigureSteadyAdvance(void*,const ugkp::gpu::SteadyAdvanceControls*,const double*,int);
 extern "C" int ugkwpGpuResidentStrictCollectSteadyResidual(void*,double*);
-extern "C" int ugkwpGpuResidentStrictCollectSteadyWindow(void*,GpuSteadySamplingReport*);
-extern "C" int ugkwpGpuResidentStrictConfigureSteadySampling(void*,double);
-extern "C" int ugkwpGpuResidentStrictConfigureSteadySamplingFromRestart(void*,double,std::uint64_t);
-extern "C" int ugkwpGpuResidentStrictBeginSamplingWindow(void*);
-extern "C" int ugkwpGpuResidentStrictAccumulateSamplingWindow(void*,double);
-extern "C" int ugkwpGpuResidentStrictFinishSamplingWindow(void*,double,GpuSteadySamplingReport*);
-extern "C" int ugkwpGpuResidentStrictDownloadSamplingMean(void*,double*);
-
-
 extern "C" int ugkwpGpuResidentStrictConfigureSteady(void*, double);
 extern "C" int ugkwpGpuResidentStrictPrepareSteadyStep(void*, double, double);
 extern "C" int ugkwpGpuResidentStrictSteadyResidual(void*, double*);

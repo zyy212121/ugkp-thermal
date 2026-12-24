@@ -1,5 +1,8 @@
 #include "../gasShared/FoamGasIncludes.H"
 #include "FoamPhysicalAdvanceTime.H"
+#include "FoamParticleSolverControls.H"
+#include "FoamParticleDiameterDistribution.H"
+#include "gpu/GpuDragModel.H"
 
 int main(int argc, char *argv[])
 {
@@ -7,7 +10,10 @@ int main(int argc, char *argv[])
     ugkp::gpu::PhysicalAdvanceTime runTime(Time::controlDictName,args);
     const char* applicationDescription =
         "gasUGKP: weighted-parcel configurable-block dynamic-heavy resident CUDA solver";
+    #include "../gasShared/openGasCase.H"
+    #include "readParticleConfiguration.H"
     #include "../gasShared/initialiseGasCase.H"
+    #include "initialiseParticles.H"
 
     const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
         runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment==0,gasTimeIntegrator);

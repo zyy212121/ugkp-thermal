@@ -3,27 +3,15 @@
 
 namespace ugkp { namespace boundary { namespace foam {
 
-inline void validateParticleInletInput
-(
-    const dictionary& properties,
-    const volScalarField& eps,
-    const bool pureGas
-)
+inline void validateZeroParticleFraction(const volScalarField& eps, bool steadyGas)
 {
-    string ignored;
-    for (const char* key : {"gpuResidentInletPatch","gpuResidentPressureTable",
-                            "gpuResidentVolumeFractionTable","gpuResidentInletTemperature"})
-        if (properties.found(key)) ignored+=" "+string(key);
-    if (!ignored.empty())
-    {
-        WarningInFunction << "Ignored legacy particleProperties entries" << ignored.c_str()
-            << ". Use epsilonS for the particle volume fraction and the gas fields for gas inlet data." << nl;
-    }
-    if (!pureGas) return;
-
+    const char* rule=steadyGas
+        ? "gasUGKPSteady is gas-only. Use gasUGKP for particle input. Expected zero"
+        : "gpuResidentPureGasOnly requires zero";
+    const scalar threshold=steadyGas ? scalar(0) : scalar(SMALL);
     for (const auto value : eps.primitiveField())
-        if (!(mag(value)<=SMALL))
-            FatalErrorInFunction << "gpuResidentPureGasOnly requires zero initial epsilonS in "
+        if (!(mag(value)<=threshold))
+            FatalErrorInFunction << rule << " initial epsilonS in "
                 << eps.objectPath() << exit(FatalError);
 
     forAll(eps.boundaryField(),patch)
@@ -37,9 +25,9 @@ inline void validateParticleInletInput
         const auto requireZero=[&](scalar value,const char* entry,label index)
         {
             if (value!=0)
-                FatalErrorInFunction << "gpuResidentPureGasOnly requires zero epsilonS on patch "
+                FatalErrorInFunction << rule << " epsilonS on patch "
                     << pp.name() << " in " << eps.objectPath() << ". " << entry << "[" << index
-                    << "] = " << value << ". Set the inlet and all table values to zero or disable pure gas."
+                    << "] = " << value << ". Set the inlet and all table values to zero."
                     << exit(FatalError);
         };
         if (field.fixesValue())
@@ -66,11 +54,30 @@ inline void validateParticleInletInput
         }
         catch (const std::exception& failure)
         {
-            FatalErrorInFunction << "Cannot verify zero epsilonS for gpuResidentPureGasOnly on patch "
+            FatalErrorInFunction << rule << " epsilonS. Cannot verify patch "
                 << pp.name() << " in " << eps.objectPath() << ". " << failure.what()
                 << ". Use fixedValue with value uniform 0." << exit(FatalError);
         }
     }
+}
+
+inline void validateParticleInletInput
+(
+    const dictionary& properties,
+    const volScalarField& eps,
+    const bool pureGas
+)
+{
+    string ignored;
+    for (const char* key : {"gpuResidentInletPatch","gpuResidentPressureTable",
+                            "gpuResidentVolumeFractionTable","gpuResidentInletTemperature"})
+        if (properties.found(key)) ignored+=" "+string(key);
+    if (!ignored.empty())
+    {
+        WarningInFunction << "Ignored legacy particleProperties entries" << ignored.c_str()
+            << ". Use epsilonS for the particle volume fraction and the gas fields for gas inlet data." << nl;
+    }
+    if (pureGas) validateZeroParticleFraction(eps,false);
 }
 
 }}}

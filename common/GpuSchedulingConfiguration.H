@@ -244,14 +244,15 @@ inline void readGpuWorkDistribution
 inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
 (
     const dictionary& properties,
-    const label trackingMaxFaceWalkHops = 32
+    const label trackingMaxFaceWalkHops = 32,
+    const bool gasOnlyApplication = false
 )
 {
     GpuSchedulingConfiguration value;
-    value.pureGasOnly =
+    value.pureGasOnly = gasOnlyApplication ||
         properties.lookupOrDefault<bool>("gpuResidentPureGasOnly", false);
-    value.particleCapacity =
-        properties.lookupOrDefault<label>("gpuResidentParticleCapacity", 1000000);
+    if (!gasOnlyApplication)
+        value.particleCapacity = properties.lookupOrDefault<label>("gpuResidentParticleCapacity", value.particleCapacity);
     value.maxFaceWalkHops = trackingMaxFaceWalkHops;
 
     readGpuWorkDistribution(properties, value.csrLevel, value.boundaryFaceLevel);
@@ -314,6 +315,12 @@ inline GpuSchedulingConfiguration readGpuSchedulingConfiguration
     plan.reductionBlockThreads=value.reductionBlockThreads;
     return value;
 }
+
+inline GpuSchedulingConfiguration readGasOnlySchedulingConfiguration(const dictionary& properties)
+{
+    return readGpuSchedulingConfiguration(properties,GpuSchedulingConfiguration{}.maxFaceWalkHops,true);
+}
+
 
 }
 
