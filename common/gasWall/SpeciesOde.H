@@ -3,10 +3,6 @@
 
 namespace ugkwp { namespace gaswall { namespace detail {
 
-// An interval carries its resistance, integrated source S and an
-// integral of (F - cumulative S)/mobility. On appending a segment, all
-// its flux targets shift by the upstream source. This associative scan
-// avoids a serial pass along the wall, even for a reacting mixture.
 template<int K> struct OdeChanges {
     double m,h,y,dm,dh;
     double dy[K],source[K];
@@ -35,10 +31,6 @@ template<int N> struct SpeciesRow {
     OdeChanges<N-1> r;
 };
 
-// Use the binary analytic mobility when available. For N>2 solve the
-// same N-1 equations by preconditioned flux integration. The full block
-// Newton solver remains available for strong throughflow, stiff kinetics
-// and unsupported thermodynamic inputs. Block refinement retains its last admissible iterate.
 template<class R,int N,int M,class T,class Team>
 UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallModelConfig<R>& cfg,
     LayerContext<R,N,false>& original,WallWorkspace<R,N,M>& w,const Team& team,R tolerance,
@@ -163,9 +155,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 local=max(local,abs(p.energy-h)/ctx.scale[2]);
             }
         }
-        // The last face must also close the integrated balance. This
-        // prevents cancellation of opposite layer residuals or a sum of
-        // locally small but systematically biased errors.
         const auto sum=a.integrate(team,n);
         if(start<n&&end>=n){
             double rest=0;
@@ -180,10 +169,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         double error=defect;
         converged=team.all(local<=tolerance);
         if(reacting&&(converged||it==c.maxIterations)){
-            // The reaction at the matching node is the only missing
-            // half-volume. Add it once to both flux and source before
-            // rounding. Test the actual exported N balances as well as
-            // the internal N-1 equations, including the dependent species.
             const double dependent=team.sum(dependentIntegral);
             R published=0;
             if(start<n&&end>=n){
@@ -249,12 +234,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             team.sync();
             return true;
         }
-        // For stiff mixtures switch to the block solve on stagnation,
-        // or at mid-budget unless the next Picard step predicts convergence.
-        // The block update uses the preceding stress. One temporary
-        // increase while the stress catches up is not a stalled solve.
-        // Judge progress on the unrounded defect; the final balance
-        // can remain on a one-ulp plateau across several updates.
         const bool slow=2*(it+1)>=c.maxIterations&&defect*defect>previous*tolerance;
         if(!reacting&&N>2&&(defect>=previous||slow))return false;
         const bool hadBlockStep=block;
@@ -262,8 +241,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             if(block&&defect>=previous&&previous>=older)return false;
             block=true;
         }
-        // Picard and Newton have different stress lags. Never count
-        // the last Picard increase as a failed Newton step.
         older=hadBlockStep?previous:std::numeric_limits<double>::infinity();
         previous=defect;
         if(!(sum.m>0&&sum.h>0&&sum.y>0&&sum.y*slope<1&&abs(ctx.mass)*max(sum.m,sum.y)<1))return false;
@@ -289,10 +266,6 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             block=!team.all(feasible);
         }
         if(block){
-            // Stiff chemistry can violate the simplex with a Picard step.
-            // Reuse the existing warp block solve as a preconditioner.
-            // Difference the Jacobian against its own rounded baseline,
-            // but drive it with the defect of the unrounded column.
             auto jac=original;
             jac.equilibriumWallStress=R(stress);
             jac.equilibriumWallTraction[0]=R(cx*stress);

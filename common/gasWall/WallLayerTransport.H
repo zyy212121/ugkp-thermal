@@ -23,9 +23,6 @@ template<class R,int N,bool AllowSst=true> struct LayerContext {
     }
     R tangent[2][3]{},wallU[2]{},edgeU[2]{},mass=0,wallNormal=0,energyReference=0,wallEnthalpy[N]{},enthalpyJump[N]{},scale[N+4]{};
     int dependent=0,independent[N]{};
-    // Only the coupled equilibrium Newton solve changes origin. Point
-    // properties use physical fractions, while differences retain the
-    // small departures even if two rounded fractions compare equal.
     R fractionOrigin[AllowSst?1:N]{};
     UGKWP_GAS_HD R fraction(int j,R coordinate)const{
         if constexpr(AllowSst)return coordinate;
@@ -435,10 +432,6 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
         if(throughflow||Integral){
             R molecular=localD[0];
             if constexpr(N==2)molecular=Y[1]*localD[0]+Y[0]*localD[1];
-            // A common fitted advection weight preserves sum(F_i)=m
-            // because sum(delta Y_i)=0. For unequal diffusivities use
-            // the highest cell Peclet number, including turbulent mixing.
-            // Only advection is biased, each physical J_i stays distinct.
             else for(int j=1;j<N;++j)molecular=min(molecular,localD[j]);
             const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
             if constexpr(Integral&&N==2){
@@ -447,9 +440,6 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
                 diff[1-j]=-diff[j];
                 *integral={mu,mobility};
             }else if constexpr(Integral){
-                // Majorize the spectrum of (I - Y 1^T) diag(rho D)
-                // on the zero-sum subspace. Only the iteration uses this
-                // scalar. The residual keeps each corrected physical J_i.
                 *integral={mu,transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt)};
             }
             if(throughflow){
@@ -776,8 +766,6 @@ template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline bool feasibleTrialComp
  const LayerContext<R,N,AllowSst>& ctx,R* state){
     if constexpr(AllowSst||N==1)return feasibleLayerComposition<R,N>(state);
     else{
-        // Projection is for an inadmissible Newton trial only. Never
-        // round-trip a valid departure through its larger absolute value.
         R sum=0;
         bool valid=true;
         for(int j=0;j<N-1;++j){
@@ -1147,8 +1135,6 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
 
 
     WallPair<R> reaction[N]{};
-    // The column solver checks the final, rounded fluxes before acceptance.
-    // Reuse them without recomputing the rates from a rounded profile.
     if(hasIntegratedFluxes){
         for(int j=0;j<N;++j){
             reaction[j].high=w.residual[0][j];

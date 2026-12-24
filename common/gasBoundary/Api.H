@@ -6,8 +6,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureBoundary
     int,const ugkp::boundary::Term*
 );
 
-// Host and device backends share this versioned source definition. The old
-// array API remains available to clients with flat boundary data.
 extern "C" int ugkwpGpuResidentStrictConfigureBoundaryProgram
 (
     void*,const ugkp::boundary::Definition*

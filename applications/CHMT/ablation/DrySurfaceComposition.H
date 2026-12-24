@@ -43,10 +43,6 @@ struct DrySurfaceCompositionStep {
         }else if constexpr(N==1){
             current[0]=closed[0];
         }else{
-            // Vector Aitken relaxation along the admissible trace segment.
-            // A coupled suction response can oscillate more strongly than
-            // the initial relaxation damps. Let the secant decrease as well
-            // as increase the step. No per-species clipping or dense solve.
             Scalar top=0,bottom=0;
             bool cycle=weight==1&&change>0;
             for(int s=0;s<N;++s){
@@ -56,8 +52,6 @@ struct DrySurfaceCompositionStep {
                 cycle=cycle&&r==-last[s]&&std::nextafter(current[s],closed[s])==closed[s];
                 last[s]=r;
             }
-            // Both adjacent vectors were evaluated and map back to each
-            // other. Report the unmodified residual of the better endpoint.
             if(cycle){exhausted=true;return change;}
             Scalar fraction=relaxation;
             if(top<0&&bottom>0&&weight>0){

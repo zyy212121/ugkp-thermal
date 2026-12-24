@@ -19,7 +19,6 @@ inline bool readSteadyRestartState(const std::string& path,SteadyRestartState& s
     while(input>>key)
     {
         if(key=="boundaryTime")input>>candidate.boundaryTime;
-        // Older gas-only writes called this iteration count sampleCount.
         else if(key=="iterations" || key=="sampleCount")input>>candidate.iterations;
         else {std::string rest;std::getline(input,rest);}
         if(!input)return false;

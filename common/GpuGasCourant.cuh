@@ -39,16 +39,12 @@ int computeGasCurrentCourantField
     }
 
     using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
-    // LTS uses the same conductances as a physical step. Its Courant
-    // control scales the full acoustic, diffusive and source rate.
     const bool local=ugkwp::HasGasPseudoTime<Cell>::value&&localCourant>0;
     const auto weight=local?GPU_OPERATOR_R(2):GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
     const auto scratch=s->transportScratch;
     int* pureSpecies=nullptr;
     if (weight>0 && s->hostTurbulenceModel==3)
     {
-        // The activation bitmap is idle until the parabolic corrector
-        // clears it. Reuse it only while sampling the same Euler stage.
         if constexpr(ugkwp::GasStateTraits<Cell>::speciesCount>1)
             if(reuseStencil&&scratch.edge&&s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen)
                 pureSpecies=scratch.marked;

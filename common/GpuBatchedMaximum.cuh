@@ -17,4 +17,4 @@ inline cudaError_t batchedComponentMaximum(const GpuReal* values,int count,int c
         componentMaximumParts(count),workspace,stream);
 }
 
-} // namespace ugkwp
+}

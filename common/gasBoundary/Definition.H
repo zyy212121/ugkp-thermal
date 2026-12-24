@@ -42,9 +42,6 @@ inline Velocity velocityOperator(const std::string& name,bool fixesValue,bool in
 enum class FunctionKind : int { Constant,Table,Polynomial };
 enum class Bounds : int { Clamp,Repeat };
 enum Component : int { Density,Ux,Uy,Uz,Pressure,Temperature,SolidFraction,Components };
-// Table times remain binary64 even when the physical fields use FP32.
-// A polynomial never uses a table time. Keep the original 16-byte layout
-// in each ABI and do not widen coefficients in the device evaluator.
 template<class R> struct TermStorage {
     GpuTime time=0;
     R factor=0,value=0;

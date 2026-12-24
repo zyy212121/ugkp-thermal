@@ -14,7 +14,6 @@ UGKWP_PAIRED_HEAT_HD inline GpuReal pairedHeatBathFraction(
 {
     if (!(a>0 && capacity>0 && gasCapacity>0)) return 1;
     if (a>1) a=1;
-    // Avoid overflow in the sum of disparate heat capacities.
     const GpuReal invR=gasCapacity>=capacity
         ? GpuReal(1)/(GpuReal(1)+capacity/gasCapacity)
         : (gasCapacity/capacity)/(GpuReal(1)+gasCapacity/capacity);

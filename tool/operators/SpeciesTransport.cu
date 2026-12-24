@@ -1,5 +1,3 @@
-// Direct CUDA exercise of the same composition, diffusion and caloric operators
-// used by the four solvers. The oracle uses long double and no solver helpers.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "gasTransport/SpeciesDiffusion.H"
@@ -68,7 +66,6 @@ __global__ void exercise(Output<N>* results){
     v.recovered=R(3700);
     ok=ok&&(invertMixtureEnergy(v.y,v.energy,table,controls,v.recovered)==ThermoStatus::Success);
 
-    // Two cells share this one face. Diffusion may oppose the mass flux.
     v.scale=R(1);
     for(int k=0;k<N;++k){
         const R donor=v.flux[k]>0?v.y[k]:v.y[N-1-k];

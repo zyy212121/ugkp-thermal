@@ -42,8 +42,6 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
             if (usesExplicitWallHeat(s, f)) wallHeat = &power;
         }
     }
-    // Keep the five outputs local until the face has been evaluated. All
-    // exits, including empty faces, initialise the same five components.
     GPU_OPERATOR_REAL mass,x,y,z,energy;
     const bool ok=computeRiemannGasFaceFluxDevice<IncludeTurbulence,Mode>(
         s,f,mass,x,y,z,energy,nativeRefinement,false,wallHeat);

@@ -44,8 +44,6 @@ public:
     }
     bool configure(const Definition& input,cudaStream_t stream,std::string& error) {
         try{validate(input);}catch(const std::exception& e){error=e.what();return false;}
-        // The input outlives the stream synchronization below. Retaining a
-        // second host copy of all internal and boundary faces is unnecessary.
         Resident next;next.stream_=stream;
         next.faceCount_=int(input.faces.size());next.wedgeCount_=int(input.wedges.size());
         next.noSwirl_=input.noSwirl;

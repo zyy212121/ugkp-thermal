@@ -21,8 +21,6 @@ template<class Real> struct MolecularTransportConfigurationStorage {
 };
 using MolecularTransportConfiguration = MolecularTransportConfigurationStorage<GasTableReal>;
 
-// Check the original coefficients and the values the kernels will actually
-// see. A positive diffusion coefficient must never turn into zero on upload.
 template<class R>
 inline void validateTransportPolynomial(const R* a,const char* name,bool zeroAllowed)
 {

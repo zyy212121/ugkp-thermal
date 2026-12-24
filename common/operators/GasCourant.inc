@@ -1,5 +1,3 @@
-// Shared acoustic and optional explicit diffusion stability operator.
-// Included inside the gas backend namespace, like SstSourceAdvance.inc.
 template<class GasState>
 __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
 (
@@ -27,7 +25,6 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
     if (s.sstConfigured && kind!=2) {
         eddy=ugkwp::transport::interpolateEddy<R>(w,s.rho[owner]*s.nut[owner],
             s.rho[right]*s.nut[right],cpL,cpR,s.turbulentPrandtl);
-        // No lagged F1: bound both blended coefficients by their endpoints.
         const auto& p=s.sstCoefficients;
         sigma=fmax(fmax(p.alphaK1,p.alphaK2),fmax(p.alphaOmega1,p.alphaOmega2));
     }
@@ -53,8 +50,6 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
         return;
     }
 
-    // Both fields are scratch until the Riemann pass overwrites them. No
-    // face allocation or second walk of the cell stencils is necessary.
     if constexpr (WithDiffusion) s.gasPhiRhoUx[f]=GPU_OPERATOR_R(0);
     ugkwp::GasFaceFrame<GPU_OPERATOR_REAL> meshFrame;
     if(ugkwp::gasMovingGeometry(s))
@@ -161,9 +156,6 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
         R species=0;
         constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
         if constexpr(N>1){
-            // Both complete gradient stencils must occupy the very same
-            // simplex vertex. Then even the nonorthogonal correction is
-            // identically zero. Leave the actual physical flux unchanged.
             const bool zero=f<s.nInternalFaces&&ugkwp::PureSpeciesStencil::matches(pureSpecies,own,other);
             if(!zero&&ugkwp::speciesDiffusionActive(s,f,other,other>=0?0:s.riemannBoundaryKind[f],true)){
                 R D[N],rho,nut,T;
@@ -256,8 +248,6 @@ __global__ void computeGasConvectiveCourantByCellKernel
         const auto mass=GPU_OPERATOR_R(s.rho[c]*aperture*stabilityVolume);
         if(terms) {
             using R=GPU_OPERATOR_REAL;
-            // Transmissibility excludes the aperture. Each cell takes its
-            // own open volume exactly once, including for a moving mesh.
             terms[c]={internal,diffusionSum+R(.5)*sumAmaxSf*R(s.rho[c])};
             co=ugkwp::transport::DefectScheme<R>::courant(co,diffusionWeight,
                 step*diffusionSum/mass,step*internal/mass,step*species/mass);
@@ -269,9 +259,6 @@ __global__ void computeGasConvectiveCourantByCellKernel
     }
     if constexpr(WithDiffusion&&ugkwp::HasGasPseudoTime<GasState>::value){
         if(localCourant>0){
-            // A unit interval is supplied to the Courant pass for LTS.
-            // Reuse this gather instead of reading every face twice from
-            // consecutive neighbourhoods in an application-local kernel.
             const auto rate=co+(s.sstConfigured?s.omega[c]:GPU_OPERATOR_R(0));
             if(!ugkwp::gasFinite(rate)||rate<0||!s.gasPseudoDt){
                 ugkwp::gasRecordCellFailure(s,c,!s.gasPseudoDt?ugkwp::GasTransportCode::InvalidStorage

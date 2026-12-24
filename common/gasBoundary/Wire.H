@@ -2,7 +2,7 @@
 #include "Definition.H"
 namespace ugkp { namespace boundary {
 constexpr int FaceInts=16,FaceReals=12,FunctionInts=4;
-constexpr int WedgeWireVersion=0x57444731; // WDG1, optional trailer
+constexpr int WedgeWireVersion=0x57444731;
 constexpr int LegacyFaceInts=14,LegacyFaceReals=11,LegacyComponents=6;
 
 

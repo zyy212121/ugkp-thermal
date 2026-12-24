@@ -1,12 +1,9 @@
-// Included in the same backend namespace as GasCourant.inc. No process-wide
-// device arrays. Every graph carries its own mesh-sized, reusable view.
 namespace parabolic {
 using R=GPU_OPERATOR_REAL;
 using Scheme=ugkwp::transport::DefectScheme<R>;
 using Work=ugkwp::transport::DefectView<R>;
 using Increment=ugkwp::transport::SpecificIncrement<R>;
 
-// Stage geometry or the fluid state can differ from the Courant sample.
 template<class Cell> __global__ void refreshEdges(Cell* sp,Work w) {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     auto& s=*sp;
@@ -20,9 +17,6 @@ template<class Cell> __global__ void refreshEdges(Cell* sp,Work w) {
 }
 
 __device__ inline void addCell(Work w,int c) {
-    // Each endpoint may be found by several incident faces. Only the first
-    // successful claim enters the compact list; order is irrelevant because
-    // reductions follow the original per-cell face order.
     if(!atomicCAS(w.marked+c,0,1))w.cells[atomicAdd(w.count,1)]=c;
 }
 
@@ -70,8 +64,6 @@ __global__ void activate(Cell* sp,Work w,GPU_OPERATOR_TIME stepDt,bool adaptive)
     w.weight[c]={a,scale};
     if(!(a>0))return;
     addCell(w,c);
-    // Include the opposite endpoint even when its own diagonal is small.
-    // This is the complete one-ring support of the shared correction.
     for(int p=start;p<start+count;++p) {
         const int f=s.cellFaceId[p];
         if(f<s.nInternalFaces) {
@@ -157,8 +149,6 @@ __global__ void publish(Cell* sp,Work w,const Increment* solution) {
             if(!(g>0))continue;
             const auto q=ugkwp::transport::defectFaceFlux<R>(solution[i],solution[j],g,
                 s.Ux[i]+s.Ux[j],s.Uy[i]+s.Uy[j],s.Uz[i]+s.Uz[j]);
-            // Only the owner publishes. The ordinary divergence then uses
-            // this same value with opposite signs and face apertures.
             s.gasPhiRhoUx[f]+=q.q[0];s.gasPhiRhoUy[f]+=q.q[1];s.gasPhiRhoUz[f]+=q.q[2];
             s.gasPhiRhoE[f]+=q.q[3];
             s.sstPhiRhoK[f]+=q.q[4];s.sstPhiRhoOmega[f]+=q.q[5];
@@ -195,4 +185,4 @@ cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
     publish<<<active,block,0,stream>>>(s->deviceState,w,previous);
     return cudaGetLastError();
 }
-} // namespace parabolic
+}

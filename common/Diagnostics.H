@@ -64,8 +64,6 @@ UGKP_DIAGNOSTIC_HD inline std::uint32_t warningIndex(const Record& record) {
     using B = WarningBucket;
     B bucket;
     switch (record.sourceSiteId) {
-        // Never let a positive floor correction hide a negative prediction
-        // (or vice versa) in the representative sample or occurrence counts.
         case 2623:
             bucket=record.component==0
                 ? (record.observed<0?B::SstAdvanceKNegative:B::SstAdvanceKFloor)
@@ -191,8 +189,6 @@ UGKP_DIAGNOSTIC_HD inline void storeWarning(DeviceContext* context, const Record
     WarningSlot& slot = context->warnings[index];
     std::uint32_t amount=1;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
-    // Combine only lanes targeting the exact same slot. Count every event
-    // including partially active warps, with the original saturation rule.
     const auto mask=__match_any_sync(__activemask(),reinterpret_cast<unsigned long long>(&slot));
     const unsigned lane=(threadIdx.x+blockDim.x*(threadIdx.y+blockDim.y*threadIdx.z))&31u;
     if(lane!=unsigned(__ffs(mask)-1))return;

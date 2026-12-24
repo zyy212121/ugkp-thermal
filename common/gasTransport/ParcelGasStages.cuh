@@ -1,8 +1,5 @@
 #pragma once
 
-// Only the transient parcel drivers include this adapter. Keep their existing
-// gravity and particle graphs between the two chemical half steps. CHMT calls
-// the same stages directly with its moving-volume policy.
 template<class TrialPolicy,class State>
 int advanceParcelGasTransport(State* state,GasHostPolicy::Time dt,GasHostPolicy::Time time)
 {

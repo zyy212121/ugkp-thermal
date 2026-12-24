@@ -104,8 +104,6 @@ UGKWP_GAS_HD inline bool mixtureGasActive(const State& state)
     return false;
 }
 
-// Select the model before capturing a full face traversal. The sparse
-// wall refresh can still query its resident state from device code.
 enum class FaceThermo { Resident, Single, Mixture };
 
 template<FaceThermo Mode,class State>

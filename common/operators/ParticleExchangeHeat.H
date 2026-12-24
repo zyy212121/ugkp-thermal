@@ -9,8 +9,6 @@
 
 namespace ugkwp
 {
-// Preserve weak exchanges even when 1-exp(-x) rounds to zero. Callers
-// supply either their caloric tangent or their chord through a phase change.
 template<class Real>
 UGKP_EXCHANGE_HEAT_HD inline Real thermalRelaxationFraction(Real x)
 {

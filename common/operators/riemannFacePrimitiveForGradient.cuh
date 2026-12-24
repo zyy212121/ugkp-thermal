@@ -96,8 +96,6 @@ __device__ GasPrimDevice riemannFacePrimitiveForGradient
         if constexpr(ugkp::boundary::Capability<GasState>::value)
             wedge=ugkp::boundary::wedgeForFace(s.gasBoundaryProgram,f);
         if(wedge) {
-            // Transform vector components in the cylindrical basis. Removing
-            // normal velocity here would reverse a rigid swirl's cross term.
             wedge->rotate(face.ux,face.uy,face.uz);
             if(ugkwp::gasMovingGeometry(s)) {
                 face.ux+=meshNormal*nx;face.uy+=meshNormal*ny;face.uz+=meshNormal*nz;

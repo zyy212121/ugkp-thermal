@@ -121,8 +121,6 @@ class SharedGasModelInput
         restartIdentity_.reset(new IOdictionary(IOobject("gasModelIdentity",time.timeName(),mesh,
             restart_?IOobject::READ_IF_PRESENT:IOobject::NO_READ,IOobject::AUTO_WRITE)));
         auto& dict=restartIdentity_();
-        // Historical cold starts may have conserved fields but no identity.
-        // Never reinterpret a tagged checkpoint using a different species table.
         if (restart_ && !dict.empty()) {
             const auto matches=[&](const char* key,std::uint64_t hash) {
                 return dict.lookupOrDefault<string>(key,string())==string(std::to_string(hash));
@@ -146,8 +144,6 @@ class SharedGasModelInput
 public:
     SharedGasModelInput(const Time& time,const fvMesh& mesh):mesh_(mesh)
     {
-        // Prefer a region dictionary. A shared case-level file is also valid
-        // for multi-region cases and matches the CHMT gas-model convention.
         const IOobject local("gasModelProperties",time.constant(),mesh,
             IOobject::MUST_READ,IOobject::NO_WRITE,false);
         const IOobject shared("gasModelProperties",time.constant(),time,

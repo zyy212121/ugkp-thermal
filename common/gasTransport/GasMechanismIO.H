@@ -243,8 +243,6 @@ inline GasMechanismConfiguration parseGasMechanismProperties
         reaction.efficiencyCount = static_cast<int>(model.efficiencies.size())-reaction.efficiencyOffset;
         model.reactions.push_back(reaction);
     }
-    // Convert reaction indices, efficiencies and basis rows together. Device
-    // kernels never need a species map. Coefficients may be in any file order.
     for (auto* terms : {&model.reactants, &model.products})
         for (auto& term : *terms) term.species=speciesMap[term.species];
     for (auto& term : model.efficiencies) term.species=speciesMap[term.species];

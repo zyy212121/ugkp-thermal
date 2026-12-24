@@ -185,8 +185,6 @@ __device__ bool computeRiemannGasFaceFluxDevice
     }
 
     constexpr int faceSpeciesCount=ugkwp::GasStateTraits<GasState>::speciesCount;
-    // Convection and corrected diffusion are composed locally. Publish a
-    // single closed species flux per successful face, including impermeable walls.
     GPU_OPERATOR_REAL speciesFlux[faceSpeciesCount>0?faceSpeciesCount:1]{};
     int massCarrier=faceSpeciesCount-1;
     GPU_OPERATOR_REAL leftY[faceSpeciesCount>0?faceSpeciesCount:1];

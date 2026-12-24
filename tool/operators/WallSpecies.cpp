@@ -1,4 +1,3 @@
-// Independent plane Couette and Fourier solutions, including non-constant Cp.
 #include "gasWall/EquilibriumOdeWallLayer.H"
 #include <cmath>
 #include <iostream>
@@ -72,10 +71,6 @@ template<int N> void run(){
     std::cout<<"impermeable fp="<<8*sizeof(R)<<" N="<<N<<" PASS\n";
 }
 
-// Constant rho and D. With a prescribed species flux F, the profile is
-// Y = F/m + (Y_edge - F/m) exp(m (x-L)/(rho D)). With zero throughflow
-// and irreversible A -> B the nodal difference equation for A
-// has a cosh solution, including the half-volume next to the wall.
 template<int N> void permeation(double damkohler=.35){
     static_assert(N>=2);
     auto work=std::make_unique<WallWorkspace<R,N,M>>();
@@ -102,8 +97,6 @@ template<int N> void permeation(double damkohler=.35){
         species[k].coefficientOffset=3*k;
         species[k].molarMass=molarMass;
         species[k].minTemperature=1;species[k].maxTemperature=6000;
-        // The reacting pair has the same D. Inert species have a
-        // different D but remain uniform in the exact solution.
         coeff[3*k]=R(1100);in.model.diffusivity[k]=damkohler>1&&k>=2?D*(k+1):D;
     }
     const double rho=double(in.pressure)*molarMass/(universalGasConstant<double>()*in.temperature);
@@ -130,8 +123,6 @@ template<int N> void permeation(double damkohler=.35){
             std::cerr<<"N="<<N<<" mode="<<mode<<" status="<<int(status.code)<<" residual="<<status.residual<<'\n';
             throw std::runtime_error("species wall solve");
         }
-        // Independent recurrence for a stretched grid. Unit wall
-        // value is rescaled once at the prescribed matching state.
         double shape[M]{1.},q=0;
         for(int i=0;i<cfg.nodes-1;++i){
             const double dx=double(work->y[i+1])-work->y[i];
@@ -171,10 +162,6 @@ template<int N> void permeation(double damkohler=.35){
     std::cout<<"permeable/reactive fp="<<8*sizeof(R)<<" N="<<N<<" Da="<<damkohler<<" PASS\n";
 }
 
-// A trace species is supplied by the wall and drawn into a porous
-// surface at the same time. A faster inert species has zero abundance.
-// The active pair has equal D, so the exponential solution is exact
-// even on a stretched grid with local |Pe| > 2.
 template<int N> void suction(){
     static_assert(N>=3);
     auto work=std::make_unique<WallWorkspace<R,N,M>>();

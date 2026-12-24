@@ -116,9 +116,6 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
     }
     if(reactions)for(int r=0;r<v.physics->nReactions;++r)
         applyExtent(mass,v.physics->reactions[r],r,v.transfers[c].extents[r]);
-    // The existing face coloring gives each cell a single writer per
-    // color. Accumulate accepted volumes with mass, without atomics or
-    // another face gather, and reset between nonlinear trials.
     if(transport)v.transfers[c].sweep={};
     v.mass[c]=mass;v.cellMetrics[c]={};
 }
@@ -152,7 +149,6 @@ __global__ void prepareState(IterationView v,bool transport,bool reactions){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
     }
     if constexpr(FluxPredictor){
-        // Pressure recovery will replace this when the porous model is active.
         v.transport.poreVelocity[c]={};
         return;
     }

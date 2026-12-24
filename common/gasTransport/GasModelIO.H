@@ -70,8 +70,6 @@ template<class Real> struct GasModelConfigurationStorage
 };
 
 
-// Input and fingerprints use the original double values. Round the accepted
-// tables once, before uploading. All applications share this parser.
 using GasTableReal=std::conditional_t<ugkp::precision::compiledBits==32,float,double>;
 using GasModelConfiguration = GasModelConfigurationStorage<GasTableReal>;
 

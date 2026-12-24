@@ -90,8 +90,6 @@ __global__ void computeGasPrimitiveGradientsKernel
                 if(s.gasSpecies.rho[k*s.nCells+c]>s.gasSpecies.rho[dependent*s.nCells+c])dependent=k;
             ugkwp::PureSpeciesStencil support{
                 pureSpecies&&s.gasSpecies.rho[dependent*s.nCells+c]==s.rho[c]?dependent:-1};
-            // The dependent gradient is fixed by sum(grad Y)=0. Visit
-            // only the independent rows, preserving their summation order.
             GPU_OPERATOR_REAL sumX=0,sumY=0,sumZ=0;
             for(int row=0;row<N-1;++row)
             {

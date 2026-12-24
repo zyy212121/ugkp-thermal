@@ -81,11 +81,6 @@ __device__ bool sstSourcesForCell(const GasState& s,int c,GPU_OPERATOR_REAL divU
     return true;
 }
 
-// Gradients are live up to the common face flux and the local source read.
-// The low-Re Euler budget then reuses these six cell arrays for the two donor
-// fractions and four split sources. It never writes a neighbour's storage.
-// The gas divergence kernel supplies the grid barrier and gathers both scalars.
-// The other paths keep their original single sweep and gradient lifetime.
 enum class SstSweep { Direct, Budget };
 
 template<class GasState, SstSweep sweep=SstSweep::Direct>
@@ -112,7 +107,6 @@ __global__ void applySstFluxAndSourceKernel
     using R=GPU_OPERATOR_REAL;
     if constexpr (sweep==SstSweep::Budget)
     {
-        // Read the live gradients before reusing their slots below.
         if(!s.gradKX || !s.gradKY || !s.gradKZ ||
            !s.gradOmegaX || !s.gradOmegaY || !s.gradOmegaZ)
         {
@@ -162,8 +156,6 @@ __global__ void applySstFluxAndSourceKernel
         const R kFlux=s.sstPhiRhoK[f], omegaFlux=s.sstPhiRhoOmega[f];
         if constexpr (sweep==SstSweep::Budget)
         {
-            // The lower-bound inventory moves with the already limited
-            // gas mass flux. Only the excess can be consumed by an edge.
             const R mass=s.gasPhiRho[f];
             massRate+=apertureSign*mass;
             fluxK+=fmax(-apertureSign*ugkwp::transport::excessFlux(kFlux,mass,s.sstKMin),R(0));
@@ -203,8 +195,6 @@ __global__ void applySstFluxAndSourceKernel
     if(!sstSourceTermsForCell(s,c,divU,sourceK,sourceOmega,decayK,decayOmega))return;
     if constexpr (sweep==SstSweep::Budget)
     {
-        // Reserve destruction of the floor on the transported mass, in
-        // old-volume units. The consumer uses the final continuity result.
         const R rho=clampMin(s.rho[c],s.rhoMin);
         const R after=clampMin(s.rho[c]+physicalDt*(massRate/oldVolume),
             s.rhoMin*(newVolume/oldVolume));
@@ -304,8 +294,6 @@ __global__ void applySstFluxAndSourceKernel
     }
 }
 
-// Owned by one cell for the duration of the gas divergence. Every face
-// sees the same donor, including cyclic interfaces in opposite orientation.
 struct SstExcessDivergence
 {
     using R=GPU_OPERATOR_REAL;

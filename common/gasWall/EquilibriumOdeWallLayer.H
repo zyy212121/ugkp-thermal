@@ -129,8 +129,6 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
         }
     }
 
-    // Store deviations from the current wall trace. The public profile
-    // and warm-start history are restored to physical mass fractions.
     const auto recenter=[&](){
         if constexpr(N>1){
             R shift[N-1];

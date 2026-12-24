@@ -12,9 +12,6 @@
 
 namespace ugkwp { namespace transport {
 
-// Linearised correction of the internal diffusive flux on a frozen FV graph.
-// G is the same upper mass conductance used by the explicit step controller.
-// Paired face fluxes, never cell-inventory overwrites, publish the correction.
 template<class R> struct SpecificIncrement { R q[6]; };
 template<class R> struct DefectRate { R internal,other; };
 template<class R> struct DefectWeight { R fraction,dtOverMass; };
@@ -32,24 +29,14 @@ template<class R> struct DefectView {
 };
 
 template<class R> struct DefectScheme {
-    // On the frozen internal graph, A = dt M^-1 L has spectrum in [0,2D]
-    // for D = max(dt sum G / mass). With D <= 16 the residual polynomial
-    // of I+A obeys |r16| <= sech(16 acosh(17/16)) < 1/64. The conservative
-    // increment therefore has positive multiplier (1+lambda*r)/(1+lambda).
     static constexpr int stages=16;
     UGKP_DEFECT_HD static constexpr R bound() { return R(16); }
     static R coefficient(int n) {
-        // Pair roots mirrored about the centre of each successive
-        // half-interval. Construct the sequence once at graph capture.
         constexpr int order[stages]={0,15,7,8,3,12,4,11,1,14,6,9,2,13,5,10};
         const double phase=(2*order[n]+1)*std::acos(-1.)/(2*stages);
         return R(1./(1.+double(bound())*(1.+std::cos(phase))));
     }
-    // Acoustic and exterior terms stay explicit. Only internal faces may
-    // borrow the larger parabolic interval. No change in the user's maxCo.
     UGKP_DEFECT_HD static R courant(R co,R target,R exterior,R internal,R species=R(0)) {
-        // No species equation participates in the six-field correction.
-        // Its molecular and turbulent fluxes always spend an explicit budget.
         const R acoustic=co+target*(exterior+species);
         const R parabolic=target*(co+exterior+internal/bound());
         return acoustic>parabolic?acoustic:parabolic;
@@ -66,9 +53,6 @@ template<class R> struct DefectScheme {
     }
 };
 
-// Remove the mass already transported at the cell state and separate
-// kinetic work from the total energy defect. The reciprocal mass includes
-// dt and the physical pore volume. All six equations use this one stencil.
 template<class R>
 UGKP_DEFECT_HD inline SpecificIncrement<R> specificRhs(
     SpecificIncrement<R> flux,R dm,R x,R y,R z,R energy,R k,R omega,R dtOverMass)
@@ -91,5 +75,5 @@ UGKP_DEFECT_HD inline SpecificIncrement<R> defectFaceFlux(
     return f;
 }
 
-}} // namespace ugkwp::transport
+}}
 #undef UGKP_DEFECT_HD

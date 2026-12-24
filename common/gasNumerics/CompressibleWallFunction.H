@@ -138,8 +138,6 @@ private:
                 ? candidate : lower + Real(0.5)*(upper-lower);
         }
 
-        // Pegasus interpolation reweights the retained endpoint only
-        // after consecutive trials on the same side of the bracket.
         UGKP_COMPRESSIBLE_WALL_HD void update(const Real value, const Real residual)
         {
             const int side = residual > Real(0) ? 1 : -1;
@@ -207,11 +205,8 @@ private:
         const Real uTau = in.slipSpeed/edgeSpeedPlus;
         const Real curvatureTimesInterval = Real(0.5)*layer.outerResistance
             *(uTau/in.cp)*(uTau/layer.wallTemperature);
-        // Integral of inverse sqrt of a quadratic temperature. Use the
-        // half angle so no nearly equal endpoint products are subtracted.
         const Real height = interval/rootSum;
         const Real r2 = curvatureTimesInterval*(height/rootSum);
-        // atan(r)/r = 1 - r^2/3 + O(r^4/5). Truncate only below roundoff.
         if (r2*r2 <= Real(4)*GPU_REAL_EPSILON)
             return layer.innerSpeedPlus + Real(2)*height*(Real(1)-r2/Real(3));
         const Real r = sqrt(r2);
@@ -257,10 +252,6 @@ private:
             return {speed,layer,residual,Real(0)};
         }
 
-        // At fixed transformed coordinate the density equation can have
-        // two roots. The transition value cannot rule out an interior
-        // root. Instead solve the velocity transformation first. Adiabatic
-        // recovery gives T <= Tw, hence thermalSpeed <= u+ <= transformed.
         const Real span = transformed - thermalSpeed;
         const Real nominal = sqrt(in.cellTemperature/(in.cellTemperature+transitionRecovery));
         RootBracket vel{thermalSpeed, transformed, -span, span*(Real(1)/nominal-Real(1))};
@@ -272,7 +263,6 @@ private:
             if (speed <= thermalSpeed) speed = transformed;
             layer = outerProfile(in,pr,speed,transformed,speed+remainder,thermalSpeed,transition);
             velocityResidual = transformedSpeed(in,layer,speed)-transformed;
-            // Reserve part of the existing error budget for this inner solve.
             if (fabs(velocityResidual) <= tolerance*transformed*Real(0.125)
                 || j+1 == maximumIterations) break;
             vel.update(speed,velocityResidual);
@@ -296,8 +286,6 @@ private:
             return interfaceTrial;
         if (interfaceTrial.residual > Real(0))
         {
-            // The molecular branch solves D(u)[u + b M(u)/u] = Re,
-            // where M' = u D'. D >= u and M >= u^2/2 bound the root.
             const Real b = in.prescribedWallTemperature ? Real(0)
                 : ((in.slipSpeed/in.cp)*(in.slipSpeed/in.cellTemperature))*pr;
             Real lower = Real(0), upper = thermalSpeed;
@@ -325,9 +313,6 @@ private:
         const Real upper = ugkpwall::maximum(Real(4),
             log(referenceReynolds/thermalSpeed)+log(Real(2)*in.E))/in.kappa;
         auto terminal = interfaceTrial;
-        // Interpolate the adiabatic density closure in log coordinates
-        // to compensate for exponential growth of Spalding distance.
-        // The stopping test always uses both original relative residuals.
         const Real lo = in.prescribedWallTemperature ? interfaceTrial.residual
             : log(transition.distance/interfaceTrial.layer.distancePlus);
         const Real hi = in.prescribedWallTemperature ? (upper-thermalSpeed)/upper

@@ -15,8 +15,6 @@ struct ParticleWallThermalPublication
     GpuReal wallEnergy;
 };
 
-// Publish particle and wall sides as one transaction. A rejected update must
-// not alter the carry or the energy ledger. Account only the accepted heat.
 template<class Storage,class Caloric>
 UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishParticleWallEnergy
 (
@@ -34,8 +32,6 @@ UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishParticleW
     return {true,wallEnergy};
 }
 
-// The gas gap uses exponential relaxation through a secant heat capacity.
-// Finite solid contact below retains its implicit interface solve.
 template<class Storage,class Caloric>
 UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishGapThermalHeat
 (

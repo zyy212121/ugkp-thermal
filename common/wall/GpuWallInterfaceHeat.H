@@ -31,8 +31,6 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceLog1pMinusX
     const GpuReal x
 ) noexcept
 {
-    // log1p(x)-x loses the entire leading term for a short heat interval.
-    // Use the same atanh expansion for both wall response models.
     if (std::fabs(x) < (sizeof(GpuReal)==4 ? GPU_R(.25) : GPU_R(.015625)))
     {
         const GpuReal z=x/(GPU_R(2)+x), z2=z*z;

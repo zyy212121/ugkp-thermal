@@ -1,4 +1,3 @@
-// Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
 #include "../applications/CHMT/ablation/DrySurfaceComposition.H"
 #include "../applications/CHMT/materials/dry/PoreTransport.H"
@@ -89,8 +88,6 @@ static void transport() {
         CHECK(directedFlux(-out,0,-1,scale)==-out);
         CHECK(directedFlux(out,0,-1,scale)==out*frac);
 
-        // Independent full-stock balance on moving cells. The accepted
-        // flux includes the part which follows continuity exactly.
         const R baseAfter=newBase*vRatio;
         const R value=advanceExcess(stock,q,decay,floor,baseAfter,h,vRatio,h*vRatio/v,-frac*out);
         const L exact=(L(stock)+L(h)*q+L(newBase)-floor-sent)*vRatio/(1+L(h)*decay);
@@ -113,7 +110,6 @@ static void transport() {
         const L limit=std::max({L(ml),L(mr),.25L});
         CHECK(relative(mob,L(rho)*(limit+L(w)/.75L))<6*eps);
         const R binary[]={ml,mr};
-        // The binary eigenvalue lies between D0 and D1.
         const L binaryExact=L(rho)*(L(w)*mr+(1-L(w))*ml+L(w)/.75L);
         CHECK(binaryExact<=L(speciesMobilityBound(binary,rho,w,R(.75)))*(1+6*eps));
         CHECK(relative(combinedCourant(R(.45),R(.45),h,g,rho*v),
@@ -197,9 +193,6 @@ static void wall() {
 
 static void wallResistance() {
     using namespace Foam::gpuThermal;
-    // Reference in sqrt(age) cancels the singularity at age zero.
-    // Use long-double quadrature for small relative changes where the two
-    // terms of the analytic integral nearly cancel.
     L worst=0;
     for (double a:{0.,1.e-10,.003,4.,1.e5})
     for (double duration:{1.e-9,2.e-5,.02,10.})
@@ -209,8 +202,6 @@ static void wallResistance() {
         const R got=contactConductanceIntegral(1,1,a,b,series,0,eff,true);
         const L c=std::sqrt(std::acos(-1.L))/eff, u0=std::sqrt(L(a));
         const L du=L(b-a)/(std::sqrt(L(b))+u0);
-        // Integral of 2u/(R+c*u) du. Use quadrature when subtraction of
-        // its two analytic terms would lose significant digits.
         L exact=0;
         if (series==0) exact=2*du/c;
         else if (c*du/(series+c*u0)>1e-3L)
@@ -290,8 +281,6 @@ static void boundaries() {
             }
             CHECK(std::abs(projected)<5*eps);
             CHECK(std::abs(energy-dot(u,u))<16*eps);
-            // In rigid rotation the angular derivative cancels the radial
-            // derivative, also when the position of the axis is translated.
             CHECK(std::abs(shear+sign*s)<4*eps);
         }
         validate(def);
@@ -377,7 +366,7 @@ static void parabolic() {
     using Scheme=DefectScheme<R>;
     L worst=0;
     for(int i=0;i<=65536;++i) {
-        const R lambda=Scheme::bound()*R(i)/R(32768); // endpoints included
+        const R lambda=Scheme::bound()*R(i)/R(32768);
         R x=0;
         for(int j=0;j<Scheme::stages;++j)
             x=Scheme::sweep(x,R(1),lambda*x,Scheme::coefficient(j));
@@ -408,7 +397,6 @@ static void parabolic() {
         for(int k=0;k<6;++k){q1.q[k]=R(d(rng));q2.q[k]=R(d(rng));}
         auto x=defectFaceFlux(q1,q2,f,g,h,a),y=defectFaceFlux(q2,q1,f,g,h,a);
         for(int k=0;k<6;++k)CHECK(x.q[k]==-y.q[k]);
-        // A transported constant specific state has no parabolic RHS.
         auto rhs=specificRhs<R>({{4,8,-16,64,32,128}},4,1,2,-4,16,8,32,dt);
         for(int k=0;k<6;++k)CHECK(rhs.q[k]==0);
     }

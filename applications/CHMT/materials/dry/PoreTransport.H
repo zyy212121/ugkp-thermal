@@ -57,10 +57,6 @@ CHMT_DRY_HD PoreFlux<Ns> poreFaceFlux(const PoreFaceState<Ns>& left,
     if constexpr(Ns==2)out.suctionDiffusionConductance=faceDensity*(
         correctionDonor.massFraction[0]*effectiveDiffusivity[1]+
         correctionDonor.massFraction[1]*effectiveDiffusivity[0])/distance;
-    // For N>2 a single number cannot represent the coupled diffusion
-    // Jacobian. Use the gas-side loss bound for the implicit response only.
-    // At convergence the reference trace equals the trace and this term
-    // vanishes. The actual flux below always uses each species coefficient.
     if constexpr(Ns>2)out.suctionDiffusionConductance=out.diffusionLossRight;
     ugkwp::projectDiffusiveFlux(correctionDonor.massFraction.data(),raw,rawSum,out.diffusion.data());
     const auto& donor=advectiveDonor?*advectiveDonor:(superficialVelocity>=0?left:right);

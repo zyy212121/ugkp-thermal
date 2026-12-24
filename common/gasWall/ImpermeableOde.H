@@ -26,9 +26,6 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,N,T>& in,const Wa
     R laminarStress,R& norm,int& updates,bool& converged){
     using Column=OdeColumn<Team,M,ImpermeableRow>;
     using Row=typename Column::Row;
-    // With no reactions and zero flux of EACH species the exact stationary
-    // composition is the matching composition. Counterdiffusion at zero net
-    // flux must still use the coupled transport solve.
     if(c.model!=BoundaryLayerModel::EquilibriumOde||in.model.mode==GasMode::MixtureChemistry
         ||ctx.mass!=0||in.suctionReference||in.coarseReactionIntegral)return false;
     if constexpr(N>1)if(in.model.mode!=GasMode::MixtureFrozen||!ctx.trialStorageComplete)return false;
@@ -83,8 +80,6 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,N,T>& in,const Wa
             if(i==0||i>=n)continue;
             const double dy=double(w.y[i])-w.y[l];
             if(!(dy>0)){valid=false;continue;}
-            // Exact integral mean Cp for a linear caloric polynomial, using the
-            // same endpoint mobilities as wallIntervalConduction.
             const double cp=cp0+cp1*(double(in.temperature)+.5*(tl+p.t));
             if(!(cp>0)){valid=false;continue;}
             const double molecular=fromPr?0.:double(in.model.conductivity)/cp;

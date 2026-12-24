@@ -10,8 +10,6 @@
 using namespace chmt;
 using namespace chmt::implicitMaterial;
 namespace {
-// The mass flux is already converged. Equal sweeps cross the same
-// face in opposite directions between differently dilated cells.
 bool checkDenseSweep(){
     PhysicsConfig p{};
     p.meshMotion.policy=MeshMotionPolicy::CoupledRecessionThermalExpansion;

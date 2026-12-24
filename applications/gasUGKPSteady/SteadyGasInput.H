@@ -11,9 +11,6 @@ inline void rejectInventory(const Foam::fileName& path)
         << path << ". Use gasUGKP for particle transport." << Foam::exit(Foam::FatalError);
 }
 
-// Velocities, temperatures, diameters and parcel weights alone do not
-// represent a population. A conservative inventory does, even if epsilonS
-// is absent from a converted restart.
 template<class Field>
 inline void checkInventoryField(const Foam::Time& time, const Foam::fvMesh& mesh,
     const Foam::word& name)
@@ -34,8 +31,6 @@ inline void validateGasOnly(const Foam::Time& time, const Foam::fvMesh& mesh)
     if (isFile(eps.objectPath(false)))
         boundary::foam::validateZeroParticleFraction(volScalarField(eps,mesh),true);
 
-    // Inspect metadata only. Never instantiate a parcel store or a sampling
-    // clock in this application.
     const fileName particles=time.timePath()/"gpuResidentStrictParticles.dat";
     if (isFile(particles)) {
         std::ifstream in(particles.c_str(),std::ios::binary);
@@ -68,4 +63,4 @@ inline void validateGasOnly(const Foam::Time& time, const Foam::fvMesh& mesh)
         checkInventoryField<volScalarField>(time,mesh,name);
 }
 
-}} // namespace ugkp::steady
+}}

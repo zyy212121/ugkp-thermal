@@ -277,8 +277,6 @@ struct CoupledTrialPolicy {
     static StageVolumes stageVolumes(Backend* b,bool after){const auto& v=b->storage.hostView();const auto& g=v.gasGeometry;return {g.enabled?(after?g.newVolume:g.oldVolume):nullptr,g.enabled?nullptr:v.V};}
 
     static int validateTimeStep(Backend*,Real){return 0;}
-    // The ALE endpoint publishes geometry only. Particle exchange can
-    // change the just-recovered conservative gas state before chemistry.
     static bool sourceRecoveryRequired(const Backend* b){return b->particles.active();}
     static int applySources(Backend* b,Real dt){
         if(finishCoupledGeometry(b))return 1;

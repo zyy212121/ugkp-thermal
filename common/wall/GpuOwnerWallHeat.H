@@ -98,9 +98,6 @@ struct OwnerWallResistance
     }
 };
 
-// A resolved solid stores an owner-cell mean. A prescribed wall stores a
-// surface temperature. The two reference temperatures require different
-// transient impedances, with the same particle and interface series terms.
 UGKP_OWNER_HEAT_HD inline GpuReal contactConductanceIntegral
 (
     GpuReal area,GpuReal areaScale,GpuTime begin,GpuTime end,

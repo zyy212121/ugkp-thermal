@@ -2,8 +2,6 @@
 
 namespace ugkwp {
 
-// Model constants are independent of the clock, wall closure and precision.
-// Do not substitute a time-step or positivity policy for a production limit.
 template<class R> struct SstDefaults
 {
     static constexpr R alphaK1=R(.85), alphaK2=R(1);

@@ -1,5 +1,3 @@
-// A -> B in a fixed gas pore with inert tracers. Check the actual reactor,
-// including storage conversion, failure atomicity and both volume stages.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "operators/advanceGasChemistryKernel.cuh"
@@ -115,7 +113,6 @@ template<int N> void run(){
     checked(cudaFree(data));checked(cudaFree(reports));
     for(int i=0;i<count;++i){
         const auto& x=host[i];
-        // Independent stability function of the two-stage L-stable SDIRK.
         const long double g=1-1/std::sqrt(2.L),z=(1+i%29)*.01L;
         const long double r=(1-(1-2*g)*z)/((1+g*z)*(1+g*z));
         if(!x.valid||(i>=6&&(std::abs(x.after-x.before*r)>32*eps

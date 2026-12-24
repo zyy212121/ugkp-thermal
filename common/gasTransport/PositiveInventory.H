@@ -49,9 +49,6 @@ UGKP_INVENTORY_HD inline void rescaleSpeciesInventory(
     if(replacement>=R(0)&&std::abs(replacement-largest)<=bound*after)result[dependent]=replacement;
 }
 
-// Bound a donor by *outgoing* fluxes only. A shared face is scaled once
-// at both ends. The reserve covers the face sum and the conservative update,
-// and is only used at exhaustion, not on ordinary advective fluxes.
 template<class R>
 UGKP_INVENTORY_HD inline R inventoryReserve(int faces)
 {
@@ -66,8 +63,6 @@ UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt
     if(density<=R(0)||volume<=Volume(0))return R(0);
     const R available=density*R(volume),demand=R(dt)*outflow;
     const R reserve=inventoryReserve<R>(faces);
-    // Normal products need neither exponent extraction nor a division in
-    // the common, unconstrained case. Keep a scaled fallback at both extremes.
     const R tiny=std::numeric_limits<R>::min(),huge=std::numeric_limits<R>::max();
     if(available>=tiny&&available<=huge&&demand>=tiny&&demand<=huge
         &&R(volume)>=tiny&&R(dt)>=tiny)
@@ -80,9 +75,6 @@ UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt
     return std::nextafter(reserve*ratio,R(0));
 }
 
-// A coupled boundary has already published a paired mass and heat exchange.
-// Reserve it before limiting the remaining outflow. A deficit in the prescribed
-// exchange itself cannot be fixed by scaling just the gas side.
 template<class R,class Volume,class Time>
 UGKP_INVENTORY_HD inline R inventoryAfterExchange(
     R density,Volume volume,Time dt,R fixed,R ordinary,int faces)
@@ -91,8 +83,6 @@ UGKP_INVENTORY_HD inline R inventoryAfterExchange(
     if(!(dt>Time(0)))return R(1);
     if(density<=R(0)||volume<=Volume(0))return R(-1);
     const R reserve=inventoryReserve<R>(faces);
-    // This branch is taken only for constrained owners of an exchanging wall.
-    // Normalize all three products with a common exponent before subtraction.
     int ed,ev,et,ef,eo;
     const R md=R(std::frexp(density,&ed)),mv=R(std::frexp(volume,&ev));
     const R mt=R(std::frexp(dt,&et)),mf=R(std::frexp(fixed,&ef));

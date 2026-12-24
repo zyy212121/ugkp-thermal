@@ -5,9 +5,6 @@
 #include "gasTransport/GasBoundaryLayerHost.H"
 #include "operators/advanceGasChemistryKernel.cuh"
 
-// Inputs valid at the first stage only. Courant reuse requires a fresh sample
-// at the same time, unchanged geometry and no intervening chemistry or
-// particle work. Never infer freshness from a non-null scratch pointer.
 enum class GasStageInputs { Conservative, Primitive, Courant, CourantSst };
 
 template<class Host>
@@ -19,9 +16,6 @@ GasStageInputs gasCourantInputs(const Host& state)
         ? GasStageInputs::CourantSst : GasStageInputs::Courant;
 }
 
-// A graph submission can be entered after upload, output or restart. Its
-// first recovery belongs before the loop. Every accepted gas-only step
-// recovers its own terminal state. External extensions can change that state.
 template<class Host>
 bool carryGasPrimitives(const Host& state)
 {
@@ -33,8 +27,6 @@ bool carryGasPrimitives(const Host& state)
 template<class Host>
 GasStageInputs pureGasStageInputs(const Host& state)
 {
-    // A physical adaptive budget or the LTS graph guarantees a
-    // current sample. Chemistry and wall-layer preflight change it.
     bool fresh=state.transportPolicy.diffusionWeight>0;
     if constexpr(ugkwp::HasGasPseudoTime<Host>::value)fresh=fresh||state.gasSteadyMode;
     if(state.advanceRecording && state.advanceGraph && state.advanceGraph->pureGas
@@ -748,8 +740,6 @@ int finaliseGasTrialSources(GasHostState* s,const GasHostPolicy::Time dt,
                 const auto error=cudaGetLastError();
                 if(error!=cudaSuccess){setLastError("post-transport gas chemistry",error);return 1;}
             }
-            // Euler and the final RK blend already published the primitives.
-            // Re-invert only if a later writer invalidated that result.
             if(chemistry || TrialPolicy::sourceRecoveryRequired(s)) {
                 recoverGasPrimitivesKernel<<<grid,block,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
                 const auto error=cudaGetLastError();
@@ -784,15 +774,10 @@ int advanceGasTrial
     return 0;
 }
 
-// The resident API and graph both pass the end of the requested interval.
-// The transport stages consume its beginning, including on the mixture path.
 template<class TrialPolicy,class Host>
 int advanceGasRequestedInterval(Host* state,GasHostPolicy::Time dt,GasHostPolicy::Time end)
 {
     if (TrialPolicy::beginInterval(state)) return 1;
-    // The resident policy validates without changing the gas state.
-    // A chemistry half-step or an intervening particle update invalidates
-    // the primitives. The pure gas graph already enforces a fresh sample.
     const auto available=state->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
         ? pureGasStageInputs(*state) : GasStageInputs::Conservative;
     const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false,available)

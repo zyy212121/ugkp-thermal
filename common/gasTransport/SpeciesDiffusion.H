@@ -6,8 +6,6 @@ namespace ugkwp
 {
 
 
-// The explicit time-step diagonal and the physical face operator must
-// select the same faces, including prescribed compositions at inlets.
 template<class State>
 UGKWP_GAS_HD inline bool speciesDiffusionActive(const State& s,int f,int neighbour,
     int boundaryKind,bool includeTurbulence)
@@ -72,11 +70,7 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
             EntityKind::None,-1,-1,sumY,1,sumY,Quantity::Conservation));
         return false;
     }
-    // Mixture-averaged correction velocity. Compute the dependent diffusive
-    // flux by closure. Subtracting a common h avoids a large cancelling sum.
     projectDiffusiveFlux(massFraction,raw,sumRaw,flux);
-    // ODE walls add the same species flux with their interval enthalpies.
-    // They need no second set of evaluations at a single face temperature.
     if constexpr(!WithEnthalpy){
         for(int k=0;k<Ns;++k)if(!gasFinite(flux[k])){
             gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,flux[k]);

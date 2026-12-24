@@ -20,8 +20,6 @@ UGKWP_GAS_HD inline bool gasFinite(const Real x) noexcept
 
 
 
-// Constitutive state only. Never rescale conservative inventories or mask a
-// negative donor. The only permitted adjustment closes roundoff on the carrier.
 template<class Real,int Ns,class Partial=Real>
 UGKWP_GAS_HD inline bool mixtureMassFractionsFromDensities(
     const Partial* partial,Real density,Real closureTolerance,Real* fractions,

@@ -5,8 +5,6 @@
 
 namespace ugkwp {
 
-// N conservative inventories are stored. On each trace, use the largest
-// component to close N-1 independent values, preserving small concentrations.
 template<class R,int N>
 UGKWP_GAS_HD inline int largestSpecies(const R (&x)[N]) noexcept
 {
@@ -23,16 +21,10 @@ UGKWP_GAS_HD inline R closeSpeciesTotal(R (&x)[N],int carrier,R total) noexcept
     R sum=0;
     for(int k=0;k<N;++k)if(k!=carrier)sum+=x[k];
     const R value=total-sum;
-    // A constant-index loop avoids spilling an array on a variable subscript.
     for(int k=0;k<N;++k)if(k==carrier)x[k]=value;
     return value;
 }
 
-// A vertex of the composition simplex has just one nonzero species.
-// This exact test is limited to frozen Euler stages whose stencil is
-// unchanged between the Courant sample and the physical face evaluation.
-// Tiny partial densities are retained. Opposite gradients cannot cancel
-// the evidence that a neighbour contains another species.
 struct PureSpeciesStencil {
     int carrier;
     template<class R> UGKWP_GAS_HD void observeOther(R partial) noexcept {
@@ -43,8 +35,6 @@ struct PureSpeciesStencil {
     }
 };
 
-// The face chooses the correction composition (interpolated in gas, upwind
-// for the pore correction velocity). The conservative projection is identical.
 template<class R,int N>
 UGKWP_GAS_HD inline void projectDiffusiveFlux(
     const R* y,const R (&raw)[N],R rawSum,R* flux) noexcept
@@ -59,8 +49,6 @@ UGKWP_GAS_HD inline void projectDiffusiveFlux(
     for(int k=0;k<N;++k)flux[k]=corrected[k];
 }
 
-// Project the gradient onto sum(dY)=0. A single step along that tangent
-// limits *all* slopes. The last ulp protects a trace at the simplex boundary.
 template<class R,int N>
 UGKWP_GAS_HD inline R limitSpeciesSlope(const R (&centre)[N],int carrier,
     R (&slope)[N],R (&face)[N]) noexcept

@@ -1,6 +1,3 @@
-// Force-free, straight flights in unfolded space are an independent
-// reference for a reflecting wedge. Test the actual device walk, including
-// continuation across a batch of hops. No drift, packing or wall contacts.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "Diagnostics.H"

@@ -8,8 +8,6 @@
 
 namespace ugkp { namespace gpu {
 
-// Owned by a graph or a coupled backend. Allocate before capture. The view
-// copied into launch parameters stays valid across every replay of the graph.
 class ParabolicStorage {
     void* data_=nullptr;
     std::size_t bytes_=0;
@@ -58,4 +56,4 @@ public:
     }
 };
 
-}} // namespace ugkp::gpu
+}}

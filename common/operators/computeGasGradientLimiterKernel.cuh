@@ -3,9 +3,6 @@
 #include "gasStencilDiagnostics.cuh"
 #include "GpuCellNeighbour.cuh"
 
-// Read the face geometry and addressing once per group of components.
-// Each row has the same neighbourhood. The limiter is the minimum of
-// their candidate factors, including the dependent component.
 template<int Width,class GasState>
 __device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int count,
     int first,GPU_OPERATOR_REAL& joint)

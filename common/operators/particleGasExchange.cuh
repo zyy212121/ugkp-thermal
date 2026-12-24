@@ -264,8 +264,6 @@ __global__ void applyParticleGasExchangeKernel(DeviceState* sp)
     const GpuReal rho=s.couplingTransport[c].density, mg=volume*rho;
     const GpuReal inv=GpuReal(1)/(mg+a[0]);
     GpuReal x=a[1]*inv, y=a[2]*inv, z=a[3]*inv;
-    // Apply the optional reflection to the ensemble response, once after
-    // reduction, before both work reservation and the paired corrections.
     if(s.gasBoundaryProgram.noSwirl)
         s.gasBoundaryProgram.wedges[0].mirrorMean(x,y,z);
     const GpuReal cg=ugkwp::particleGasHeatCapacity(s,c,volume,

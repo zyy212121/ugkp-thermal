@@ -1,6 +1,3 @@
-// Check the public wall response against its defining integrals. The oracle
-// uses long double, independent bisection, and Simpson quadrature. It never
-// calls any of the private wall solver functions.
 #include "GpuPrecisionTypes.H"
 #include "gasNumerics/CompressibleWallFunction.H"
 #include <algorithm>
@@ -63,7 +60,6 @@ static void checkProfile(const Wall::Input& in, const Wall::Result& out) {
         const L transformed=bisect(transition,140,[&](L z){return v+remainder(z)-y;});
         const L ratio=(transformed-transition)/(v-transition);
         const L start=in.turbulentPrandtl/pr;
-        // Integrate in log(y+) for the long logarithmic tail.
         const L outer=integral(std::log(thermalY),std::log(y),[&](L logY) {
             const L coordinate=std::exp(logY);
             return in.turbulentPrandtl*coordinate/(start+ratio*(k*coordinate-start));
@@ -103,8 +99,6 @@ int main() {
             R(.41),R(9.8),logSample(280,1800),logSample(170,4100),
             ugkpwall::jayatillekeThermalYPlus(pr/pt),bool(i&1)};
         if(i==0) {
-            // At this Mach number the density residual at the transition
-            // is positive while admissible outer solutions still exist.
             in={R(4853.266),R(3315.834),R(8.433075),R(.00011651618),R(.10536772),
                 R(1113.368),R(.713771),R(.41),R(9.8),R(286),R(227.6064),R(9.92734),false};
         }

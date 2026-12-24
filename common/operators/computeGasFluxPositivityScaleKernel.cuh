@@ -6,9 +6,6 @@
 #include "gasTransport/GasGeometryValidation.H"
 
 
-// The same CSR traversal serves mass and every species. Charge each flux
-// to its actual donor. Counterdiffusion can therefore constrain either side
-// of a face even when the net mass flux is zero.
 template<int N,class GasState>
 __device__ inline void gasInventoryBudget(GasState& s,int c,GPU_OPERATOR_TIME dt)
 {
@@ -119,7 +116,7 @@ __global__ void applyGasFluxPositivityScaleKernel(GasState* sp, const bool nativ
         if(ugkwp::mixtureGasActive(s))
         {
             if(f>=s.nInternalFaces&&ugkwp::gasBoundaryLayerFaceSlot(s,f)>=0)
-                scale=GPU_OPERATOR_R(1); // already reserved against the owner
+                scale=GPU_OPERATOR_R(1);
             else for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
             {
                 const GPU_OPERATOR_REAL flux=s.gasSpecies.flux[k*s.nFaces+f];

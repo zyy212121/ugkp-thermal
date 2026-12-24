@@ -81,8 +81,6 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     GpuReal wallTemperature=contactTemperature;
     if constexpr (conservativelyAccounted)
     {
-        // Preserve the last interface-to-cell jump while the pending heat
-        // updates the owner's temperature between solid solves.
         if(row>=0){
             const int owner=port.owners[port.boundaryFaces[row]];
             wallTemperature=ugkp::contact::interfaceTemperature(

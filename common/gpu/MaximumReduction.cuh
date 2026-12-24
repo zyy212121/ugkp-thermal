@@ -14,8 +14,6 @@ inline int maximumParts(int count,int block)
 
 namespace maximumDetail {
 
-// fmax alone suppresses an isolated NaN. All three callers require a
-// nonfinite input to reach their existing diagnostic after reduction.
 template<class R> __device__ inline R merge(R a,R b)
 {
     return std::isnan(a) ? a : std::isnan(b) ? b : std::fmax(a,b);
@@ -43,8 +41,6 @@ template<class R> __device__ inline R warpMaximum(R value,int lane,int width)
     return value;
 }
 
-// Each component occupies one contiguous row. The second pass reads the
-// same layout with one block per row and an arbitrary number of partials.
 template<class Input,class Output>
 __global__ void reduce(const Input* values,int count,Output* result,
     const int* status,int unavailableCode)
@@ -71,10 +67,8 @@ __global__ void reduce(const Input* values,int count,Output* result,
     }
 }
 
-} // namespace maximumDetail
+}
 
-// Reserve (parts+1)*components entries before graph capture. The last row
-// of results starts at workspace + parts*components, also for one part.
 template<class Input,class Output>
 inline cudaError_t reduceMaximum(const Input* values,int count,int components,int block,
     int parts,Output* workspace,cudaStream_t stream,const int* status=nullptr,int unavailableCode=0)
@@ -90,4 +84,4 @@ inline cudaError_t reduceMaximum(const Input* values,int count,int components,in
     return cudaGetLastError();
 }
 
-}} // namespace ugkp::gpu
+}}

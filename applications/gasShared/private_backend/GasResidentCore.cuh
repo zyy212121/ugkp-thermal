@@ -1839,7 +1839,6 @@ int applyGasGravitySource
     return 0;
 }
 
-// applyGasGravitySource already recovers the gas before returning.
 inline bool residentSourceRecoveryRequired(const DeviceState*){return false;}
 inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinement)
 {
@@ -1860,7 +1859,7 @@ inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinem
 #include "operators/dragInverseTimeDevice.cuh"
 #include "operators/applyGasVolumeFractionSourceKernel.cuh"
 #endif
-} // namespace
+}
 
 #include "../../../common/GpuGasHostPolicy.cuh"
 

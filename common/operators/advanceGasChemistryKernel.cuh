@@ -187,10 +187,6 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
             (
                 state, cell, status
             );
-        // The stiff solve already uses a conservative stoichiometric basis.
-        // Preserve unchanged (in particular inert) partial densities bitwise.
-        // Reject a real imbalance before closing representation error on the
-        // largest changing component. Never distribute it over trace species.
         if (interval!=Time(0))
         {
             StorageReal candidate[Ns];
@@ -269,8 +265,6 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCellWithVolumes
         }
         if(!volumes){ChemistryStatus status;status.code=ChemistryCode::InvalidModel;
             return gasChemistryAdapterDetail::recordFailure(state,cell,status);}
-        // Densities are intrinsic. Use the opening paired with this state,
-        // including the updated parcel volume on the second split stage.
         const auto aperture=gasCellAperture(state,cell);
         if (!(aperture>0 && aperture<=1))
         {

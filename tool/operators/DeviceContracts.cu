@@ -1,5 +1,3 @@
-// Exercise the same arithmetic on the host and in a CUDA graph. The device
-// owns both adjacent cells' copies of each paired face. No performance gate.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "gasBoundary/Resident.cuh"
@@ -115,7 +113,7 @@ static void deviceBoundaries(cudaStream_t stream) {
         for(int i=0;i<6;++i)
             if(host[i]!=(stage<2 && i>=1 && i<=4?7:4))
                 throw std::runtime_error("wedge device view or reconfiguration failed");
-        if(stage==0)def.wedges[1].count=-1; // rejection retains the live program
+        if(stage==0)def.wedges[1].count=-1;
         else {def.wedges.clear();def.noSwirl=false;}
     }
     checked(cudaFree(result));
@@ -199,8 +197,6 @@ int main() {
     checked(cudaStreamDestroy(stream)); checked(cudaFree(ptr));
     for(int i=0;i<n;++i) {
         const auto a=evaluate(i), b=host[i];
-        // Compare heat to the resolution of the stored enthalpy in each
-        // precision. The FP32 carry preserves sub-ULP heat on both sides.
         if (!a.valid || !b.valid || !closeEnough(a.donor,b.donor)
             || !closeEnough(a.left,b.left) || !closeEnough(a.co,b.co)
             || !closeEnough(a.resistance,b.resistance)

@@ -236,15 +236,9 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
             b.wallClock.data(),b.interfaceKnotTime.data(),int(b.interfaceKnotTime.size()),refresh);
     });
     const auto referenceGeometry=appendGasWindowGeometry(b,body,requested,false);
-    // Preparing the selected ALE interval changes face weights, normals,
-    // swept volumes and mirrors, but no cell adjacency or partial density.
-    // Only an exactly constant composition stencil survives this change.
     const bool currentComposition=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
         &&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
         &&b.gasSpecies.mode!=ugkwp::GasMode::MixtureChemistry;
-    // Caloric recovery reads conservative fields, never moving metrics.
-    // The mirrors, gradients and SST conductances still require the
-    // geometry corresponding to the actual selected step.
     const auto available=!currentComposition ? transport::GasStageInputs::Conservative
         : b.movingWindow ? transport::GasStageInputs::Primitive : transport::gasCourantInputs(b);
     cudaGraph_t cfl=nullptr;const auto refreshed=addIf(body,refresh,{referenceGeometry},cfl);

@@ -9,13 +9,11 @@
 # define UGKP_STABILITY_HD
 #endif
 
-// Shared by both precisions and by the physical and pseudo-time drivers.
-// No OpenFOAM, allocation or stream dependencies belong in this file.
 namespace ugkwp { namespace transport {
 
 struct Policy
 {
-    double diffusionWeight = 0; // Co_target / D_target, zero = acoustic only
+    double diffusionWeight = 0;
     bool limitSstOutflow = false;
     bool parabolicCorrection = false;
 
@@ -36,13 +34,9 @@ struct Regime
     bool diffusionSupported() const { return lowRe && adaptive && refresh == 1; }
     double defaultDiffusionNumber() const
     {
-        // Unit forward Euler diagonal budget. Convection consumes its
-        // fraction of the same budget, not a second independent maximum.
         return sst && diffusionSupported() ? 1. : 0.;
     }
 
-    // Resolve once before graph capture. An explicit zero is the compatibility
-    // opt-out. Neither the SST production coefficient nor a fixed dt is tuned.
     const char* resolve(double co, double diffusion, int donor, Policy& out) const
     {
         if (donor != 0 && donor != 1)
@@ -73,8 +67,6 @@ UGKP_STABILITY_HD inline EddyTransport<R> interpolateEddy
         (w*cpOwner*muOwner + (R(1)-w)*cpNeighbour*muNeighbour)/prandtl};
 }
 
-// The largest *mass* conductance bounds normal momentum, internal energy
-// and both SST equations. A face is counted once for each incident cell.
 template<class R>
 UGKP_STABILITY_HD inline R conductance
 (
@@ -89,10 +81,6 @@ UGKP_STABILITY_HD inline R conductance
     return (gas > scalar ? gas : scalar)*area*inverseDistance;
 }
 
-// On sum dY_i = 0 the mixture-averaged diffusion operator
-// (I - Y 1^T) diag(D_i) has non-negative eigenvalues bounded by max D_i.
-// In sqrt(Y) coordinates it is a projected diagonal on the orthogonal
-// complement of sqrt(Y). Zero fractions follow by continuity.
 template<class R,int N>
 UGKP_STABILITY_HD inline R speciesMobilityBound(const R (&molecular)[N],R rho,R nut,R sc)
 {
@@ -115,8 +103,6 @@ UGKP_STABILITY_HD inline R combinedCourant
     return acoustic + weight*dt*sumConductance/mass;
 }
 
-// Donor-only budget. A receiving cell may not finance another outgoing
-// transfer. Reserve stock only for rounding, never as a material coefficient.
 template<class R>
 UGKP_STABILITY_HD inline R fraction(R available, R demand, R reserve, bool reserveAtThreshold)
 {
@@ -126,9 +112,6 @@ UGKP_STABILITY_HD inline R fraction(R available, R demand, R reserve, bool reser
     return reserve*(available/demand);
 }
 
-// Split the already accepted gas mass flux from the transport of the
-// intensive quantity above its lower bound b. A uniform k=b or omega=b
-// must follow continuity, even when a cell receives and sends mass at once.
 template<class R>
 UGKP_STABILITY_HD inline R excessFlux(R scalarFlux, R massFlux, R b)
 {
@@ -147,9 +130,6 @@ UGKP_STABILITY_HD inline R implicitDonor
     return fraction(available, demand, R(1)-R(32)*std::numeric_limits<R>::epsilon(), true);
 }
 
-// Rearrangement of the same implicit destruction equation, using exactly
-// the published mass and ALE ratio. Keep a source-only floor violation
-// visible to the caller. The face limiter cannot repair a local sink.
 template<class R>
 UGKP_STABILITY_HD inline R advanceExcess
 (
@@ -169,6 +149,6 @@ UGKP_STABILITY_HD inline R directedFlux(R flux, int owner, int neighbour, const 
     return donor < 0 ? flux : flux*scale[donor];
 }
 
-}} // namespace ugkwp::transport
+}}
 
 #undef UGKP_STABILITY_HD

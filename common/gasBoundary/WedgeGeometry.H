@@ -15,8 +15,6 @@
 
 namespace ugkp { namespace boundary {
 
-// One record per nonempty wedge patch. Face numbers use mesh addressing.
-// An ordinary slip/symmetry patch has no records and uses its planar rule.
 struct WedgePatch {
     int begin=0, count=0;
     GpuReal axis[3]{}, centreNormal[3]{}, faceTransform[9]{};
@@ -31,19 +29,12 @@ struct WedgePatch {
         z=R(faceTransform[6])*a+R(faceTransform[7])*b+R(faceTransform[8])*c;
     }
 
-    // Half the sum of an impulse and its reflection in the meridional
-    // plane. Apply once to the accumulated gas impulse. Particle velocities,
-    // fluctuation energy and the energy ledger retain all three components.
     template<class R> UGKP_WEDGE_HD void mirrorMean(R& x,R& y,R& z) const {
         const R q=x*centreNormal[0]+y*centreNormal[1]+z*centreNormal[2];
         x-=q*centreNormal[0];y-=q*centreNormal[1];z-=q*centreNormal[2];
     }
 };
 
-// OpenFOAM forms faceT from the arithmetic mean of unit face normals.
-// For double-precision mesh input its reduction can lose gamma_(n-1).
-// R*R^T and det(R) involve a squared norm. Keep the original tensor and
-// the tighter bounds for the separately normalised axis and centre plane.
 inline double wedgeRotationError(const WedgePatch& w) {
     const double u=0.5*std::numeric_limits<double>::epsilon();
     const double nu=(w.count>1 ? w.count-1 : 0)*u;
@@ -74,8 +65,6 @@ inline void validateWedge(const WedgePatch& w) {
     expect(determinant,1,rotationError);
 }
 
-// A reflected ensemble is only defined for a single common meridional
-// plane and pairs of opposite rotations. It is not implied by "wedge".
 inline int wedgeSide(const WedgePatch& ref,const WedgePatch& w) {
     const double combined=wedgeRotationError(ref)+wedgeRotationError(w);
     const auto near=[](double a,double b,double error=256*double(GPU_REAL_EPSILON)) {
@@ -111,8 +100,6 @@ inline void validateSingleLayer(const std::vector<WedgePatch>& patches,int n,con
 
 template<class View>
 UGKP_WEDGE_HD inline const WedgePatch* wedgeForFace(const View& v,int face) {
-    // Wedges are stored in increasing mesh order. A single layer normally
-    // has two records; full 3-D runs have none.
     for(int i=0;i<v.wedgeCount;++i) {
         const auto& w=v.wedges[i];
         if(face<w.begin) break;
@@ -121,5 +108,5 @@ UGKP_WEDGE_HD inline const WedgePatch* wedgeForFace(const View& v,int face) {
     return nullptr;
 }
 
-}} // namespace ugkp::boundary
+}}
 #undef UGKP_WEDGE_HD

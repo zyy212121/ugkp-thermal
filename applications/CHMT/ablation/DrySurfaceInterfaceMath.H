@@ -82,9 +82,6 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     PhysicalReal wallClosureSpecies[Ns]{},wallClosureSpeed=0;
     PhysicalVec3 wallClosureVelocity{};
     const PhysicalReal superficial=surfaceDarcyVelocity(in,p,material,topT);
-    // The wall closure can change composition even at an impermeable
-    // reacting gas boundary. Iterate only if the material flux itself can
-    // depend on that composition. Always solve and publish the gas trace.
     const bool reactive=in.ablating&&p.material.enableSurfaceReactions;
     bool diffusive=false;
     if(in.ablating&&in.hasSolid)for(int s=0;s<Ns;++s)

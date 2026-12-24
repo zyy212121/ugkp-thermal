@@ -137,10 +137,6 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
         q.porosity=base.porosity;
         bool dry=!p.enableReactions&&base.porosity==0;
         for(int k=0;k<Ns&&dry;++k)dry=base.pore[k]==0&&q.pore[k]==0;
-        // A dense, dry predictor has no pore pressure or pore heat inventory.
-        // Its face sweep has not been applied yet, so the old mass and new
-        // volume do not describe a packing state. The post-transfer call
-        // always recomputes the packing with the signed face ledger.
         if((hasSurfaceRecession(p.meshMotion.policy)||p.enableReactions)&&!(FluxPredictor&&dry)){
             // The material solve sees the recession-only mesh. Change its packing
             // with inventory and cell volume; subsequent dilation transports this porosity.
@@ -240,8 +236,6 @@ CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const R
     }
     if(ale!=0&&!p.enableReactions&&hasThermalExpansion(p.meshMotion.policy)
         &&hasSurfaceRecession(p.meshMotion.policy)&&primitive[sweptDonor].porosity==0){
-        // Condensed matter crosses this face only by mesh motion. The
-        // unmodified flux is its donor density times the signed sweep.
         Real target=0,actual=0;
         for(int k=0;k<Nc;++k){
             const PhysicalReal desired=dt*flux.condensed[k];

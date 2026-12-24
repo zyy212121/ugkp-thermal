@@ -11,8 +11,6 @@ struct GasTimeStepControls {
     Foam::label courantUpdateInterval=Foam::GpuSchedulingConfiguration{}.courantUpdateInterval;
     Foam::scalar maximumTimeStepGrowth=Foam::GpuSchedulingConfiguration{}.maxDeltaTGrowth;
 };
-// Read compatibility overrides only after the actual model, clock and wall
-// family are known. The scheme reports the resolved values, including opt-outs.
 inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region,
     GasTimeStepControls& controls, bool sst, bool lowRe, int integrator)
 {
@@ -25,8 +23,6 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
     scheme.read("gasTimeStep","limitSstOutflow",donor,"transportPolicy",region);
     if (const char* error=regime.resolve(controls.maxCo,diffusion,donor,controls.transport))
         FatalErrorInFunction << error << Foam::exit(Foam::FatalError);
-    // On an adaptive clock keep explicit user budgets exact. Fixed sampling
-    // cannot silently inherit an adaptive time step.
     const bool eligible=regime.sst && regime.donorSupported() && regime.diffusionSupported();
     Foam::word integration(eligible&&!explicitNumber?"semiImplicit":"explicit");
     scheme.read("gasTimeStep","diffusionIntegration",integration,"transportPolicy",region);
@@ -63,8 +59,6 @@ inline GasTimeStepControls physicalGasTimeControls(const Foam::Time& time,
     const Foam::word& region,bool sst,bool lowRe,int integrator)
 {
     GasTimeStepControls c;
-    // Omitted refresh control must be safe for resolved, adaptive SST.
-    // Explicit cadence is retained. Fixed-step cases keep their own clock.
     if (sst && lowRe && readAdaptiveSwitch(time.controlDict(),false)) c.courantUpdateInterval=1;
     c=readGasTimeStepControls(time,region,c);
     resolveGasTransport(time,region,c,sst,lowRe,integrator);

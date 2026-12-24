@@ -1,6 +1,3 @@
-// Small mesh adapter around the actual graph node sequence. Only the
-// supplied face conductance and ring topology are synthetic. Compare with
-// a separate extended-precision finite-volume assembly on the host.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "gpu/ParabolicStorage.cuh"
@@ -111,10 +108,6 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
     check(cudaMemcpy(w.edge,s.g,n*sizeof(S),cudaMemcpyHostToDevice));
 }
 
-// Advance all cells, including those outside the compacted support, with
-// explicit assembly of each conservative face pair. Evaluate the same
-// polynomial by a three-term recurrence independent of the flux kernel's
-// ordered roots. A product in sorted root order can amplify roundoff.
 static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     constexpr Wide dt=.1875;
     const int n=s.nCells;
@@ -150,8 +143,6 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     for(int c=0;c<n;++c)count+=weight[c]>0||weight[(c+1)%n]>0||weight[(c+n-1)%n]>0;
     const int degree=parabolic::Scheme::stages;
     const Wide bound=parabolic::Scheme::bound();
-    // F=I-A/D, z=1+1/D. Form x_n=(T_n(z)I-T_n(F))/(I+A) b
-    // without an inverse. The final solution is x_n/T_n(z).
     const Wide z=1+1/bound;
     Wide d0=1,d1=z;
     std::vector<Row> previous(n);
@@ -241,7 +232,7 @@ int main() {
     check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     for(int n:{17,capacity,311}) {
         auto w=storage.prepare(n,n,96);
-        w.gridLimit=2; // force grid-stride execution with excess active cells
+        w.gridLimit=2;
         exercise({w,{.45,true,true},cells,stream,n,n},true);
         exercise({w,{.45,true,true},cells,stream,n,n},false);
         exercise({w,{0,true,true},cells,stream,n,n},false);
