@@ -1,4 +1,5 @@
 #include "gasTransport/GasMechanismIO.H"
+#include "gasTransport/MolecularTransportIO.H"
 #include <stdexcept>
 #include <iostream>
 #include <string>
@@ -29,6 +30,34 @@ template<int N> void exercise() {
     auto model=parseGasModelProperties(text);
     const auto thermo=model.template thermoView<N>();
     require(model.speciesNames.size()==N && thermo.speciesOrderHash);
+    std::string mu,power;
+    for(const auto& name:model.speciesNames) {
+        mu+=name+" { muRef 1.72e-5; TRef 273; S 111; molarMass 0.028; } ";
+        power+=name+" { DRef 1.2e-5; TRef 298; pRef 101325; temperatureExponent 1.5; pressureExponent -1; } ";
+    }
+    const auto input="viscosityModel sutherland; diffusivityModel powerLaw; species ("+names
+        +"); sutherland { "+mu+" } powerLaw { "+power+" }";
+    const auto transport=[&](const std::string& s){return parseMolecularTransport(s,model.speciesNames);};
+    auto table=transport(input);
+    validateTransportMolarMasses(table,model.species);
+    require(table.hash&&table.massRatioQuarter.size()==N*N&&table.diffusion.size()==N);
+    require(table.view().diffusion[N-1].pressureExponent==-1);
+    for(int i=0;i<N*N;++i) require(table.massRatioQuarter[i]==1&&table.wilkeDenominator[i]==4);
+    rejects([&]{validateTransportMolarMasses(transport(replace(input,"0.028","0.029")),model.species);});
+    rejects([&]{transport(replace(input,"1.2e-5","-2e-5"));});
+    if constexpr(N>1) rejects([&]{transport(replace(input,"s0 s1","s1 s0"));});
+    const auto poly="viscosityModel const; conductivityModel massFractionPrandtl; species ("+names
+        +"); massFractionPrandtl { species s0; coefficients (0.3 -1 1); }";
+    require(transport(poly).coefficients.prandtlSpecies==0);
+    rejects([&]{transport(replace(poly,"0.3","0.249"));});
+    if constexpr(sizeof(GasTableReal)==4) {
+        rejects([&]{transport(replace(poly,"0.3","0.2500000001"));});
+        rejects([&]{transport(replace(input,"1.2e-5","1e-60"));});
+        rejects([&]{transport(replace(input,"1.72e-5","1e60"));});
+    } else {
+        require(transport(replace(input,"1.2e-5","1e-60")).diffusion[0].DRef>0);
+        require(transport(replace(poly,"0.3","0.2500000001")).coefficients.prandtlSpecies==0);
+    }
     for(int i=0;i<N;++i) {
         require(model.speciesNames[i]=="s"+std::to_string(i));
         require(thermo.coefficients[thermo.species[i].coefficientOffset]==1100+i);

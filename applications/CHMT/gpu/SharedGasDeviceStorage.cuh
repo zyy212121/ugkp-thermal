@@ -45,7 +45,7 @@ template<class T>struct GasAllocation<T*> {
 };
 
 class SharedGasDeviceStorage {
-    using Time=Real;using Energy=Real;using SstCoefficients=ugkwp::SstCoefficients;
+    using Geometry=Real;using Time=Real;using Energy=Real;using SstCoefficients=ugkwp::SstCoefficients;
     CudaFault fault_;
     HostTransferQueue transfers_{fault_};
     Buffer<unsigned long long> statusFirst_;

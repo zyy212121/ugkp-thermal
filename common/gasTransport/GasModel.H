@@ -2,6 +2,8 @@
 #define UGKWP_GAS_MODEL_H
 
 #include <cstdint>
+#include <cmath>
+#include <limits>
 #include "../Diagnostics.H"
 
 #if defined(__CUDACC__)
@@ -169,14 +171,19 @@ struct ThermoInversionControls
 {
     Real minTemperature = Real(0);
     Real maxTemperature = Real(0);
+    static constexpr Real defaultRelativeTolerance(int ulps) {
+        const Real floor=Real(ulps)*std::numeric_limits<Real>::epsilon();
+        return Real(1e-10)>floor ? Real(1e-10) : floor;
+    }
     Real absoluteEnergyTolerance = Real(1e-10);
-    Real relativeEnergyTolerance = Real(1e-10);
+    Real relativeEnergyTolerance = defaultRelativeTolerance(32);
     Real absoluteTemperatureTolerance = Real(1e-9);
-    Real relativeTemperatureTolerance = Real(1e-10);
+    Real relativeTemperatureTolerance = defaultRelativeTolerance(8);
     int maximumIterations = 100;
     bool explicitRelativeEnergyTolerance = false;
     bool explicitRelativeTemperatureTolerance = false;
 };
+
 
 
 template<class To,class From>
@@ -189,6 +196,10 @@ UGKWP_GAS_HD inline ThermoInversionControls<To> castThermoControls
     out.relativeEnergyTolerance=To(input.relativeEnergyTolerance);
     out.absoluteTemperatureTolerance=To(input.absoluteTemperatureTolerance);
     out.relativeTemperatureTolerance=To(input.relativeTemperatureTolerance);
+    const To energyFloor=To(32)*std::numeric_limits<To>::epsilon();
+    const To temperatureFloor=To(8)*std::numeric_limits<To>::epsilon();
+    if(!input.explicitRelativeEnergyTolerance&&std::isfinite(out.relativeEnergyTolerance)&&out.relativeEnergyTolerance>=To(0)&&out.relativeEnergyTolerance<energyFloor)out.relativeEnergyTolerance=energyFloor;
+    if(!input.explicitRelativeTemperatureTolerance&&std::isfinite(out.relativeTemperatureTolerance)&&out.relativeTemperatureTolerance>=To(0)&&out.relativeTemperatureTolerance<temperatureFloor)out.relativeTemperatureTolerance=temperatureFloor;
     out.maximumIterations=input.maximumIterations;
     out.explicitRelativeEnergyTolerance=input.explicitRelativeEnergyTolerance;
     out.explicitRelativeTemperatureTolerance=input.explicitRelativeTemperatureTolerance;

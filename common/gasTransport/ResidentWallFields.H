@@ -1,12 +1,13 @@
+#include "../GpuPrecisionTypes.H"
 #include "GasBuildConfig.H"
 #pragma once
 
 
 struct BoundaryLayerAllocation
 {
-    ugkwp::GasBoundaryLayerState<double> gasBoundaryLayer;
-    ugkwp::GasBoundaryLayerModelState<double,ugkwp::compiledGasSpecies> gasBoundaryLayerModel;
-    double *gasWallQuadratureDistance=nullptr,*gasWallQuadratureWeight=nullptr;
+    ugkwp::GasBoundaryLayerState<GpuReal> gasBoundaryLayer;
+    ugkwp::GasBoundaryLayerModelState<GpuReal,ugkwp::compiledGasSpecies> gasBoundaryLayerModel;
+    GpuReal *gasWallQuadratureDistance=nullptr,*gasWallQuadratureWeight=nullptr;
 };
 struct SharedGasTrialStorage
 {

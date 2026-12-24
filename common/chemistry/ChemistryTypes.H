@@ -1,6 +1,7 @@
 #ifndef UGKWP_CHEMISTRY_TYPES_H
 #define UGKWP_CHEMISTRY_TYPES_H
 #include "../gasTransport/MixtureThermo.H"
+#include "../GpuPrecisionTypes.H"
 namespace ugkwp {
 enum class ChemistryCode : unsigned char {
     Success, InvalidModel, InvalidComposition, InvalidControls, NonFiniteInput,
@@ -54,7 +55,7 @@ template<class Real,int Ns> struct ChemistryAudit {
     Real maximumElementResidual = Real(0);
     Real energyResidual = Real(0);
     Real maximumLocalError = Real(0);
-    Real integratedTime = Real(0);
+    GpuTime integratedTime = GpuTime(0);
     int acceptedSteps = 0;
     int rejectedSteps = 0;
     int nonlinearIterations = 0;

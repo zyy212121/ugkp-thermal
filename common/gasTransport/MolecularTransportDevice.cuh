@@ -4,11 +4,12 @@
 #include <memory>
 namespace ugkwp {
 
+
 class MolecularTransportDevice {
-    SutherlandSpecies<double>* species_=nullptr;
-    PowerLawDiffusivity<double>* diffusion_=nullptr;
-    double *quarter_=nullptr,*denominator_=nullptr;
-    MolecularViscosityView<double> view_;
+    SutherlandSpecies<GasTableReal>* species_=nullptr;
+    PowerLawDiffusivity<GasTableReal>* diffusion_=nullptr;
+    GasTableReal *quarter_=nullptr,*denominator_=nullptr;
+    MolecularViscosityView<GasTableReal> view_;
     MolecularTransportConfiguration host_;
     template<class T> static cudaError_t upload(T*& dst,const std::vector<T>& src){
         if(src.empty())return cudaSuccess;
@@ -28,7 +29,7 @@ public:
         e=upload(diffusion_,config.diffusion);if(e!=cudaSuccess)return e;
         view_=config.view();view_.species=species_;view_.massRatioQuarter=quarter_;view_.wilkeDenominator=denominator_;view_.diffusion=diffusion_;return cudaSuccess;
     }
-    MolecularViscosityView<double> view()const{return view_;}
-    MolecularViscosityView<double> hostView()const{return host_.view();}
+    MolecularViscosityView<GasTableReal> view()const{return view_;}
+    MolecularViscosityView<GasTableReal> hostView()const{return host_.view();}
 };
 }
