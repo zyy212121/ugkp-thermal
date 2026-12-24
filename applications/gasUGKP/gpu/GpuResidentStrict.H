@@ -1,8 +1,6 @@
 #include "FoamBoundaryInjectionSampling.H"
-#include "FoamParticleInjectionVelocity.H"
 #include "FoamParticleGasDynamics.H"
 #include "thermal/ParticleTrackingGeometry.H"
-#include "gasBoundary/FoamParticleTheta.H"
 #include "gasBoundary/Api.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "gasTransport/MolecularTransportApi.H"
@@ -2328,164 +2326,12 @@ protected:
     )
     {
         const auto injectionVelocity=readParticleInjectionVelocity(mesh);
-        check(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity
-          (handle_,injectionVelocity.specified,injectionVelocity.value.x(),
-           injectionVelocity.value.y(),injectionVelocity.value.z()),
-          "configure particle injection velocity");
-        BoundaryInjectionGeometry sourceGeometry;
-        DynamicList<label> sourceCell;
-        DynamicList<label> sourceFace;
-        DynamicList<scalar> sourcePx;
-        DynamicList<scalar> sourcePy;
-        DynamicList<scalar> sourcePz;
-        DynamicList<scalar> sourceUx;
-        DynamicList<scalar> sourceUy;
-        DynamicList<scalar> sourceUz;
-        DynamicList<scalar> sourceT;
-        DynamicList<scalar> sourceTheta;
-        std::vector<int> sourceThetaFunction;
-        DynamicList<scalar> sourceMassRate;
-
-        const vectorField& faceCentres = mesh.faceCentres();
-        const vectorField& faceAreas = mesh.faceAreas();
-        const scalarField& magFaceAreas = mesh.magFaceAreas();
-        const scalarField& volumes = mesh.V();
-        const vectorField& cellCentres = mesh.C().primitiveField();
-
-        scalar totalMassRate = 0;
-
-        forAll(mesh.boundary(), patchI)
-        {
-            const fvPatchScalarField& epsPatch = epsS.boundaryField()[patchI];
-            if (isA<wallPolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<emptyPolyPatch>(mesh.boundaryMesh()[patchI])
-
-
-                || isA<wedgePolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<symmetryPolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<symmetryPlanePolyPatch>(mesh.boundaryMesh()[patchI])
-                || mesh.boundaryMesh()[patchI].coupled())
-            {
-                continue;
-            }
-
-            const fvPatch& patch = mesh.boundary()[patchI];
-            const labelUList& faceCells = patch.faceCells();
-            const label start = mesh.boundaryMesh()[patchI].start();
-            const fvPatchVectorField& UPatch = U.boundaryField()[patchI];
-            const fvPatchScalarField& thetaPatch = theta.boundaryField()[patchI];
-
-            forAll(faceCells, i)
-            {
-                const label cellI = faceCells[i];
-                if (cellI < 0 || cellI >= mesh.nCells())
-                {
-                    continue;
-                }
-
-                const scalar epsBc = max(epsPatch[i], scalar(0));
-                const label faceI = start + i;
-                const vector& Sf = faceAreas[faceI];
-                const vector particleVelocity=injectionVelocity.select(UPatch[i]);
-                const scalar massFlux = epsBc*rhoSolid*(particleVelocity & Sf);
-                const scalar incomingMassRate = max(-massFlux, scalar(0));
-
-                vector n = Sf/(magFaceAreas[faceI] + SMALL);
-                const scalar h =
-                    Foam::pow(max(volumes[cellI], SMALL), scalar(1.0/3.0));
-                vector x = faceCentres[faceI] - n*(scalar(1.0e-6)*h);
-
-                const vector toCell = cellCentres[cellI] - faceCentres[faceI];
-                if (((x - faceCentres[faceI]) & toCell) < scalar(0))
-                {
-                    x = faceCentres[faceI] + n*(scalar(1.0e-6)*h);
-                }
-
-                scalar Tvalue = injectionTp;
-                if (!finiteMirrorScalar(Tvalue) || Tvalue <= SMALL)
-                {
-                    Tvalue = TpMin;
-                }
-
-                scalar thetaValue = theta.boundaryField()[patchI].fixesValue()
-                    && thetaPatch.size() == epsPatch.size()
-                    ? thetaPatch[i]
-                    : theta.primitiveField()[cellI];
-                if (!finiteMirrorScalar(thetaValue) || thetaValue < scalar(0))
-                {
-                    thetaValue = scalar(0);
-                }
-
-
-                if(thetaPatch.type()=="zeroGradient")thetaValue=scalar(-1);
-
-                sourceGeometry.append(mesh, faceI);
-                sourceCell.append(cellI);
-                sourceFace.append(faceI);
-                sourcePx.append(x.x());
-                sourcePy.append(x.y());
-                sourcePz.append(x.z());
-                sourceUx.append(particleVelocity.x());
-                sourceUy.append(particleVelocity.y());
-                sourceUz.append(particleVelocity.z());
-                sourceT.append(max(Tvalue, max(TpMin, SMALL)));
-                sourceTheta.append(thetaValue);
-                thetaProgram_.appendSource(sourceThetaFunction,patchI);
-                sourceMassRate.append(incomingMassRate);
-                totalMassRate += incomingMassRate;
-            }
-        }
-
-        List<int> sourceCellList(sourceCell.size());
-        List<int> sourceFaceList(sourceFace.size());
-        Field<double> sourcePxField(sourcePx.size());
-        Field<double> sourcePyField(sourcePy.size());
-        Field<double> sourcePzField(sourcePz.size());
-        Field<double> sourceUxField(sourceUx.size());
-        Field<double> sourceUyField(sourceUy.size());
-        Field<double> sourceUzField(sourceUz.size());
-        Field<double> sourceTField(sourceT.size());
-        Field<double> sourceThetaField(sourceTheta.size());
-        Field<double> sourceMassRateField(sourceMassRate.size());
-
-        forAll(sourceCellList, i)
-        {
-            sourceCellList[i] = sourceCell[i];
-            sourceFaceList[i] = sourceFace[i];
-            sourcePxField[i] = sourcePx[i];
-            sourcePyField[i] = sourcePy[i];
-            sourcePzField[i] = sourcePz[i];
-            sourceUxField[i] = sourceUx[i];
-            sourceUyField[i] = sourceUy[i];
-            sourceUzField[i] = sourceUz[i];
-            sourceTField[i] = sourceT[i];
-            sourceThetaField[i] = sourceTheta[i];
-            sourceMassRateField[i] = sourceMassRate[i];
-        }
-
-        check
+        uploadFoamBoundarySources
         (
+            handle_,mesh,epsS,U,theta,rhoSolid,injectionTp,TpMin,
+            injectionVelocity,thetaProgram_,finiteMirrorScalar,check,
             ugkwpGpuResidentStrictUploadBoundarySources
-            (
-                handle_,
-                gpuHostValue<int>(sourceCellList.size()),
-                sourceCellList.begin(),
-                sourceFaceList.begin(),
-                sourcePxField.begin(),
-                sourcePyField.begin(),
-                sourcePzField.begin(),
-                sourceUxField.begin(),
-                sourceUyField.begin(),
-                sourceUzField.begin(),
-                sourceTField.begin(),
-                sourceThetaField.begin(),
-                sourceMassRateField.begin(),
-                sourceThetaFunction.empty()?nullptr:sourceThetaFunction.data()
-            ),
-            "upload GPU resident boundary particle sources"
         );
-        check(sourceGeometry.upload(handle_), "upload boundary injection polygons");
-
     }
 
     void uploadFields
