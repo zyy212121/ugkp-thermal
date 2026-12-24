@@ -51,7 +51,14 @@ template<bool moved,bool endpoint=moved> __global__ void prepare(Trial* data) {
 __global__ void check(Trial* moved,Trial* restart) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if(i>=samples)return;
-    const auto seed=ugkwp::injectionPositionSeed(934519,13,1.25e-4,i);
+    const auto event=ugkwp::injectionEvent(934519,13,1.25e-4,i);
+    const auto seed=event.position;
+    const auto previous=ugkwp::injectionEvent(934519^0xa54ff53a5f1d36f1ULL,13,1.25e-4,i);
+    if (seed==event.properties || event.properties!=previous.position
+        || event.properties==ugkwp::injectionEvent(934519,13,1.25e-4,i+1).properties
+        || event.properties==ugkwp::injectionEvent(934519,14,1.25e-4,i).properties
+        || event.properties==ugkwp::injectionEvent(934519,13,1.5e-4,i).properties)
+        atomicAdd(&moved->errors,1);
     double x=0,y=0,z=0,a=0,b=0,c=0;
     if(!ugkwp::sampleBoundaryInjection(moved->triangles,2,6,seed,x,y,z)
         ||!ugkwp::sampleBoundaryInjection(restart->triangles,2,6,seed,a,b,c)

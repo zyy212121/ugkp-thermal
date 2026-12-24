@@ -129,11 +129,9 @@ __global__ void injectBoundaryParticlesKernel
 
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
-        unsigned long long identity = (static_cast<unsigned long long>(j) << 40)
-            | (ugkwp::injectionPositionSeed(s.rngSeed^0xa54ff53a5f1d36f1ULL,sourceFace,
-                double(simulationTime),k) >> 33);
-        unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
-            + static_cast<unsigned long long>(slot);
+        const auto event=ugkwp::injectionEvent(s.rngSeed,sourceFace,double(simulationTime),k);
+        unsigned long long identity=(static_cast<unsigned long long>(j)<<40) | (event.properties>>33);
+        unsigned long long sampleKey=event.properties;
         if constexpr (Dispersion)
         {
             const auto serial = ugkp::exchange::firstInjectedIdentity + s.particleDynamics.eddySerial[j]++;
@@ -151,8 +149,7 @@ __global__ void injectBoundaryParticlesKernel
             const int begin = geometry.offsets[j];
             ugkwp::sampleBoundaryInjection(geometry.triangles,
                 begin, begin + geometry.counts[j],
-                ugkwp::injectionPositionSeed(s.rngSeed,sourceFace,
-                    double(simulationTime),k),x,y,z);
+                event.position,x,y,z);
             s.px[slot] = x; s.py[slot] = y; s.pz[slot] = z;
         }
         s.pux[slot] = sourceUx;

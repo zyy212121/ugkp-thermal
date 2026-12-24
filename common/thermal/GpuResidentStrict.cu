@@ -1961,12 +1961,7 @@ struct GasPrimDevice
 #include "operators/snapshotParticleGasCouplingStateKernel.cuh"
 #include "../GpuPairedParticleHeat.cuh"
 
-__device__ GpuReal uniform01Device(unsigned long long& state)
-{
-    state = mixSeed(state + 0x9e3779b97f4a7c15ULL);
-    return static_cast<GpuReal>(state >> 11)*(GPU_R(1.0)/GPU_R(9007199254740992.0));
-}
-
+#include "operators/uniform01Device.cuh"
 #include "operators/normalDevice.cuh"
 
 #include "operators/solidPressureFromMomentsDevice.cuh"

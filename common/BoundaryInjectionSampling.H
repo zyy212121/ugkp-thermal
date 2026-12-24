@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cstring>
+#include "ParticleSampling.H"
 #include "gpu/PolyhedralGeometryMath.H"
 
 #ifdef __CUDACC__
@@ -100,30 +101,29 @@ UGKP_INJECTION_HD inline int buildBoundaryInjectionTriangles(
     return count;
 }
 
-UGKP_INJECTION_HD inline unsigned long long injectionMix(unsigned long long x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30))*0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27))*0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
-}
+struct BoundaryInjectionEvent
+{
+    unsigned long long position;
+    unsigned long long properties;
+};
 
-
-
-UGKP_INJECTION_HD inline unsigned long long injectionPositionSeed
-(unsigned long long seed, int face, double time, int ordinal) {
+UGKP_INJECTION_HD inline BoundaryInjectionEvent injectionEvent
+(unsigned long long seed,int face,double time,int ordinal)
+{
     unsigned long long bits;
 #ifdef __CUDA_ARCH__
-    bits = static_cast<unsigned long long>(__double_as_longlong(time));
+    bits=static_cast<unsigned long long>(__double_as_longlong(time));
 #else
-    std::memcpy(&bits, &time, sizeof(bits));
+    std::memcpy(&bits,&time,sizeof(bits));
 #endif
-    return injectionMix(seed ^ injectionMix(static_cast<unsigned long long>(face))
-        ^ injectionMix(bits) ^ injectionMix(static_cast<unsigned long long>(ordinal)
-        + 0xd1b54a32d192ed03ULL));
+    const auto key=seed ^ particleSequenceMix(static_cast<unsigned long long>(face))
+        ^ particleSequenceMix(bits)
+        ^ particleSequenceMix(static_cast<unsigned long long>(ordinal)+0xd1b54a32d192ed03ULL);
+    return {particleSequenceMix(key),particleSequenceMix(key^0xa54ff53a5f1d36f1ULL)};
 }
 
 UGKP_INJECTION_HD inline double injectionUniform(unsigned long long& rng) {
-    rng = injectionMix(rng);
+    rng = particleSequenceMix(rng);
     return (static_cast<double>(rng >> 12) + 0.5)*2.2204460492503130808472633361816e-16;
 }
 
