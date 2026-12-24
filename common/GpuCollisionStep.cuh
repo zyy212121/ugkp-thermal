@@ -26,9 +26,9 @@ int launchResidentCollisionPool
     }
     if (particleGrid <= 0) return 0;
 
+    if (launchResidentPoissonPoolPreselect(s, particleGrid, stream)) return 1;
     if (s->csrCellLocalPathEnabled != 0)
     {
-        if (launchResidentPoissonPoolPreselect(s, particleGrid, stream)) return 1;
         const int rc = launchCsrConditional(s, [&](cudaStream_t queue, const bool heavy)
         {
             if (heavy) return launchCsrSegmentedPoolReduction(s, dt, true, block, directory, queue);
@@ -53,14 +53,6 @@ int launchResidentCollisionPool
     }
     else
     {
-        accumulateParticlePoolAtomicKernel<true>
-            <<<particleGrid, s->particleBlockThreads, 0, stream>>>(s->deviceState, dt);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("accumulateParticlePoolAtomicKernel<true> launch", err);
-            return 1;
-        }
         reduceCollisionCellCentralKernel<true>
             <<<s->nCells, block, poolSharedBytes, stream>>>(s->deviceState, 0);
         err = cudaGetLastError();

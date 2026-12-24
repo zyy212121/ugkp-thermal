@@ -5,8 +5,6 @@
 
 #include "../GpuCollisionPoolSplitCell.cuh"
 
-#include "../GpuCollisionPoolAtomic.cuh"
-
 #include "GpuCollisionPoolRange.cuh"
 
 #include "GpuCollisionPoolSplitParticle.cuh"

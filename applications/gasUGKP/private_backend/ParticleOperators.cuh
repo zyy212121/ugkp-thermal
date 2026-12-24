@@ -78,7 +78,6 @@ constexpr GpuReal mobilePackingJacobiOmega = 0.8;
 
 #include "../../../common/GpuCollisionPoolSplitCell.cuh"
 
-#include "../../../common/GpuCollisionPoolAtomic.cuh"
 
 #include "GpuCollisionPoolRange.cuh"
 
