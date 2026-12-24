@@ -29,7 +29,7 @@ def main():
                            env=env, check=True)
             subprocess.run([host], env=env, check=True)
         if args.cuda:
-            for name in ("DeviceContracts", "DefectGraph", "WedgeFlight"):
+            for name in ("DeviceContracts", "DefectGraph", "WedgeFlight", "SpeciesTransport"):
                 device = output / f"{name.lower()}-{bits}"
                 subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
                                 "--expt-relaxed-constexpr", "--fmad=false", "-arch=native",
