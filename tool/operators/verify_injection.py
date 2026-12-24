@@ -123,7 +123,7 @@ def main():
 
     refined = root/"refined"
     shutil.copytree(template, refined)
-    replace(refined/"system/controlDict", "deltaT 1e-7;", "deltaT 5e-8;")
+    replace(refined/"system/controlDict", r"\bdeltaT\s+[^;]+;", "deltaT 5e-8;")
     replace(refined/"system/controlDict", "writeInterval 20;", "writeInterval 40;")
     _, data, _ = solve(refined, binary, "L2", args.bits, steps=80)
     common, left, right = np.intersect1d(reference["orig_id"], data["orig_id"],

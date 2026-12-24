@@ -66,6 +66,14 @@ struct Regime
     }
 };
 
+template<class R>
+UGKP_STABILITY_HD inline R stageBlend(R initial,R stage,R weight)
+{
+    const R increment=stage-initial;
+    return std::isfinite(increment) ? std::fma(weight,increment,initial)
+        : std::fma(weight,stage,std::fma(-weight,initial,initial));
+}
+
 template<class R> struct EddyTransport { R viscosity, conductivity; };
 
 template<class R>

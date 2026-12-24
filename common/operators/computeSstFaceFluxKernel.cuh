@@ -680,8 +680,7 @@ template<class GasState>
 __global__ void blendGasConservativeStateKernel
 (
     GasState* sp,
-    const GPU_OPERATOR_REAL energyInitialWeight,
-    const GPU_OPERATOR_REAL energyStageWeight,
+    const GPU_OPERATOR_REAL stageWeight,
     const bool nativeRefinement=false
 )
 {
@@ -694,13 +693,11 @@ __global__ void blendGasConservativeStateKernel
     {
         return;
     }
-    const GPU_OPERATOR_REAL initialWeight=GPU_OPERATOR_REAL(energyInitialWeight);
-    const GPU_OPERATOR_REAL stageWeight=GPU_OPERATOR_REAL(energyStageWeight);
+    using ugkwp::transport::stageBlend;
     using Energy = ugkwp::GasEnergyScalar<GasState>;
     constexpr int reviewNs=ugkwp::GasStateTraits<GasState>::speciesCount;
     ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
-    const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight,
-        initialWeight*s.rhoNext[c]+stageWeight*s.rho[c]);
+    const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight);
     GPU_OPERATOR_REAL blendedSpecies[reviewNs>0?reviewNs:1]{};
     if constexpr(reviewNs>0) if(ugkwp::mixtureGasActive(s))
     {
@@ -719,7 +716,10 @@ __global__ void blendGasConservativeStateKernel
             if(!ugkwp::gasFinite(a)||!ugkwp::gasFinite(b))
             {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,!ugkwp::gasFinite(a)?a:b,k,ugkp::diagnostics::Quantity::Density);return;}
             repairable=repairable&&a>=GPU_OPERATOR_R(0)&&b>=GPU_OPERATOR_R(0);
-            sumInitial+=a;sumStage+=b;blendedSpecies[k]=fluxRoundoff.blend(5+k,a,b,stageWeight,initialWeight*a+stageWeight*b);sumBlend+=blendedSpecies[k];
+            sumInitial+=a;
+            sumStage+=b;
+            blendedSpecies[k]=fluxRoundoff.blend(5+k,a,b,stageWeight);
+            sumBlend+=blendedSpecies[k];
             if(!ugkwp::gasFinite(blendedSpecies[k]))
             {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,blendedSpecies[k],k,ugkp::diagnostics::Quantity::Density);return;}
         }
@@ -731,11 +731,11 @@ __global__ void blendGasConservativeStateKernel
             &&fabs(sumInitial-s.rhoNext[c])<=tol*s.rhoNext[c]&&fabs(sumStage-s.rho[c])<=tol*s.rho[c];
 
         if(fabs(sumBlend-blendedDensity)>tol*fabs(blendedDensity))gasCellResidualDiagnostic(s,c,29,sumBlend,blendedDensity);
-        const GPU_OPERATOR_REAL target=blendedDensity
-            +initialWeight*ugkwp::speciesMassDefect<reviewNs>(sumInitial,s.rhoNext[c])
-            +stageWeight*ugkwp::speciesMassDefect<reviewNs>(sumStage,s.rho[c]);
+        const GPU_OPERATOR_REAL target=blendedDensity+stageBlend(
+            ugkwp::speciesMassDefect<reviewNs>(sumInitial,s.rhoNext[c]),
+            ugkwp::speciesMassDefect<reviewNs>(sumStage,s.rho[c]),stageWeight);
         constexpr GPU_OPERATOR_REAL eps=std::numeric_limits<GPU_OPERATOR_REAL>::epsilon();
-        const GPU_OPERATOR_REAL bound=GPU_OPERATOR_R(8*reviewNs)*eps*(fabs(initialWeight*s.rhoNext[c])+fabs(stageWeight*s.rho[c]));
+        const GPU_OPERATOR_REAL bound=GPU_OPERATOR_R(8*reviewNs)*eps*fabs(blendedDensity);
         if(!ugkwp::gasFinite(target)){gasCellResidualDiagnostic(s,c,29,target,blendedDensity);repairable=false;}
         if(sumBlend!=target&&(!repairable||fabs(sumBlend-target)>bound))gasCellResidualDiagnostic(s,c,29,sumBlend,target);
         if(repairable&&fabs(sumBlend-target)<=bound&&sumBlend!=target)
@@ -753,23 +753,14 @@ __global__ void blendGasConservativeStateKernel
         }
 
     }
-    const GPU_OPERATOR_REAL blendedMomentumX=fluxRoundoff.blend(1,s.rhoUxNext[c],s.rhoUx[c],stageWeight,
-        initialWeight*s.rhoUxNext[c]+stageWeight*s.rhoUx[c]);
-    const GPU_OPERATOR_REAL blendedMomentumY=fluxRoundoff.blend(2,s.rhoUyNext[c],s.rhoUy[c],stageWeight,
-        initialWeight*s.rhoUyNext[c]+stageWeight*s.rhoUy[c]);
-    const GPU_OPERATOR_REAL blendedMomentumZ=fluxRoundoff.blend(3,s.rhoUzNext[c],s.rhoUz[c],stageWeight,
-        initialWeight*s.rhoUzNext[c]+stageWeight*s.rhoUz[c]);
-    Energy blendedEnergy=s.rhoE[c];
-    {
-        if (!(s.rhoENext[c]==s.rhoE[c]
-            && energyInitialWeight+energyStageWeight==GPU_OPERATOR_R(1)))
-            blendedEnergy=Energy(energyInitialWeight)*s.rhoENext[c]+Energy(energyStageWeight)*s.rhoE[c];
-    }
-    blendedEnergy=fluxRoundoff.blend(4,s.rhoENext[c],s.rhoE[c],Energy(stageWeight),blendedEnergy);
+    const GPU_OPERATOR_REAL blendedMomentumX=fluxRoundoff.blend(1,s.rhoUxNext[c],s.rhoUx[c],stageWeight);
+    const GPU_OPERATOR_REAL blendedMomentumY=fluxRoundoff.blend(2,s.rhoUyNext[c],s.rhoUy[c],stageWeight);
+    const GPU_OPERATOR_REAL blendedMomentumZ=fluxRoundoff.blend(3,s.rhoUzNext[c],s.rhoUz[c],stageWeight);
+    const Energy blendedEnergy=fluxRoundoff.blend(4,s.rhoENext[c],s.rhoE[c],Energy(stageWeight));
     const GPU_OPERATOR_REAL blendedK=s.sstConfigured!=0
-        ?initialWeight*s.rhoKInitial[c]+stageWeight*s.rhoK[c]:GPU_OPERATOR_R(0);
+        ?stageBlend(s.rhoKInitial[c],s.rhoK[c],stageWeight):GPU_OPERATOR_R(0);
     const GPU_OPERATOR_REAL blendedOmega=s.sstConfigured!=0
-        ?initialWeight*s.rhoOmegaInitial[c]+stageWeight*s.rhoOmega[c]:GPU_OPERATOR_R(0);
+        ?stageBlend(s.rhoOmegaInitial[c],s.rhoOmega[c],stageWeight):GPU_OPERATOR_R(0);
     const double outputs[7]={double(blendedDensity),double(blendedMomentumX),double(blendedMomentumY),double(blendedMomentumZ),double(blendedEnergy),double(blendedK),double(blendedOmega)};
     for(int k=0;k<7;++k)if(!ugkwp::gasFinite(outputs[k]))
     {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,outputs[k],k);return;}

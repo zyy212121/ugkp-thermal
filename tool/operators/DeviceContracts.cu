@@ -58,7 +58,13 @@ __host__ __device__ Result evaluate(int i) {
     explicitStageSource(R(1),R(.125),hstep,p,d);
     const R predicted=advanceExcess(R(1),p,d,R(.125),R(.125),hstep,R(1),hstep,R(0));
     const bool stage=stiff?(d==R(2)&&predicted==R(.5)):(d==0&&predicted==R(.625));
-    const bool valid=stage && atBound==floorAfter && h.valid && left==-right && scale[0]>=0 && scale[0]<=1
+    const R a=R(1+i%17901)*R(.001);
+    const R b=R(1+i%10107)*R(.005);
+    const R weight=i%3==0?R(.25):(i%3==1?R(.5):R(2)/R(3));
+    const R blended=stageBlend(a,b,weight);
+    const bool interpolation=stageBlend(a,a,weight)==a
+        && blended>=fmin(a,b) && blended<=fmax(a,b);
+    const bool valid=interpolation && stage && atBound==floorAfter && h.valid && left==-right && scale[0]>=0 && scale[0]<=1
         && h.wallEnergy*(temperature-wall)>=0 && std::isfinite(r) && r>0;
     return {scale[0],left,right,co,h.wallEnergy,particle+h.wallEnergy,r,source.omegaProduction,valid};
 }

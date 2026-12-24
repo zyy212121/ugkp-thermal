@@ -14,7 +14,10 @@ def foam(folder, name, body, kind="dictionary"):
 
 
 def create(root, n, *, bits=32, steady=False, shape=(48, 4, 2), variant="smooth",
-           wall="slip", flux="HLLC", integrator="Euler", diffusion=1., speed=50., adaptive=False):
+           wall="slip", flux="HLLC", integrator="Euler", diffusion=1., speed=50., adaptive=False,
+           steps=40, dt=1e-7):
+    if steps < 1 or not math.isfinite(dt) or dt <= 0:
+        raise ValueError("positive count and physical time step required")
     if n < 1 or min(shape) < 1:
         raise ValueError("positive species and cell counts required")
     if steady and adaptive:
@@ -57,16 +60,16 @@ application {"gasUGKPSteady" if steady else "gasUGKP"};
 startFrom startTime;
 startTime 0;
 stopAt endTime;
-endTime {"40" if steady else "4e-6"};
-deltaT {"1" if steady else "1e-7"};
+endTime {steps if steady else format(steps * dt, ".15g")};
+deltaT {1 if steady else dt};
 writeControl timeStep;
-writeInterval 40;
+writeInterval {steps};
 writeFormat binary;
 writePrecision 17;
 writeCompression off;
 timeFormat general;
 timePrecision 17;
-logInterval 10;
+logInterval {max(1, steps // 4)};
 adjustTimeStep {"yes" if adaptive else "no"};
 runTimeModifiable no;
 """)
@@ -220,11 +223,11 @@ boundaryField
                        stderr=subprocess.STDOUT, check=True)
 
 
-def create_fixed_window(root, n, *, steady=False, **options):
-    create(root, n, steady=steady, **options)
+def create_fixed_window(root, n, *, steady=False, steps=40, **options):
+    create(root, n, steady=steady, steps=steps, **options)
     if steady:
         with (root/"constant/scheme").open("a") as out:
-            out.write("\nsteadyGas { minimumIterations 40; }\n")
+            out.write(f"\nsteadyGas {{ minimumIterations {steps}; }}\n")
 
 
 if __name__ == "__main__":

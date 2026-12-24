@@ -29,6 +29,8 @@ PROFILES = {
     "muscl": {"muscl": True},
     "rk2": {"integrator": "SSPRK2"},
     "rk3": {"integrator": "SSPRK3", "muscl": True},
+    "rk3Mass": {"integrator": "SSPRK3", "variant": "step", "wall": "lowRe",
+                "steps": 2496, "dt": 1e-8, "shape": (96, 9, 6)},
     "sstRK2": {"integrator": "SSPRK2", "wall": "wallFunction", "adaptive": True},
     "sstRK3": {"integrator": "SSPRK3", "wall": "lowRe", "adaptive": True, "muscl": True,
                "variant": "step", "diffusion": 10000.},
@@ -61,7 +63,7 @@ def run(root, binary, n, bits, steady, profile, shape=None):
     if options.get("adaptive"):
         if not math.isclose(float(check["time"]), 4e-6, rel_tol=1e-12):
             raise ValueError("adaptive run stopped before its end time")
-    elif not re.search(r"UGKP_REPRO step=40\b", text):
+    elif not re.search(rf"UGKP_REPRO step={options.get('steps', 40)}\b", text):
         raise ValueError("missing last step")
     check["sites"] = sorted(set(map(int, re.findall(r"\bsite=(\d+)", text))))
     if n > 1 and not check["yChange"] > 0:
@@ -88,7 +90,7 @@ def main():
     with (root/"audit.jsonl").open("w") as out:
         for profile in args.profiles or PROFILES:
             if not args.profiles:
-                if args.steady and (PROFILES[profile].get("adaptive") or profile in ("reactor", "parcels")):
+                if args.steady and (PROFILES[profile].get("adaptive") or profile in ("reactor", "parcels", "rk3Mass")):
                     continue
                 if args.n < 2 and profile == "reactor":
                     continue

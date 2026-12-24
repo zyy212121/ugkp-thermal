@@ -326,7 +326,6 @@ template<class GasHostState>
 int blendGasRungeKuttaStage
 (
     GasHostState* s,
-    const double initialWeight,
     const double stageWeight,
     const bool nativeRefinement=false
 )
@@ -336,7 +335,6 @@ int blendGasRungeKuttaStage
     blendGasConservativeStateKernel<<<cellGrid, block, 0, s->gasCaptureStream>>>
     (
         s->deviceState,
-        initialWeight,
         stageWeight, nativeRefinement
     );
     cudaError_t err = cudaGetLastError();
@@ -441,7 +439,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
     if (s->hostGasTimeIntegrator == 2)
     {
 
-        return blendGasRungeKuttaStage(s, static_cast<double>(0.5), static_cast<double>(0.5), nativeRefinement);
+        return blendGasRungeKuttaStage(s,0.5,nativeRefinement);
     }
     if (s->hostGasTimeIntegrator != 3)
     {
@@ -449,7 +447,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
         return 1;
     }
 
-    if (blendGasRungeKuttaStage(s, static_cast<double>(0.75), static_cast<double>(0.25), nativeRefinement) != 0)
+    if (blendGasRungeKuttaStage(s,0.25,nativeRefinement) != 0)
     {
         return 1;
     }
@@ -457,13 +455,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
     {
         return 1;
     }
-    return blendGasRungeKuttaStage
-    (
-        s,
-        static_cast<double>(1.0)/static_cast<double>(3.0),
-        static_cast<double>(2.0)/static_cast<double>(3.0),
-        nativeRefinement
-    );
+    return blendGasRungeKuttaStage(s,2./3.,nativeRefinement);
 }
 
 template<class GasHostState>

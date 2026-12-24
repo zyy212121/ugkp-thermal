@@ -202,6 +202,32 @@ static void viscousTransfer()
     }
 }
 
+static void stageInterpolation() {
+    using ugkwp::transport::stageBlend;
+    std::mt19937 gen(91267);
+    std::uniform_real_distribution<R> mantissa(R(.5),R(1));
+    for(R weight:{R(.25),R(.5),R(2)/R(3)}) {
+        for(int i=0;i<20000;++i) {
+            const R sign=i%2?R(-1):R(1);
+            const R a=std::ldexp(sign*mantissa(gen),int(gen()%201)-100);
+            const R b=std::ldexp(mantissa(gen),int(gen()%201)-100);
+            CHECK(stageBlend(a,a,weight)==a);
+            const R value=stageBlend(a,b,weight);
+            const L expected=(1-L(weight))*a+L(weight)*b;
+            CHECK(std::isfinite(value) && value>=std::min(a,b) && value<=std::max(a,b));
+            CHECK(std::abs(L(value)-expected)<=2*eps*(std::abs(L(a))+b));
+        }
+        const R tiny=std::numeric_limits<R>::denorm_min();
+        CHECK(stageBlend(tiny,tiny,weight)==tiny);
+        const R high=std::numeric_limits<R>::max();
+        for(R a:{high,-high}) {
+            const R value=stageBlend(a,-a,weight);
+            CHECK(std::isfinite(value) && std::abs(L(value)-(1-2*L(weight))*a)<=2*eps*high);
+            CHECK(stageBlend(a,a,weight)==a);
+        }
+    }
+}
+
 static void sstStage() {
     using namespace ugkwp::transport;
     std::mt19937 gen(68192);
@@ -252,8 +278,8 @@ static void sstStage() {
             return advanceExcess(x,p,d,R(.001),R(.001),dt,R(1),dt,R(0));
         };
         const R x=R(1),b=advance(advance(x));
-        const R rk2=(x+b)/R(2);
-        const R rk3=(x+R(2)*advance((R(3)*x+b)/R(4)))/R(3);
+        const R rk2=stageBlend(x,b,R(.5));
+        const R rk3=stageBlend(x,advance(stageBlend(x,b,R(.25))),R(2)/R(3));
         const L a=-2*L(dt),s=1+a+a*a/2;
         CHECK(std::abs(rk2-(.25L+.75L*s))<=8*eps);
         CHECK(std::abs(rk3-(.25L+.75L*(s+a*a*a/6)))<=8*eps);
@@ -261,6 +287,7 @@ static void sstStage() {
 }
 
 static void transport() {
+    stageInterpolation();
     sstStage();
     viscousTransfer();
     using namespace ugkwp::transport;
