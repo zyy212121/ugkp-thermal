@@ -3,6 +3,68 @@
 #include "gasStencilDiagnostics.cuh"
 #include "GpuCellNeighbour.cuh"
 
+// Read the face geometry and addressing once per group of components.
+// Each row has the same neighbourhood. The limiter is the minimum of
+// their candidate factors, including the dependent component.
+template<int Width,class GasState>
+__device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int count,
+    int first,GPU_OPERATOR_REAL& joint)
+{
+    using R=GPU_OPERATOR_REAL;
+    using Geometry=std::remove_cv_t<std::remove_reference_t<decltype(s.Cx[0])>>;
+    R centre[Width],lower[Width],upper[Width];
+    #pragma unroll
+    for(int row=0;row<Width;++row) {
+        const int index=(first+row)*s.nCells+c;
+        centre[row]=s.gasSpecies.rho[index]/s.rho[c];
+        if(!gasProducerScalarValid(s,c,centre[row],30063))return false;
+        lower[row]=upper[row]=centre[row];
+    }
+    for(int i=0;i<count;++i) {
+        const int f=s.cellFaceId[start+i];
+        if(!first) {
+            if(!gasStencilFaceCouplingValid(s,c,f))return false;
+            if((f<s.nInternalFaces || isPeriodicFace(s,f))
+                && !gasStencilFaceCellsValid(s,c,f))return false;
+        }
+        const int nei=coupledFaceNeighbour(s,f);
+        const int other=nei>=0 ? (c==s.faceOwner[f]?nei:s.faceOwner[f]) : -1;
+        const bool fixed=nei<0 && s.riemannBoundaryKind[f]==0 && s.gasSpecies.compositionBoundaryFixed[f];
+        #pragma unroll
+        for(int row=0;row<Width;++row) {
+            const int k=first+row;
+            R adjacent=centre[row];
+            if(other>=0)adjacent=s.gasSpecies.rho[k*s.nCells+other]/s.rho[other];
+            else if(fixed)adjacent=s.gasSpecies.boundaryMassFraction[k*s.nFaces+f];
+            if(!gasProducerScalarValid(s,c,adjacent,30064))return false;
+            lower[row]=fmin(lower[row],adjacent);
+            upper[row]=fmax(upper[row],adjacent);
+        }
+    }
+    R gx[Width],gy[Width],gz[Width];
+    #pragma unroll
+    for(int row=0;row<Width;++row) {
+        const int index=(first+row)*s.nCells+c;
+        gx[row]=s.gasSpecies.gradX[index];
+        gy[row]=s.gasSpecies.gradY[index];
+        gz[row]=s.gasSpecies.gradZ[index];
+    }
+    for(int i=0;i<count;++i) {
+        const int f=s.cellFaceId[start+i];
+        Geometry cx,cy,cz;periodicMappedCellCentre(s,f,c,cx,cy,cz);
+        const R dx=R(s.faceCx[f]-cx),dy=R(s.faceCy[f]-cy),dz=R(s.faceCz[f]-cz);
+        #pragma unroll
+        for(int row=0;row<Width;++row) {
+            const R q=centre[row];
+            const R predicted=q+gx[row]*dx+gy[row]*dy+gz[row]*dz;
+            if(!gasProducerScalarValid(s,c,predicted,30065))return false;
+            if(s.gasLimiter!=0)updateConfiguredGasLimiter(s.gasLimiter,q,predicted,lower[row],upper[row],joint);
+            updateBarthLimiter(q,predicted,R(0),R(1),joint);
+        }
+    }
+    return true;
+}
+
 template<class GasState>
 __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeRefinement)
 {
@@ -12,46 +74,12 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
             GPU_OPERATOR_REAL joint=GPU_OPERATOR_R(1.0);
             const int start=s.cellPlaneStart[c],count=s.cellPlaneCount[c];
             if(!gasStencilRangeValid(s,c,start,count))return false;
-            for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
-            {
-                const int index=k*s.nCells+c;
-                const GPU_OPERATOR_REAL yc=s.gasSpecies.rho[index]/s.rho[c];
-                if(!gasProducerScalarValid(s,c,yc,30063))return false;
-                GPU_OPERATOR_REAL ymin=yc,ymax=yc;
-                for(int i=0;i<count;++i)
-                {
-                    const int f=s.cellFaceId[start+i];
-                    if(k==0)
-                    {
-                        if(!gasStencilFaceCouplingValid(s,c,f))return false;
-                        if((f<s.nInternalFaces || isPeriodicFace(s,f))
-                            && !gasStencilFaceCellsValid(s,c,f))return false;
-                    }
-                    const int nei=coupledFaceNeighbour(s,f);
-                    GPU_OPERATOR_REAL adjacent=yc;
-                    if(nei>=0)
-                    {
-                        const int other=c==s.faceOwner[f]?nei:s.faceOwner[f];
-                        adjacent=s.gasSpecies.rho[k*s.nCells+other]/s.rho[other];
-                    }
-                    else if(s.riemannBoundaryKind[f]==0 && s.gasSpecies.compositionBoundaryFixed[f])
-                        adjacent=s.gasSpecies.boundaryMassFraction[k*s.nFaces+f];
-                    if(!gasProducerScalarValid(s,c,adjacent,30064))return false;
-                    ymin=fmin(ymin,adjacent);ymax=fmax(ymax,adjacent);
-                }
-                for(int i=0;i<count;++i)
-                {
-                    const int f=s.cellFaceId[start+i];
-
-                    using Geometry=std::remove_cv_t<std::remove_reference_t<decltype(s.Cx[0])>>;
-                    Geometry cx,cy,cz;periodicMappedCellCentre(s,f,c,cx,cy,cz);
-                    const GPU_OPERATOR_REAL predicted=yc+s.gasSpecies.gradX[index]*GPU_OPERATOR_R(s.faceCx[f]-cx)
-                        +s.gasSpecies.gradY[index]*GPU_OPERATOR_R(s.faceCy[f]-cy)+s.gasSpecies.gradZ[index]*GPU_OPERATOR_R(s.faceCz[f]-cz);
-                    if(!gasProducerScalarValid(s,c,predicted,30065))return false;
-                    if(s.gasLimiter!=0)updateConfiguredGasLimiter(s.gasLimiter,yc,predicted,ymin,ymax,joint);
-                    updateBarthLimiter(yc,predicted,GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0),joint);
-                }
-            }
+            constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
+            constexpr int width=N<=8 ? N : 4;
+            for(int first=0;first<N-N%width;first+=width)
+                if(!limitSpeciesRows<width>(s,c,start,count,first,joint))return false;
+            if constexpr(N%width!=0)
+                if(!limitSpeciesRows<N%width>(s,c,start,count,N-N%width,joint))return false;
             if(!gasProducerScalarValid(s,c,joint,30061))return false;
             s.gasSpecies.limiter[c]=clampRange(finiteOr(joint,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0));
         }
