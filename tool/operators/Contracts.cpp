@@ -102,12 +102,17 @@ static void policy() {
     CHECK(ugkwp::courantRefreshDue(-1,10));
     CHECK(ugkwp::courantRefreshDue(10,10));
     using namespace ugkwp::transport;
-    for (int mask=0;mask<32;++mask) {
-        const Regime r{bool(mask&1),bool(mask&2),bool(mask&4),bool(mask&8),mask&16?1:37};
+    using ugkwp::gaswall::WallFamily;
+    for(auto family:{WallFamily::LowRe,WallFamily::WallFunction,WallFamily::BoundaryLayer,
+                     WallFamily::CompressibleWallFunction})
+    for (int mask=0;mask<16;++mask) {
+        const Regime r{bool(mask&1),family,bool(mask&2),bool(mask&4),mask&8?1:37};
+        const bool volume=family!=WallFamily::BoundaryLayer;
         Policy p{};
         CHECK(!r.resolve(.45,r.defaultDiffusionNumber(),r.donorSupported(),p));
-        CHECK(p.limitSstOutflow==((mask&7)==7));
-        CHECK((p.diffusionWeight>0)==((mask&27)==27));
+        CHECK(p.limitSstOutflow==(volume&&(mask&3)==3));
+        CHECK((p.diffusionWeight>0)==(volume&&(mask&13)==13));
+        CHECK(r.correctionSupported()==(volume && r.sst && (!r.adaptive || (r.euler && r.refresh==1))));
         CHECK(!r.resolve(.3,0.,0,p));
         CHECK(!p.limitSstOutflow && p.diffusionWeight==0.);
         CHECK(bool(r.resolve(.3,1.,0,p))==!r.diffusionSupported());

@@ -12,9 +12,9 @@ struct GasTimeStepControls {
     Foam::scalar maximumTimeStepGrowth=Foam::GpuSchedulingConfiguration{}.maxDeltaTGrowth;
 };
 inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region,
-    GasTimeStepControls& controls, bool sst, bool lowRe, int integrator)
+    GasTimeStepControls& controls, bool sst, ugkwp::gaswall::WallFamily wall, int integrator)
 {
-    const ugkwp::transport::Regime regime{sst,lowRe,integrator==1,
+    const ugkwp::transport::Regime regime{sst,wall,integrator==1,
         controls.adjustTimeStep,int(controls.courantUpdateInterval)};
     const auto& scheme=startupScheme(time);
     Foam::scalar diffusion=regime.defaultDiffusionNumber();
@@ -23,15 +23,14 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
     scheme.read("gasTimeStep","limitSstOutflow",donor,"transportPolicy",region);
     if (const char* error=regime.resolve(controls.maxCo,diffusion,donor,controls.transport))
         FatalErrorInFunction << error << Foam::exit(Foam::FatalError);
-    const bool eligible=regime.sst && regime.donorSupported() && regime.diffusionSupported();
+    const bool eligible=regime.correctionSupported();
     Foam::word integration(eligible&&!explicitNumber?"semiImplicit":"explicit");
     scheme.read("gasTimeStep","diffusionIntegration",integration,"transportPolicy",region);
     if(integration!="explicit" && integration!="semiImplicit")
         FatalErrorInFunction<<"unknown gasTimeStep.diffusionIntegration "<<integration<<Foam::exit(Foam::FatalError);
     controls.transport.parabolicCorrection=integration=="semiImplicit";
-    if(controls.transport.parabolicCorrection && (explicitNumber || !sst ||
-        (regime.adaptive && !eligible)))
-        FatalErrorInFunction<<"semiImplicit needs SST with a fixed clock or adaptive Euler lowRe, "
+    if(controls.transport.parabolicCorrection && (explicitNumber || !eligible))
+        FatalErrorInFunction<<"semiImplicit needs lowRe or wallFunction SST and a fixed clock or adaptive Euler with per-step Courant, "
             <<"without an explicit maxDiffusionNumber"<<Foam::exit(Foam::FatalError);
     if (ugkp::precision::compiledBits==32 && diffusion>0
         && (!(float(controls.transport.diffusionWeight)>0)
@@ -56,12 +55,14 @@ inline GasTimeStepControls readGasTimeStepControls(const Foam::Time& time,
     return c;
 }
 inline GasTimeStepControls physicalGasTimeControls(const Foam::Time& time,
-    const Foam::word& region,bool sst,bool lowRe,int integrator)
+    const Foam::word& region,bool sst,int wallTreatment,int integrator)
 {
     GasTimeStepControls c;
-    if (sst && lowRe && readAdaptiveSwitch(time.controlDict(),false)) c.courantUpdateInterval=1;
+    const auto wall=ugkwp::gaswall::WallFamily(wallTreatment);
+    const ugkwp::transport::Regime defaults{sst,wall,integrator==1,readAdaptiveSwitch(time.controlDict(),false),1};
+    if (defaults.defaultDiffusionNumber()>0) c.courantUpdateInterval=1;
     c=readGasTimeStepControls(time,region,c);
-    resolveGasTransport(time,region,c,sst,lowRe,integrator);
+    resolveGasTransport(time,region,c,sst,wall,integrator);
     return c;
 }
 }}

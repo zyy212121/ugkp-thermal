@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../gasWall/WallFamily.H"
 #include <cmath>
 #include <limits>
 
@@ -27,11 +28,21 @@ struct Policy
 
 struct Regime
 {
-    bool sst, lowRe, euler, adaptive;
+    bool sst;
+    gaswall::WallFamily wall;
+    bool euler,adaptive;
     int refresh;
 
-    bool donorSupported() const { return sst && lowRe && euler; }
-    bool diffusionSupported() const { return lowRe && adaptive && refresh == 1; }
+    bool volumeClosure() const
+    {
+        return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall));
+    }
+    bool donorSupported() const { return sst && volumeClosure() && euler; }
+    bool diffusionSupported() const { return volumeClosure() && adaptive && refresh==1; }
+    bool correctionSupported() const
+    {
+        return sst && volumeClosure() && (!adaptive || (euler && diffusionSupported()));
+    }
     double defaultDiffusionNumber() const
     {
         return sst && diffusionSupported() ? 1. : 0.;
@@ -42,11 +53,11 @@ struct Regime
         if (donor != 0 && donor != 1)
             return "gasTimeStep.limitSstOutflow must be 0 or 1";
         if (donor && !donorSupported())
-            return "gasTimeStep.limitSstOutflow needs Euler and lowRe SST";
+            return "gasTimeStep.limitSstOutflow needs Euler SST with lowRe or wallFunction";
         if (!std::isfinite(diffusion) || diffusion < 0)
             return "gasTimeStep.maxDiffusionNumber must be finite and nonnegative";
         if (diffusion > 0 && !diffusionSupported())
-            return "diffusion control needs lowRe walls, adjustTimeStep yes and courantUpdateInterval 1";
+            return "diffusion control needs lowRe or wallFunction, adjustTimeStep yes and courantUpdateInterval 1";
         const double weight = diffusion > 0 ? co / diffusion : 0.;
         if (diffusion > 0 && (!(weight > 0) || !std::isfinite(weight)))
             return "invalid ratio of maxCo to maxDiffusionNumber";
