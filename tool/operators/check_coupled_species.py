@@ -208,6 +208,55 @@ def check_chmt(root, eps):
     return audit
 
 
+def differences(before, after, ids=None):
+    change = np.abs(after-before)
+    norm = float(np.abs(before).sum())
+    index = int(change.argmax()) if change.size else None
+    maximum = float(change[index]) if change.size else 0.
+    relative = float(change.sum()/norm) if norm else (0. if not maximum else None)
+    where = index if ids is None or index is None else int(ids[index])
+    return dict(maxAbs=maximum, maxAbsIndex=where if maximum else None, relativeL1=relative,
+                referenceMax=float(np.abs(before).max()) if change.size else 0.)
+
+
+def particle_table(path):
+    def exact_id(token):
+        value = int(token)
+        require(0 <= value < 2**64, f"bad particle id in {path}")
+        return value
+
+    with path.open() as stream:
+        names = next(csv.reader([stream.readline()]))
+        require(names[:5] == ["id", "status", "state", "cell", "face"]
+                and len(names) == len(set(names)) and "mass" in names, f"bad particle header in {path}")
+        dtype = np.dtype([(key, "u8" if key == "id" else "i8" if i < 5 else "f8")
+                          for i, key in enumerate(names)])
+        start = stream.tell()
+        if not stream.read(1):
+            return np.empty(0, dtype=dtype)
+        stream.seek(start)
+        data = np.loadtxt(stream, delimiter=",", dtype=dtype, converters={0: exact_id}, ndmin=1)
+    data.sort(order="id")
+    ids = data["id"]
+    require(np.all(ids[1:] != ids[:-1]), f"duplicate particle id in {path}")
+    for key in names[5:]:
+        require(np.isfinite(data[key]).all(), f"nonfinite particle {key} in {path}")
+    return data
+
+
+def compare_particles(old, new, audit):
+    if not old.exists() and not new.exists():
+        return
+    require(old.exists() and new.exists(), "unpaired particle output")
+    first, second = particle_table(old), particle_table(new)
+    require(first.dtype == second.dtype, "particle columns differ")
+    for key in first.dtype.names[:5]:
+        require(np.array_equal(first[key], second[key]), f"particle {key} differs")
+    audit.update(matchedParticles=len(first),
+                 particleChanges={key: differences(first[key], second[key], first["id"])
+                                  for key in first.dtype.names[5:]})
+
+
 def compare_chmt(reference, trial, eps, audit):
     """A different coupling interval changes the physical problem even at the same end time."""
     other = check_chmt(reference, eps)
@@ -238,11 +287,8 @@ def compare_chmt(reference, trial, eps, audit):
             if key in ("cell", "gas_face", "face", "time", "radiation_time", "interval_s"):
                 require(np.array_equal(before, after), f"{label} differs")
                 continue
-            change = np.abs(after-before)
-            norm = float(np.abs(before).sum())
-            maximum = float(change.max())
-            relative = float(change.sum()/norm) if norm else (0. if not maximum else None)
-            changes[label] = dict(maxAbs=maximum, relativeL1=relative)
+            changes[label] = differences(before, after, first.get("gas_face"))
+    compare_particles(a/("particles"+left), b/("particles"+right), audit)
     audit.update(reference=str(reference), fieldChanges=changes)
 
 
@@ -253,7 +299,7 @@ if __name__ == "__main__":
     parser.add_argument("--region", default="fluid")
     parser.add_argument("--species", type=int)
     parser.add_argument("--restart-reference", type=Path, metavar="CHMT_OUTPUT",
-                        help="compare accepted fields and matched exchange intervals to a continuous CHMT run")
+                        help="compare accepted fields, particle IDs and matched exchange intervals to a continuous CHMT run")
     parser.add_argument("--reports", action="store_true",
                         help="check solver convergence in log.CHT or log.CHMT beside the case")
     args = parser.parse_args()
