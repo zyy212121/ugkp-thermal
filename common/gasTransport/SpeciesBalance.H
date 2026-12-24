@@ -76,16 +76,39 @@ UGKWP_GAS_HD inline void projectDiffusiveFlux(
 }
 
 template<class R,int N>
+UGKWP_GAS_HD inline bool projectedDiffusionStep(
+    const R (&y)[N],const R (&mobility)[N],const R (&fluxDefect)[N],R length,
+    R (&jump)[N]) noexcept
+{
+    R weightedFlux=0,weight=0,resistance[N];
+    for(int k=0;k<N;++k){
+        if(!(mobility[k]>R(0)))return false;
+        resistance[k]=length/mobility[k];
+        weightedFlux+=resistance[k]*fluxDefect[k];
+        weight+=resistance[k]*y[k];
+    }
+    if(!(weight>R(0))||!std::isfinite(weightedFlux)||!std::isfinite(weight))return false;
+    const R drift=weightedFlux/weight;
+    for(int k=0;k<N;++k)
+        jump[k]=resistance[k]*std::fma(-y[k],drift,fluxDefect[k]);
+    return true;
+}
+
+template<class R>
+UGKWP_GAS_HD inline R limitSpeciesChange(R y,R change,R alpha) noexcept
+{
+    if(change < -y)return std::min(alpha,-y/change);
+    if(change > R(1)-y)return std::min(alpha,(R(1)-y)/change);
+    return alpha;
+}
+
+template<class R,int N>
 UGKWP_GAS_HD inline R limitSpeciesSlope(const R (&centre)[N],int carrier,
     R (&slope)[N],R (&face)[N]) noexcept
 {
     closeSpeciesTotal(slope,carrier,R(0));
     R alpha=1;
-    for(int k=0;k<N;++k){
-        const R change=slope[k];
-        if(change < -centre[k])alpha=std::min(alpha,-centre[k]/change);
-        else if(change>R(1)-centre[k])alpha=std::min(alpha,(R(1)-centre[k])/change);
-    }
+    for(int k=0;k<N;++k)alpha=limitSpeciesChange(centre[k],slope[k],alpha);
     if(alpha<R(1))alpha=std::nextafter(alpha,R(0));
     for(int k=0;k<N;++k)face[k]=std::fma(alpha,slope[k],centre[k]);
     closeSpeciesTotal(face,largestSpecies(face),R(1));

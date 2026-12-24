@@ -235,6 +235,57 @@ template<int N> void permeation(double damkohler=.35){
     std::cout<<"permeable/reactive fp="<<8*sizeof(R)<<" N="<<N<<" Da="<<damkohler<<" PASS\n";
 }
 
+template<int N> void counterDiffusion(){
+    auto work=std::make_unique<WallWorkspace<R,N,M>>();
+    WallInput<R,N> in;
+    WallModelConfig<R> cfg;
+    cfg.model=BoundaryLayerModel::EquilibriumOde;
+    cfg.nodes=8;cfg.stretch=2;cfg.maxIterations=100;
+    cfg.relativeTolerance=R(1e-8);cfg.absoluteTolerance=R(1e-10);
+    SpeciesThermoData<R> species[N]{};
+    R coefficients[3*N]{};
+    in.model.thermo={species,coefficients,3*N};
+    in.model.molecularPrandtl=R(.72);
+    in.model.viscosity=R(6e-5);
+    in.temperature=R(350);in.pressure=R(8e5);
+    in.normal[1]=1;in.matchingDistance=R(.0007);in.ownerDistance=R(.00035);
+    for(int k=0;k<N;++k){
+        in.matching.massFraction[k]=R(2*(1+k))/R(N*(N+1));
+        species[k].coefficientOffset=3*k;
+        species[k].molarMass=R(.028+k*.001);
+        species[k].minTemperature=1;species[k].maxTemperature=6000;
+        coefficients[3*k]=R(1300+k*50);
+        coefficients[3*k+2]=R(100000*k);
+    }
+    for(double ratio:{1.,10.,100.})
+    for(double speed:{0.,600.,1600.})
+    for(double net:{-.001,0.,.001})
+    for(double flux:{-.0002,.0002}){
+        in.matching.velocity[0]=R(speed);in.matching.temperature=R(1900);
+        for(int k=0;k<N;++k)in.model.diffusivity[k]=R(2e-5*std::pow(ratio,double(k)/(N-1)));
+        in.massFlux[0]=R(flux+net);in.massFlux[N-1]=R(-flux);
+        WallOutput<R,N> out;
+        WallStatus status;
+        if(!evaluateEquilibriumOdeWallLayer(in,cfg,*work,out,status)||status.code!=WallCode::Success){
+            std::cerr<<"N="<<N<<" ratio="<<ratio<<" u="<<speed<<" net="<<net
+                <<" flux="<<flux<<" residual="<<status.residual<<'\n';
+            throw std::runtime_error("prescribed wall diffusion");
+        }
+        double sum=0;
+        for(int k=0;k<N;++k){
+            if(!(out.traceMassFraction[k]>=0&&out.traceMassFraction[k]<=1))
+                throw std::runtime_error("counterdiffusion trace");
+            sum+=out.traceMassFraction[k];
+            if(!(std::abs(out.matchingSpeciesFlux[k]-in.massFlux[k])<=cfg.absoluteTolerance+cfg.relativeTolerance))
+                throw std::runtime_error("counterdiffusion balance");
+        }
+        near(R(sum),1,1,"trace closure");
+        if(!std::isfinite(out.conductiveHeatFlux)||!std::isfinite(out.traction[0]))
+            throw std::runtime_error("counterdiffusion energy");
+    }
+    std::cout<<"counterdiffusion fp="<<8*sizeof(R)<<" N="<<N<<" PASS\n";
+}
+
 template<int N> void suction(){
     static_assert(N>=3);
     auto work=std::make_unique<WallWorkspace<R,N,M>>();
@@ -285,6 +336,7 @@ template<int N> void suction(){
 }
 }
 int main(){
+    counterDiffusion<2>();counterDiffusion<3>();counterDiffusion<5>();
     suction<3>();suction<5>();
     run<1>();run<2>();run<3>();run<5>();
     permeation<2>();permeation<3>();permeation<5>();

@@ -40,6 +40,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
     using Column=OdeColumn<Team,M,Row>;
     constexpr int K=N-1;
     const bool reacting=src.model.mode==GasMode::MixtureChemistry;
+    const bool useProjectedStep=N>2&&!reacting&&!src.suctionReference;
     if(cfg.model!=BoundaryLayerModel::EquilibriumOde||(!reacting&&src.model.mode!=GasMode::MixtureFrozen)
         ||src.adiabatic||!original.trialStorageComplete)return false;
     for(int k=0;k<N;++k)
@@ -83,7 +84,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             if(i==0||i>=n)continue;
             const double ya=w.y[i-1],yb=w.y[i],ds=yb-ya;
             LayerPoint<double,N> lo,hi;
-            LayerFlux<double,N> f;IntervalMobility<double> mobility{};
+            LayerFlux<double,N> f;IntervalMobility<double,N> mobility{};
             if(!pointState<true>(in,c,ctx,l,lo,false,ya)||!pointState<true>(in,c,ctx,r,hi,false,yb)
                 ||!applyEquilibriumViscosity(in,c,ctx,ya,lo)||!applyEquilibriumViscosity(in,c,ctx,yb,hi)
                 ||!layerFlux<true>(in,c,ctx,lo,hi,ds,f,ya,yb,false,&mobility)
@@ -100,7 +101,18 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 p.flux[s]=f.species[s];
                 valid=valid&&gasFinite(f.species[s]);
             }
-            for(int j=0;j<K;++j){
+            if(useProjectedStep){
+                double y[N],residual[N],jump[N];
+                for(int s=0;s<N;++s){
+                    y[s]=(lo.Y[s]+hi.Y[s])*.5;
+                    residual[s]=p.flux[s]-in.massFlux[s];
+                }
+                const bool projected=projectedDiffusionStep(y,mobility.component,residual,ds,jump);
+                for(int j=0;j<K;++j){
+                    const int s=ctx.independent[j];
+                    p.r.dy[j]=projected?jump[s]:d*residual[s];
+                }
+            }else for(int j=0;j<K;++j){
                 const int s=ctx.independent[j];
                 p.r.source[j]=reacting?volume*lo.source[s]:0;
                 p.r.dy[j]=d*(p.flux[s]-p.r.source[j]);
@@ -163,6 +175,9 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 local=max(local,abs(d));rest-=d;
             }
             local=max(local,abs(rest));
+            if(!reacting&&!src.suctionReference&&local<=tolerance)
+                for(int s=0;s<N;++s)
+                    local=max(local,double(abs(R(a[n-1].flux[s])-src.massFlux[s])));
         }
         if(!team.all(gasFinite(R(local))))return false;
         const double defect=team.maximum(R(local));
@@ -235,7 +250,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             return true;
         }
         const bool slow=2*(it+1)>=c.maxIterations&&defect*defect>previous*tolerance;
-        if(!reacting&&N>2&&(defect>=previous||slow))return false;
+        if(!reacting&&N>2&&slow)return false;
         const bool hadBlockStep=block;
         if(reacting&&(defect>=previous||slow)){
             if(block&&defect>=previous&&previous>=older)return false;
@@ -249,8 +264,8 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         if(!(estimate>=0&&gasFinite(estimate)&&gasFinite(heat)))return false;
         double change[K],g[K];
         for(int j=0;j<K;++j){
-            change[j]=(sum.y*imposed[j]-sum.dy[j])/(1-sum.y*slope);
-            g[j]=imposed[j]+slope*change[j];
+            change[j]=useProjectedStep?-sum.dy[j]:(sum.y*imposed[j]-sum.dy[j])/(1-sum.y*slope);
+            g[j]=useProjectedStep?0:imposed[j]+slope*change[j];
         }
         if(reacting&&!block){
             bool feasible=true;
@@ -290,8 +305,20 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             p.u+=block?cx*w.delta[i][0]+cy*w.delta[i][1]:z.dm+z.m*estimate;
             p.t+=block?w.delta[i][2]:z.dh-z.h*heat;
             double total=0;
+            double scale=1;
+            if(useProjectedStep){
+                double sumY=0,sumStep=0;
+                for(int j=0;j<K;++j){
+                    const double step=change[j]+z.dy[j];
+                    scale=limitSpeciesChange(p.y[j],step,scale);
+                    sumY+=p.y[j];
+                    sumStep+=step;
+                }
+                scale=limitSpeciesChange(1-sumY,-sumStep,scale);
+                if(scale<1)scale*=.5;
+            }
             for(int j=0;j<K;++j){
-                p.y[j]+=block?w.delta[i][3+j]:change[j]+z.dy[j]-z.y*g[j];
+                p.y[j]+=block?w.delta[i][3+j]:scale*(change[j]+z.dy[j]-z.y*g[j]);
                 valid=valid&&p.y[j]>=0;
                 total+=p.y[j];
             }

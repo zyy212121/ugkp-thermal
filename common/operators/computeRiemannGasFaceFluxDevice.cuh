@@ -1078,13 +1078,12 @@ __device__ bool computeRiemannGasFaceFluxDevice
             GPU_OPERATOR_REAL localD[Ns],diffusionRho,diffusionNut,diffusionT;
             ugkwp::gasFaceSpeciesTransportProperties(s,f,own,nei,left,right,IncludeTurbulence,
                 localD,diffusionRho,diffusionNut,diffusionT);
-            bool diffusionEvaluated=false;
             if(!ugkwp::correctedSpeciesDiffusion
             (
                 Y,gradArea,diffusionRho,localD,diffusionNut,s.gasSpecies.turbulentSchmidt,
-                diffusionT,s.gasSpecies.thermo,diffusion,enthalpyFlux,nativeRefinement,&diffusionEvaluated
+                diffusionT,s.gasSpecies.thermo,diffusion,enthalpyFlux
             ))
-            {ugkwp::gasRecordFaceFailure(s,f,!nativeRefinement&&!diffusionEvaluated?ugkwp::GasTransportCode::InvalidStorage:ugkwp::GasTransportCode::InvalidThermodynamics);return false;}
+            {ugkwp::gasRecordFaceFailure(s,f,!nativeRefinement?ugkwp::GasTransportCode::InvalidStorage:ugkwp::GasTransportCode::InvalidThermodynamics);return false;}
             for(int k=0;k<Ns;++k)speciesFlux[k]+=diffusion[k];
             energyFlux+=enthalpyFlux/area;
         }

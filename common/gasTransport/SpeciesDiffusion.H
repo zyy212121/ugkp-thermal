@@ -37,12 +37,10 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
     const Real (&massFraction)[Ns], const Real (&gradNormalArea)[Ns],
     Real density, const Real* molecularD, Real eddyViscosity, Real schmidt,
     Real temperature, const SpeciesThermoView<TableReal,Ns>& thermo,
-    Real (&flux)[Ns], Real& enthalpyFlux, const bool trialEligibility=false, bool* evaluated=nullptr
+    Real (&flux)[Ns], Real& enthalpyFlux, Real* componentMobility=nullptr
 )
 {
     using namespace ugkp::diagnostics;
-    (void)trialEligibility;
-    if(evaluated)*evaluated=false;
     if(!gasFinite(density)||!gasFinite(eddyViscosity)||!gasFinite(schmidt)||schmidt==Real(0)) {
         gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,(!gasFinite(density)||!gasFinite(eddyViscosity)||!gasFinite(schmidt))?Code::NonFinite:Code::ZeroDenominator,-1,!gasFinite(density)?density:(!gasFinite(eddyViscosity)?eddyViscosity:schmidt),!gasFinite(density)?Quantity::Density:(!gasFinite(eddyViscosity)?Quantity::Unspecified:Quantity::Denominator));
         return false;
@@ -61,7 +59,9 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
             return false;
         }
         sumY+=massFraction[k];
-        raw[k]=-density*(D+turbulentD)*gradNormalArea[k];
+        const Real mobility=density*(D+turbulentD);
+        if(componentMobility)componentMobility[k]=mobility;
+        raw[k]=-mobility*gradNormalArea[k];
         sumRaw+=raw[k];
     }
     const Real tolerance=Real(64*Ns)*std::numeric_limits<Real>::epsilon();
@@ -77,7 +77,6 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
             return false;
         }
         enthalpyFlux=0;
-        if(evaluated)*evaluated=true;
         return true;
     }
     Real energy=0,reference=0;
@@ -90,6 +89,7 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
         else energy=std::fma(values.h-reference,flux[k],energy);
     }
     if(!gasFinite(energy)){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,-1,energy);return false;}
-    enthalpyFlux=energy;if(evaluated)*evaluated=true;return true;
+    enthalpyFlux=energy;
+    return true;
 }
 }

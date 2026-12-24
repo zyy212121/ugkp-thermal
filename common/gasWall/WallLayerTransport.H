@@ -378,8 +378,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF void
     const R domega=left.z>0&&right.z>0?(centered?centeredDerivative(left.omega,p.omega,right.omega,leftSpacing,hr):(right.omega-left.omega)/length):-R(2)*dz/(p.z*p.z*p.z);
     applySstGradients(in,y,du0,du1,dv,dk,domega,p);
 }
-template<class R> struct IntervalMobility {
-    R momentum,species;
+template<class R,int N> struct IntervalMobility {
+    R momentum,species,component[N];
 };
 template<class R,int N> struct LayerFlux {
     R species[N]{},momentum[2]{},energy=0,k=0,omega=0;
@@ -396,7 +396,7 @@ template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline R physicalLayerEnergyF
 }
 template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
  const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false,
- IntervalMobility<R>* integral=nullptr){
+ IntervalMobility<R,N>* integral=nullptr){
     if(length==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10011,length);
     const R rho=(a.rho+b.rho)/R(2),nut=(a.nut+b.nut)/R(2),T=(a.T+b.T)/R(2);
     R Y[N],grad[N],diff[N],diffEnthalpy=0;
@@ -414,9 +414,10 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
     R localD[N];for(int j=0;j<N;++j)localD[j]=wallMolecularDiffusivity(in,j,T,in.pressure);
     static_assert(!Integral||(N>=2&&!AllowSst));
     if constexpr(!Integral||N!=2){
-        bool diffusionAvailable=false;
-        const bool diffusionValid=correctedSpeciesDiffusion<false>(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
-        if(!diffusionAvailable||!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
+        const bool diffusionValid=correctedSpeciesDiffusion<false>(
+            Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,
+            Integral?integral->component:nullptr);
+        if(!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
     }
     const R muA=a.mu+a.rho*a.nut,muB=b.mu+b.rho*b.nut;
     const R mu=transportConductance(muA,muB);
@@ -438,9 +439,10 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
                 const int j=ctx.independent[0];
                 diff[j]=-mobility*grad[j];
                 diff[1-j]=-diff[j];
-                *integral={mu,mobility};
+                integral->momentum=mu;integral->species=mobility;
             }else if constexpr(Integral){
-                *integral={mu,transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt)};
+                integral->momentum=mu;
+                integral->species=transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt);
             }
             if(throughflow){
                 speciesBias=mobility>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility))

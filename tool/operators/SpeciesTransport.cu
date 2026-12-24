@@ -21,7 +21,7 @@ void require(bool condition,const char* what,int i){
 }
 
 template<int N> struct Output {
-    R y[N],face[N],gradient[N],d[N],j[N],flux[N],h,t,rho,nut,energy,recovered,scale;
+    R y[N],face[N],gradient[N],jump[N],d[N],j[N],flux[N],h,t,rho,nut,energy,recovered,scale;
     int valid;
 };
 
@@ -54,7 +54,9 @@ __global__ void exercise(Output<N>* results){
     const int selected=largestSpecies(v.y);
     limitSpeciesSlope(v.y,selected,slope,v.face);
     closeSpeciesTotal(v.gradient,selected,R(0));
-    ok=ok&&correctedSpeciesDiffusion(v.y,v.gradient,v.rho,v.d,v.nut,R(.75),v.t,table,v.j,v.h);
+    R mobility[N];
+    ok=ok&&correctedSpeciesDiffusion(v.y,v.gradient,v.rho,v.d,v.nut,R(.75),v.t,table,v.j,v.h,mobility);
+    ok=ok&&projectedDiffusionStep(v.y,mobility,v.j,R(.125),v.jump);
     const R flow=R(i%23-11)/R(17);
     for(int k=0;k<N;++k)v.flux[k]=v.face[k]*flow+v.j[k];
     closeSpeciesTotal(v.flux,largestSpecies(v.face),flow);
@@ -115,6 +117,8 @@ void verify(){
             const long double a=-v.rho*(v.d[k]+v.nut/.75L)*v.gradient[k];
             const long double j=a-v.y[k]*raw;
             require(std::abs(j-v.j[k])<=32*eps*scaleJ,"diffusion law",i);
+            const long double m=v.rho*(v.d[k]+v.nut/.75L);
+            require(m*std::abs(8.L*v.jump[k]+v.gradient[k])<=32*N*eps*scaleJ,"inverse diffusion",i);
             const long double hk=(1200+64*k)*t+(k+1)*t*t/128+(65536-8192*k);
             h+=hk*j;scaleH+=std::abs(hk)*scaleJ;
         }
@@ -135,6 +139,8 @@ void verify(){
 
 int main(){
     using namespace ugkwp;
+    R y[]={R(.5),R(.25),R(.25)},mobility[]={R(1),R(0),R(2)},residual[]={R(1),R(-1),R(0)},step[3]{};
+    require(!projectedDiffusionStep(y,mobility,residual,R(1),step),"zero component mobility",0);
     const R tiny=std::numeric_limits<R>::min(),huge=std::numeric_limits<R>::max();
     for(R m:{tiny,R(1),huge}){
         const R bound=inventoryOutflowScale(m/R(2),m,m,m,6);
