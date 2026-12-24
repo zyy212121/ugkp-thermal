@@ -84,9 +84,9 @@ __device__ bool sstSourcesForCell(const GasState& s,int c,GPU_OPERATOR_REAL divU
 // Gradients are live up to the common face flux and the local source read.
 // The low-Re Euler budget then reuses these six cell arrays for the two donor
 // fractions and four split sources. It never writes a neighbour's storage.
-// A separate launch provides the grid-wide barrier before the read-only gather.
+// The gas divergence kernel supplies the grid barrier and gathers both scalars.
 // The other paths keep their original single sweep and gradient lifetime.
-enum class SstSweep { Direct, Budget, Gather };
+enum class SstSweep { Direct, Budget };
 
 template<class GasState, SstSweep sweep=SstSweep::Direct>
 __global__ void applySstFluxAndSourceKernel
@@ -137,6 +137,7 @@ __global__ void applySstFluxAndSourceKernel
     GPU_OPERATOR_REAL fluxK = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL fluxOmega = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL volumeFlux = GPU_OPERATOR_R(0.0);
+    R massRate=0;
     const int start = s.cellPlaneStart[c];
     const int count = s.cellPlaneCount[c];
     if(!gasStencilRangeValid(s,c,start,count))return;
@@ -161,20 +162,18 @@ __global__ void applySstFluxAndSourceKernel
         const R kFlux=s.sstPhiRhoK[f], omegaFlux=s.sstPhiRhoOmega[f];
         if constexpr (sweep==SstSweep::Budget)
         {
-            fluxK+=fmax(-apertureSign*kFlux,R(0));
-            fluxOmega+=fmax(-apertureSign*omegaFlux,R(0));
-        }
-        else if constexpr (sweep==SstSweep::Gather)
-        {
-            fluxK+=apertureSign*ugkwp::transport::directedFlux(kFlux,own,nei,s.gradKX);
-            fluxOmega+=apertureSign*ugkwp::transport::directedFlux(omegaFlux,own,nei,s.gradOmegaX);
+            // The lower-bound inventory moves with the already limited
+            // gas mass flux. Only the excess can be consumed by an edge.
+            const R mass=s.gasPhiRho[f];
+            massRate+=apertureSign*mass;
+            fluxK+=fmax(-apertureSign*ugkwp::transport::excessFlux(kFlux,mass,s.sstKMin),R(0));
+            fluxOmega+=fmax(-apertureSign*ugkwp::transport::excessFlux(omegaFlux,mass,s.sstOmegaMin),R(0));
         }
         else
         {
             fluxK+=apertureSign*kFlux;
             fluxOmega+=apertureSign*omegaFlux;
         }
-        if constexpr (sweep!=SstSweep::Gather)
         {
             R absoluteVolumeFlux=s.gasPhiRho[f]/sstFaceDensity(s,f);
             if(moving)
@@ -200,25 +199,24 @@ __global__ void applySstFluxAndSourceKernel
 
     const R physicalDt=R(dt);
     R sourceK, sourceOmega, decayK=0, decayOmega=0;
-    if constexpr (sweep==SstSweep::Gather)
-    {
-        sourceK=s.gradKY[c]; decayK=s.gradKZ[c];
-        sourceOmega=s.gradOmegaY[c]; decayOmega=s.gradOmegaZ[c];
-    }
-    else
-    {
-        const R divU=volumeFlux/clampMin(oldVolume,OfSmall);
-        if(!sstSourceTermsForCell(s,c,divU,sourceK,sourceOmega,decayK,decayOmega))return;
-    }
+    const R divU=volumeFlux/clampMin(oldVolume,OfSmall);
+    if(!sstSourceTermsForCell(s,c,divU,sourceK,sourceOmega,decayK,decayOmega))return;
     if constexpr (sweep==SstSweep::Budget)
     {
-        // Apply the same old/new volume convention as the ALE inventory floor.
+        // Reserve destruction of the floor on the transported mass, in
+        // old-volume units. The consumer uses the final continuity result.
         const R rho=clampMin(s.rho[c],s.rhoMin);
+        const R after=clampMin(s.rho[c]+physicalDt*(massRate/oldVolume),
+            s.rhoMin*(newVolume/oldVolume));
+        if(!gasProducerScalarValid(s,c,massRate,30053)
+            || !gasProducerScalarValid(s,c,after,30053)
+            || !gasProducerScalarValid(s,c,R(1)+physicalDt*decayK,30024)
+            || (!constrainedOmega && !gasProducerScalarValid(s,c,R(1)+physicalDt*decayOmega,30100)))return;
         const R kScale=ugkwp::transport::implicitDonor<R>(s.rhoK[c],sourceK,decayK,
-            rho*s.sstKMin,physicalDt,oldVolume,fluxK);
+            rho*s.sstKMin,after*s.sstKMin,physicalDt,oldVolume,fluxK);
         const R omegaScale=constrainedOmega ? R(1) :
             ugkwp::transport::implicitDonor<R>(s.rhoOmega[c],sourceOmega,decayOmega,
-                rho*s.sstOmegaMin,physicalDt,oldVolume,fluxOmega);
+                rho*s.sstOmegaMin,after*s.sstOmegaMin,physicalDt,oldVolume,fluxOmega);
         if(!gasProducerScalarValid(s,c,kScale,30024)
             || !gasProducerScalarValid(s,c,omegaScale,30100)
             || !gasProducerScalarValid(s,c,fluxK,30024)
@@ -305,3 +303,41 @@ __global__ void applySstFluxAndSourceKernel
         s.rhoOmega[c] = clampMin(nextOmega, rhoOmegaFloor);
     }
 }
+
+// Owned by one cell for the duration of the gas divergence. Every face
+// sees the same donor, including cyclic interfaces in opposite orientation.
+struct SstExcessDivergence
+{
+    using R=GPU_OPERATOR_REAL;
+    R k=0,omega=0;
+    bool fixedOmega=false;
+
+    template<class State>
+    __device__ void face(const State& s,int f,R openSign)
+    {
+        using namespace ugkwp::transport;
+        const int own=s.faceOwner[f],nei=coupledFaceNeighbour(s,f);
+        const R mass=s.gasPhiRho[f];
+        k+=openSign*directedFlux(excessFlux(s.sstPhiRhoK[f],mass,s.sstKMin),own,nei,s.gradKX);
+        omega+=openSign*directedFlux(excessFlux(s.sstPhiRhoOmega[f],mass,s.sstOmegaMin),own,nei,s.gradOmegaX);
+        fixedOmega=fixedOmega||(f>=s.nInternalFaces&&s.riemannBoundaryKind[f]==2);
+    }
+
+    template<class State>
+    __device__ bool publish(State& s,int c,R dt,R before,R after,R ratio,R scale)const
+    {
+        const R oldRho=clampMin(before,s.rhoMin),newRho=clampMin(after,s.rhoMin);
+        const R lowerK=newRho*s.sstKMin,lowerOmega=newRho*s.sstOmegaMin;
+        const R nextK=ugkwp::transport::advanceExcess<R>(
+            s.rhoK[c],s.gradKY[c],s.gradKZ[c],oldRho*s.sstKMin,lowerK,dt,ratio,scale,k);
+        const R nextOmega=fixedOmega?s.rhoOmega[c]*ratio:ugkwp::transport::advanceExcess<R>(
+            s.rhoOmega[c],s.gradOmegaY[c],s.gradOmegaZ[c],oldRho*s.sstOmegaMin,lowerOmega,dt,ratio,scale,omega);
+        if(!gasProducerScalarValid(s,c,nextK,30024)||!gasProducerScalarValid(s,c,nextOmega,30100))
+            return false;
+        gasInventoryFloorWarning(s,c,nextK,lowerK,0,2623,27);
+        gasInventoryFloorWarning(s,c,nextOmega,lowerOmega,1,2623,27);
+        s.rhoK[c]=clampMin(nextK,lowerK);
+        s.rhoOmega[c]=clampMin(nextOmega,lowerOmega);
+        return true;
+    }
+};

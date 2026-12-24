@@ -401,7 +401,7 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
 #include "GasCourant.inc"
 #include "GasParabolicCorrection.inc"
 
-template<class GasState>
+template<class GasState,bool LimitedSst=false>
 __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERATOR_TIME stepDt, const bool nativeRefinement=false)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -433,6 +433,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
     GPU_OPERATOR_REAL trial[Ns>0?Ns:1]{};
     GPU_OPERATOR_REAL speciesFluxMagnitude=GPU_OPERATOR_R(0.0);
     bool repairableFlux=true;
+    SstExcessDivergence sst;
 
     constexpr GPU_OPERATOR_REAL roundoff=std::numeric_limits<GPU_OPERATOR_REAL>::epsilon();
     if constexpr(Ns>0)
@@ -498,6 +499,8 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 &&fabs(faceSum-massFlux)<=faceBound;
             speciesFluxMagnitude+=faceMagnitude;
         }
+        if constexpr(LimitedSst)
+            if(s.sstConfigured)sst.face(s,faceI,openSign);
         dRho += openSign*s.gasPhiRho[faceI];
         dRhoUx += openSign*s.gasPhiRhoUx[faceI];
         dRhoUy += openSign*s.gasPhiRhoUy[faceI];
@@ -654,6 +657,8 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             for(int k=0;k<Ns;++k)s.gasSpecies.rho[k*s.nCells+c]=trial[k];
         }
     }
+    if constexpr(LimitedSst)
+        if(s.sstConfigured&&!sst.publish(s,c,GPU_OPERATOR_R(dt),rhoBefore,rhoAfter,densityRatio,scale))return;
     fluxRoundoff.commit(5+(ugkwp::mixtureGasActive(s)?Ns:0));
     s.rho[c]=rhoAfter;
     s.rhoUx[c]=momentumXAfter;s.rhoUy[c]=momentumYAfter;s.rhoUz[c]=momentumZAfter;

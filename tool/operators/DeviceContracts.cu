@@ -30,7 +30,7 @@ __host__ __device__ Result evaluate(int i) {
     const R mass=R((i%19)+1)*R(1.e-10);
     const R dt=R(1.e-8)*(1+i%1031);
     const R out=R(1+i%31);
-    const R scale[]={implicitDonor<R>(R(.25),R(50),R(30),R(1e-9),dt,R(1.e-6),out), w};
+    const R scale[]={implicitDonor<R>(R(.25),R(50),R(30),R(1e-9),R(2e-9),dt,R(1.e-6),out), w};
     const R flux=i%2?out:-out;
     const R left=directedFlux(flux,0,1,scale);
     const R right=directedFlux(-flux,1,0,scale);
@@ -51,7 +51,10 @@ __host__ __device__ Result evaluate(int i) {
         R(1.e-6),R(.0001)*w,R(2000),true,(i&1)?R(.0001):R(0));
     const auto c=ugkwp::defaultSstCoefficientsT<R>();
     const auto source=ugkwp::sstSplitSources<R>(R(1),R(2),R(10),w,R(.15),R(1000),R(900),w,R(.8),R(5),c);
-    const bool valid=h.valid && left==-right && scale[0]>=0 && scale[0]<=1
+    const R floor=R(1e-8), floorAfter=floor*R(2);
+    const R zero=excessFlux(flux*floor,flux,floor);
+    const R atBound=advanceExcess(floor,R(0),R(0),floor,floorAfter,dt,R(.7),R(3),zero);
+    const bool valid=atBound==floorAfter && h.valid && left==-right && scale[0]>=0 && scale[0]<=1
         && h.wallEnergy*(temperature-wall)>=0 && std::isfinite(r) && r>0;
     return {scale[0],left,right,co,h.wallEnergy,particle+h.wallEnergy,r,source.omegaProduction,valid};
 }

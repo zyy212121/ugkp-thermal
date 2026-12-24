@@ -126,15 +126,40 @@ UGKP_STABILITY_HD inline R fraction(R available, R demand, R reserve, bool reser
     return reserve*(available/demand);
 }
 
+// Split the already accepted gas mass flux from the transport of the
+// intensive quantity above its lower bound b. A uniform k=b or omega=b
+// must follow continuity, even when a cell receives and sends mass at once.
+template<class R>
+UGKP_STABILITY_HD inline R excessFlux(R scalarFlux, R massFlux, R b)
+{
+    return scalarFlux-b*massFlux;
+}
+
 template<class R>
 UGKP_STABILITY_HD inline R implicitDonor
 (
-    R stock, R production, R decay, R floor, R dt, R volume, R outflow
+    R stock, R production, R decay, R floorNow, R floorAfterOnOldVolume,
+    R dt, R volume, R outgoingExcess
 )
 {
-    const R available = (stock - (R(1)+dt*decay)*floor) + dt*production;
-    const R demand = dt*(outflow/volume);
+    const R available = (stock-floorNow) + dt*(production-decay*floorAfterOnOldVolume);
+    const R demand = dt*(outgoingExcess/volume);
     return fraction(available, demand, R(1)-R(32)*std::numeric_limits<R>::epsilon(), true);
+}
+
+// Rearrangement of the same implicit destruction equation, using exactly
+// the published mass and ALE ratio. Keep a source-only floor violation
+// visible to the caller. The face limiter cannot repair a local sink.
+template<class R>
+UGKP_STABILITY_HD inline R advanceExcess
+(
+    R stock, R production, R decay, R floorNow, R floorAfter,
+    R dt, R volumeRatio, R fluxScale, R signedExcess
+)
+{
+    const R delta=(stock-floorNow)*volumeRatio + fluxScale*signedExcess
+        + dt*(production*volumeRatio-decay*floorAfter);
+    return floorAfter+delta/(R(1)+dt*decay);
 }
 
 template<class R>

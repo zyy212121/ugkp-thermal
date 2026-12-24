@@ -74,9 +74,11 @@ static void transport() {
         const R stock=floor+std::exp(R(a(gen)*26-14)), q=R(a(gen)*1.e6);
         const R decay=R(a(gen)*200/h);
         const R out=R((stock+q*h)*v/h*(.1+10*a(gen)));
-        const R frac=implicitDonor(stock,q,decay,floor,h,v,out);
+        const R massRatio=R(.1)+R(2)*R(a(gen)), vRatio=R(.1)+R(2)*R(a(gen));
+        const R newBase=floor*massRatio;
+        const R frac=implicitDonor(stock,q,decay,floor,newBase,h,v,out);
         CHECK(std::isfinite(frac) && frac>=0 && frac<=1);
-        const L available=L(stock)+L(h)*q-(1+L(h)*decay)*floor;
+        const L available=L(stock)-floor+L(h)*(q-L(decay)*newBase);
         const L sent=L(h)*frac*out/v;
         CHECK(sent<=std::max(available,L(0))+8*eps*(stock+L(q)*h));
         if(available>2*L(h)*out/v) CHECK(frac==1);
@@ -87,6 +89,18 @@ static void transport() {
         CHECK(directedFlux(-out,0,-1,scale)==-out);
         CHECK(directedFlux(out,0,-1,scale)==out*frac);
 
+        // Independent full-stock balance on moving cells. The accepted
+        // flux includes the part which follows continuity exactly.
+        const R baseAfter=newBase*vRatio;
+        const R value=advanceExcess(stock,q,decay,floor,baseAfter,h,vRatio,h*vRatio/v,-frac*out);
+        const L exact=(L(stock)+L(h)*q+L(newBase)-floor-sent)*vRatio/(1+L(h)*decay);
+        const L mag=((L(stock)+L(h)*q+sent+newBase+floor)*vRatio)/(1+L(h)*decay)+baseAfter;
+        CHECK(std::abs(L(value)-exact)<32*eps*mag);
+        if(available>=0)CHECK(L(value)+32*eps*mag>=baseAfter);
+        const R mass=R(2)*R(a(gen))-R(1);
+        const R mobile=excessFlux(mass*floor,mass,floor);
+        CHECK(mobile==0);
+        CHECK(advanceExcess(floor,R(0),R(0),floor,baseAfter,h,vRatio,h*vRatio/v,mobile)==baseAfter);
         const R w=R(a(gen)), ml=R(a(gen)), mr=R(a(gen));
         const auto e=interpolateEddy(w,ml,mr,R(1000),R(1200),R(.9));
         const R g=conductance(R(.01),R(.03),e,R(700),R(1),R(1.5),R(5));

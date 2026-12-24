@@ -265,8 +265,6 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
                 s->deviceState,dt,nativeRefinement,true,s->transportCounts);
             err=cudaGetLastError();
             if(err!=cudaSuccess){setLastError("SST donor budget launch",err);return 1;}
-            applySstFluxAndSourceKernel<Cell,SstSweep::Gather><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
-                s->deviceState,dt,nativeRefinement,true);
         }
         else
             applySstFluxAndSourceKernel<Cell><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
@@ -278,7 +276,12 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             return 1;
         }
     }
-    applyGasFluxDivergenceByCellKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState, dt, nativeRefinement);
+    if(s->hostTurbulenceModel==3&&s->transportPolicy.limitSstOutflow)
+        applyGasFluxDivergenceByCellKernel<std::remove_pointer_t<decltype(s->deviceState)>,true>
+            <<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement);
+    else
+        applyGasFluxDivergenceByCellKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
+            s->deviceState,dt,nativeRefinement);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {
