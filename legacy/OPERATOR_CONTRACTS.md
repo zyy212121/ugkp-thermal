@@ -88,7 +88,10 @@ python3 tool/operators/verify_species.py "$TEST_ROOT/transient" "$GAS_BINARY" "$
 python3 tool/operators/verify_species.py "$TEST_ROOT/steady" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
 python3 tool/operators/verify_steady_inputs.py "$INPUT_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/check_coupled_species.py "$COUPLED_CASE" --species "$N" --bits "$BITS" --reports
+python3 tool/operators/check_coupled_species.py "$RESUMED_OUTPUT" --bits "$BITS" --restart-reference "$CONTINUOUS_OUTPUT"
 python3 tool/check_source_comments.py --base "$BASE"
 ```
+
+CHMT 比较续算前，保证两次运行采用相同的接触、辐射与输出周期，断点选在共同的已接受窗口末。工具核对终止时间、窗口数、物种顺序、热物性指纹、界面面号与交换区间，随后逐列报告最大绝对差和相对 L1 差。参考列全零且结果有非零项时，相对差留空。各物理量的容限由验证目的决定。
 
 比较 FP32 时使用相同输入、同一 GPU 和交替顺序。分开记录每步耗时、相同物理时间的总耗时、实际步数、异常和守恒。初始化和输出时间单列。自适应计算不能用减少步数替代计时。单个实验的稳定窗口不能代替网格、时间步、材料参数或物理模型验证。

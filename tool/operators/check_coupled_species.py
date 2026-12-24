@@ -94,7 +94,7 @@ def reports(path, audit):
     audit.update(angularSolves=n_dom, windows=n_window, worstResidualRatios=worst, sites=sorted(sites))
 
 
-def check_faces(path, count, expected, audit):
+def exchange_table(path, count):
     with path.open() as stream:
         header = next(csv.reader(stream))
         data = np.loadtxt(stream, delimiter=",", ndmin=2)
@@ -105,7 +105,13 @@ def check_faces(path, count, expected, audit):
     faces = np.column_stack([values["gas_face"], values["face"]])
     require((faces >= 0).all() and np.equal(faces, np.floor(faces)).all()
             and len(np.unique(faces, axis=0)) == count, f"invalid face pairs in {path}")
-    pairs = set(map(tuple, faces))
+    order = np.lexsort((faces[:, 1], faces[:, 0]))
+    return {k: v[order] for k, v in values.items()}
+
+
+def check_faces(path, count, expected, audit):
+    values = exchange_table(path, count)
+    pairs = set(zip(values["gas_face"], values["face"]))
     require(expected is None or pairs == expected, f"inconsistent interface faces in {path}")
     for key, column in values.items():
         if key.endswith("_J"):
@@ -153,12 +159,17 @@ def table(path):
     return data
 
 
-def check_chmt(root, eps):
+def chmt_snapshot(root):
     base = root/"finished" if (root/"finished").is_dir() else root
     accepted = max(base.glob("accepted-*.csv"), key=lambda p: int(p.stem.split("-")[-1]))
     suffix = accepted.name[len("accepted"):]
     with accepted.open() as stream:
         record = next(csv.DictReader(stream))
+    return base, suffix, record
+
+
+def check_chmt(root, eps):
+    base, suffix, record = chmt_snapshot(root)
     gas = table(base/("gas"+suffix))
     mat = table(base/("material"+suffix))
     names = [s[5:] for s in gas if s.startswith("mass_")]
@@ -174,7 +185,7 @@ def check_chmt(root, eps):
     for name, data in mat.items():
         if name.startswith("mass_") or name in ("permeability", "conductivity", "pore_pressure"):
             require(np.all(data >= 0), f"negative {name}")
-    radiation(base/("checkpoint"+accepted.stem[len("accepted"):])/"domWarmStart.bin",
+    radiation(base/("checkpoint"+Path(suffix).stem)/"domWarmStart.bin",
               len(gas["mass"]), audit)
     pairs = None
     for prefix in ("wall-heat", "wall-radiation"):
@@ -197,12 +208,52 @@ def check_chmt(root, eps):
     return audit
 
 
+def compare_chmt(reference, trial, eps, audit):
+    """A different coupling interval changes the physical problem even at the same end time."""
+    other = check_chmt(reference, eps)
+    a, left, meta = chmt_snapshot(reference)
+    b, right, current = chmt_snapshot(trial)
+    require(other["species"] == audit["species"], "gas species order differs")
+    for name in ("accepted_steps", "gas_cells", "material_cells", "interface_faces", "gas_mode", "thermo_hash"):
+        require(meta[name] == current[name], f"snapshot {name} differs")
+    require(float(meta["time"]) == float(current["time"]), "accepted times differ")
+    count = int(meta["interface_faces"])
+    changes = {}
+    for group in ("gas", "material", "mechanics", "wall-heat", "wall-radiation"):
+        old, new = a/(group+left), b/(group+right)
+        if not old.exists() and not new.exists():
+            continue
+        require(old.exists() and new.exists(), f"unpaired {group} output")
+        if group.startswith("wall-"):
+            if not count:
+                continue
+            first, second = exchange_table(old, count), exchange_table(new, count)
+        else:
+            first, second = table(old), table(new)
+        require(list(first) == list(second), f"{group} field order differs")
+        for key, before in first.items():
+            after = second[key]
+            require(before.shape == after.shape, f"{group}/{key} size differs")
+            label = group+"/"+key
+            if key in ("cell", "gas_face", "face", "time", "radiation_time", "interval_s"):
+                require(np.array_equal(before, after), f"{label} differs")
+                continue
+            change = np.abs(after-before)
+            norm = float(np.abs(before).sum())
+            maximum = float(change.max())
+            relative = float(change.sum()/norm) if norm else (0. if not maximum else None)
+            changes[label] = dict(maxAbs=maximum, relativeL1=relative)
+    audit.update(reference=str(reference), fieldChanges=changes)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, nargs="+")
     parser.add_argument("--bits", type=int, choices=[32, 64], required=True)
     parser.add_argument("--region", default="fluid")
     parser.add_argument("--species", type=int)
+    parser.add_argument("--restart-reference", type=Path, metavar="CHMT_OUTPUT",
+                        help="compare accepted fields and matched exchange intervals to a continuous CHMT run")
     parser.add_argument("--reports", action="store_true",
                         help="check solver convergence in log.CHT or log.CHMT beside the case")
     args = parser.parse_args()
@@ -212,6 +263,9 @@ if __name__ == "__main__":
             result = check_chmt(case, epsilon)
         else:
             result = check_cht(case, args.region, epsilon)
+        if args.restart_reference:
+            require("materialCells" in result, "restart reference needs CHMT output")
+            compare_chmt(args.restart_reference, case, epsilon, result)
         if args.reports:
             log = "log.CHMT" if "materialCells" in result else "log.CHT"
             source = case.parent if case.name == "finished" and not (case/log).is_file() else case
