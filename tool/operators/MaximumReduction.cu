@@ -40,8 +40,6 @@ int run(int n,int block,int parts)
     Buffer<MaximumStatus> checked(offset+components);
     Buffer<double> plain(offset+components);
     Buffer<int> status(total);
-    check(cudaMemcpy(in.p,values.data(),total*sizeof(GpuReal),cudaMemcpyHostToDevice));
-    check(cudaMemcpy(status.p,flags.data(),total*sizeof(int),cudaMemcpyHostToDevice));
     cudaStream_t stream;
     check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     cudaGraph_t graph;
@@ -57,9 +55,9 @@ int run(int n,int block,int parts)
             std::reverse(values.begin(),values.end());
             std::fill(flags.begin(),flags.end(),0);
             if(pass==1)flags[3*n+n/2]=4;
-            check(cudaMemcpy(in.p,values.data(),total*sizeof(GpuReal),cudaMemcpyHostToDevice));
-            check(cudaMemcpy(status.p,flags.data(),total*sizeof(int),cudaMemcpyHostToDevice));
         }
+        check(cudaMemcpyAsync(in.p,values.data(),total*sizeof(GpuReal),cudaMemcpyHostToDevice,stream));
+        check(cudaMemcpyAsync(status.p,flags.data(),total*sizeof(int),cudaMemcpyHostToDevice,stream));
         check(cudaGraphLaunch(exec,stream));
         check(cudaStreamSynchronize(stream));
         GpuReal gas[components];MaximumStatus coupled[components];double step[components];
