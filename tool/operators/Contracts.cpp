@@ -14,6 +14,8 @@
 #include "GpuPairedParticleHeat.H"
 #include "gpu/GpuCouplingMath.H"
 #include "gpu/SpecularReflection.H"
+#include "gpu/ThermalFieldOperators.H"
+#include "gpu/SolidThermalMath.H"
 #include "ParticleCaloricHeatResponse.H"
 #include "GpuParticleThermalConsumers.H"
 #include "wall/ParticleContactBudget.H"
@@ -41,6 +43,31 @@ static void check(bool ok, const char* name, int line) {
 #define CHECK(x) check(bool(x), #x, __LINE__)
 static L relative(L x,L y) {
     return std::abs(x-y)/std::max({std::abs(x),std::abs(y),L(1e-30)});
+}
+
+static void thermalSolid() {
+    using namespace ugkp::gpu;
+    const R knots[]={300,420,560,880},rho[]={1800,1560,1280,640},cp[]={1200,1320,1460,1780};
+    ThermalPropertyDeviceTable tables[]={
+        {false,false,false,0,4,knots,rho},{false,false,false,0,4,knots,cp},
+        {true,false,false,R(.3)},{true,false,false,R(.95)}};
+    const auto fields=ThermalCapacity|ThermalConductivity|ThermalEnergy
+                    |ThermalEmissivity|ThermalTemperatureChange;
+    for(R from:{R(300),R(404),R(560),R(644),R(880)})
+    for(R to:{R(300),R(438),R(560),R(644),R(880)}){
+        const auto result=thermalProperties(tables,knots,4,{to,from,fields,from});
+        CHECK(result.status.error==ThermalPropertyError::None);
+        CHECK(result.temperatureChanged==(to!=from));
+        const auto product=[](L x) {return (2400-2*x)*(900+x);};
+        const L secant=(product(from)+4*product((L(from)+L(to))/2)+product(to))/6;
+        CHECK(relative(result.capacity,secant)<6*eps);
+        CHECK(relative(result.energy,secant*(L(to)-L(from)))<6*eps);
+        CHECK(result.conductivity==R(.3) && result.emissivity==R(.95));
+        CHECK(relative(result.relativeChange,std::abs(L(to)-L(from))/std::max(to,from))<2*eps);
+    }
+    CHECK(thermalScalarInterpolation({1,9,R(.25),0},false)==R(7));
+    CHECK(thermalScalarInterpolation({1,9,R(.25),0},true)==R(1)/(R(.75)+R(.25)/R(9)));
+    CHECK(thermalScalarInterpolation({5,2,R(.25),2},true)==R(5));
 }
 
 static void relaxation() {
@@ -532,6 +559,6 @@ int main() {
     surfaceComposition<1>();surfaceComposition<2>();surfaceComposition<3>();surfaceComposition<5>();
     packing();pores<1>();pores<2>();pores<3>();pores<5>();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
-    relaxation();policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
+    thermalSolid();relaxation();policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
     std::cout<<" checks="<<checks<<" PASS\n";
 }

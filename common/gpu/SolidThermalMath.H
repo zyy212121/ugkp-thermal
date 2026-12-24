@@ -3,57 +3,61 @@
 #include <cmath>
 #include "../thermal/SolidEnergyBalance.H"
 #include "FixedGradientBoundary.H"
+#include "../GpuPrecisionTypes.H"
 #ifdef __CUDACC__
 #define UGKP_THERMAL_HD __host__ __device__
 #else
 #define UGKP_THERMAL_HD
 #endif
 namespace ugkp { namespace gpu {
-struct ThermalPropertyTable {
+template<class Real> struct BasicThermalPropertyTable {
     bool constant=false,clamp=false,allowNonpositive=false;
-    double constantValue=0;
+    Real constantValue=0;
     int count=0;
-    const double* temperatures=nullptr;
-    const double* values=nullptr;
+    const Real* temperatures=nullptr;
+    const Real* values=nullptr;
 };
+using ThermalPropertyTable=BasicThermalPropertyTable<double>;
+using ThermalPropertyDeviceTable=BasicThermalPropertyTable<GpuReal>;
 enum class ThermalPropertyError { None,Temperature,Value,Product,Secant };
 struct ThermalPropertyStatus {
     ThermalPropertyError error=ThermalPropertyError::None;
     int property=-1;
-    double temperature=0,value=0;
+    GpuReal temperature=0,value=0;
     unsigned extrapolated=0;
 };
 #include "SolidPropertyInterpolation.H"
-UGKP_THERMAL_HD inline double thermalProduct(double a,double b,ThermalPropertyStatus& status){
-    const double value=a*b;
+UGKP_THERMAL_HD inline GpuReal thermalProduct(GpuReal a,GpuReal b,ThermalPropertyStatus& status){
+    const GpuReal value=a*b;
     if(status.error==ThermalPropertyError::None&&(!std::isfinite(value)||value<=0)){
         status.error=ThermalPropertyError::Product;status.value=value;
     }
     return value;
 }
-using NativeCaloricTable=ThermalPropertyTable;
+using NativeCaloricTable=ThermalPropertyDeviceTable;
 #include "SolidThermalIntegral.H"
-UGKP_THERMAL_HD inline double thermalSecant(const ThermalPropertyTable* tables,const double* knots,int count,
-    double trial,double anchor,ThermalPropertyStatus& status){
+UGKP_THERMAL_HD inline GpuReal thermalSecant(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count,
+    GpuReal trial,GpuReal anchor,ThermalPropertyStatus& status){
     if(trial==anchor)return thermalProduct(thermalProperty(tables[0],anchor,0,status),thermalProperty(tables[1],anchor,1,status),status);
-    const double value=thermalIntegral(tables,knots,count,anchor,trial,status)/(trial-anchor);
+    const GpuReal value=thermalIntegral(tables,knots,count,anchor,trial,status)/(trial-anchor);
     if(status.error==ThermalPropertyError::None&&(!std::isfinite(value)||value<=0)){
         status.error=ThermalPropertyError::Secant;status.temperature=trial;status.value=value;
     }
     return value;
 }
 enum ThermalQueryFields:unsigned { ThermalCapacity=1,ThermalConductivity=2,ThermalEnergy=4,ThermalEmissivity=8,ThermalTemperatureChange=16 };
-struct ThermalPropertyQuery {double trial=0,anchor=0;unsigned fields=ThermalCapacity|ThermalConductivity;double previous=0;};
-struct ThermalPropertyResult {double capacity=0,conductivity=0,energy=0,emissivity=0,relativeChange=0;ThermalPropertyStatus status;bool temperatureChanged=false;};
-UGKP_THERMAL_HD inline ThermalPropertyResult thermalProperties(const ThermalPropertyTable* tables,const double* knots,int count,const ThermalPropertyQuery& query){
+struct ThermalPropertyQuery {GpuReal trial=0,anchor=0;unsigned fields=ThermalCapacity|ThermalConductivity;GpuReal previous=0;};
+struct ThermalPropertyResult {GpuReal capacity=0,conductivity=0,energy=0,emissivity=0,relativeChange=0;ThermalPropertyStatus status;bool temperatureChanged=false;};
+UGKP_THERMAL_HD inline ThermalPropertyResult thermalProperties(const ThermalPropertyDeviceTable* tables,const GpuReal* knots,int count,const ThermalPropertyQuery& query){
     ThermalPropertyResult result;
     if(query.fields&ThermalCapacity)result.capacity=thermalSecant(tables,knots,count,query.trial,query.anchor,result.status);
     if(query.fields&ThermalConductivity)result.conductivity=thermalProperty(tables[2],query.trial,2,result.status);
     if(query.fields&ThermalEnergy)result.energy=thermalIntegral(tables,knots,count,query.anchor,query.trial,result.status);
     if(query.fields&ThermalEmissivity)result.emissivity=thermalProperty(tables[3],query.trial,3,result.status);
     if(query.fields&ThermalTemperatureChange){
-        const double a=std::abs(query.trial),b=std::abs(query.previous);
-        const double maximum=a>b?a:b;
+        const GpuReal a=std::abs(query.trial),b=std::abs(query.previous);
+        const GpuReal maximum=a>b?a:b;
+        result.temperatureChanged=query.trial!=query.previous;
         result.relativeChange=std::abs(query.trial-query.previous)/(maximum>1?maximum:1);
     }
     return result;

@@ -17,7 +17,9 @@ def check_shared(sources):
     families = ("chemistry", "gasBoundary", "gasNumerics", "gasTransport", "gasWall", "operators", "wall")
     files = ("GpuAdvanceSequence.cuh", "GpuGasAdvance.cuh", "GpuCollisionPoolCell.cuh",
              "GpuPoolSelection.cuh", "GpuPairedParticleHeat.H", "GpuParticleCaloric.H",
-             "gpu/GpuCouplingMath.H", "gpu/SpecularReflection.H", "gpu/ThermalInterfaceDeviceView.H",
+             "gpu/ThermalFieldOperators.H", "gpu/ThermalFieldOperators.cu", "gpu/FoamThermalFieldOperators.H",
+             "gpu/SolidThermalMath.H", "gpu/SolidThermalProperties.H", "gpu/SolidThermalProperties.cu",
+             "gpu/SolidThermalConvergence.cuh", "gpu/GpuCouplingMath.H", "gpu/SpecularReflection.H", "gpu/ThermalInterfaceDeviceView.H",
              "gpu/MaximumReduction.cuh", "thermal/SolidEnergyBalance.H", "FoamGasTimeStepControls.H")
     fp32, fp64 = (source / "common" for source in sources)
     paths = set(map(Path, files))
@@ -44,19 +46,19 @@ def main():
     sources = {bits: materialize(ROOT, bits, output) for bits in (32, 64)}
     check_shared(sources.values())
     for bits, source in sources.items():
-        subprocess.run([sys.executable, ROOT / "tool/particle_field_contract.py", "--root", source],
+        subprocess.run([sys.executable, source / "tool/particle_field_contract.py", "--root", source],
                        env=env, check=True)
         for name in ("Contracts", "WallContracts", "WallSpecies", "SpeciesInput"):
             host = output / f"{name.lower()}-{bits}"
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-O2",
-                            "-I", source / "common", ROOT / "tool/operators" / (name + ".cpp"), "-o", host],
+                            "-I", source / "common", source / "tool/operators" / (name + ".cpp"), "-o", host],
                            env=env, check=True)
             subprocess.run([host], env=env, check=True)
         if args.cuda:
             tests = ("DeviceContracts", "MaximumReduction", "DefectGraph", "WedgeFlight", "SpeciesTransport", "ReactingSpecies")
-            paths = [ROOT/"tool/operators"/(name+".cu") for name in tests]
+            paths = [source/"tool/operators"/(name+".cu") for name in tests]
             for name in ("material_response_test", "gas_shear_test"):
-                paths.append(ROOT/"tool/CHMT"/(name+".cu"))
+                paths.append(source/"tool/CHMT"/(name+".cu"))
             for path in paths:
                 device = output / f"{path.stem.lower()}-{bits}"
                 material = (["-DUGKWP_GAS_SPECIES=3", "-I", source/"applications/CHMT", "-I", source]

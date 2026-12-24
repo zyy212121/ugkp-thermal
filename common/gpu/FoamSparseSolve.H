@@ -10,6 +10,7 @@
 #include "Residuals.H"
 #include "PstreamReduceOps.H"
 #include <vector>
+#include <limits>
 #include <algorithm>
 namespace ugkp { namespace gpu {
 
@@ -59,11 +60,14 @@ template<class Operation> inline auto withFoamScalarMatrix(
     Context context{equation,interfaces,equation.mesh().comm(),interfaceCells,scalarField(count,0),scalarField(count,0)};
     SparseCommunication communication;communication.context=&context;
     communication.interfaceCells=interfaceCells.data();communication.interfaceCellCount=int(interfaceCells.size());
-    if(Pstream::parRun())communication.globalSum=[](void* data,double* values,int n){
+    if(Pstream::parRun())communication.globalSum=[](void* data,GpuReal* values,int n){
         const auto& context=*static_cast<Context*>(data);
-        for(int i=0;i<n;++i)reduce(values[i],sumOp<scalar>(),Pstream::msgType(),context.communicator);
+        for(int i=0;i<n;++i)reduce(values[i],sumOp<GpuReal>(),Pstream::msgType(),context.communicator);
     };
-    if(haveInterface)communication.addInterface=[](void* data,const double* x,double* result,int n){
+
+
+
+    if(haveInterface)communication.addInterface=[](void* data,const GpuReal* x,GpuReal* result,int n){
         auto& context=*static_cast<Context*>(data);auto& input=context.input;auto& output=context.output;
         for(int c:context.cells){input[c]=x[c];output[c]=result[c];}
         context.equation.initMatrixInterfaces(context.equation.boundaryCoeffs(),context.interfaces,input,output,0);
@@ -82,7 +86,7 @@ template<class Operation> inline auto withFoamScalarMatrix(
 }
 inline Foam::solverPerformance solveFoamScalarMatrix(
     Foam::fvScalarMatrix& equation,const Foam::dictionary& dictionary,SparseConjugateGradient& solver,
-    const SparseDeviceLduValues* resident=nullptr,double* deviceSolution=nullptr) {
+    const SparseDeviceLduValues* resident=nullptr,GpuReal* deviceSolution=nullptr) {
     using namespace Foam;
     auto& temperature=const_cast<volScalarField&>(equation.psi());
     ConjugateGradientControls controls;
@@ -91,7 +95,7 @@ inline Foam::solverPerformance solveFoamScalarMatrix(
     controls.tolerance=dictionary.lookupOrDefault<scalar>("tolerance",1e-6);
     controls.relativeTolerance=dictionary.lookupOrDefault<scalar>("relTol",0);
     controls.normalizationSmall=solverPerformance::small_;
-    controls.singularSmall=solverPerformance::vsmall_;
+    controls.singularSmall=std::max(GpuReal(solverPerformance::vsmall_),std::numeric_limits<GpuReal>::min());
     const auto report=withFoamScalarMatrix(equation,[&](const SparseLduView& matrix,const SparseCommunication& communication){
         return resident?solver.solveResidentLdu(matrix,*resident,deviceSolution,controls,communication)
             :solver.solveLdu(matrix,temperature.primitiveFieldRef().begin(),controls,communication);
