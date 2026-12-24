@@ -128,17 +128,21 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
         }
     }
     using CellState=std::remove_pointer_t<decltype(s->deviceState)>;
-    if (s->hostTurbulenceModel==0) {
-        computeGasGradientLimiterKernel<CellState,true><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
-    } else {
-        computeGasGradientLimiterKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
+    const bool laminar=s->hostTurbulenceModel==0;
+    const bool mixture=ugkwp::mixtureGasActive(*s);
+    const bool independentSpecies=ugkwp::GasStateTraits<CellState>::speciesCount>1 && mixture;
+    if(laminar || independentSpecies || s->hostGasReconstruction==1) {
+        if(laminar)
+            computeGasGradientLimiterKernel<CellState,true><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
+        else
+            computeGasGradientLimiterKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
+        err=cudaGetLastError();
+        if(err!=cudaSuccess) {
+            setLastError("computeGasGradientLimiterKernel launch",err);
+            return 1;
+        }
     }
-    err=cudaGetLastError();
-    if (err!=cudaSuccess) {
-        setLastError("computeGasGradientLimiterKernel launch",err);
-        return 1;
-    }
-    if (s->hostTurbulenceModel!=0 && !gradientsReady) {
+    if (!laminar && !gradientsReady) {
         computeGasEddyViscosityKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState);
         err=cudaGetLastError();
         if (err!=cudaSuccess) {
@@ -150,10 +154,20 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
     {
         return 0;
     }
-    const int firstFace=s->hostGasReconstruction==0?s->nInternalFaces:0;
-    const int interiorGrid=firstFace>0?1+(firstFace-1)/faceBlock:0;
-    const int generalGrid=firstFace?boundaryGrid:faceGrid;
     const auto launchFaces=[&](auto interior,auto general){
+        int firstFace=0,interiorGrid=0;
+        if(s->hostGasReconstruction==0 && s->nInternalFaces>0){
+            ugkp::gpu::KernelResources resources;
+            err=ugkp::gpu::kernelResources(interior,faceBlock,0,resources);
+            if(err!=cudaSuccess)return;
+            const int wave=resources.multiprocessors*resources.blocksPerMultiprocessor;
+            const int blocks=1+(s->nInternalFaces-1)/faceBlock;
+            if(wave>0 && (blocks>wave || boundaryGrid==0)){
+                firstFace=s->nInternalFaces;
+                interiorGrid=blocks;
+            }
+        }
+        const int generalGrid=firstFace?boundaryGrid:faceGrid;
         if(interiorGrid>0){
             interior<<<interiorGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement,0);
             err=cudaGetLastError();
@@ -164,7 +178,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             err=cudaGetLastError();
         }
     };
-    withGasFaceKernels<CellState>(s->hostTurbulenceModel,ugkwp::mixtureGasActive(*s),launchFaces);
+    withGasFaceKernels<CellState>(s->hostTurbulenceModel,mixture,launchFaces);
     if (err != cudaSuccess)
     {
         setLastError("computeGasInternalFaceFluxKernel launch", err);

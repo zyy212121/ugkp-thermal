@@ -5,7 +5,11 @@
 #include "gasTransport/GasResidentInterval.H"
 
 template<bool IncludeTurbulence,ugkwp::FaceThermo Mode,bool UpwindInterior,class GasState>
-__global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATOR_TIME requestedDt, const bool nativeRefinement,const int firstFace)
+__global__ void
+#if defined(__maxnreg__)
+__maxnreg__(sizeof(GPU_OPERATOR_REAL)==sizeof(float) ? 128 : 255)
+#endif
+computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATOR_TIME requestedDt, const bool nativeRefinement,const int firstFace)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;

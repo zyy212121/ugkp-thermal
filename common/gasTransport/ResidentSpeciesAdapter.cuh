@@ -102,9 +102,12 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
         if (!replacing)
         {
         ALLOC_SHARED(rho,species*cells); ALLOC_SHARED(initial,species*cells);
-        ALLOC_SHARED(flux,species*faces); ALLOC_SHARED(gradX,species*cells);
-        ALLOC_SHARED(gradY,species*cells); ALLOC_SHARED(gradZ,species*cells);
-        ALLOC_SHARED(limiter,cells); ALLOC_SHARED(boundaryMassFraction,species*faces);
+        ALLOC_SHARED(flux,species*faces);
+        if constexpr(species>1) {
+            ALLOC_SHARED(gradX,species*cells); ALLOC_SHARED(gradY,species*cells);
+            ALLOC_SHARED(gradZ,species*cells); ALLOC_SHARED(limiter,cells);
+        }
+        ALLOC_SHARED(boundaryMassFraction,species*faces);
         ALLOC_SHARED(compositionBoundaryFixed,faces); ALLOC_SHARED(positivityScale,species*cells);
         ALLOC_SHARED(soundSpeed,cells); ALLOC_SHARED(heatCapacity,cells);
         ALLOC_SHARED(gasConstant,cells); ALLOC_SHARED(cellStatus,cells); ALLOC_SHARED(faceStatus,faces);

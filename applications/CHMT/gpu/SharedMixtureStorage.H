@@ -26,9 +26,12 @@ public:
         for(auto& field:candidate.bulk_)field.resize(cells);
         candidate.nut_.assign(cells,0);
         candidate.rhoSpecies_.resize(Ns*cells);candidate.initial_.resize(Ns*cells);
-        candidate.flux_.assign(Ns*faces,0);candidate.gx_.assign(Ns*cells,0);
-        candidate.gy_.assign(Ns*cells,0);candidate.gz_.assign(Ns*cells,0);
-        candidate.limiter_.assign(cells,1);candidate.boundary_.assign(Ns*faces,0);
+        candidate.flux_.assign(Ns*faces,0);
+        if constexpr(Ns>1){
+            candidate.gx_.assign(Ns*cells,0);candidate.gy_.assign(Ns*cells,0);
+            candidate.gz_.assign(Ns*cells,0);candidate.limiter_.assign(cells,1);
+        }
+        candidate.boundary_.assign(Ns*faces,0);
         candidate.boundaryFixed_.assign(faces,0);candidate.positivity_.assign(Ns*cells,1);
         candidate.sound_.resize(cells);candidate.cp_.resize(cells);candidate.gasConstant_.resize(cells);
         candidate.cellStatus_.assign(cells,0);candidate.faceStatus_.assign(faces,0);

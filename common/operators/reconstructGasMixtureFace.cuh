@@ -21,7 +21,7 @@ __device__ bool reconstructGasMixtureFace
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
     if(!gasReconstructionStorageAvailable<Upwind>(s,c,f) || !massFractions || !s.gasSpecies.rho
         || (!Upwind && s.gasReconstruction==1 && (!s.gasSpecies.thermo.species
-            || !s.gasSpecies.limiter || !s.gasSpecies.gradX || !s.gasSpecies.gradY || !s.gasSpecies.gradZ)))
+            || (Ns>1 && (!s.gasSpecies.limiter || !s.gasSpecies.gradX || !s.gasSpecies.gradY || !s.gasSpecies.gradZ)))))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
         return false;
@@ -91,7 +91,8 @@ __device__ bool reconstructGasMixtureFace
             return false;
         }
     }
-    for(int k=0;k<Ns;++k)
+    if constexpr(Ns==1)dy[0]=0;
+    else for(int k=0;k<Ns;++k)
     {
         const int i=k*s.nCells+c;
         dy[k]=s.gasSpecies.limiter[c]

@@ -27,7 +27,7 @@ __device__ inline CoupledSurfaceSample readCoupledSurfaceSample(const SharedGasD
     g.velocity[2]={v.gradUzX[cell],v.gradUzY[cell],v.gradUzZ[cell]};
     for(int s=0;s<Ns;++s){
         w.Y[s]=mixture?v.gasSpecies.rho[s*v.nCells+cell]/w.rho:(s==activeSpecies?1:0);
-        g.Y[s]=mixture?PhysicalVec3{v.gasSpecies.gradX[s*v.nCells+cell],v.gasSpecies.gradY[s*v.nCells+cell],v.gasSpecies.gradZ[s*v.nCells+cell]}:PhysicalVec3{};
+        g.Y[s]=Ns>1&&mixture?PhysicalVec3{v.gasSpecies.gradX[s*v.nCells+cell],v.gasSpecies.gradY[s*v.nCells+cell],v.gasSpecies.gradZ[s*v.nCells+cell]}:PhysicalVec3{};
     }
     sample.flux=readCoupledFaceFlux(v,face,activeSpecies);
     return sample;

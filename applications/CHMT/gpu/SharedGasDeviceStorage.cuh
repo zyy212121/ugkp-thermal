@@ -488,8 +488,11 @@ private:
 #define ALLOC(Owner,Field,N) if(!allocateSpecies(Owner,sp.Field,(N))){error=fault_.message;return false;}
         if(mixture){
         ALLOC(speciesRho_,rho,Ns*nc);ALLOC(speciesInitial_,initial,Ns*nc);ALLOC(speciesFlux_,flux,Ns*nf);
-        ALLOC(speciesGX_,gradX,Ns*nc);ALLOC(speciesGY_,gradY,Ns*nc);ALLOC(speciesGZ_,gradZ,Ns*nc);
-        ALLOC(speciesLimiter_,limiter,nc);ALLOC(speciesBoundary_,boundaryMassFraction,Ns*nf);ALLOC(speciesScale_,positivityScale,Ns*nc);
+        if constexpr(Ns>1){
+            ALLOC(speciesGX_,gradX,Ns*nc);ALLOC(speciesGY_,gradY,Ns*nc);ALLOC(speciesGZ_,gradZ,Ns*nc);
+            ALLOC(speciesLimiter_,limiter,nc);
+        }
+        ALLOC(speciesBoundary_,boundaryMassFraction,Ns*nf);ALLOC(speciesScale_,positivityScale,Ns*nc);
         ALLOC(compositionFixed_,compositionBoundaryFixed,nf);ALLOC(sound_,soundSpeed,nc);ALLOC(cp_,heatCapacity,nc);ALLOC(r_,gasConstant,nc);
         }
         ALLOC(cellStatus_,cellStatus,nc);ALLOC(faceStatus_,faceStatus,nf);

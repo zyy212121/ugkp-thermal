@@ -5,6 +5,56 @@
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/SpeciesBalance.H"
 
+template<int Width,class GasState>
+__device__ __forceinline__ void accumulateSpeciesGradients(
+    GasState& s,int c,int start,int count,int first,int dependent,GPU_OPERATOR_REAL invV,
+    ugkwp::PureSpeciesStencil& support,GPU_OPERATOR_REAL& sumX,GPU_OPERATOR_REAL& sumY,GPU_OPERATOR_REAL& sumZ)
+{
+    using R=GPU_OPERATOR_REAL;
+    int offset[Width];
+    R centre[Width],gx[Width]{},gy[Width]{},gz[Width]{};
+    #pragma unroll
+    for(int i=0;i<Width;++i){
+        const int row=first+i;
+        offset[i]=(row<dependent?row:row+1)*s.nCells;
+        const R partial=s.gasSpecies.rho[offset[i]+c];
+        support.observeOther(partial);
+        centre[i]=partial/s.rho[c];
+    }
+    for(int i=0;i<count;++i){
+        const int f=s.cellFaceId[start+i],own=s.faceOwner[f],nei=coupledFaceNeighbour(s,f);
+        const R sign=own==c?R(1):R(-1);
+        const R sx=sign*s.Sfx[f],sy=sign*s.Sfy[f],sz=sign*s.Sfz[f];
+        const R w=nei>=0?clampRange(s.faceWeight[f],R(0),R(1)):R(0);
+        const bool fixed=nei<0 && s.riemannBoundaryKind[f]==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0;
+        #pragma unroll
+        for(int j=0;j<Width;++j){
+            R value=centre[j];
+            if(nei>=0){
+                const R a=s.gasSpecies.rho[offset[j]+own],b=s.gasSpecies.rho[offset[j]+nei];
+                support.observeOther(own==c?b:a);
+                value=w*a/s.rho[own]+(R(1)-w)*b/s.rho[nei];
+            }else if(fixed){
+                const int row=first+j;
+                const int k=row<dependent?row:row+1;
+                value=s.gasSpecies.boundaryMassFraction[k*s.nFaces+f];
+                support.observeOther(value);
+            }
+            gx[j]+=sx*value;gy[j]+=sy*value;gz[j]+=sz*value;
+        }
+    }
+    #pragma unroll
+    for(int j=0;j<Width;++j){
+        const int slot=offset[j]+c;
+        s.gasSpecies.gradX[slot]=gx[j]*invV;
+        s.gasSpecies.gradY[slot]=gy[j]*invV;
+        s.gasSpecies.gradZ[slot]=gz[j]*invV;
+        sumX+=s.gasSpecies.gradX[slot];
+        sumY+=s.gasSpecies.gradY[slot];
+        sumZ+=s.gasSpecies.gradZ[slot];
+    }
+}
+
 template<class GasState>
 __global__ void computeGasPrimitiveGradientsKernel
 (
@@ -80,7 +130,7 @@ __global__ void computeGasPrimitiveGradientsKernel
     if (limitEnergy)
         s.gasGradientLimiterT[c]=(tMin<s.Tgas[c] && s.Tgas[c]<tMax)
             ? GPU_OPERATOR_R(1.0) : GPU_OPERATOR_R(0.0);
-    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
+    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 1)
     {
         if (ugkwp::mixtureGasActive(s))
         {
@@ -91,41 +141,11 @@ __global__ void computeGasPrimitiveGradientsKernel
             ugkwp::PureSpeciesStencil support{
                 pureSpecies&&s.gasSpecies.rho[dependent*s.nCells+c]==s.rho[c]?dependent:-1};
             GPU_OPERATOR_REAL sumX=0,sumY=0,sumZ=0;
-            for(int row=0;row<N-1;++row)
-            {
-                const int k=row<dependent?row:row+1;
-                GPU_OPERATOR_REAL gx=GPU_OPERATOR_R(0.0),gy=GPU_OPERATOR_R(0.0),gz=GPU_OPERATOR_R(0.0);
-                const GPU_OPERATOR_REAL partial=s.gasSpecies.rho[k*s.nCells+c];
-                support.observeOther(partial);
-                const GPU_OPERATOR_REAL centre=partial/s.rho[c];
-                for(int i=0;i<count;++i)
-                {
-                    const int f=s.cellFaceId[start+i];
-                    const int own=s.faceOwner[f],nei=coupledFaceNeighbour(s,f);
-                    const GPU_OPERATOR_REAL sign=own==c?GPU_OPERATOR_R(1.0):-GPU_OPERATOR_R(1.0);
-                    GPU_OPERATOR_REAL value=centre;
-                    if(nei>=0)
-                    {
-                        const GPU_OPERATOR_REAL w=clampRange(s.faceWeight[f],GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0));
-                        const auto a=s.gasSpecies.rho[k*s.nCells+own];
-                        const auto b=s.gasSpecies.rho[k*s.nCells+nei];
-                        support.observeOther(own==c?b:a);
-                        value=w*a/s.rho[own]+(GPU_OPERATOR_R(1.0)-w)*b/s.rho[nei];
-                    }
-                    else if(s.riemannBoundaryKind[f]==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0)
-                    {
-                        value=s.gasSpecies.boundaryMassFraction[k*s.nFaces+f];
-                        support.observeOther(value);
-                    }
-                    gx+=sign*s.Sfx[f]*value;gy+=sign*s.Sfy[f]*value;gz+=sign*s.Sfz[f]*value;
-                }
-                s.gasSpecies.gradX[k*s.nCells+c]=gx*invV;
-                s.gasSpecies.gradY[k*s.nCells+c]=gy*invV;
-                s.gasSpecies.gradZ[k*s.nCells+c]=gz*invV;
-                sumX+=s.gasSpecies.gradX[k*s.nCells+c];
-                sumY+=s.gasSpecies.gradY[k*s.nCells+c];
-                sumZ+=s.gasSpecies.gradZ[k*s.nCells+c];
-            }
+            constexpr int width=4,rows=N-1,tail=rows%width;
+            for(int first=0;first<rows-tail;first+=width)
+                accumulateSpeciesGradients<width>(s,c,start,count,first,dependent,invV,support,sumX,sumY,sumZ);
+            if constexpr(tail>0)
+                accumulateSpeciesGradients<tail>(s,c,start,count,rows-tail,dependent,invV,support,sumX,sumY,sumZ);
             s.gasSpecies.gradX[dependent*s.nCells+c]=-sumX;
             s.gasSpecies.gradY[dependent*s.nCells+c]=-sumY;
             s.gasSpecies.gradZ[dependent*s.nCells+c]=-sumZ;

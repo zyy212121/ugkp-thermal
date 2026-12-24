@@ -17,7 +17,8 @@ __device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int
         if(!gasProducerScalarValid(s,c,centre[row],30063))return false;
         lower[row]=upper[row]=centre[row];
     }
-    for(int i=0;i<count;++i) {
+    const bool limitNeighbours=s.gasLimiter!=0;
+    if(limitNeighbours)for(int i=0;i<count;++i) {
         const int f=s.cellFaceId[start+i];
         if(!first) {
             if(!gasStencilFaceCouplingValid(s,c,f))return false;
@@ -48,6 +49,7 @@ __device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int
     }
     for(int i=0;i<count;++i) {
         const int f=s.cellFaceId[start+i];
+        if(!limitNeighbours && !first && !gasStencilFaceCouplingValid(s,c,f))return false;
         Geometry cx,cy,cz;periodicMappedCellCentre(s,f,c,cx,cy,cz);
         const R dx=R(s.faceCx[f]-cx),dy=R(s.faceCy[f]-cy),dz=R(s.faceCz[f]-cz);
         #pragma unroll
@@ -55,7 +57,7 @@ __device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int
             const R q=centre[row];
             const R predicted=q+gx[row]*dx+gy[row]*dy+gz[row]*dz;
             if(!gasProducerScalarValid(s,c,predicted,30065))return false;
-            if(s.gasLimiter!=0)updateConfiguredGasLimiter(s.gasLimiter,q,predicted,lower[row],upper[row],joint);
+            if(limitNeighbours)updateConfiguredGasLimiter(s.gasLimiter,q,predicted,lower[row],upper[row],joint);
             updateBarthLimiter(q,predicted,R(0),R(1),joint);
         }
     }
@@ -65,7 +67,7 @@ __device__ __forceinline__ bool limitSpeciesRows(GasState& s,int c,int start,int
 template<class GasState>
 __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeRefinement)
 {
-    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
+    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 1)
         if(ugkwp::mixtureGasActive(s))
         {
             GPU_OPERATOR_REAL joint=GPU_OPERATOR_R(1.0);
@@ -80,7 +82,7 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
             if(!gasProducerScalarValid(s,c,joint,30061))return false;
             s.gasSpecies.limiter[c]=clampRange(finiteOr(joint,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0));
         }
-    const bool limitEnergy=s.gasReconstruction==2 && !ugkwp::mixtureGasActive(s);
+    if(s.gasReconstruction!=1)return true;
     if (s.gasLimiter == 0)
     {
         s.gasGradientLimiterRho[c] = GPU_OPERATOR_R(1.0);
@@ -88,7 +90,6 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         s.gasGradientLimiterUy[c] = GPU_OPERATOR_R(1.0);
         s.gasGradientLimiterUz[c] = GPU_OPERATOR_R(1.0);
         s.gasGradientLimiterP[c] = GPU_OPERATOR_R(1.0);
-        if (!limitEnergy) s.gasGradientLimiterT[c] = GPU_OPERATOR_R(1.0);
         return true;
     }
     const GPU_OPERATOR_REAL gradients[]={s.gradRhoX[c],s.gradRhoY[c],s.gradRhoZ[c],
@@ -102,7 +103,6 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
     GPU_OPERATOR_REAL uyMin = qc.uy, uyMax = qc.uy;
     GPU_OPERATOR_REAL uzMin = qc.uz, uzMax = qc.uz;
     GPU_OPERATOR_REAL pMin = qc.p, pMax = qc.p;
-    GPU_OPERATOR_REAL tMin = qc.T, tMax = qc.T;
     const int start = s.cellPlaneStart[c];
     const int count = s.cellPlaneCount[c];
     if(!gasStencilRangeValid(s,c,start,count))return false;
@@ -137,17 +137,14 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         uyMin = fmin(uyMin, qf.uy); uyMax = fmax(uyMax, qf.uy);
         uzMin = fmin(uzMin, qf.uz); uzMax = fmax(uzMax, qf.uz);
         pMin = fmin(pMin, qf.p); pMax = fmax(pMax, qf.p);
-        tMin = fmin(tMin, qf.T); tMax = fmax(tMax, qf.T);
     }
     rMin = fmax(rMin, s.rhoMin);
     pMin = fmax(pMin, s.rhoMin);
-    tMin = fmax(tMin, s.TgasMin);
     GPU_OPERATOR_REAL rhoLimiter = GPU_OPERATOR_R(1.0);
     GPU_OPERATOR_REAL uxLimiter = GPU_OPERATOR_R(1.0);
     GPU_OPERATOR_REAL uyLimiter = GPU_OPERATOR_R(1.0);
     GPU_OPERATOR_REAL uzLimiter = GPU_OPERATOR_R(1.0);
     GPU_OPERATOR_REAL pLimiter = GPU_OPERATOR_R(1.0);
-    GPU_OPERATOR_REAL tLimiter = GPU_OPERATOR_R(1.0);
     for (int i = 0; i < count; ++i)
     {
         const int f = s.cellFaceId[start + i];
@@ -160,10 +157,9 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         updateConfiguredGasLimiter(s.gasLimiter, qc.uy, qc.uy + s.gradUyX[c]*dx + s.gradUyY[c]*dy + s.gradUyZ[c]*dz, uyMin, uyMax, uyLimiter);
         updateConfiguredGasLimiter(s.gasLimiter, qc.uz, qc.uz + s.gradUzX[c]*dx + s.gradUzY[c]*dy + s.gradUzZ[c]*dz, uzMin, uzMax, uzLimiter);
         updateConfiguredGasLimiter(s.gasLimiter, qc.p, qc.p + s.gradPx[c]*dx + s.gradPy[c]*dy + s.gradPz[c]*dz, pMin, pMax, pLimiter);
-        updateConfiguredGasLimiter(s.gasLimiter, qc.T, qc.T + s.gradTX[c]*dx + s.gradTY[c]*dy + s.gradTZ[c]*dz, tMin, tMax, tLimiter);
     }
-    const GPU_OPERATOR_REAL limiters[]={rhoLimiter,uxLimiter,uyLimiter,uzLimiter,pLimiter,tLimiter};
-    for(int k=0;k<6;++k)if(!gasProducerScalarValid(s,c,limiters[k],30062))return false;
+    const GPU_OPERATOR_REAL limiters[]={rhoLimiter,uxLimiter,uyLimiter,uzLimiter,pLimiter};
+    for(int k=0;k<5;++k)if(!gasProducerScalarValid(s,c,limiters[k],30062))return false;
     s.gasGradientLimiterRho[c] =
         clampRange(finiteOr(rhoLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
     s.gasGradientLimiterUx[c] =
@@ -174,9 +170,6 @@ __device__ __forceinline__ bool limitGasGradients(GasState& s,int c,bool nativeR
         clampRange(finiteOr(uzLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
     s.gasGradientLimiterP[c] =
         clampRange(finiteOr(pLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
-    if (!limitEnergy)
-        s.gasGradientLimiterT[c] =
-            clampRange(finiteOr(tLimiter, GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0), GPU_OPERATOR_R(1.0));
     return true;
 }
 
