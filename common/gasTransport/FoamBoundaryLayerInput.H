@@ -1,7 +1,7 @@
 #ifndef UGKWP_BOUNDARY_LAYER_INPUT_H
 #define UGKWP_BOUNDARY_LAYER_INPUT_H
 
-#include "fvCFD.H"
+#include "FoamGasDictionary.H"
 #include "../FoamWallSolverControls.H"
 #include "wallPolyPatch.H"
 #include "GpuBackendApi.H"
@@ -82,9 +82,9 @@ class BoundaryLayerInput
     void readSpeciesFlux(const Time& time,const fvMesh& mesh)
     {
         speciesFlux_.assign(speciesNames_.size()*faces_.size(),0.0);
-        if(!isFile(time.path()/time.constant()/"gasWallProperties")) return;
-        IOdictionary properties(IOobject("gasWallProperties",time.constant(),mesh,
-            IOobject::MUST_READ,IOobject::NO_WRITE,false));
+        const auto source=gasDictionarySource("gasWallProperties",time,mesh);
+        if(!isFile(source.objectPath(false)))return;
+        IOdictionary properties(source);
         const dictionary& patches=properties.subDict("patches");
         forAllConstIter(dictionary,patches,iter)
         {

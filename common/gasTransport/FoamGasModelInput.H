@@ -1,7 +1,7 @@
 #ifndef UGKWP_SHARED_GAS_MODEL_INPUT_H
 #define UGKWP_SHARED_GAS_MODEL_INPUT_H
 
-#include "fvCFD.H"
+#include "FoamGasDictionary.H"
 #include "../DiagnosticsHost.H"
 #include "../FoamGasSolverControls.H"
 #include "../gasBoundary/FoamInput.H"
@@ -143,11 +143,7 @@ class SharedGasModelInput
 public:
     SharedGasModelInput(const Time& time,const fvMesh& mesh):mesh_(mesh)
     {
-        const IOobject local("gasModelProperties",time.constant(),mesh,
-            IOobject::MUST_READ,IOobject::NO_WRITE,false);
-        const IOobject shared("gasModelProperties",time.constant(),time,
-            IOobject::MUST_READ,IOobject::NO_WRITE,false);
-        const auto& source=isFile(local.objectPath(false))?local:shared;
+        const auto source=gasDictionarySource("gasModelProperties",time,mesh);
         if(!isFile(source.objectPath(false))) return;
         try
         {
