@@ -72,6 +72,7 @@ divSchemes {{
     div(phid,p) Gauss limitedLinear 1;
     div(phi,e) Gauss upwind;
     div(phi,K) Gauss upwind;
+    div(phi,(p|rho)) Gauss upwind;
     div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
 }}
 laplacianSchemes {{ default Gauss linear corrected; }}
