@@ -2,6 +2,7 @@
 #include "materials/MaterialTransportMath.H"
 #include "materials/MaterialCoolingLimit.H"
 #include "materials/ConstitutiveReaction.H"
+#include "materials/CondensedPacking.H"
 #include <limits>
 
 namespace chmt::implicitMaterial {
@@ -147,9 +148,10 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
                 change+=((Real(q.condensed[k])-Real(base.condensed[k]))+deltaLow)/density;
             }
             if(!(occupied>0 && baseVolume>0 && volume>0))return "invalid initial condensed or mesh volume";
-            const Real dilation=(volume-baseVolume)/baseVolume;
-            q.porosity=PhysicalReal(Real(base.porosity)-(1-Real(base.porosity))
-                *(change/occupied-dilation)/(volume/baseVolume));
+            bool dry=!p.enableReactions&&base.porosity==0;
+            for(int k=0;k<Ns&&dry;++k)dry=base.pore[k]==0&&q.pore[k]==0;
+            q.porosity=PhysicalReal(transportedPorosity(base.porosity,occupied,change,
+                baseVolume,volume,dry,p.numerics.meshMotion.relativeVolumeTolerance));
         }
     }
     bool numerical=true;

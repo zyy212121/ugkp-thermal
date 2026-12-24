@@ -1,5 +1,6 @@
 // Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
+#include "../applications/CHMT/materials/CondensedPacking.H"
 #include "gasBoundary/Wire.H"
 #include "DiagnosticsHost.H"
 #include <array>
@@ -374,7 +375,25 @@ static void parabolic() {
     CHECK(Scheme::activeFraction(R(.75),R(.25))==0);
 }
 
+static void packing() {
+    using chmt::implicitMaterial::transportedPorosity;
+    for(double v : {1.,1e-5,1e-10,1e-18}){
+        for(double scale:{.999,-.01,0.,.01}){
+            for(double drift:{-1.e-13,1.e-13}){
+                const double delta=v*(scale+drift),next=v*(1+scale);
+                CHECK(transportedPorosity(0,v,delta,v,next,true,1e-10)==0);
+                CHECK(transportedPorosity(0,v,delta,v,next,false,1e-10)!=0);
+                CHECK(transportedPorosity(0,v,delta,v,next,true,0)!=0);
+            }
+        }
+        CHECK(transportedPorosity(0,v,v*.001,v,v,true,1.e-10)<0);
+        CHECK(transportedPorosity(0,v,-v*.001,v,v,true,1.)>0);
+        CHECK(std::abs(transportedPorosity(.2,v,-v*.125,v,v,false,1e-10)-.3)<1e-14);
+    }
+}
+
 int main() {
+    packing();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
     policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
     std::cout<<" checks="<<checks<<" PASS\n";
