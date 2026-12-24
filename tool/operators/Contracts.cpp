@@ -432,7 +432,48 @@ static void diagnosticBuckets() {
     CHECK(slot.count==0xffffffffu&&slot.overflow);
 }
 
+static void shearDiffusion()
+{
+    using namespace ugkwp::transport;
+    using Scheme=DefectScheme<R>;
+    for(R dl:{R(.2),R(1),R(2),R(4),R(5),R(10),R(16),R(31),R(46),R(48),R(64),R(100),R(128)})
+    for(R ratio:{R(.001),R(.01),R(.0625),R(.3),R(.5),R(1)})
+    for(R external:{R(.1),R(.5),R(1)}) {
+        const R dr=dl*ratio;
+        const int branch=Scheme::branch(dl);
+        const R g=Scheme::faceWeight(R(1),Scheme::activeFraction(dl,external),
+            Scheme::activeFraction(dr,external));
+        const R ul=R(96),ur=R(-32),el=R(17)+R(.5)*ul*ul,er=R(5)+R(.5)*ur*ur;
+        SpecificIncrement<R> face{{ul-ur,0,0,el-er,0,0}},inward{};
+        for(int k=0;k<6;++k)inward.q[k]=-face.q[k];
+        const auto l=specificRhs<R>(inward,0,ul,0,0,el,0,0,dl);
+        const auto r=specificRhs<R>(face,0,ur,0,0,er,0,0,dr);
+        SpecificIncrement<R> a{},b{};
+        for(int j=0;j<Scheme::stages(branch);++j){
+            const R weight=Scheme::coefficient(j,branch);
+            const auto flux=defectFaceFlux(a,b,g);
+            for(int k=0;k<6;++k){
+                a.q[k]=Scheme::sweep(a.q[k],l.q[k],dl*flux.q[k],weight);
+                b.q[k]=Scheme::sweep(b.q[k],r.q[k],-dr*flux.q[k],weight);
+            }
+        }
+        const auto flux=defectFaceFlux(a,b,g);
+        const L impulse=face.q[0]+flux.q[0],energy=face.q[3]+flux.q[3];
+        const L leftU=ul-dl*impulse,rightU=ur+dr*impulse;
+        const L leftE=el-dl*energy,rightE=er+dr*energy;
+        CHECK(leftU>=ur && leftU<=ul && rightU>=ur && rightU<=ul);
+        CHECK(leftE>=L(.5)*leftU*leftU+5 && rightE>=L(.5)*rightU*rightU+5);
+        const L tolerance=128*eps*(1+L(dl))*el;
+        CHECK(std::abs(energy*(ul-ur)-impulse*(el-er))*(dl/(ul-ur))<=tolerance);
+    }
+    const auto base=specificRhs<R>({{8,3,-6,90,8,10}},2,1,2,-2,16,1,3,R(.25));
+    const auto shifted=specificRhs<R>({{14,1,-2,113,8,10}},2,4,1,0,20,1,3,R(.25));
+    for(int k:{0,1,2,4,5})CHECK(base.q[k]==shifted.q[k]);
+    CHECK(shifted.q[3]==base.q[3]+3*base.q[0]-base.q[1]+2*base.q[2]);
+}
+
 static void parabolic() {
+    shearDiffusion();
     using namespace ugkwp::transport;
     using Scheme=DefectScheme<R>;
     L worst=0;
@@ -449,6 +490,7 @@ static void parabolic() {
             const L residual=1-(1+L(lambda))*x;
             worst=std::max(worst,std::abs(residual));
             CHECK(4*L(bound)*std::abs(residual)<=1);
+            CHECK(residual<=2*eps*L(bound));
             const L p=1-L(lambda)*x;
             CHECK(p>0 && (L(lambda)+2)*p<=2+8*eps);
         }
@@ -472,7 +514,7 @@ static void parabolic() {
         CHECK(dt*(a+h+g-f)<=1+12*eps);
         SpecificIncrement<R> q1{},q2{};
         for(int k=0;k<6;++k){q1.q[k]=R(d(rng));q2.q[k]=R(d(rng));}
-        auto x=defectFaceFlux(q1,q2,f,g,h,a),y=defectFaceFlux(q2,q1,f,g,h,a);
+        auto x=defectFaceFlux(q1,q2,f),y=defectFaceFlux(q2,q1,f);
         for(int k=0;k<6;++k)CHECK(x.q[k]==-y.q[k]);
         auto rhs=specificRhs<R>({{4,8,-16,64,32,128}},4,1,2,-4,16,8,32,dt);
         for(int k=0;k<6;++k)CHECK(rhs.q[k]==0);

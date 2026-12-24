@@ -145,8 +145,7 @@ __global__ void publish(Cell* sp,Work w,const Increment* solution) {
             const int j=s.faceNeighbour[f];
             const R g=Scheme::faceWeight(w.edge[f],a,w.weight[j].fraction);
             if(!(g>0))continue;
-            const auto q=ugkwp::transport::defectFaceFlux<R>(solution[i],solution[j],g,
-                s.Ux[i]+s.Ux[j],s.Uy[i]+s.Uy[j],s.Uz[i]+s.Uz[j]);
+            const auto q=ugkwp::transport::defectFaceFlux<R>(solution[i],solution[j],g);
             s.gasPhiRhoUx[f]+=q.q[0];s.gasPhiRhoUy[f]+=q.q[1];s.gasPhiRhoUz[f]+=q.q[2];
             s.gasPhiRhoE[f]+=q.q[3];
             s.sstPhiRhoK[f]+=q.q[4];s.sstPhiRhoOmega[f]+=q.q[5];

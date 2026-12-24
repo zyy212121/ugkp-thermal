@@ -133,7 +133,7 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
         weight[i]=std::max(Wide(0),1-available/(scale[i]*diagonal[i]));
         auto& b=rhs[i];
         b[0]-=dm[i]*s.Ux[i];b[1]-=dm[i]*s.Uy[i];b[2]-=dm[i]*s.Uz[i];
-        b[3]-=dm[i]*Wide(s.rhoE[i])/s.rho[i]+b[0]*s.Ux[i]+b[1]*s.Uy[i]+b[2]*s.Uz[i];
+        b[3]-=dm[i]*Wide(s.rhoE[i])/s.rho[i];
         b[4]-=dm[i]*s.k[i];b[5]-=dm[i]*s.omega[i];
         for(auto& value:b)value*=scale[i];
     }
@@ -144,8 +144,8 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     for(int c=0;c<n;++c)count+=weight[c]>0||weight[(c+1)%n]>0||weight[(c+n-1)%n]>0;
     Wide maximum=0;
     for(int i=0;i<n;++i)maximum=std::max(maximum,scale[i]*diagonal[i]);
-    const int degree=maximum<=4?8:maximum<=16?16:maximum<=48?32:64;
-    const Wide bound=maximum<=4?4:maximum<=16?16:maximum<=48?48:128;
+    const int degree=maximum<=4?8:maximum<=16?16:maximum<=46?32:64;
+    const Wide bound=maximum<=4?4:maximum<=16?16:maximum<=46?46:128;
     const Wide z=1+1/bound;
     Wide d0=1,d1=z;
     std::vector<Row> previous(n);
@@ -167,15 +167,10 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
         const Wide d2=2*z*d1-d0;
         d0=d1;d1=d2;
     }
-    for(auto& row:x)for(auto& component:row)component/=d1;
+    for(auto& row:x)for(auto& component:row)component/=(d1-1);
     for(int f=0;f<n;++f) {
         const int i=s.faceOwner[f],j=s.faceNeighbour[f];
-        const Wide sum[]={Wide(s.Ux[i])+s.Ux[j],Wide(s.Uy[i])+s.Uy[j],Wide(s.Uz[i])+s.Uz[j]};
-        for(int k=0;k<6;++k) {
-            const Wide a=g(f)*(x[i][k]-x[j][k]);
-            result[f][k]+=a;
-            if(k<3)result[f][3]+=.5*a*sum[k];
-        }
+        for(int k=0;k<6;++k) result[f][k]+=g(f)*(x[i][k]-x[j][k]);
     }
     return result;
 }
