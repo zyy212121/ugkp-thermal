@@ -70,11 +70,11 @@ __global__ void reduce(const Input* values,int count,Output* result,
 }
 
 template<class Input,class Output>
-inline cudaError_t reduceMaximum(const Input* values,int count,int components,int block,
-    int parts,Output* workspace,cudaStream_t stream,const int* status=nullptr,int unavailableCode=0)
+inline cudaError_t reduceMaximumInto(const Input* values,int count,int components,int block,
+    int parts,Output* workspace,Output* result,cudaStream_t stream,const int* status=nullptr,int unavailableCode=0)
 {
     if(count<0||components<1||block<1||block>1024||parts<1)return cudaErrorInvalidValue;
-    auto* result=workspace+std::size_t(parts)*components;
+    if(!result)result=workspace+std::size_t(parts)*components;
     maximumDetail::reduce<<<dim3(parts,components),block,0,stream>>>(
         values,count,parts==1?result:workspace,status,unavailableCode);
     const auto first=cudaGetLastError();
@@ -82,6 +82,14 @@ inline cudaError_t reduceMaximum(const Input* values,int count,int components,in
     maximumDetail::reduce<<<dim3(1,components),block,0,stream>>>(
         workspace,parts,result,nullptr,0);
     return cudaGetLastError();
+}
+
+template<class Input,class Output>
+inline cudaError_t reduceMaximum(const Input* values,int count,int components,int block,
+    int parts,Output* workspace,cudaStream_t stream,const int* status=nullptr,int unavailableCode=0)
+{
+    return reduceMaximumInto(values,count,components,block,parts,workspace,
+        static_cast<Output*>(nullptr),stream,status,unavailableCode);
 }
 
 }}

@@ -9,6 +9,7 @@
 #include <array>
 #include <vector>
 #include "gasNumerics/TransportStability.H"
+#include "gasNumerics/RiemannGasFlux.cuh"
 #include "gasNumerics/ParabolicDefect.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
 #include "gasNumerics/GasWindowStep.H"
@@ -100,6 +101,10 @@ static void relaxation() {
 }
 
 static void policy() {
+    const R gamma=R(1.4),pressure=R(347180.75),density=R(1.025);
+    const L sound=std::sqrt(L(gamma)*pressure/density);
+    CHECK(relative(ugkpriemann::perfectGasSoundSpeed(gamma,pressure,density),sound)<3*eps);
+
     CHECK(ugkwp::courantRefreshDue(0,1));
     CHECK(!ugkwp::courantRefreshDue(0,10));
     CHECK(ugkwp::courantRefreshDue(-1,10));
@@ -115,7 +120,7 @@ static void policy() {
         CHECK(!r.resolve(.45,r.defaultDiffusionNumber(),r.donorSupported(),p));
         CHECK(p.limitSstOutflow==(volume&&(mask&3)==3));
         CHECK((p.diffusionWeight>0)==(volume&&(mask&13)==13));
-        CHECK(r.correctionSupported()==(volume && r.sst && (!r.adaptive || (r.euler && r.refresh==1))));
+        CHECK(r.correctionSupported()==(volume && r.sst && (!r.adaptive || r.refresh==1)));
         CHECK(!r.resolve(.3,0.,0,p));
         CHECK(!p.limitSstOutflow && p.diffusionWeight==0.);
         CHECK(bool(r.resolve(.3,1.,0,p))==!r.diffusionSupported());

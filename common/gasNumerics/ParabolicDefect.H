@@ -13,7 +13,7 @@
 namespace ugkwp { namespace transport {
 
 template<class R> struct SpecificIncrement { R q[6]; };
-template<class R> struct DefectRate { R internal,other; };
+template<class R> struct DefectRate { R internal,exterior,acoustic; };
 template<class R> struct DefectWeight { R fraction,dtOverMass; };
 template<class R> struct DefectView {
     R* edge=nullptr;

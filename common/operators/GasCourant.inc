@@ -81,8 +81,8 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
             const GPU_OPERATOR_REAL meshNormal=meshFrame.meshVolumeRate/meshFrame.area;
             unLeft-=meshNormal;unRight-=meshNormal;
         }
-    GPU_OPERATOR_REAL aLeft = sqrt(clampMin(s.gammaGas*left.p/left.rho, OfSmall));
-    GPU_OPERATOR_REAL aRight = sqrt(clampMin(s.gammaGas*right.p/right.rho, OfSmall));
+    GPU_OPERATOR_REAL aLeft = sqrt(clampMin(ugkpriemann::perfectGasSoundSpeedSquared(s.gammaGas,left.p,left.rho), OfSmall));
+    GPU_OPERATOR_REAL aRight = sqrt(clampMin(ugkpriemann::perfectGasSoundSpeedSquared(s.gammaGas,right.p,right.rho), OfSmall));
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
         if(ugkwp::mixtureGasActive(s))
         {
@@ -211,7 +211,7 @@ __global__ void computeGasConvectiveCourantByCellKernel
         const auto mass=GPU_OPERATOR_R(s.rho[c]*aperture*stabilityVolume);
         if(terms) {
             using R=GPU_OPERATOR_REAL;
-            terms[c]={internal,diffusionSum+R(.5)*sumAmaxSf*R(s.rho[c])};
+            terms[c]={internal,diffusionSum,R(.5)*sumAmaxSf};
             co=ugkwp::transport::DefectScheme<R>::courant(co,diffusionWeight,
                 step*diffusionSum/mass,step*internal/mass,step*species/mass);
         } else co=ugkwp::transport::combinedCourant(co,diffusionWeight,step,diffusionSum,mass);

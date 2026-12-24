@@ -14,9 +14,11 @@ def foam(folder, name, body, kind="dictionary"):
 
 
 def create(root, n, *, bits=32, steady=False, shape=(48, 4, 2), variant="smooth",
-           wall="slip", flux="HLLC", integrator="Euler", diffusion=1., speed=50.):
+           wall="slip", flux="HLLC", integrator="Euler", diffusion=1., speed=50., adaptive=False):
     if n < 1 or min(shape) < 1:
         raise ValueError("positive species and cell counts required")
+    if steady and adaptive:
+        raise ValueError("adaptive physical steps require a transient solver")
     nx, ny, nz = shape
     root.mkdir(exist_ok=False, parents=True)
     fields, constant, system = (root/i for i in ("0", "constant", "system"))
@@ -63,7 +65,7 @@ writeCompression off;
 timeFormat general;
 timePrecision 17;
 logInterval 10;
-adjustTimeStep no;
+adjustTimeStep {"yes" if adaptive else "no"};
 runTimeModifiable no;
 """)
     schemes = f"""

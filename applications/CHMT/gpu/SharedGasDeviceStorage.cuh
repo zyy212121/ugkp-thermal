@@ -362,6 +362,10 @@ public:
         return refreshView();
     }
     bool clearGeometry(){if(!view_.gasGeometry.enabled)return true;view_.gasGeometry={};return refreshView();}
+    template<class T>bool readOne(const T* source,T& value){
+        if(!transfers_.download(&value,source,1)){transfers_.drain();return false;}
+        return observeDiagnostics();
+    }
     template<class S,class D>bool enqueueRead(const S* pointer,std::size_t n,std::vector<D>& output){
         try{
             output.resize(n);

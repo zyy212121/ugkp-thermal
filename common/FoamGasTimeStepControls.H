@@ -30,7 +30,7 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
         FatalErrorInFunction<<"unknown gasTimeStep.diffusionIntegration "<<integration<<Foam::exit(Foam::FatalError);
     controls.transport.parabolicCorrection=integration=="semiImplicit";
     if(controls.transport.parabolicCorrection && (explicitNumber || !eligible))
-        FatalErrorInFunction<<"semiImplicit needs lowRe or wallFunction SST and a fixed clock or adaptive Euler with per-step Courant, "
+        FatalErrorInFunction<<"semiImplicit needs lowRe or wallFunction SST and a fixed clock or adaptive stepping with per-step Courant, "
             <<"without an explicit maxDiffusionNumber"<<Foam::exit(Foam::FatalError);
     if (ugkp::precision::compiledBits==32 && diffusion>0
         && (!(float(controls.transport.diffusionWeight)>0)

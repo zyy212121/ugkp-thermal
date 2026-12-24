@@ -2,6 +2,7 @@
 """Exercise one installed build in a fresh, user-supplied output directory."""
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,6 +29,9 @@ PROFILES = {
     "muscl": {"muscl": True},
     "rk2": {"integrator": "SSPRK2"},
     "rk3": {"integrator": "SSPRK3", "muscl": True},
+    "sstRK2": {"integrator": "SSPRK2", "wall": "wallFunction", "adaptive": True},
+    "sstRK3": {"integrator": "SSPRK3", "wall": "lowRe", "adaptive": True, "muscl": True,
+               "variant": "step", "diffusion": 10000.},
     "diffusion": {"variant": "step", "diffusion": 10000., "speed": 0.},
 }
 
@@ -51,9 +55,14 @@ def run(root, binary, n, bits, steady, profile, shape=None):
                        stderr=subprocess.STDOUT, check=True)
     text = log.read_text()
     mode = 2 if profile in ("reactor", "parcels") else 1
-    if f"Ns={n} mode={mode}" not in text or not re.search(r"UGKP_REPRO step=40\b", text):
-        raise ValueError("missing mixture execution or last step")
+    if f"Ns={n} mode={mode}" not in text:
+        raise ValueError("missing mixture execution")
     check = audit(directory)
+    if options.get("adaptive"):
+        if not math.isclose(float(check["time"]), 4e-6, rel_tol=1e-12):
+            raise ValueError("adaptive run stopped before its end time")
+    elif not re.search(r"UGKP_REPRO step=40\b", text):
+        raise ValueError("missing last step")
     check["sites"] = sorted(set(map(int, re.findall(r"\bsite=(\d+)", text))))
     if n > 1 and not check["yChange"] > 0:
         check["failed"].append("stationary species")
@@ -78,6 +87,8 @@ def main():
     failures = 0
     with (root/"audit.jsonl").open("w") as out:
         for profile in args.profiles or PROFILES:
+            if not args.profiles and args.steady and PROFILES[profile].get("adaptive"):
+                continue
             if not args.profiles and profile in ("reactor", "parcels") and (args.steady or args.n < 2):
                 continue
             try:

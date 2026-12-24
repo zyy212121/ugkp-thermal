@@ -2,6 +2,7 @@
 #include "gpu/GasWindowHostStates.H"
 #include "../../../common/thermal/ParticleRadiationApi.H"
 #include "../../../common/gpu/WorkPlan.H"
+#include "../../../common/gpu/KernelResources.cuh"
 #include "gasNumerics/GasWindowStep.H"
 #include "gpu/Backend.H"
 #include "materials/MaterialWindowExchange.H"
@@ -17,7 +18,7 @@
 #include "../../../common/gpu/ExecutionGraph.cuh"
 #include "gpu/SharedGasDeviceStorage.cuh"
 #include "gpu/ParticleCouplingStorage.cuh"
-#include "gpu/CourantReductionStorage.cuh"
+#include "../../../common/gasNumerics/RiemannGasFlux.cuh"
 #include "gpu/CoupledSurfaceTransfer.cuh"
 #include "gpu/GasWallMath.H"
 #include "gpu/GasWindowProgram.H"
@@ -33,14 +34,8 @@
 #include "../../../common/gasNumerics/OpenFoamViscousFlux.cuh"
 #include "../../../common/gasNumerics/OpenFoamWallFunctions.cuh"
 #include "../../../common/gasNumerics/RiemannBoundaryState.cuh"
-#include "../../../common/gasNumerics/RiemannGasFlux.cuh"
 #include "../../../common/gasNumerics/GpuSstAlgebra.cuh"
 #include "../../../common/gasNumerics/GpuLesAlgebra.cuh"
-#include <thrust/device_ptr.h>
-#include <thrust/reduce.h>
-#include <thrust/transform_reduce.h>
-#include <thrust/iterator/counting_iterator.h>
-#include <thrust/system/cuda/execution_policy.h>
 #include <memory>
 #include <cerrno>
 #include <cstdlib>
@@ -75,7 +70,6 @@ struct Backend {
     bool hasCoupledReceipt=false;
     std::uint64_t endpointGasVersion=0,endpointSolidVersion=0;
     SharedGasDeviceStorage storage;ParticleCouplingStorage particles;WallProgram program;IntervalHistory history;
-    CoupledCourantStorage courantReductionStorage;
     std::unique_ptr<ResidentCoupledGeometry> residentGeometry;
     CudaFault surfaceTransferFault;
     Buffer<int> interfaceFaces,interfaceFaceSlots,interfaceCells;
@@ -664,52 +658,32 @@ bool beginGasWindow(Backend& b,const WallProgram& program,std::string& error){
     if(!healthy&&error.empty())error="fatal host gas-window diagnostic";
     return success&&healthy;
 }
-struct CoupledCourantMaximum {
-    __host__ __device__ PhysicalReal operator()(PhysicalReal a,PhysicalReal b)const{return a!=a?a:b!=b?b:fmaxf(a,b);}
-};
-struct CoupledCourantValue {PhysicalReal value;bool unavailable;unsigned char initializedTail[7]{};};
-struct CoupledCourantRead {
-    const PhysicalReal* field;const int* status;const ugkp::diagnostics::DeviceContext* diagnostics;
-    __host__ __device__ CoupledCourantValue operator()(int cell)const{
-
-        if(ugkp::diagnostics::hasFatal(diagnostics))return {-std::numeric_limits<PhysicalReal>::infinity(),false};
-        return {field[cell],status&&status[cell]==int(ugkwp::GasTransportCode::InvalidStorage)};
+static int coupledCourantParts(const Backend& b){
+    return ugkp::gpu::maximumParts(b.nCells,ugkp::gpu::workPlan().reductionBlockThreads);
+}
+static bool prepareCoupledCourant(Backend& b){
+    return b.windowCourant.resize(coupledCourantParts(b)+1,b.executionFault);
+}
+static cudaError_t reduceCoupledCourant(Backend& b,cudaStream_t stream){
+    return ugkp::gpu::reduceMaximum(b.storage.hostView().gasFluxPositivityScale,b.nCells,1,
+        ugkp::gpu::workPlan().reductionBlockThreads,coupledCourantParts(b),b.windowCourant.data(),
+        stream,b.gasSpecies.cellStatus,int(ugkwp::GasTransportCode::InvalidStorage));
+}
+static bool currentGasCourant(Backend& b,Real referenceDt,Real& result){
+    if(!prepareCoupledCourant(b)){
+        transport::setLastErrorText(b.executionFault.message.c_str());return false;
     }
-};
-struct CoupledCourantReduce {
-    __host__ __device__ CoupledCourantValue operator()(CoupledCourantValue a,CoupledCourantValue b)const{
-        return {CoupledCourantMaximum{}(a.value,b.value),a.unavailable||b.unavailable};
+    if(transport::computeGasCurrentCourantField(&b,referenceDt,b.microTime,b.fixedCellBlockThreads,
+        b.fixedFaceBlockThreads,b.gasCaptureStream))return false;
+    const auto code=reduceCoupledCourant(b,b.gasCaptureStream);
+    if(code!=cudaSuccess){transport::setLastError("gas Courant maximum reduction",code);return false;}
+    GasWindowCourant reduced{};
+    if(!b.storage.readOne(b.windowCourant.data()+coupledCourantParts(b),reduced)){
+        transport::setLastErrorText(b.storage.error().c_str());return false;
     }
-};
-static bool currentGasCourant(Backend& b,Real referenceDt,transport::GasCourantMaxima& result){
-    const auto& v=b.storage.hostView();
-    struct View:SharedGasDeviceView {
-        SharedGasDeviceView* deviceState;
-        int hostTurbulenceModel,hostGasFluxScheme;
-        ugkwp::transport::Policy transportPolicy;
-        ugkwp::transport::DefectView<GpuReal> transportScratch{};
-    } view;
-    static_cast<SharedGasDeviceView&>(view)=v;
-    view.deviceState=b.deviceState;view.hostTurbulenceModel=b.hostTurbulenceModel;
-    view.hostGasFluxScheme=b.hostGasFluxScheme;
-    view.transportPolicy=b.transportPolicy;
-    view.transportScratch=b.transportScratch;
-    const auto maximum=[&](const PhysicalReal* field,int count,cudaStream_t stream,double& value){
-        CoupledCourantValue reduced{};
-        try {
-            const auto first=thrust::make_counting_iterator(0);
-            reduced=thrust::transform_reduce(thrust::cuda::par(b.courantReductionStorage).on(stream),first,first+count,
-                CoupledCourantRead{field,v.gasSpecies.cellStatus,b.diagnostics.device()},
-                CoupledCourantValue{-std::numeric_limits<PhysicalReal>::infinity(),false},CoupledCourantReduce{});
-        }
-        catch(const std::exception& e){transport::setLastErrorText(e.what());return 1;}
-
-        if(!b.storage.observeDiagnostics())return 1;
-        if(reduced.unavailable){transport::setLastErrorText("current Co consumed input unavailable");return 1;}
-        value=reduced.value;
-        const auto code=cudaGetLastError();if(code!=cudaSuccess){transport::setLastError("gas Courant maximum reduction",code);return 1;}return 0;
-    };
-    return transport::computeGasCurrentCourant(&view,referenceDt,b.microTime,b.fixedCellBlockThreads,b.fixedFaceBlockThreads,b.gasCaptureStream,result,maximum)==0;
+    if(reduced.unavailable){transport::setLastErrorText("current Co consumed input unavailable");return false;}
+    result=reduced.value;
+    return true;
 }
 static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,std::string& error){
     report={};report.recoverable=false;
@@ -738,11 +712,11 @@ static bool advanceGasMicrostepImpl(Backend& b,Real cap,GasMicroReport& report,s
         &&ugkwp::courantRefreshDue(b.host.trial().stepsSinceCourant,b.options.courantUpdateInterval);
     Real stable=proposedDt;
     if(courantRefreshed){
-        transport::GasCourantMaxima co;
+        Real co;
         if(!currentGasCourant(b,referenceDt,co)){
             error=b.error.empty()?transport::lastError:b.error;return false;
         }
-        const Real rate=co.maximum/referenceDt;
+        const Real rate=co/referenceDt;
         if(rate>0)stable=b.model.physics.cfl/rate;
     }
     const auto schedule=selectGasMicrostep(b.options.adjustTimeStep,proposedDt,remaining,stable,

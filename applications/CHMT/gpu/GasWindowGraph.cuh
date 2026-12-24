@@ -223,8 +223,7 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
     if(!b.windowBatchPrepared)throw std::logic_error("prepare gas window storage before appending its graph");
     const auto stream=b.gasCaptureStream;const auto frame=b.windowBatch.storage;
     const int count=int(b.interfaceRecords.size());
-    const int reductionBlock=workPlan().reductionBlockThreads;
-    const int parts=maximumParts(b.nCells,reductionBlock);
+    const int parts=coupledCourantParts(b);
     cudaGraphConditionalHandle loop,refresh,physical;
     for(auto handle:{&loop,&refresh,&physical})checked(cudaGraphConditionalHandleCreate(handle,graph,0,cudaGraphCondAssignDefault));
     const auto initialized=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
@@ -246,8 +245,7 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
         if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,
             b.fixedFaceBlockThreads,stream,0,0,currentComposition))
             throw std::runtime_error(transport::lastError);
-        checked(reduceMaximum(b.storage.hostView().gasFluxPositivityScale,b.nCells,1,reductionBlock,parts,
-            b.windowCourant.data(),stream,b.gasSpecies.cellStatus,int(ugkwp::GasTransportCode::InvalidStorage)));
+        checked(reduceCoupledCourant(b,stream));
         if(!b.storage.checkStatus(b.error))throw std::runtime_error(b.error);
     });
     const auto selected=appendRecorded(body,{refreshed},stream,[&]{
@@ -431,7 +429,7 @@ bool prepareGasWindow(Backend& b,Real cap,std::string& error,bool retainDriveHis
         progress.batchCapacity=b.windowBatch.capacity;
         if(!b.windowProgress.resize(1,b.executionFault)||!b.windowControls.resize(1,b.executionFault)
             ||!b.windowGeometryClock.resize(1,b.executionFault)
-            ||!b.windowCourant.resize(ugkp::gpu::maximumParts(b.nCells,ugkp::gpu::workPlan().reductionBlockThreads)+1,b.executionFault)
+            ||!prepareCoupledCourant(b)
             ||!b.windowParticleInterval.resize(1,b.executionFault)||!b.windowParticleMirror.resize(1,b.executionFault)
             ||!b.storage.write(b.windowControls.data(),std::vector<GasWindowControls>{controls})
             ||!b.storage.write(b.windowProgress.data(),std::vector<GasWindowProgress>{progress})){

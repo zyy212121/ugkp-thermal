@@ -40,7 +40,7 @@ __global__ void activate(Cell* sp,Work w,GPU_OPERATOR_TIME stepDt,bool adaptive)
         }
     }
     const R internal=scale*conductance;
-    const R other=adaptive?scale*w.rate[c].other:R(.5);
+    const R other=adaptive?scale*(w.rate[c].exterior+w.rate[c].acoustic*s.rho[c]):R(.5);
     if(!(internal>=0 && internal<=Scheme::bound()*(R(1)+R(64)*GPU_REAL_EPSILON))
         || !(other>=0) || !ugkwp::gasFinite(other)) {
         using namespace ugkp::diagnostics;

@@ -102,7 +102,7 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w,cudaStream_t
     std::vector<DefectRate<S>> rate(n);
     for(int c=0;c<n;++c) {
         const int l=(c+n-1)%n;
-        rate[c]={S(opening(s,c)*s.g[c]+opening(s,l)*s.g[l]),S(1.37)};
+        rate[c]={S(opening(s,c)*s.g[c]+opening(s,l)*s.g[l]),S(1.37),S(.21)};
     }
     check(cudaMemcpyAsync(w.rate,rate.data(),n*sizeof(rate[0]),cudaMemcpyHostToDevice,stream));
     check(cudaMemcpyAsync(w.edge,s.g,n*sizeof(S),cudaMemcpyHostToDevice,stream));
@@ -129,7 +129,7 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     }
     for(int i=0;i<n;++i) {
         scale[i]=dt/(Wide(s.rho[i])*s.gasVolumeFraction[i]*s.V[i]);
-        const Wide available=1-(adaptive?1.37*scale[i]:.5);
+        const Wide available=1-(adaptive?(1.37+.21*Wide(s.rho[i]))*scale[i]:.5);
         weight[i]=std::max(Wide(0),1-available/(scale[i]*diagonal[i]));
         auto& b=rhs[i];
         b[0]-=dm[i]*s.Ux[i];b[1]-=dm[i]*s.Uy[i];b[2]-=dm[i]*s.Uz[i];

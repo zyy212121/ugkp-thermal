@@ -41,7 +41,7 @@ struct Regime
     bool diffusionSupported() const { return volumeClosure() && adaptive && refresh==1; }
     bool correctionSupported() const
     {
-        return sst && volumeClosure() && (!adaptive || (euler && diffusionSupported()));
+        return sst && (adaptive ? diffusionSupported() : volumeClosure());
     }
     double defaultDiffusionNumber() const
     {

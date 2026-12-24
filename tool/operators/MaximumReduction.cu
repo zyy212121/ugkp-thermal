@@ -30,13 +30,13 @@ int run(int n,int block,int parts)
     std::vector<GpuReal> values(total);
     std::vector<int> flags(total,0);
     for(std::size_t i=0;i<total;++i)values[i]=-GpuReal(1+(i*3709)%701);
-    values[n-1]=GpuReal(7919);
+    values[n-1]=std::nextafter(GpuReal(7919),GpuReal(7920));
     flags[0]=4;
     values[n+n/2]=std::numeric_limits<GpuReal>::quiet_NaN();
     values[3*n-1]=std::numeric_limits<GpuReal>::infinity();
     flags[2*n+n/3]=3;
     const auto offset=std::size_t(components)*parts;
-    Buffer<GpuReal> in(total),residual(offset+components);
+    Buffer<GpuReal> in(total),residual(offset+components),flux(components);
     Buffer<MaximumStatus> checked(offset+components);
     Buffer<double> plain(offset+components);
     Buffer<int> status(total);
@@ -45,6 +45,7 @@ int run(int n,int block,int parts)
     cudaGraph_t graph;
     check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));
     check(reduceMaximum(in.p,n,components,block,parts,residual.p,stream));
+    check(reduceMaximumInto(in.p,n,components,block,parts,residual.p,flux.p,stream));
     check(reduceMaximum(in.p,n,components,block,parts,plain.p,stream));
     check(reduceMaximum(in.p,n,components,block,parts,checked.p,stream,status.p,4));
     check(cudaStreamEndCapture(stream,&graph));
@@ -60,8 +61,9 @@ int run(int n,int block,int parts)
         check(cudaMemcpyAsync(status.p,flags.data(),total*sizeof(int),cudaMemcpyHostToDevice,stream));
         check(cudaGraphLaunch(exec,stream));
         check(cudaStreamSynchronize(stream));
-        GpuReal gas[components];MaximumStatus coupled[components];double step[components];
+        GpuReal gas[components],separate[components];MaximumStatus coupled[components];double step[components];
         check(cudaMemcpy(gas,residual.p+offset,sizeof(gas),cudaMemcpyDeviceToHost));
+        check(cudaMemcpy(separate,flux.p,sizeof(separate),cudaMemcpyDeviceToHost));
         check(cudaMemcpy(coupled,checked.p+offset,sizeof(coupled),cudaMemcpyDeviceToHost));
         check(cudaMemcpy(step,plain.p+offset,sizeof(step),cudaMemcpyDeviceToHost));
         for(int k=0;k<components;++k) {
@@ -72,6 +74,7 @@ int run(int n,int block,int parts)
                 invalid|=flags[i]==4;
             }
             equal(double(gas[k]),reference);
+            equal(double(separate[k]),reference);
             equal(step[k],reference);
             equal(coupled[k].value,reference);
             if(coupled[k].unavailable!=invalid)throw std::runtime_error("lost cell status");
