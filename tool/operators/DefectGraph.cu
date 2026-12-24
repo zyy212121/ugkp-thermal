@@ -74,7 +74,7 @@ static Wide opening(const Cells& s,int f) {
     return w*a+(1-w)*s.gasVolumeFraction[s.faceNeighbour[f]];
 }
 
-static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
+static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w,cudaStream_t stream) {
     using S=Scalar;
     s.nCells=n;s.nInternalFaces=n;s.nFaces=2*n;
     s.gasGeometry={mode==1,s.V,s.V};
@@ -92,7 +92,8 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
         s.faceWeight[c]=S(.24+c%7*.08);s.faceWeight[c+n]=S(1);
         s.Ux[c]=S(.7+.02*(c%6));s.Uy[c]=S(-.15-.08*(c%8));s.Uz[c]=S(c%9*.05);
         s.k[c]=S(.35);s.omega[c]=S(1.21);s.rhoE[c]=S(4.5)*s.rho[c];
-        s.g[c]=mode==2?S(1.5*parabolic::Scheme::bound()):mode==3?S(10*parabolic::Scheme::bound()):(mode==1 && c%29==1?S(7):S(.08));
+        s.g[c]=mode==2?S(192):mode==3?S(1280):mode==4?S(20):mode==5?S(72):
+            (mode==1 && c%29==1?S(7):S(.08));
     }
     auto flux=s.fluxes();
     for(int f=0;f<2*n;++f) {
@@ -104,8 +105,9 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
         const int l=(c+n-1)%n;
         rate[c]={S(opening(s,c)*s.g[c]+opening(s,l)*s.g[l]),S(1.37)};
     }
-    check(cudaMemcpy(w.rate,rate.data(),n*sizeof(rate[0]),cudaMemcpyHostToDevice));
-    check(cudaMemcpy(w.edge,s.g,n*sizeof(S),cudaMemcpyHostToDevice));
+    check(cudaMemcpyAsync(w.rate,rate.data(),n*sizeof(rate[0]),cudaMemcpyHostToDevice,stream));
+    check(cudaMemcpyAsync(w.edge,s.g,n*sizeof(S),cudaMemcpyHostToDevice,stream));
+    check(cudaStreamSynchronize(stream));
 }
 
 static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
@@ -141,8 +143,10 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     };
     count=0;
     for(int c=0;c<n;++c)count+=weight[c]>0||weight[(c+1)%n]>0||weight[(c+n-1)%n]>0;
-    const int degree=parabolic::Scheme::stages;
-    const Wide bound=parabolic::Scheme::bound();
+    Wide maximum=0;
+    for(int i=0;i<n;++i)maximum=std::max(maximum,scale[i]*diagonal[i]);
+    const int degree=maximum<=4?8:maximum<=16?16:maximum<=48?32:64;
+    const Wide bound=maximum<=4?4:maximum<=16?16:maximum<=48?48:128;
     const Wide z=1+1/bound;
     Wide d0=1,d1=z;
     std::vector<Row> previous(n);
@@ -177,19 +181,22 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     return result;
 }
 
-static void exercise(Host h,bool fresh) {
+static void exercise(Host h,bool fresh,bool recorded=true) {
     cudaGraph_t graph=nullptr;cudaGraphExec_t exec=nullptr;
-    check(cudaStreamBeginCapture(h.gasCaptureStream,cudaStreamCaptureModeThreadLocal));
-    check(parabolic::correct(&h,1.,fresh));
-    check(cudaStreamEndCapture(h.gasCaptureStream,&graph));
-    check(cudaGraphInstantiateWithFlags(&exec,graph,0));
+    if(recorded) {
+        check(cudaStreamBeginCapture(h.gasCaptureStream,cudaStreamCaptureModeThreadLocal));
+        check(parabolic::correct(&h,1.,fresh));
+        check(cudaStreamEndCapture(h.gasCaptureStream,&graph));
+        check(cudaGraphInstantiateWithFlags(&exec,graph,0));
+    }
     auto& s=*h.deviceState;
-    for(int mode:{0,1,2,1,0,3}) {
+    for(int mode:{0,1,4,5,2,1,0,3}) {
         *s.diagnostics={};
-        initialize(s,h.nCells,mode,h.transportScratch);
+        initialize(s,h.nCells,mode,h.transportScratch,h.gasCaptureStream);
         int expected=0;
         const auto answer=mode==3?std::vector<Row>():oracle(s,h.transportPolicy.diffusionWeight>0,expected);
-        check(cudaGraphLaunch(exec,h.gasCaptureStream));
+        if(recorded)check(cudaGraphLaunch(exec,h.gasCaptureStream));
+        else check(parabolic::correct(&h,1.,fresh));
         check(cudaStreamSynchronize(h.gasCaptureStream));
         if(mode==3) {
             require(s.diagnostics->fatalClaim && s.diagnostics->firstFatal.sourceSiteId==2627,
@@ -221,7 +228,7 @@ static void exercise(Host h,bool fresh) {
             }
         }
     }
-    check(cudaGraphExecDestroy(exec));check(cudaGraphDestroy(graph));
+    if(recorded){check(cudaGraphExecDestroy(exec));check(cudaGraphDestroy(graph));}
 }
 
 int main() {
@@ -236,7 +243,8 @@ int main() {
         exercise({w,{.45,true,true},cells,stream,n,n},true);
         exercise({w,{.45,true,true},cells,stream,n,n},false);
         exercise({w,{0,true,true},cells,stream,n,n},false);
+        exercise({w,{0,true,true},cells,stream,n,n},false,false);
     }
     check(cudaStreamDestroy(stream));check(cudaFree(diag));check(cudaFree(cells));
-    std::cout<<"defect fp="<<8*sizeof(Scalar)<<" max_flux_error="<<worstFlux<<" graph replays=54 PASS\n";
+    std::cout<<"defect fp="<<8*sizeof(Scalar)<<" max_flux_error="<<worstFlux<<" graph replays=72 direct=24 PASS\n";
 }

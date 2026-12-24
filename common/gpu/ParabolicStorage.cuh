@@ -29,7 +29,7 @@ public:
             throw std::runtime_error("invalid parabolic transport dimensions");
         const auto bytes=sizeof(R)*std::size_t(interior)+
             std::size_t(n)*(sizeof(DefectRate<R>)+sizeof(DefectWeight<R>)+3*sizeof(SpecificIncrement<R>))
-            +(std::size_t(n)*2+1)*sizeof(int);
+            +(std::size_t(n)*2+2)*sizeof(int);
         if(!parallelism_) {
             int device=0,sms=0,threads=0;
             check(cudaGetDevice(&device));
@@ -48,7 +48,8 @@ public:
         view.weight=reinterpret_cast<DefectWeight<R>*>(view.rate+n);
         view.rhs=reinterpret_cast<SpecificIncrement<R>*>(view.weight+n);
         view.a=view.rhs+n;view.b=view.a+n;
-        view.count=reinterpret_cast<int*>(view.b+n);
+        view.branch=reinterpret_cast<int*>(view.b+n);
+        view.count=view.branch+1;
         view.marked=view.count+1;
         view.cells=view.marked+n;
         view.gridLimit=(parallelism_+block-1)/block;

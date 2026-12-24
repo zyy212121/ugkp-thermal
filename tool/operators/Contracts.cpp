@@ -5,6 +5,7 @@
 #include "gasBoundary/Wire.H"
 #include "DiagnosticsHost.H"
 #include <array>
+#include <vector>
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/ParabolicDefect.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
@@ -425,16 +426,22 @@ static void parabolic() {
     using namespace ugkwp::transport;
     using Scheme=DefectScheme<R>;
     L worst=0;
-    for(int i=0;i<=65536;++i) {
-        const R lambda=Scheme::bound()*R(i)/R(32768);
-        R x=0;
-        for(int j=0;j<Scheme::stages;++j)
-            x=Scheme::sweep(x,R(1),lambda*x,Scheme::coefficient(j));
-        const L residual=1-(1+L(lambda))*x;
-        worst=std::max(worst,std::abs(residual));
-        CHECK(4*L(Scheme::bound())*std::abs(residual)<=1);
-        const L p=1-L(lambda)*x;
-        CHECK(p>0 && (L(lambda)+2)*p<=2+8*eps);
+    for(int which=0;which<Scheme::branches;++which) {
+        const R bound=Scheme::bound(which);
+        const int stages=Scheme::stages(which);
+        CHECK(Scheme::branch(bound)==which);
+        std::vector<R> coefficients;
+        for(int j=0;j<stages;++j)coefficients.push_back(Scheme::coefficient(j,which));
+        for(int i=0;i<=65536;++i) {
+            const R lambda=bound*R(i)/R(32768);
+            R x=0;
+            for(R coefficient:coefficients)x=Scheme::sweep(x,R(1),lambda*x,coefficient);
+            const L residual=1-(1+L(lambda))*x;
+            worst=std::max(worst,std::abs(residual));
+            CHECK(4*L(bound)*std::abs(residual)<=1);
+            const L p=1-L(lambda)*x;
+            CHECK(p>0 && (L(lambda)+2)*p<=2+8*eps);
+        }
     }
     std::cout<<" defect_residual="<<worst;
     std::mt19937 rng(8572);std::uniform_real_distribution<double> d(0,1);

@@ -63,6 +63,8 @@ __global__ void activate(Cell* sp,Work w,GPU_OPERATOR_TIME stepDt,bool adaptive)
     const R a=Scheme::activeFraction(internal,other);
     w.weight[c]={a,scale};
     if(!(a>0))return;
+    const int bucket=Scheme::branch(internal);
+    if(bucket)atomicMax(w.branch,bucket);
     addCell(w,c);
     for(int p=start;p<start+count;++p) {
         const int f=s.cellFaceId[p];
@@ -74,8 +76,14 @@ __global__ void activate(Cell* sp,Work w,GPU_OPERATOR_TIME stepDt,bool adaptive)
     }
 }
 
-template<class Cell>
-__global__ void prepare(Cell* sp,Work w,R coefficient) {
+struct StageWeights {R value[Scheme::branches];};
+
+__device__ inline R stepWeight(R coefficient,const int*){return coefficient;}
+__device__ inline R stepWeight(StageWeights coefficients,const int* branch){return coefficients.value[*branch];}
+
+template<class Cell,class Weight>
+__global__ void prepare(Cell* sp,Work w,Weight step) {
+    const R coefficient=stepWeight(step,w.branch);
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     auto& s=*sp;
     const int total=*w.count;
@@ -103,8 +111,10 @@ __global__ void prepare(Cell* sp,Work w,R coefficient) {
     }
 }
 
-template<class Cell>
-__global__ void sweep(Cell* sp,Work w,const Increment* previous,Increment* next,R coefficient) {
+template<class Cell,class Weight>
+__global__ void sweep(Cell* sp,Work w,const Increment* previous,Increment* next,Weight step) {
+    const R coefficient=stepWeight(step,w.branch);
+    if(coefficient==R(0))return;
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     const auto& s=*sp;
     const int total=*w.count;
@@ -156,16 +166,96 @@ __global__ void publish(Cell* sp,Work w,const Increment* solution) {
     }
 }
 
+struct StepTable {
+    StageWeights stage[Scheme::stages(Scheme::branches-1)]{};
+    StepTable(){
+        for(int branch=0;branch<Scheme::branches;++branch)
+            for(int j=0;j<Scheme::stages(branch);++j)stage[j].value[branch]=Scheme::coefficient(j,branch);
+    }
+};
+
+#if CUDART_VERSION >= 12080
+__global__ void selectIterations(const int* count,const int* branch,cudaGraphConditionalHandle handle) {
+    cudaGraphSetConditional(handle,*count?*branch:Scheme::branches);
+}
+
+struct CorrectionGraph {
+    cudaGraph_t graph=nullptr;
+    cudaGraphNode_t tail=nullptr;
+    int blocks,threads;
+    template<class Kernel,class... Args>
+    cudaError_t append(Kernel kernel,Args... args) {
+        void* values[]={static_cast<void*>(&args)...};
+        cudaKernelNodeParams params{};
+        params.func=reinterpret_cast<void*>(kernel);
+        params.gridDim=dim3(blocks);params.blockDim=dim3(threads);params.kernelParams=values;
+        const auto previous=tail;
+        return cudaGraphAddKernelNode(&tail,graph,previous?&previous:nullptr,previous?1:0,&params);
+    }
+};
+
+template<class Cell>
+cudaError_t recordCorrection(Cell* sp,Work w,int blocks,int threads,cudaStream_t stream,
+    cudaGraph_t graph,const StepTable& weights) {
+    cudaGraphConditionalHandle handle;
+    auto status=cudaGraphConditionalHandleCreate(&handle,graph,0,cudaGraphCondAssignDefault);
+    if(status!=cudaSuccess)return status;
+    selectIterations<<<1,1,0,stream>>>(w.count,w.branch,handle);
+    cudaStreamCaptureStatus capture;
+    const cudaGraphNode_t* dependencies=nullptr;
+    std::size_t count=0;
+#if CUDART_VERSION >= 13000
+    status=cudaStreamGetCaptureInfo(stream,&capture,nullptr,&graph,&dependencies,nullptr,&count);
+#else
+    status=cudaStreamGetCaptureInfo_v2(stream,&capture,nullptr,&graph,&dependencies,&count);
+#endif
+    if(status!=cudaSuccess)return status;
+    cudaGraphNode_t node=nullptr;
+    cudaGraphNodeParams params{};
+    params.type=cudaGraphNodeTypeConditional;
+    params.conditional.handle=handle;
+    params.conditional.type=cudaGraphCondTypeSwitch;
+    params.conditional.size=Scheme::branches+1;
+#if CUDART_VERSION >= 13000
+    status=cudaGraphAddNode(&node,graph,dependencies,nullptr,count,&params);
+#else
+    status=cudaGraphAddNode(&node,graph,dependencies,count,&params);
+#endif
+    if(status!=cudaSuccess)return status;
+    for(int which=0;which<Scheme::branches;++which) {
+        CorrectionGraph body{params.conditional.phGraph_out[which],nullptr,blocks,threads};
+        status=body.append(prepare<Cell,R>,sp,w,weights.stage[0].value[which]);
+        if(status!=cudaSuccess)return status;
+        auto* previous=w.a;auto* next=w.b;
+        for(int j=1;j<Scheme::stages(which);++j) {
+            status=body.append(sweep<Cell,R>,sp,w,previous,next,weights.stage[j].value[which]);
+            if(status!=cudaSuccess)return status;
+            auto* tmp=previous;previous=next;next=tmp;
+        }
+        status=body.append(publish<Cell>,sp,w,previous);
+        if(status!=cudaSuccess)return status;
+    }
+    cudaGraphNode_t empty;
+    status=cudaGraphAddEmptyNode(&empty,params.conditional.phGraph_out[Scheme::branches],nullptr,0);
+    if(status!=cudaSuccess)return status;
+#if CUDART_VERSION >= 13000
+    return cudaStreamUpdateCaptureDependencies(stream,&node,nullptr,1,cudaStreamSetCaptureDependencies);
+#else
+    return cudaStreamUpdateCaptureDependencies(stream,&node,1,cudaStreamSetCaptureDependencies);
+#endif
+}
+#endif
+
 template<class Host>
 cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
     const auto w=s->transportScratch;
-    if(!w.count || w.gridLimit<=0)return cudaErrorInvalidDevicePointer;
+    if(!w.count || !w.branch || w.gridLimit<=0)return cudaErrorInvalidDevicePointer;
     const auto stream=s->gasCaptureStream;
     const int block=s->fixedCellBlockThreads,faceBlock=s->fixedFaceBlockThreads;
     const int cells=(s->nCells+block-1)/block;
     const int active=cells<w.gridLimit?cells:w.gridLimit;
     const bool adaptive=s->transportPolicy.diffusionWeight>0;
-    auto status=cudaMemsetAsync(w.count,0,(std::size_t(s->nCells)+1)*sizeof(int),stream);
+    auto status=cudaMemsetAsync(w.branch,0,(std::size_t(s->nCells)+2)*sizeof(int),stream);
     if(status!=cudaSuccess)return status;
     if(fresh)
         activate<std::remove_pointer_t<decltype(s->deviceState)>,true><<<cells,block,0,stream>>>(
@@ -176,10 +266,25 @@ cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
         activate<std::remove_pointer_t<decltype(s->deviceState)>,false><<<cells,block,0,stream>>>(
             s->deviceState,w,dt,adaptive);
     }
-    prepare<<<active,block,0,stream>>>(s->deviceState,w,Scheme::coefficient(0));
+    static const StepTable weights;
+#if CUDART_VERSION >= 12080
+    cudaStreamCaptureStatus capture=cudaStreamCaptureStatusNone;
+    cudaGraph_t graph=nullptr;
+    if(stream) {
+#if CUDART_VERSION >= 13000
+        status=cudaStreamGetCaptureInfo(stream,&capture,nullptr,&graph,nullptr,nullptr,nullptr);
+#else
+        status=cudaStreamGetCaptureInfo_v2(stream,&capture,nullptr,&graph,nullptr,nullptr);
+#endif
+        if(status!=cudaSuccess)return status;
+        if(capture==cudaStreamCaptureStatusActive)
+            return recordCorrection(s->deviceState,w,active,block,stream,graph,weights);
+    }
+#endif
+    prepare<<<active,block,0,stream>>>(s->deviceState,w,weights.stage[0]);
     auto* previous=w.a;auto* next=w.b;
-    for(int j=1;j<Scheme::stages;++j) {
-        sweep<<<active,block,0,stream>>>(s->deviceState,w,previous,next,Scheme::coefficient(j));
+    for(int j=1;j<Scheme::stages(Scheme::branches-1);++j) {
+        sweep<<<active,block,0,stream>>>(s->deviceState,w,previous,next,weights.stage[j]);
         auto* tmp=previous;previous=next;next=tmp;
     }
     publish<<<active,block,0,stream>>>(s->deviceState,w,previous);

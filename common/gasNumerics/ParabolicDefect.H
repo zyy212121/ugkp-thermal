@@ -22,6 +22,7 @@ template<class R> struct DefectView {
     SpecificIncrement<R>* rhs=nullptr;
     SpecificIncrement<R>* a=nullptr;
     SpecificIncrement<R>* b=nullptr;
+    int* branch=nullptr;
     int* count=nullptr;
     int* marked=nullptr;
     int* cells=nullptr;
@@ -29,12 +30,20 @@ template<class R> struct DefectView {
 };
 
 template<class R> struct DefectScheme {
-    static constexpr int stages=16;
-    UGKP_DEFECT_HD static constexpr R bound() { return R(16); }
-    static R coefficient(int n) {
-        constexpr int order[stages]={0,15,7,8,3,12,4,11,1,14,6,9,2,13,5,10};
-        const double phase=(2*order[n]+1)*std::acos(-1.)/(2*stages);
-        return R(1./(1.+double(bound())*(1.+std::cos(phase))));
+    static constexpr int branches=4;
+    UGKP_DEFECT_HD static constexpr int stages(int branch){return 8<<branch;}
+    UGKP_DEFECT_HD static constexpr R bound(int branch=branches-1) {
+        return branch==0?R(4):branch==1?R(16):branch==2?R(48):R(128);
+    }
+    UGKP_DEFECT_HD static int branch(R internal) {
+        return internal<=bound(0)?0:internal<=bound(1)?1:internal<=bound(2)?2:3;
+    }
+    static R coefficient(int stage,int which) {
+        const int n=stages(which);
+        int rank=0;
+        for(int size=2;size<=n;size*=2)if(stage&(n/size))rank=size-1-rank;
+        const double phase=(2*rank+1)*std::acos(-1.)/(2*n);
+        return R(1./(1.+double(bound(which))*(1.+std::cos(phase))));
     }
     UGKP_DEFECT_HD static R courant(R co,R target,R exterior,R internal,R species=R(0)) {
         const R acoustic=co+target*(exterior+species);
