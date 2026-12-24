@@ -48,7 +48,7 @@ __global__ void enforcePeriodicGasFluxAntisymmetryKernel(GasState* sp)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     auto& s=*sp;
-    PeriodicFluxPair faces;
+    PeriodicFluxPair faces{};
     if(!faces.select(s))return;
 
     using R=GPU_OPERATOR_REAL;
@@ -117,7 +117,7 @@ __global__ void enforcePeriodicSstFluxAntisymmetryKernel(GasState* sp)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     auto& s=*sp;
-    PeriodicFluxPair faces;
+    PeriodicFluxPair faces{};
     if(!faces.select(s))return;
     faces.publish(s.sstPhiRhoK,faces.average(s.sstPhiRhoK));
     faces.publish(s.sstPhiRhoOmega,faces.average(s.sstPhiRhoOmega));
