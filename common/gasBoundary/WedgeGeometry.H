@@ -3,6 +3,7 @@
 #include "../GpuPrecisionTypes.H"
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -39,9 +40,20 @@ struct WedgePatch {
     }
 };
 
+// OpenFOAM forms faceT from the arithmetic mean of unit face normals.
+// For double-precision mesh input its reduction can lose gamma_(n-1).
+// R*R^T and det(R) involve a squared norm. Keep the original tensor and
+// the tighter bounds for the separately normalised axis and centre plane.
+inline double wedgeRotationError(const WedgePatch& w) {
+    const double u=0.5*std::numeric_limits<double>::epsilon();
+    const double nu=(w.count>1 ? w.count-1 : 0)*u;
+    const double gamma=nu/(1.-nu);
+    return 128*double(GPU_REAL_EPSILON)+gamma*(2.+gamma);
+}
+
 inline void validateWedge(const WedgePatch& w) {
-    const double tolerance=128*double(GPU_REAL_EPSILON);
-    const auto expect=[&](double value,double reference) {
+    const double rotationError=wedgeRotationError(w);
+    const auto expect=[](double value,double reference,double tolerance=128*double(GPU_REAL_EPSILON)) {
         if (!(std::abs(value-reference)<=tolerance))
             throw std::runtime_error("invalid wedge axis, centre normal or face rotation");
     };
@@ -54,19 +66,20 @@ inline void validateWedge(const WedgePatch& w) {
     expect(dot(w.axis,w.centreNormal),0);
     for(int i=0;i<3;++i) {
         expect(dot(m+3*i,w.axis),w.axis[i]);
-        for(int j=0;j<3;++j) expect(dot(m+3*i,m+3*j),i==j?1:0);
+        for(int j=0;j<3;++j) expect(dot(m+3*i,m+3*j),i==j?1:0,rotationError);
     }
     const double determinant=double(m[0])*(double(m[4])*m[8]-double(m[5])*m[7])
         -double(m[1])*(double(m[3])*m[8]-double(m[5])*m[6])
         +double(m[2])*(double(m[3])*m[7]-double(m[4])*m[6]);
-    expect(determinant,1);
+    expect(determinant,1,rotationError);
 }
 
 // A reflected ensemble is only defined for a single common meridional
 // plane and pairs of opposite rotations. It is not implied by "wedge".
 inline int wedgeSide(const WedgePatch& ref,const WedgePatch& w) {
-    const auto near=[](double a,double b) {
-        return std::abs(a-b)<=256*double(GPU_REAL_EPSILON);
+    const double combined=wedgeRotationError(ref)+wedgeRotationError(w);
+    const auto near=[](double a,double b,double error=256*double(GPU_REAL_EPSILON)) {
+        return std::abs(a-b)<=error;
     };
     const int side=ref.centreNormal[0]*w.centreNormal[0]+ref.centreNormal[1]*w.centreNormal[1]
         +ref.centreNormal[2]*w.centreNormal[2]<0?-1:1;
@@ -74,7 +87,7 @@ inline int wedgeSide(const WedgePatch& ref,const WedgePatch& w) {
         if(!near(ref.centreNormal[i],side*w.centreNormal[i]))
             throw std::runtime_error("noSwirl requires one wedge centre plane");
         for(int j=0;j<3;++j)
-            if(!near(ref.faceTransform[3*i+j],w.faceTransform[side>0?3*i+j:3*j+i]))
+            if(!near(ref.faceTransform[3*i+j],w.faceTransform[side>0?3*i+j:3*j+i],combined))
                 throw std::runtime_error("noSwirl requires mirrored wedge angles");
     }
     return side;

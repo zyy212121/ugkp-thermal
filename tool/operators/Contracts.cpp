@@ -314,6 +314,19 @@ static void boundaries() {
     r2=rv;r2.back()=std::numeric_limits<double>::quiet_NaN();rejects([&]{decode(iv,r2);});
     r.wedges[1].begin=2;rejects([&]{validate(r);});
     r=def;r.wedges[1].faceTransform[2]+=R(.1);rejects([&]{validate(r);});
+    WedgePatch averaged;
+    averaged.count=8192;averaged.axis[0]=1;averaged.centreNormal[2]=1;
+    averaged.faceTransform[0]=1;
+    const R scale=R(1.+256*std::numeric_limits<double>::epsilon());
+    averaged.faceTransform[4]=averaged.faceTransform[8]=scale*R(std::cos(.03));
+    averaged.faceTransform[5]=-(averaged.faceTransform[7]=scale*R(std::sin(.03)));
+    validateWedge(averaged);
+    if(sizeof(R)==8) {
+        auto shortPatch=averaged;shortPatch.count=2;
+        rejects([&]{validateWedge(shortPatch);});
+    }
+    averaged.faceTransform[4]+=R(1e-4);
+    rejects([&]{validateWedge(averaged);});
     r=def;r.wedges.pop_back();rejects([&]{validate(r);});
     r=def;r.wedges.clear();rejects([&]{validate(r);});
     r.noSwirl=false;encode(r,iv,rv);
