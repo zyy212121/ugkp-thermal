@@ -22,19 +22,14 @@ inline const char* materialReactionMessage(MaterialReactionCode code) {
     return "reaction local EOS/admissibility failure";
 }
 
-
-
 CHMT_HD inline MaterialReactionStatus advanceMaterialReactionsMath(const SolidQ& base,
-    Real volume,const PhysicsConfig& p,Real interval,Real maxStep,Real cfl,
+    Real volume,const PhysicsConfig& p,Real interval,Real maxStep,PhysicalReal cfl,
     int warningBudget,SolidQ& output) {
     MaterialReactionStatus status;
     if(!(interval>0)||!finite(interval)||maxStep<0||!finite(maxStep)
         ||!(finite(cfl)&&cfl>0)||warningBudget<=0){
         status.code=MaterialReactionCode::InvalidControls;return status;
     }
-
-
-
 
     if(!p.enableReactions){output=base;return status;}
     SolidQ state=base;MaterialPrimitive material;

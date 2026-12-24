@@ -4,24 +4,19 @@
 #include "../../../common/gasTransport/MixtureThermo.H"
 namespace chmt {
 
-
-template<int Count>
+template<int Count,class TableReal=EnergyReal>
 struct GasThermoAdapter {
-    ugkwp::SpeciesThermoData<Real> data[Count]{};
-    Real coefficients[14*Count]{};
+    ugkwp::SpeciesThermoData<TableReal> data[Count]{};
+    TableReal coefficients[14*Count]{};
     CHMT_HD explicit GasThermoAdapter(const SpeciesThermo* input,bool =false) {
         for(int i=0;i<Count;++i) {
             const SpeciesThermo& s=input[i];auto& d=data[i];
             d.model=s.model;d.coefficientOffset=14*i;
 
+            const TableReal Ru=ugkwp::universalGasConstant<TableReal>();
+            const TableReal minimumR=Ru/std::numeric_limits<TableReal>::max();
 
-
-            const Real Ru=ugkwp::universalGasConstant<Real>();
-            const Real minimumR=Ru/std::numeric_limits<Real>::max();
-
-
-
-            d.molarMass=finite(s.R)&&s.R>minimumR ? Ru/s.R : Real(0);
+            d.molarMass=finite(s.R)&&s.R>minimumR ? Ru/TableReal(s.R) : TableReal(0);
             d.minTemperature=s.Tmin;d.midTemperature=s.Tmid;d.maxTemperature=s.Tmax;
             d.referencePressure=s.referencePressure;d.referenceTemperature=s.referenceTemperature;
             d.referenceEntropy=s.referenceEntropy;d.hasEntropyReference=s.hasEntropyReference;
@@ -30,17 +25,15 @@ struct GasThermoAdapter {
             else {coefficients[14*i]=s.cp0;coefficients[14*i+1]=s.cp1;coefficients[14*i+2]=s.e0;}
         }
     }
-    CHMT_HD ugkwp::SpeciesThermoView<Real,Count> view(ugkp::diagnostics::DeviceContext* diagnostics=nullptr) const {
-        ugkwp::SpeciesThermoView<Real,Count> result;
+    CHMT_HD ugkwp::SpeciesThermoView<TableReal,Count> view(ugkp::diagnostics::DeviceContext* diagnostics=nullptr) const {
+        ugkwp::SpeciesThermoView<TableReal,Count> result;
         result.species=data;result.coefficients=coefficients;result.coefficientCount=14*Count;result.diagnostics=diagnostics;
         return result;
     }
 };
 
-
-
 #define CHMT_SHARED_SPECIES_PROPERTY(Name) \
-CHMT_HD inline Real Name(const SpeciesThermo& s,Real T) { \
+CHMT_HD inline EnergyReal Name(const SpeciesThermo& s,EnergyReal T) { \
     const GasThermoAdapter<1> thermo(&s);return ugkwp::Name(0,T,thermo.view()); \
 }
 CHMT_SHARED_SPECIES_PROPERTY(speciesCp)
@@ -49,59 +42,52 @@ CHMT_SHARED_SPECIES_PROPERTY(speciesE)
 CHMT_SHARED_SPECIES_PROPERTY(speciesH)
 #undef CHMT_SHARED_SPECIES_PROPERTY
 
-
-
-
 struct MaterialEnergyEvaluator {
-    ugkwp::SpeciesThermoView<Real,Ns> thermo;
-    const Real* gasMass;
-    Real a0,a1,a2;
+    ugkwp::SpeciesThermoView<EnergyReal,Ns> thermo;
+    const PhysicalReal* gasMass;
+    EnergyReal a0,a1,a2;
     const SpeciesThermo* supplied=nullptr;
-    CHMT_HD ugkwp::ThermoStatus evaluate(Real T,Real& energy,Real& capacity) const {
+    CHMT_HD ugkwp::ThermoStatus evaluate(EnergyReal T,EnergyReal& energy,EnergyReal& capacity) const {
         if(!finite(T))return ugkwp::ThermoStatus::NonFiniteInput;
         if(T<=0)return ugkwp::ThermoStatus::TemperatureOutOfRange;
-        Real value=a0+T*(a1+Real(.5)*a2*T),derivative=a1+a2*T;
+        EnergyReal value=a0+T*(a1+EnergyReal(.5)*a2*T),derivative=a1+a2*T;
         for(int s=0;s<Ns;++s) {
             if((!finite(gasMass[s])||gasMass[s]<0))return ugkwp::ThermoStatus::InvalidComposition;
             if(gasMass[s]==0)continue;
-            Real e,cv;
+            EnergyReal e,cv;
             e=ugkwp::speciesE(s,T,thermo);cv=ugkwp::speciesCv(s,T,thermo);
             if(!finite(e)||!finite(cv))return ugkwp::ThermoStatus::NonFiniteInput;
-            value+=gasMass[s]*e;derivative+=gasMass[s]*cv;
+            value+=EnergyReal(gasMass[s])*e;derivative+=EnergyReal(gasMass[s])*cv;
         }
         if((!finite(value)||!finite(derivative)))return ugkwp::ThermoStatus::NonFiniteInput;
         if(!(derivative>0))return ugkwp::ThermoStatus::NonPositiveHeatCapacity;
         energy=value;capacity=derivative;return ugkwp::ThermoStatus::Success;
     }
-    CHMT_HD ugkwp::ThermoStatus operator()(Real T,Real& energy,Real& capacity) const {
+    CHMT_HD ugkwp::ThermoStatus operator()(EnergyReal T,EnergyReal& energy,EnergyReal& capacity) const {
         return evaluate(T,energy,capacity);
     }
 };
 
-
-
-
 template<bool Terminal=false>
-CHMT_HD inline Real gasCapacitySecantBranch(const SpeciesThermo& s,Real a,Real b) {
-    const Real midpoint=Real(.5)*(a+b),offset=Real(.5)*(b-a)*::sqrt(Real(3)/5);
+CHMT_HD inline EnergyReal gasCapacitySecantBranch(const SpeciesThermo& s,EnergyReal a,EnergyReal b) {
+    const EnergyReal midpoint=EnergyReal(.5)*(a+b),offset=EnergyReal(.5)*(b-a)*std::sqrt(EnergyReal(3)/5);
     const GasThermoAdapter<1> thermo(&s);
-    return (Real(5)*ugkwp::speciesCv(0,midpoint-offset,thermo.view())+Real(8)*ugkwp::speciesCv(0,midpoint,thermo.view())
-        +Real(5)*ugkwp::speciesCv(0,midpoint+offset,thermo.view()))/18;
+    return (EnergyReal(5)*ugkwp::speciesCv(0,midpoint-offset,thermo.view())+EnergyReal(8)*ugkwp::speciesCv(0,midpoint,thermo.view())
+        +EnergyReal(5)*ugkwp::speciesCv(0,midpoint+offset,thermo.view()))/18;
 }
 template<bool Terminal=false>
-CHMT_HD inline Real speciesEnergySecant(const SpeciesThermo& s,Real a,Real b) {
+CHMT_HD inline EnergyReal speciesEnergySecant(const SpeciesThermo& s,EnergyReal a,EnergyReal b) {
     if(a==b)return speciesCv(s,a);
-    if((!finite(a)||!finite(b)||a<=0||b<=0))return undefinedValue();
-    if(a>b){const Real swap=a;a=b;b=swap;}
-    if(s.model==ugkwp::SpeciesThermoModel::NASA7&&a<=s.Tmid&&b>s.Tmid) {
-
+    if((!finite(a)||!finite(b)||a<=0||b<=0))return std::numeric_limits<EnergyReal>::quiet_NaN();
+    if(a>b){const EnergyReal swap=a;a=b;b=swap;}
+    if(s.model==ugkwp::SpeciesThermoModel::NASA7&&a<=EnergyReal(s.Tmid)&&b>EnergyReal(s.Tmid)) {
 
         GasThermoAdapter<1> upper(&s);
         for(int j=0;j<7;++j)upper.coefficients[j]=s.nasa7[j+7];
-        const Real upperEnergy=ugkwp::speciesE(0,s.Tmid,upper.view());
-        const Real jump=upperEnergy-speciesE(s,s.Tmid);
-        return ((s.Tmid-a)*gasCapacitySecantBranch<Terminal>(s,a,s.Tmid)
-            +(b-s.Tmid)*gasCapacitySecantBranch<Terminal>(s,s.Tmid,b)+jump)/(b-a);
+        const EnergyReal upperEnergy=ugkwp::speciesE(0,EnergyReal(s.Tmid),upper.view());
+        const EnergyReal jump=upperEnergy-speciesE(s,EnergyReal(s.Tmid));
+        return ((EnergyReal(s.Tmid)-a)*gasCapacitySecantBranch<Terminal>(s,a,EnergyReal(s.Tmid))
+            +(b-EnergyReal(s.Tmid))*gasCapacitySecantBranch<Terminal>(s,EnergyReal(s.Tmid),b)+jump)/(b-a);
     }
     return gasCapacitySecantBranch<Terminal>(s,a,b);
 }

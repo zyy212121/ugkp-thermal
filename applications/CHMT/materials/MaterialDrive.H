@@ -12,14 +12,11 @@ struct MaterialDriveRecordView {
     std::size_t matchingCount()const{return record.gasWallMatching.size();}
     std::size_t receiverCount()const{return record.radiationReceiver.size();}
     const GasPrimitive& bulk(std::size_t i)const{return record.gasTrace[i];}
-    const Vec3& traction(std::size_t i)const{return record.gasTraction[i];}
+    const PhysicalVec3& traction(std::size_t i)const{return record.gasTraction[i];}
     const GasGradient& gradient(std::size_t i)const{return record.gasGradient[i];}
     const GasWallMatchingSample& matching(std::size_t i)const{return record.gasWallMatching[i];}
     unsigned receiver(std::size_t i)const{return record.radiationReceiver[i];}
 };
-
-
-
 
 class MaterialDriveCursor {
     const IntervalHistory& history_;
@@ -45,8 +42,6 @@ public:
         payload_=history_.readRecord(record_);return &payload_;
     }
 
-
-
     void samplesInside(WindowTime begin,WindowTime end,std::vector<const GasIntervalRecord*>& output){
         output.clear();publishedSamples_.clear();
         if(history_.externalPayload()){
@@ -63,9 +58,6 @@ public:
         }
     }
 
-
-
-
     void sampleIndicesInside(WindowTime begin,WindowTime end,std::vector<std::size_t>& output){
         output.clear();at(begin);const auto& records=history_.records();
         for(std::size_t i=ordered_?record_:0;i<records.size();++i){const auto& r=records[i];
@@ -73,7 +65,7 @@ public:
             if(r.localBegin>begin&&r.localBegin<end)output.push_back(i);
         }
     }
-    bool slabEndLocal(WindowTime begin,WindowTime requested,Real tolerance,Real tractionScale,
+    bool slabEndLocal(WindowTime begin,WindowTime requested,PhysicalReal tolerance,PhysicalReal tractionScale,
         WindowTime& output,std::string& error){
         const auto& history=history_;
         if(!history.complete()||begin<WindowTime{}||requested>history.localEnd()||requested<=begin
@@ -89,7 +81,7 @@ public:
             if(r.localBegin<=begin||r.localBegin>=end)continue;
             const auto comparison=ugkwp::compareGasDrive<Ns>(MaterialDriveRecordView{*held},MaterialDriveRecordView{r},tractionScale);
             if(!comparison.layoutMatches){error="gas drive layout changed";return false;}
-            const Real change=comparison.change;
+            const PhysicalReal change=comparison.change;
             if(!finite(change)){error="nonfinite gas driving change";return false;}
             if(change>tolerance||comparison.receiverChanged){end=r.localBegin;break;}
         }
@@ -97,11 +89,11 @@ public:
     }
 };
 inline bool materialDriveSlabEndLocal(const IntervalHistory& history,WindowTime begin,WindowTime requested,
-    Real tolerance,Real tractionScale,WindowTime& output,std::string& error){
+    PhysicalReal tolerance,PhysicalReal tractionScale,WindowTime& output,std::string& error){
     MaterialDriveCursor cursor(history);
     return cursor.slabEndLocal(begin,requested,tolerance,tractionScale,output,error);
 }
-inline bool materialDriveSlabEnd(const IntervalHistory& history,Real begin,Real requested,Real tolerance,Real tractionScale,Real& output,std::string& error){
+inline bool materialDriveSlabEnd(const IntervalHistory& history,Real begin,Real requested,PhysicalReal tolerance,PhysicalReal tractionScale,Real& output,std::string& error){
     WindowTime local;const Real origin=history.interval().begin;
     if(!materialDriveSlabEndLocal(history,windowOffset(origin,begin),windowOffset(origin,requested),tolerance,tractionScale,local,error))return false;
     output=windowAbsolute(origin,local);return true;

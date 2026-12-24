@@ -5,7 +5,8 @@
 
 namespace chmt {
 struct MaterialPrimitive {
-    Real temperature=0, pressure=0, porosity=0, poreDensity=0, conductivity=0;
+    EnergyReal temperature=0, pressure=0, conductivity=0;
+    PhysicalReal porosity=0, poreDensity=0;
     EnergyReal temperatureLow=0;
     PhysicalReal permeability=0;
     CHMT_HD EnergyReal temperatureDifference(EnergyReal other,EnergyReal otherLow=0) const {
@@ -13,23 +14,24 @@ struct MaterialPrimitive {
     }
 };
 
-CHMT_HD inline SolidQ addSolid(const SolidQ& a, const SolidQ& b, Real scale=1) {
+CHMT_HD inline SolidQ addSolid(const SolidQ& a, const SolidQ& b, PhysicalReal scale=1) {
     SolidQ out=a;
     for (int c=0; c<Nc; ++c) out.condensed[c]+=scale*b.condensed[c];
     for (int s=0; s<Ns; ++s) out.pore[s]+=scale*b.pore[s];
     for (int r=0; r<Nr; ++r) out.progress[r]+=scale*b.progress[r];
-    out.energy+=scale*b.energy;
+    out.energy+=EnergyReal(scale)*b.energy;
     return out;
 }
 
 template<bool Terminal=false>
-CHMT_HD inline bool recoverMaterial(const SolidQ& q, Real volume, const PhysicsConfig& p,
+CHMT_HD inline bool recoverMaterial(const SolidQ& q, PhysicalReal volume, const PhysicsConfig& p,
     MaterialPrimitive& out, DeviceStatus* status=nullptr, int index=-1,bool* numericalFailure=nullptr) {
     if(numericalFailure)*numericalFailure=true;
     if ((!finite(volume) || volume<=0)) {
         return failStatus(status,ErrorCode::InvalidInput,index,volume,ErrorLocation::Cell);
     }
-    Real occupied=0, poreMass=0, poreR=0, conductivity=0;
+    PhysicalReal occupied=0, poreMass=0;
+    EnergyReal poreR=0, conductivity=0;
     for (int c=0; c<Nc; ++c) {
         if ((!finite(q.condensed[c]) || q.condensed[c]<0)) {
             return failStatus(status,ErrorCode::Inventory,index,q.condensed[c],ErrorLocation::Cell);
@@ -38,11 +40,11 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, Real volume, const PhysicsC
         if (!validCondensed(p.condensed[c])) {
             return failStatus(status,ErrorCode::PropertyRange,index,c,ErrorLocation::Cell);
         }
-        const Real constituentVolume=q.condensed[c]/p.condensed[c].rho;
+        const PhysicalReal constituentVolume=q.condensed[c]/p.condensed[c].rho;
         occupied+=constituentVolume;
-        conductivity+=constituentVolume*p.condensed[c].conductivity/volume;
+        conductivity+=EnergyReal(constituentVolume)*EnergyReal(p.condensed[c].conductivity)/EnergyReal(volume);
     }
-    Real phi=1-occupied/volume;
+    PhysicalReal phi=1-occupied/volume;
     if (hasThermalExpansion(p.meshMotion.policy) && occupied>0) {
         // The material follows its moving control volume; dilation preserves its pore fraction.
         phi=q.porosity;
@@ -60,19 +62,19 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, Real volume, const PhysicsC
     next.temperature=temperature.high;next.temperatureLow=temperature.low;
     for (int s=0; s<Ns; ++s) {
         poreMass+=q.pore[s];
-        poreR+=q.pore[s]*p.species[s].R;
+        poreR+=EnergyReal(q.pore[s])*EnergyReal(p.species[s].R);
     }
     if (((poreMass>0 && phi<=0) || !finite(poreMass) || !finite(poreR))) {
         return failStatus(status,ErrorCode::Inventory,index,poreMass,ErrorLocation::Cell);
     }
     next.porosity=phi;
     next.poreDensity=phi>0 ? poreMass/(phi*volume) : 0;
-    next.pressure=phi>0 ? poreR*next.temperature/(phi*volume) : 0;
+    next.pressure=phi>0 ? poreR*next.temperature/(EnergyReal(phi)*EnergyReal(volume)) : EnergyReal(0);
     next.permeability=PhysicalReal(p.permeability*permeabilityRatio(p.constitutive,thermal));
     if(p.constitutive.conductivityTemperatureCoefficient!=0)
         conductivity*=thermalConductivityRatio(p.constitutive,
             (Real(next.temperature)-p.meshMotion.referenceTemperature)+Real(next.temperatureLow));
-    next.conductivity=conductivity+(poreMass>0 ? phi*p.gasConductivity : 0);
+    next.conductivity=conductivity+(poreMass>0 ? EnergyReal(phi)*EnergyReal(p.gasConductivity) : EnergyReal(0));
     if ((!finite(next.pressure) || !finite(next.conductivity) || next.conductivity<0)) {
         return failStatus(status,ErrorCode::Nonfinite,index,next.pressure,ErrorLocation::Cell);
     }
@@ -80,33 +82,25 @@ CHMT_HD inline bool recoverMaterial(const SolidQ& q, Real volume, const PhysicsC
     return true;
 }
 
-
-
-
-CHMT_HD inline Real materialThermalEffusivity(const SolidQ& q,Real volume,const PhysicsConfig& p){
+CHMT_HD inline EnergyReal materialThermalEffusivity(const SolidQ& q,PhysicalReal volume,const PhysicsConfig& p){
     MaterialPrimitive w;if(!recoverMaterial(q,volume,p,w))return undefinedValue();
-    Real capacity=0;
-    for(int c=0;c<Nc;++c)capacity+=q.condensed[c]*(p.condensed[c].cp0+p.condensed[c].cp1*w.temperature);
+    EnergyReal capacity=0;
+    for(int c=0;c<Nc;++c)capacity+=EnergyReal(q.condensed[c])*(EnergyReal(p.condensed[c].cp0)+EnergyReal(p.condensed[c].cp1)*w.temperature);
     const GasThermoAdapter<Ns> thermo(p.species);
-    for(int j=0;j<Ns;++j)if(q.pore[j]!=0)capacity+=q.pore[j]*ugkwp::speciesCv(j,w.temperature,thermo.view(p.diagnostics));
-    return ::sqrt(w.conductivity*capacity/volume);
+    for(int j=0;j<Ns;++j)if(q.pore[j]!=0)capacity+=EnergyReal(q.pore[j])*ugkwp::speciesCv(j,w.temperature,thermo.view(p.diagnostics));
+    return std::sqrt(w.conductivity*capacity/EnergyReal(volume));
 }
-
-
-
-
-
 
 template<bool Terminal=false>
 CHMT_HD inline bool boundedReactionRates(const SolidQ& evaluation, const SolidQ& capacity,
-    Real volume, const PhysicsConfig& p, Real dt, Real* rates,
+    PhysicalReal volume, const PhysicsConfig& p, PhysicalReal dt, PhysicalReal* rates,
     DeviceStatus* status=nullptr, int index=-1,bool* numericalFailure=nullptr) {
     if(numericalFailure)*numericalFailure=true;
     if(!rates){if(numericalFailure)*numericalFailure=false;return failStatus(status,ErrorCode::InvalidInput,index,0,ErrorLocation::Cell);}
     if((!finite(dt)||dt<=0))return failStatus(status,ErrorCode::InvalidInput,index,dt,ErrorLocation::Cell);
     for (int r=0; r<Nr; ++r) rates[r]=0;
     if (!p.enableReactions) return true;
-    Real T=0;
+    PhysicalReal T=0;
     if (!recoverSolid<Terminal>(evaluation,p,T,status,index,numericalFailure)) return false;
     SolidQ consumption;
     for (int r=0; r<p.nReactions; ++r) {
@@ -119,7 +113,7 @@ CHMT_HD inline bool boundedReactionRates(const SolidQ& evaluation, const SolidQ&
             consumption.pore[species]-=rates[r]*p.reactions[r].gasNu[species];
         }
     }
-    Real factor=1;
+    PhysicalReal factor=1;
     for (int c=0; c<Nc; ++c) if (consumption.condensed[c]>0) {
         factor=minValue(factor,capacity.condensed[c]/(dt*consumption.condensed[c]));
     }
@@ -131,15 +125,15 @@ CHMT_HD inline bool boundedReactionRates(const SolidQ& evaluation, const SolidQ&
     return true;
 }
 template<bool Terminal=false>
-CHMT_HD inline bool advanceLocalReactions(const SolidQ& base, Real volume,
-    const PhysicsConfig& p, Real dt, SolidQ& out, Real* rates,
+CHMT_HD inline bool advanceLocalReactions(const SolidQ& base, PhysicalReal volume,
+    const PhysicsConfig& p, PhysicalReal dt, SolidQ& out, PhysicalReal* rates,
     DeviceStatus* status=nullptr, int index=-1,bool* numericalFailure=nullptr) {
     if(numericalFailure)*numericalFailure=true;
-    Real localRates[Nr]{};
+    PhysicalReal localRates[Nr]{};
     if (!boundedReactionRates<Terminal>(base,base,volume,p,dt,localRates,status,index,numericalFailure)) return false;
     SolidQ next=base;
     for (int r=0; r<p.nReactions; ++r) {
-        const Real extent=dt*localRates[r];
+        const PhysicalReal extent=dt*localRates[r];
         for (int c=0; c<Nc; ++c) next.condensed[c]+=extent*p.reactions[r].condensedNu[c];
         for (int species=0; species<Ns; ++species) next.pore[species]+=extent*p.reactions[r].gasNu[species];
         next.progress[r]+=extent;
@@ -151,36 +145,33 @@ CHMT_HD inline bool advanceLocalReactions(const SolidQ& base, Real volume,
     out=next; return true;
 }
 
-
-
-
-CHMT_HD inline SolidQ materialAleFlux(const SolidQ& q, Real volume, Real meshVolumeRate) {
+CHMT_HD inline SolidQ materialAleFlux(const SolidQ& q, PhysicalReal volume, PhysicalReal meshVolumeRate) {
     SolidQ flux;
-    const Real factor=-meshVolumeRate/volume;
+    const PhysicalReal factor=-meshVolumeRate/volume;
     for (int c=0; c<Nc; ++c) flux.condensed[c]=factor*q.condensed[c];
     for (int s=0; s<Ns; ++s) flux.pore[s]=factor*q.pore[s];
     for (int r=0; r<Nr; ++r) flux.progress[r]=factor*q.progress[r];
-    flux.energy=factor*q.energy;
+    flux.energy=(-EnergyReal(meshVolumeRate)/EnergyReal(volume))*q.energy;
     return flux;
 }
 
-CHMT_HD inline Real seriesConductance(Real k0, Real k1, Real d0, Real d1) {
+CHMT_HD inline EnergyReal seriesConductance(EnergyReal k0, EnergyReal k1, EnergyReal d0, EnergyReal d1) {
     if (k0<=0 || k1<=0) return 0;
     return 1/(d0/k0+d1/k1);
 }
 
 template<bool Terminal=false>
 CHMT_HD inline bool darcyConductionFluxWithGradient(const SolidQ& left, const SolidQ& right,
-    const MaterialPrimitive& a, const MaterialPrimitive& b, Real volumeA, Real volumeB,
-    Real area, Real distance, Vec3 normal, Real normalPressureGradient,
+    const MaterialPrimitive& a, const MaterialPrimitive& b, PhysicalReal volumeA, PhysicalReal volumeB,
+    PhysicalReal area, PhysicalReal distance, PhysicalVec3 normal, PhysicalReal normalPressureGradient,
     const PhysicsConfig& p, SolidQ& out) {
     if ((!(volumeA>0 && volumeB>0 && area>0 && distance>0)
         || !finite(normal) || !finite(normalPressureGradient))) return false;
     SolidQ flux;
-    Real volumeRate=0;
+    PhysicalReal volumeRate=0;
     if (p.permeability>0) {
         if (!(p.poreViscosity>0)) return false;
-        const Real rho=0.5*(a.poreDensity+b.poreDensity);
+        const PhysicalReal rho=PhysicalReal(.5)*(a.poreDensity+b.poreDensity);
         const auto permeability=p.constitutive.variablePermeability()
             ?seriesPermeability(a.permeability,b.permeability,1,1):p.permeability;
         volumeRate=-area*permeability/p.poreViscosity
@@ -189,30 +180,27 @@ CHMT_HD inline bool darcyConductionFluxWithGradient(const SolidQ& left, const So
     if (!finite(volumeRate)) return false;
     const SolidQ& donor=volumeRate>=0 ? left : right;
     const MaterialPrimitive& state=volumeRate>=0 ? a : b;
-    const Real volume=volumeRate>=0 ? volumeA : volumeB;
+    const PhysicalReal volume=volumeRate>=0 ? volumeA : volumeB;
     if (volumeRate!=0 && state.porosity<=0) return false;
     for (int s=0; s<Ns; ++s) {
         flux.pore[s]=state.porosity>0 ? volumeRate*donor.pore[s]/(state.porosity*volume) : 0;
 
-
         if(flux.pore[s]!=0){
-            Real enthalpy=speciesH(p.species[s],state.temperature);
+            EnergyReal enthalpy=speciesH(p.species[s],state.temperature);
             if(!finite(enthalpy))return false;
-            flux.energy+=flux.pore[s]*enthalpy;
+            flux.energy+=EnergyReal(flux.pore[s])*enthalpy;
         }
     }
-    flux.energy+=area*seriesConductance(a.conductivity,b.conductivity,distance/2,distance/2)
-        *(a.temperature-b.temperature);
+    flux.energy+=EnergyReal(area)*seriesConductance(EnergyReal(a.conductivity),EnergyReal(b.conductivity),EnergyReal(distance)/2,EnergyReal(distance)/2)
+        *(EnergyReal(a.temperature)-EnergyReal(b.temperature));
     if (!finite(flux.energy)) return false;
     out=flux;
     return true;
 }
 
-
-
 CHMT_HD inline bool darcyConductionFlux(const SolidQ& left, const SolidQ& right,
-    const MaterialPrimitive& a, const MaterialPrimitive& b, Real volumeA, Real volumeB,
-    Real area, Real distance, Vec3 normal, const PhysicsConfig& p, SolidQ& out) {
+    const MaterialPrimitive& a, const MaterialPrimitive& b, PhysicalReal volumeA, PhysicalReal volumeB,
+    PhysicalReal area, PhysicalReal distance, PhysicalVec3 normal, const PhysicsConfig& p, SolidQ& out) {
     if (!(distance>0)) return false;
     return darcyConductionFluxWithGradient(left,right,a,b,volumeA,volumeB,area,
         distance,normal,(b.pressure-a.pressure)/distance,p,out);
