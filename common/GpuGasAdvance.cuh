@@ -751,18 +751,13 @@ int advanceGasTrial
     GasHostState* s,
     const GasHostPolicy::Time dt,
     const GasHostPolicy::Time simulationTime,
-    const bool nativeRefinement=false
+    const bool nativeRefinement=false, const bool freshCourant=false
 )
 {
     ugkwp::invalidateGasBoundaryLayerPreparation(*s);
     if (TrialPolicy::begin(s) != 0)
     { ugkwp::invalidateGasBoundaryLayerPreparation(*s); return 1; }
-    bool reuse=false;
-    if constexpr(ugkwp::HasGasPseudoTime<GasHostState>::value){
-        reuse=!nativeRefinement&&s->gasSteadyMode&&s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
-            &&pureGasStageInputs(*s)!=GasStageInputs::Conservative;
-    }
-    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement,reuse) != 0
+    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement,freshCourant) != 0
         || (!nativeRefinement && validateGasTrialState<TrialPolicy>(s,nativeRefinement,0) != 0)
         || applyGasTrialSources<TrialPolicy>(s,dt,nativeRefinement,0) != 0
         || finaliseGasTrialSources<TrialPolicy>(s,dt,nativeRefinement) != 0
@@ -779,7 +774,12 @@ template<class TrialPolicy,class Host>
 int advanceGasRequestedInterval(Host* state,GasHostPolicy::Time dt,GasHostPolicy::Time end)
 {
     if (TrialPolicy::beginInterval(state)) return 1;
-    const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false)
+    // The resident policy validates without changing the gas state.
+    // A chemistry half-step or an intervening particle update invalidates
+    // the primitives. The pure gas graph already enforces a fresh sample.
+    const bool fresh=state->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
+        &&pureGasStageInputs(*state)!=GasStageInputs::Conservative;
+    const int rc=advanceGasTrial<TrialPolicy>(state,dt,end-dt,false,fresh)
         || TrialPolicy::commitInterval(state);
     const int diagnostics=TrialPolicy::complete(state);
     return rc || diagnostics;

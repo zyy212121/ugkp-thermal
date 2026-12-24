@@ -81,14 +81,16 @@ __global__ void computeGasPrimitiveGradientsKernel
     {
         if (ugkwp::mixtureGasActive(s))
         {
-
-
-
+            constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
             int dependent=0;
-            for(int k=1;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
+            for(int k=1;k<N;++k)
                 if(s.gasSpecies.rho[k*s.nCells+c]>s.gasSpecies.rho[dependent*s.nCells+c])dependent=k;
-            for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
+            // The dependent gradient is fixed by sum(grad Y)=0. Visit
+            // only the independent rows, preserving their summation order.
+            GPU_OPERATOR_REAL sumX=0,sumY=0,sumZ=0;
+            for(int row=0;row<N-1;++row)
             {
+                const int k=row<dependent?row:row+1;
                 GPU_OPERATOR_REAL gx=GPU_OPERATOR_R(0.0),gy=GPU_OPERATOR_R(0.0),gz=GPU_OPERATOR_R(0.0);
                 const GPU_OPERATOR_REAL centre=s.gasSpecies.rho[k*s.nCells+c]/s.rho[c];
                 for(int i=0;i<count;++i)
@@ -110,10 +112,10 @@ __global__ void computeGasPrimitiveGradientsKernel
                 s.gasSpecies.gradX[k*s.nCells+c]=gx*invV;
                 s.gasSpecies.gradY[k*s.nCells+c]=gy*invV;
                 s.gasSpecies.gradZ[k*s.nCells+c]=gz*invV;
+                sumX+=s.gasSpecies.gradX[k*s.nCells+c];
+                sumY+=s.gasSpecies.gradY[k*s.nCells+c];
+                sumZ+=s.gasSpecies.gradZ[k*s.nCells+c];
             }
-            GPU_OPERATOR_REAL sumX=GPU_OPERATOR_R(0.0),sumY=GPU_OPERATOR_R(0.0),sumZ=GPU_OPERATOR_R(0.0);
-            for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)if(k!=dependent)
-            {sumX+=s.gasSpecies.gradX[k*s.nCells+c];sumY+=s.gasSpecies.gradY[k*s.nCells+c];sumZ+=s.gasSpecies.gradZ[k*s.nCells+c];}
             s.gasSpecies.gradX[dependent*s.nCells+c]=-sumX;
             s.gasSpecies.gradY[dependent*s.nCells+c]=-sumY;
             s.gasSpecies.gradZ[dependent*s.nCells+c]=-sumZ;
