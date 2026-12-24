@@ -147,20 +147,17 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
     {
         return 0;
     }
-    if (s->hostTurbulenceModel == 0)
-    {
-        computeGasInternalFaceFluxKernel<false><<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-        (
-            s->deviceState,
-            dt,nativeRefinement);
-    }
-    else
-    {
-        computeGasInternalFaceFluxKernel<true><<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>
-        (
-            s->deviceState,
-            dt,nativeRefinement);
-    }
+    const auto launchFaces=[&](auto turbulence){
+        constexpr bool turbulent=decltype(turbulence)::value;
+        if(ugkwp::mixtureGasActive(*s))
+            computeGasInternalFaceFluxKernel<turbulent,ugkwp::FaceThermo::Mixture>
+                <<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement);
+        else
+            computeGasInternalFaceFluxKernel<turbulent,ugkwp::FaceThermo::Single>
+                <<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState,dt,nativeRefinement);
+    };
+    if(s->hostTurbulenceModel==0)launchFaces(std::false_type{});
+    else launchFaces(std::true_type{});
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {

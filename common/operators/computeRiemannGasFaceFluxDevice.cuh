@@ -8,7 +8,7 @@
 #ifndef GPU_GAS_WALL_EXPOSURE
 #define GPU_GAS_WALL_EXPOSURE(s, f, neighbour, kind) GPU_OPERATOR_R(1.0)
 #endif
-template<bool IncludeTurbulence, class GasState>
+template<bool IncludeTurbulence,ugkwp::FaceThermo Mode=ugkwp::FaceThermo::Resident,class GasState>
 __device__ bool computeRiemannGasFaceFluxDevice
 (
     const GasState& s,
@@ -62,7 +62,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         && !gasProducerScalarValid(s,own,s.riemannBoundaryT[f],30030,true))return false;
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
     {
-        if (ugkwp::mixtureGasActive(s))
+        if (ugkwp::faceMixture<Mode>(s))
         {
             if(!s.gasSpecies.flux){ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return false;}
             if (!s.gasSpecies.faceStatus) { asm("trap;"); return false; }
@@ -109,7 +109,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 energyFluxArea=exchange.energy;
 
                 bool localAvailable=false;
-                const GasPrimDevice local=reconstructGasCellToFace(s,own,f,nativeRefinement,&localAvailable);
+                const GasPrimDevice local=reconstructGasCellToFace<Mode>(s,own,f,nativeRefinement,&localAvailable);
                 if(!localAvailable){if(!nativeRefinement)ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return false;}
                 GPU_OPERATOR_REAL meshNormal=GPU_OPERATOR_R(0.0);
                 if(!finiteDevice(exchange.matchingPressure)
@@ -128,7 +128,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 {const bool recorded=ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);
                     if(!recorded)asm("trap;");return false;}
                 if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount>0)
-                    if(ugkwp::mixtureGasActive(s))
+                    if(ugkwp::faceMixture<Mode>(s))
                     {
                         if(!wall.speciesFlux||!s.gasSpecies.flux)
                         {ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return false;}
@@ -193,7 +193,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
     GPU_OPERATOR_REAL rightY[faceSpeciesCount>0?faceSpeciesCount:1];
     GPU_OPERATOR_REAL leftGasConstant=GPU_OPERATOR_R(0.0),rightGasConstant=GPU_OPERATOR_R(0.0);
     bool leftReconstructionEvaluated=false,rightReconstructionEvaluated=false;
-    GasPrimDevice left = reconstructGasCellToFace(s,own,f,nativeRefinement,
+    GasPrimDevice left = reconstructGasCellToFace<Mode>(s,own,f,nativeRefinement,
         &leftReconstructionEvaluated,leftY,&leftGasConstant);
     if(ugkp::diagnostics::hasFatal(s.diagnostics))return false;
     GasPrimDevice right = left;
@@ -232,11 +232,11 @@ __device__ bool computeRiemannGasFaceFluxDevice
     {
 
         right = nei >= 0
-          ? reconstructGasCellToFace(s,nei,f,nativeRefinement,&rightReconstructionEvaluated,rightY,&rightGasConstant)
-          : (ugkwp::mixtureGasActive(s) && s.gasReconstruction==1)
+          ? reconstructGasCellToFace<Mode>(s,nei,f,nativeRefinement,&rightReconstructionEvaluated,rightY,&rightGasConstant)
+          : (ugkwp::faceMixture<Mode>(s) && s.gasReconstruction==1)
             ? left : riemannExteriorStateForFace(s, f, left,nativeRefinement);
         if(ugkp::diagnostics::hasFatal(s.diagnostics))return false;
-        if (s.gasReconstruction == 1 && nei >= 0 && !ugkwp::mixtureGasActive(s))
+        if (s.gasReconstruction == 1 && nei >= 0 && !ugkwp::faceMixture<Mode>(s))
         {
             const ugkpriemann::Primitive ownerCentre
             {
@@ -346,7 +346,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             return false;
         }
         GPU_OPERATOR_REAL hllcAdcOmega = GPU_OPERATOR_R(1.0);
-        if (scheme == ugkpriemann::Scheme::HLLC_ADC && !ugkwp::mixtureGasActive(s))
+        if (scheme == ugkpriemann::Scheme::HLLC_ADC && !ugkwp::faceMixture<Mode>(s))
         {
             hllcAdcOmega = clampRange
             (
@@ -372,7 +372,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         bool mixtureEvaluated = false;
         if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
         {
-            if (ugkwp::mixtureGasActive(s))
+            if (ugkwp::faceMixture<Mode>(s))
             {
                 if(!ugkwp::mixtureGasFluxImplemented(s.gasFluxScheme)
                     || (s.gasReconstruction!=0 && s.gasReconstruction!=1))
@@ -591,7 +591,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         momentumFluxY = result.flux[2];
         momentumFluxZ = result.flux[3];
         energyFlux = result.flux[4];
-        if (s.gasReconstruction == 2 && nei >= 0 && !ugkwp::mixtureGasActive(s))
+        if (s.gasReconstruction == 2 && nei >= 0 && !ugkwp::faceMixture<Mode>(s))
         {
 
             const GPU_OPERATOR_REAL ownerVelocitySquared =
@@ -935,7 +935,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 directWallHeatFluxActive,nativeRefinement,&subgridEvaluated
             );
             if(!subgridEvaluated)return false;
-            if(ugkwp::mixtureGasActive(s) && ugkwp::gasFaceFailure(s,f)!=0)
+            if(ugkwp::faceMixture<Mode>(s) && ugkwp::gasFaceFailure(s,f)!=0)
             {return false;}
         }
         const GPU_OPERATOR_REAL muMolecular=ugkwp::gasFaceMolecularViscosity(s,f,own,nei);
@@ -1027,7 +1027,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         }
     }
 
-    if constexpr (faceSpeciesCount>1)
+    if constexpr (faceSpeciesCount>1 && Mode!=ugkwp::FaceThermo::Single)
     {
         if (!ordinaryInviscid && ugkwp::speciesDiffusionActive(s,f,nei,boundaryKind,IncludeTurbulence))
         {
@@ -1089,7 +1089,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
         return false;
     }
     if constexpr(faceSpeciesCount>0)
-        if(ugkwp::mixtureGasActive(s))
+        if(ugkwp::faceMixture<Mode>(s))
         {
             ugkwp::closeSpeciesTotal(speciesFlux,massCarrier,completeFlux[0]);
             for(int k=0;k<faceSpeciesCount;++k)s.gasSpecies.flux[k*s.nFaces+f]=speciesFlux[k];

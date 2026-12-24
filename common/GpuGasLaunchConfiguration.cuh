@@ -13,12 +13,14 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
     if(turbulenceModel==0)
     {
         fitWorkBlock("gpuCellBlockThreads",cells,computeGasGradientLimiterKernel<Cell,true>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<false,Cell>);
+        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<false,ugkwp::FaceThermo::Single,Cell>);
+        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<false,ugkwp::FaceThermo::Mixture,Cell>);
     }
     else
     {
         fitWorkBlock("gpuCellBlockThreads",cells,computeGasGradientLimiterKernel<Cell,false>);
-        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,Cell>);
+        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Single,Cell>);
+        fitWorkBlock("gpuFaceBlockThreads",faces,computeGasInternalFaceFluxKernel<true,ugkwp::FaceThermo::Mixture,Cell>);
         if(turbulenceModel==3)
         {
             fitWorkBlock("gpuCellBlockThreads",cells,recoverSstPrimitivesKernel<Cell>);

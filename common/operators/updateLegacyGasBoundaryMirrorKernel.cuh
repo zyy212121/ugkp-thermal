@@ -65,7 +65,7 @@ __global__ void updateBothGasBoundaryMirrorsKernel(GasState* sp,GPU_OPERATOR_TIM
 
 #include "reconstructGasMixtureFace.cuh"
 
-template<class GasState>
+template<ugkwp::FaceThermo Mode,class GasState>
 __device__ GasPrimDevice reconstructGasCellToFace
 (
     const GasState& s,
@@ -83,7 +83,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
         return GasPrimDevice{};
     }
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
-        if (ugkwp::mixtureGasActive(s))
+        if (ugkwp::faceMixture<Mode>(s))
         {
             GasPrimDevice face=gasCellPrimitive(s,c);
             GPU_OPERATOR_REAL y[ugkwp::GasStateTraits<GasState>::speciesCount];

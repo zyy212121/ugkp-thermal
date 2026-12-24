@@ -4,7 +4,7 @@
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/GasResidentInterval.H"
 
-template<bool IncludeTurbulence, class GasState>
+template<bool IncludeTurbulence,ugkwp::FaceThermo Mode,class GasState>
 __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATOR_TIME requestedDt, const bool nativeRefinement=false)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -19,11 +19,6 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
     if constexpr (IncludeTurbulence)
         if (s.turbulenceModel==3 && f>=s.nInternalFaces)
             s.sstPhiRhoK[f]=GPU_OPERATOR_R(0.0);
-    s.gasPhiRho[f] = GPU_OPERATOR_R(0.0);
-    s.gasPhiRhoUx[f] = GPU_OPERATOR_R(0.0);
-    s.gasPhiRhoUy[f] = GPU_OPERATOR_R(0.0);
-    s.gasPhiRhoUz[f] = GPU_OPERATOR_R(0.0);
-    s.gasPhiRhoE[f] = GPU_OPERATOR_R(0.0);
 
 #ifdef UGKP_BOUNDARY_FLUX_TRACE
 
@@ -47,18 +42,19 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
             if (usesExplicitWallHeat(s, f)) wallHeat = &power;
         }
     }
-    if (!computeRiemannGasFaceFluxDevice<IncludeTurbulence>
-    (
-        s,
-        f,
-        s.gasPhiRho[f],
-        s.gasPhiRhoUx[f],
-        s.gasPhiRhoUy[f],
-        s.gasPhiRhoUz[f],
-        s.gasPhiRhoE[f], nativeRefinement, false, wallHeat
-    )){
+    // Keep the five outputs local until the face has been evaluated. All
+    // exits, including empty faces, initialise the same five components.
+    GPU_OPERATOR_REAL mass,x,y,z,energy;
+    const bool ok=computeRiemannGasFaceFluxDevice<IncludeTurbulence,Mode>(
+        s,f,mass,x,y,z,energy,nativeRefinement,false,wallHeat);
+    s.gasPhiRho[f]=mass;
+    s.gasPhiRhoUx[f]=x;
+    s.gasPhiRhoUy[f]=y;
+    s.gasPhiRhoUz[f]=z;
+    s.gasPhiRhoE[f]=energy;
+    if(!ok){
         if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount>0)
-            if(ugkwp::mixtureGasActive(s)&&s.gasSpecies.flux)
+            if(ugkwp::faceMixture<Mode>(s)&&s.gasSpecies.flux)
                 for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
                     s.gasSpecies.flux[k*s.nFaces+f]=GPU_OPERATOR_R(0);
         return;
