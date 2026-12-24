@@ -21,10 +21,22 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
     const auto& scheme=startupScheme(time);
     Foam::scalar diffusion=regime.defaultDiffusionNumber();
     Foam::label donor=regime.donorSupported() ? 1 : 0;
-    scheme.read("gasTimeStep","maxDiffusionNumber",diffusion,"transportPolicy",region);
+    const bool explicitNumber=scheme.read("gasTimeStep","maxDiffusionNumber",diffusion,"transportPolicy",region);
     scheme.read("gasTimeStep","limitSstOutflow",donor,"transportPolicy",region);
     if (const char* error=regime.resolve(controls.maxCo,diffusion,donor,controls.transport))
         FatalErrorInFunction << error << Foam::exit(Foam::FatalError);
+    // On an adaptive clock keep explicit user budgets exact. Fixed sampling
+    // cannot silently inherit an adaptive time step.
+    const bool eligible=regime.sst && regime.donorSupported() && regime.diffusionSupported();
+    Foam::word integration(eligible&&!explicitNumber?"semiImplicit":"explicit");
+    scheme.read("gasTimeStep","diffusionIntegration",integration,"transportPolicy",region);
+    if(integration!="explicit" && integration!="semiImplicit")
+        FatalErrorInFunction<<"unknown gasTimeStep.diffusionIntegration "<<integration<<Foam::exit(Foam::FatalError);
+    controls.transport.parabolicCorrection=integration=="semiImplicit";
+    if(controls.transport.parabolicCorrection && (explicitNumber || !sst ||
+        (regime.adaptive && !eligible)))
+        FatalErrorInFunction<<"semiImplicit needs SST with a fixed clock or adaptive Euler lowRe, "
+            <<"without an explicit maxDiffusionNumber"<<Foam::exit(Foam::FatalError);
     if (ugkp::precision::compiledBits==32 && diffusion>0
         && (!(float(controls.transport.diffusionWeight)>0)
             || !std::isfinite(float(controls.transport.diffusionWeight))))

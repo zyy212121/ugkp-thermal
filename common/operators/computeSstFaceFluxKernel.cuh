@@ -408,6 +408,7 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
 #include "SstSourceAdvance.inc"
 
 #include "GasCourant.inc"
+#include "GasParabolicCorrection.inc"
 
 template<class GasState>
 __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERATOR_TIME stepDt, const bool nativeRefinement=false)

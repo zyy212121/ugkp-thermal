@@ -42,7 +42,8 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
 }
 
 template<class GasState, bool WithDiffusion=false>
-__global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false)
+__global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false,
+    GPU_OPERATOR_REAL* internalEdge=nullptr)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;
@@ -153,8 +154,11 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
         fabs(unRight) + aRight
     );
     const GPU_OPERATOR_REAL amaxSf = spectralRadius*area;
-    if constexpr (WithDiffusion)
-        s.gasPhiRhoUx[f]=gasDiffusiveConductance(s,f,own,coupledFaceNeighbour(s,f));
+    if constexpr (WithDiffusion) {
+        const auto g=gasDiffusiveConductance(s,f,own,coupledFaceNeighbour(s,f));
+        if(internalEdge && f<s.nInternalFaces)internalEdge[f]=g;
+        else s.gasPhiRhoUx[f]=g;
+    }
 
     s.gasPhiRhoE[f] = nativeRefinement && !ugkwp::gasFinite(amaxSf) ? OfGreat : amaxSf;
     if(!ugkwp::gasFinite(amaxSf))ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);
@@ -166,7 +170,9 @@ __global__ void computeGasConvectiveCourantByCellKernel
     GasState* sp,
     const GPU_OPERATOR_TIME dt,
     const bool nativeRefinement=false,
-    const GPU_OPERATOR_REAL diffusionWeight=GPU_OPERATOR_R(0)
+    const GPU_OPERATOR_REAL diffusionWeight=GPU_OPERATOR_R(0),
+    const GPU_OPERATOR_REAL* internalEdge=nullptr,
+    ugkwp::transport::DefectRate<GPU_OPERATOR_REAL>* terms=nullptr
 )
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -191,7 +197,7 @@ __global__ void computeGasConvectiveCourantByCellKernel
         stabilityVolume=fmin(oldVolume,newVolume);
     }
     GPU_OPERATOR_REAL sumAmaxSf = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL diffusionSum = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_REAL diffusionSum=0, internal=0;
     const int start = s.cellPlaneStart[c];
     const int count = s.cellPlaneCount[c];
     if(!gasStencilRangeValid(s,c,start,count))return;
@@ -204,7 +210,10 @@ __global__ void computeGasConvectiveCourantByCellKernel
             ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);
         const auto aperture=ugkwp::gasFaceAperture(s,f);
         sumAmaxSf += aperture*s.gasPhiRhoE[f];
-        if constexpr (WithDiffusion) diffusionSum += aperture*s.gasPhiRhoUx[f];
+        if constexpr (WithDiffusion) {
+            if(internalEdge && f<s.nInternalFaces)internal+=aperture*internalEdge[f];
+            else diffusionSum+=aperture*s.gasPhiRhoUx[f];
+        }
     }
 
     const GPU_OPERATOR_REAL aperture=ugkwp::gasCellAperture(s,c);
@@ -217,7 +226,14 @@ __global__ void computeGasConvectiveCourantByCellKernel
     GPU_OPERATOR_REAL co=GPU_OPERATOR_R(0.5)*step*sumAmaxSf/(aperture*clampMin(stabilityVolume, OfSmall));
     if constexpr (WithDiffusion) {
         const auto mass=GPU_OPERATOR_R(s.rho[c]*aperture*stabilityVolume);
-        co=ugkwp::transport::combinedCourant(co,diffusionWeight,step,diffusionSum,mass);
+        if(terms) {
+            using R=GPU_OPERATOR_REAL;
+            // Transmissibility excludes the aperture. Each cell takes its
+            // own open volume exactly once, including for a moving mesh.
+            terms[c]={internal,diffusionSum+R(.5)*sumAmaxSf*R(s.rho[c])};
+            co=ugkwp::transport::DefectScheme<R>::courant(co,diffusionWeight,
+                step*diffusionSum/mass,step*internal/mass);
+        } else co=ugkwp::transport::combinedCourant(co,diffusionWeight,step,diffusionSum,mass);
         if (!(mass>0) || !ugkwp::gasFinite(mass) || co<0) {
             ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);
             co=ugkwp::gasThermoDetail::invalidValue<GPU_OPERATOR_REAL>();

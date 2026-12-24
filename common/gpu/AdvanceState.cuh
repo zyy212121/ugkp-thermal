@@ -1,6 +1,7 @@
 #ifndef UGKP_GPU_ADVANCE_STATE_CUH
 #define UGKP_GPU_ADVANCE_STATE_CUH
 #include "AdvanceState.H"
+#include "ParabolicStorage.cuh"
 #include "PhysicalEventClock.H"
 #include "AdvanceExtension.H"
 #include "GraphContinuationTask.cuh"
@@ -24,6 +25,7 @@ struct AdvanceReceipt {
 };
 
 struct AdvanceGraphStorage {
+    ParabolicStorage parabolic;
     cudaStream_t stream=nullptr;cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
     cudaEvent_t completed=nullptr;AdvanceState* state=nullptr;AdvanceRequest* request=nullptr;
     double* maximumWorkspace=nullptr;std::size_t maximumParts=0;

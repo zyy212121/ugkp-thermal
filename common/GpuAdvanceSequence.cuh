@@ -38,7 +38,11 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
     struct Restore {DeviceState* target;DeviceState saved;~Restore(){*target=saved;}} restore{state,*state};
     state->advanceRecording=true;state->gasCaptureStream=owner.stream;
     state->transportCounts=owner.state->sstOutflowCounts;
-    owner.clearGraph();checked(cudaGraphCreate(&owner.graph,0));
+    owner.clearGraph();
+    if(state->transportPolicy.parabolicCorrection)
+        state->transportScratch=owner.parabolic.prepare(
+            state->nCells,state->nInternalFaces,state->fixedCellBlockThreads);
+    checked(cudaGraphCreate(&owner.graph,0));
     const bool split=state->particlesMayBePresent && state->csrCellLocalPathEnabled && !owner.pureGas;
     cudaGraphConditionalHandle loop,initial,retained{};
     for(auto handle:{&loop,&initial})

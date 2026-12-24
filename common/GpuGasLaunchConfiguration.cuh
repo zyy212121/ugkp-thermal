@@ -27,6 +27,12 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
             fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell,SstSweep::Budget>);
             fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell,SstSweep::Gather>);
             fitWorkBlock("gpuFaceBlockThreads",faces,computeSstFaceFluxKernel<Cell>);
+            fitWorkBlock("gpuFaceBlockThreads",faces,parabolic::refreshEdges<Cell>);
+            fitWorkBlock("gpuCellBlockThreads",cells,parabolic::activate<Cell,true>);
+            fitWorkBlock("gpuCellBlockThreads",cells,parabolic::activate<Cell,false>);
+            fitWorkBlock("gpuCellBlockThreads",cells,parabolic::prepare<Cell>);
+            fitWorkBlock("gpuCellBlockThreads",cells,parabolic::sweep<Cell>);
+            fitWorkBlock("gpuCellBlockThreads",cells,parabolic::publish<Cell>);
         }
     }
 }

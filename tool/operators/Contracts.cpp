@@ -4,6 +4,7 @@
 #include "DiagnosticsHost.H"
 #include <array>
 #include "gasNumerics/TransportStability.H"
+#include "gasNumerics/ParabolicDefect.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
 #include "gasNumerics/GasWindowStep.H"
 #include "gasNumerics/GpuLesAlgebra.cuh"
@@ -333,8 +334,48 @@ static void diagnosticBuckets() {
     CHECK(slot.count==0xffffffffu&&slot.overflow);
 }
 
+static void parabolic() {
+    using namespace ugkwp::transport;
+    using Scheme=DefectScheme<R>;
+    L worst=0;
+    for(int i=0;i<=65536;++i) {
+        const R lambda=R(i)/R(8192); // every eigenvalue in the certified interval
+        R x=0;
+        for(int j=0;j<Scheme::stages;++j)
+            x=Scheme::sweep(x,R(1),lambda*x,Scheme::coefficient(j));
+        const L residual=1-(1+L(lambda))*x;
+        worst=std::max(worst,std::abs(residual));
+        CHECK(std::abs(residual)<=1.L/16);
+        const L p=1-L(lambda)*x;
+        CHECK(p>0 && (L(lambda)+2)*p<=2+8*eps);
+    }
+    std::cout<<" defect_residual="<<worst;
+    std::mt19937 rng(8572);std::uniform_real_distribution<double> d(0,1);
+    for(int it=0;it<20000;++it) {
+        R a=R(d(rng)),g=R(d(rng)),h=R(d(rng)),target=R(.05+.94*d(rng));
+        const R dt=target/Scheme::courant(a,target,h,g);
+        CHECK(dt*a<=target*(1+5*eps));
+        CHECK(dt*g<=Scheme::bound()*(1+5*eps));
+        const auto t=Scheme::activeFraction(dt*g,dt*(a+h));
+        CHECK(t>=0 && t<=1 && dt*(a+h+(1-t)*g)<=1+12*eps);
+        const R t2=R(d(rng));
+        const R f=Scheme::faceWeight(g,t,t2);
+        CHECK(f==Scheme::faceWeight(g,t2,t));
+        CHECK(dt*(a+h+g-f)<=1+12*eps);
+        SpecificIncrement<R> q1{},q2{};
+        for(int k=0;k<6;++k){q1.q[k]=R(d(rng));q2.q[k]=R(d(rng));}
+        auto x=defectFaceFlux(q1,q2,f,g,h,a),y=defectFaceFlux(q2,q1,f,g,h,a);
+        for(int k=0;k<6;++k)CHECK(x.q[k]==-y.q[k]);
+        // A transported constant specific state has no parabolic RHS.
+        auto rhs=specificRhs<R>({{4,8,-16,64,32,128}},4,1,2,-4,16,8,32,dt);
+        for(int k=0;k<6;++k)CHECK(rhs.q[k]==0);
+    }
+    CHECK(Scheme::activeFraction(R(0),R(2))==0);
+    CHECK(Scheme::activeFraction(R(.75),R(.25))==0);
+}
+
 int main() {
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
-    policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();
+    policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
     std::cout<<" checks="<<checks<<" PASS\n";
 }

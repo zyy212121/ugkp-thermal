@@ -37,6 +37,7 @@ int computeGasCurrentCourantField
 
     using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
     const auto weight=GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
+    const auto scratch=s->transportScratch;
     if (weight>0 && s->hostTurbulenceModel==3)
     {
         recoverSstPrimitivesKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
@@ -48,7 +49,8 @@ int computeGasCurrentCourantField
     if (faceGrid > 0)
     {
         if(weight>0)
-            computeGasCourantFieldKernel<Cell,true><<<faceGrid,faceBlock,0,stream>>>(s->deviceState,dt);
+            computeGasCourantFieldKernel<Cell,true><<<faceGrid,faceBlock,0,stream>>>(
+                s->deviceState,dt,false,scratch.edge);
         else
             computeGasCourantFieldKernel<Cell><<<faceGrid,faceBlock,0,stream>>>(s->deviceState,dt);
         err=cudaGetLastError();
@@ -56,7 +58,7 @@ int computeGasCurrentCourantField
     }
     if(weight>0)
         computeGasConvectiveCourantByCellKernel<Cell,true><<<cellGrid,cellBlock,0,stream>>>(
-            s->deviceState,dt,false,weight);
+            s->deviceState,dt,false,weight,scratch.edge,scratch.rate);
     else
         computeGasConvectiveCourantByCellKernel<Cell><<<cellGrid,cellBlock,0,stream>>>(s->deviceState,dt);
     err = cudaGetLastError();

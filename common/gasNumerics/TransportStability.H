@@ -17,11 +17,13 @@ struct Policy
 {
     double diffusionWeight = 0; // Co_target / D_target, zero = acoustic only
     bool limitSstOutflow = false;
+    bool parabolicCorrection = false;
 
     bool operator!=(const Policy& other) const
     {
         return diffusionWeight != other.diffusionWeight
-            || limitSstOutflow != other.limitSstOutflow;
+            || limitSstOutflow != other.limitSstOutflow
+            || parabolicCorrection != other.parabolicCorrection;
     }
 };
 

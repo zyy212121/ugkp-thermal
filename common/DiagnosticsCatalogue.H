@@ -115,6 +115,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {2624,"common/operators/computeGasPrimitiveGradientsKernel.cuh","recoverSstPrimitiveCell",369,"finite SST recovery inventory below floor; component 0=rho*k, 1=rho*omega; observed=unclipped, reference=corrected=floor"},
         {2625,"common/operators/computeSstFaceFluxKernel.cuh","recoverGasPrimitiveCell",1327,"finite density below existing recovery floor; possible unstable update, not a timestep-cause diagnosis"},
         {2626,"common/operators/computeSstFaceFluxKernel.cuh","recoverGasPrimitiveCell",1350,"finite internal energy below existing recovery floor; possible explicit transport instability, not a timestep-cause diagnosis"},
+        {2627,"common/operators/GasParabolicCorrection.inc","activate",56,"internal diffusion number exceeds the bounded parabolic interval or is non-finite"},
         {2630,"applications/CHMT/gpu/SharedGasDeviceStorage.cuh","checkStatus",374,"stream-ordered CHMT missing operator check"},
         {2631,"applications/CHMT/gpu/CoupledSurfaceHistory.H","reportCoupledRecordFailure",41,"coupled interface trace/packet failed at face"},
         {2632,"applications/CHMT/gpu/CoupledSurfaceHistory.H","reportCoupledRecordFailure",41,"boundaryLayer rejected face; detailCode=wall code, component=node, observed=residual, reference=iteration, corrected=transport code"},

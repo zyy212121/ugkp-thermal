@@ -60,6 +60,8 @@ struct Backend {
     bool residentAcceptedEndpoint=false,gasEndpointPublished=false,hostEndpointCurrent=true;
     Buffer<int> hostGasCells;
     ugkwp::transport::Policy transportPolicy;
+    ugkp::gpu::ParabolicStorage parabolic;
+    ugkwp::transport::DefectView<GpuReal> transportScratch{};
     unsigned long long* transportCounts=nullptr;
     Buffer<unsigned long long> sstOutflowCounts;
     Buffer<HostGasPublication> hostGasValues;
@@ -553,6 +555,12 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     b->storage.bindDiagnostics(b->diagnostics);
     b->model.physics.enableSst=options.turbulenceModel==3;
     if(!b->storage.configure(b->model,gas,mechanism,state,error))return nullptr;
+    if(b->transportPolicy.parabolicCorrection) {
+        const auto& view=b->storage.hostView();
+        try {
+            b->transportScratch=b->parabolic.prepare(view.nCells,view.nInternalFaces,b->fixedCellBlockThreads);
+        } catch(const std::exception& e){error=e.what();return nullptr;}
+    }
     std::vector<int> faceSlots(state.gasMesh.owner.size(),-1);
     for(std::size_t i=0;i<state.surface.gasFace.size();++i)faceSlots[state.surface.gasFace[i]]=int(i);
     std::vector<int> cells;for(int face:state.surface.gasFace)cells.push_back(state.gasMesh.owner[face]);
@@ -683,11 +691,13 @@ static bool currentGasCourant(Backend& b,Real referenceDt,transport::GasCourantM
         SharedGasDeviceView* deviceState;
         int hostTurbulenceModel,hostGasFluxScheme;
         ugkwp::transport::Policy transportPolicy;
+        ugkwp::transport::DefectView<GpuReal> transportScratch{};
     } view;
     static_cast<SharedGasDeviceView&>(view)=v;
     view.deviceState=b.deviceState;view.hostTurbulenceModel=b.hostTurbulenceModel;
     view.hostGasFluxScheme=b.hostGasFluxScheme;
     view.transportPolicy=b.transportPolicy;
+    view.transportScratch=b.transportScratch;
     const auto maximum=[&](const double* field,int count,cudaStream_t stream,double& value){
         CoupledCourantValue reduced{};
         try {

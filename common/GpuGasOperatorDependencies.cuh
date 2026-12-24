@@ -2,6 +2,7 @@
 
 
 
+#include "gpu/ParabolicStorage.cuh"
 #include "gasTransport/GasStateView.H"
 #include "gasTransport/GasPoreGeometry.H"
 #include "gasTransport/WallHeatExposure.H"
