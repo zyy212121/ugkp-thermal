@@ -246,12 +246,16 @@ struct DeviceState
     cudaStream_t particleCaptureStream=nullptr;
     cudaGraph_t particleCaptureRoot=nullptr;
     ugkwp::ParticleResidentInterval particleResidentInterval{};
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::ParticlePhaseGraphs particlePhaseGraphs{};
+#endif
     unsigned long long particleGraphEpoch=1;
     cudaStream_t gasCaptureStream = nullptr;
     cudaGraph_t gasGraph = nullptr;
     cudaGraphExec_t gasGraphExec = nullptr;
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+#endif
     ugkwp::GasResidentInterval gasResidentInterval;
     cudaGraphNode_t gasGraphIntervalNode=nullptr;
     cudaKernelNodeParams gasGraphIntervalParams{};
@@ -949,8 +953,10 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     releaseBoundaryLayerStorage(*s);
     releaseSharedGasSpecies(s->gasSpecies);
     releaseSharedGasSpecies(s->gasRejectedView);
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+#endif
     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
     release(s->gasGraphClock);
@@ -987,9 +993,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->planeNy);
     release(s->planeNz);
     release(s->planeD);
+#ifndef UGKWP_STEADY_APPLICATION
     release(s->particleCountDevice);
 #ifdef UGKP_DEVELOPMENT_PROBES
     release(s->diagnosticPreTransportParticleCount);
+#endif
 #endif
 #ifdef UGKWP_STEADY_APPLICATION
     release(s->gasPseudoDt);
@@ -1096,6 +1104,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->Uz);
     release(s->p);
     release(s->Tgas);
+#ifndef UGKWP_STEADY_APPLICATION
     releaseParticleGasExchange(s);
 
     release(s->epsS);
@@ -1265,9 +1274,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleSlotScratch);
     release(s->compactPRng);
     release(s->compactPOrigId);
-
-
-
+#endif
     if(s->diagnosticOwner) {
         s->diagnosticOwner->observeCompletedWork();
         s->diagnosticOwner->dispatchPending();
@@ -1283,11 +1290,13 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
 
 int allocateFields(DeviceState* s)
 {
+#ifndef UGKWP_STEADY_APPLICATION
     if (configureParticleWorkStorage(s))
     {
         releaseState(s);
         return 1;
     }
+#endif
     const size_t nc = static_cast<size_t>(s->nCells);
     const size_t nf = static_cast<size_t>(s->nFaces);
     const size_t nPlanes = static_cast<size_t>(s->nCellPlanes);
