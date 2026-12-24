@@ -56,7 +56,7 @@ def main():
                            env=env, check=True)
             subprocess.run([host], env=env, check=True)
         if args.cuda:
-            tests = ("DeviceContracts", "MaximumReduction", "ThermalConvergence", "DefectGraph", "WedgeFlight", "SpeciesTransport", "ReactingSpecies")
+            tests = ("DeviceContracts", "MaximumReduction", "ThermalConvergence", "DefectGraph", "WedgeFlight", "MovingInjection", "SpeciesTransport", "ReactingSpecies")
             paths = [source/"tool/operators"/(name+".cu") for name in tests]
             for name in ("material_response_test", "gas_shear_test"):
                 paths.append(source/"tool/CHMT"/(name+".cu"))
