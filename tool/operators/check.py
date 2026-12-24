@@ -60,13 +60,18 @@ def main():
             paths = [source/"tool/operators"/(name+".cu") for name in tests]
             for name in ("material_response_test", "gas_shear_test"):
                 paths.append(source/"tool/CHMT"/(name+".cu"))
+            paths.append(source/"tool/CHMT/solid_mechanics_test.C")
             for path in paths:
                 device = output / f"{path.stem.lower()}-{bits}"
                 material = (["-DUGKWP_GAS_SPECIES=3", "-I", source/"applications/CHMT", "-I", source]
                             if path.parent.name == "CHMT" else [])
+                inputs = [path]
+                if path.name == "solid_mechanics_test.C":
+                    mechanics = source/"applications/CHMT/mechanics"
+                    inputs = ["-x", "cu", mechanics/"SolidMechanics.cu", mechanics/"SolidMechanics.C", path]
                 subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
                                 "--expt-relaxed-constexpr", "--fmad=false", "-arch=native",
-                                *material, "-I", source / "common", path, "-o", device],
+                                *material, "-I", source / "common", *inputs, "-o", device],
                                env=env, check=True)
                 subprocess.run([device], env=env, check=True)
 
