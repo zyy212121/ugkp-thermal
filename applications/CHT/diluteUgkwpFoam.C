@@ -229,7 +229,6 @@ int main(int argc, char *argv[])
         const bool pureGasCoupled =
             gpuResidentPureGasOnly && gpuResidentSolidThermalCoupling;
 
-        using GasSolverReal=typename std::conditional<ugkp::precision::compiledBits==32,float,double>::type;
         const auto gasScalarSolvers=ugkp::gasNumerics::readGasScalarSolverControls<GasSolverReal>
             (ugkp::solverControls::startupScheme(runTime),mesh.name());
         const auto configureResidentSst = [&](auto& resident)
