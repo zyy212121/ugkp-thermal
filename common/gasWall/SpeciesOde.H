@@ -257,11 +257,14 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         // can remain on a one-ulp plateau across several updates.
         const bool slow=2*(it+1)>=c.maxIterations&&defect*defect>previous*tolerance;
         if(!reacting&&N>2&&(defect>=previous||slow))return false;
+        const bool hadBlockStep=block;
         if(reacting&&(defect>=previous||slow)){
             if(block&&defect>=previous&&previous>=older)return false;
             block=true;
         }
-        older=previous;
+        // Picard and Newton have different stress lags. Never count
+        // the last Picard increase as a failed Newton step.
+        older=hadBlockStep?previous:std::numeric_limits<double>::infinity();
         previous=defect;
         if(!(sum.m>0&&sum.h>0&&sum.y>0&&sum.y*slope<1&&abs(ctx.mass)*max(sum.m,sum.y)<1))return false;
         const double estimate=-sum.dm/sum.m;
