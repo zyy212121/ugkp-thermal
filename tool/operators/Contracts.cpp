@@ -1,6 +1,7 @@
 // Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
 #include "gasBoundary/Wire.H"
+#include "DiagnosticsHost.H"
 #include <array>
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
@@ -313,8 +314,27 @@ static void boundaries() {
     CHECK(old.faces.size()==1&&old.faces.front().solidMode==-1&&!needsCheckpoint(old));
 }
 
+static void diagnosticBuckets() {
+    using namespace ugkp::diagnostics;
+    DeviceContext context{};
+    for(int site:{2623,2624})for(int component:{0,1})for(int sign:{-1,0,1}) {
+        const auto r=makeRecord(Code::AccuracyResidual,site,27,0,EntityKind::Cell,19,
+            component,sign*1.e-12,2.e-12,2.e-12);
+        recordWarning(&context,r);
+        CHECK(formatRecord(r,nullptr).find(sign<0?"correction=negative":"correction=nonnegativeFloor")!=std::string::npos);
+    }
+    const auto snapshot=takeSnapshot(context);
+    CHECK(!snapshot.hasFatal&&snapshot.warnings.size()==8);
+    for(const auto& w:snapshot.warnings)CHECK(w.count==(w.sample.observed<0?1u:2u)&&!w.overflow);
+    WarningSlot slot{};slot.count=0xffffffffu-32u;
+    detail::saturatingIncrement(slot,32u);
+    CHECK(slot.count==0xffffffffu&&!slot.overflow);
+    detail::saturatingIncrement(slot,2u);
+    CHECK(slot.count==0xffffffffu&&slot.overflow);
+}
+
 int main() {
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
-    policy();transport();wall();wallResistance();boundaries();
+    policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();
     std::cout<<" checks="<<checks<<" PASS\n";
 }

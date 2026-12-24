@@ -3,6 +3,7 @@
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "gasBoundary/Resident.cuh"
+#include "Diagnostics.H"
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
 #include "GpuPairedParticleHeat.H"
@@ -116,6 +117,33 @@ static void deviceBoundaries(cudaStream_t stream) {
     checked(cudaFree(result));
 }
 
+__global__ void manyWarnings(ugkp::diagnostics::DeviceContext* d,int size) {
+    using namespace ugkp::diagnostics;
+    const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i<unsigned(size)&&i%17!=7) {
+        const auto r=makeRecord(Code::AccuracyResidual,i&1?2623:2624,27,0,EntityKind::Cell,
+            i,(i>>1)&1,i&4?-1.e-15:1.e-15,2.e-15,2.e-15);
+        recordWarning(d+((i>>3)&1),r);
+    }
+}
+static void deviceWarnings(int n) {
+    using namespace ugkp::diagnostics;
+    DeviceContext* d=nullptr;DeviceContext cpu[2]{},gpu[2]{};
+    checked(cudaMalloc(&d,sizeof(cpu)));checked(cudaMemset(d,0,sizeof(cpu)));
+    manyWarnings<<<(n+94)/95,95>>>(d,n);checked(cudaGetLastError());
+    checked(cudaMemcpy(gpu,d,sizeof(cpu),cudaMemcpyDeviceToHost));
+    checked(cudaFree(d));
+    for(int i=0;i<n;++i)if(i%17!=7) {
+        const auto r=makeRecord(Code::AccuracyResidual,i&1?2623:2624,27,0,EntityKind::Cell,
+            i,(i>>1)&1,i&4?-1.e-15:1.e-15,2.e-15,2.e-15);
+        recordWarning(cpu+((i>>3)&1),r);
+    }
+    for(int k=0;k<2;++k)for(unsigned i=0;i<warningCategoryCount;++i) {
+        const auto& x=gpu[k].warnings[i];
+        if(x.count!=cpu[k].warnings[i].count || (x.count && warningIndex(x.sample)!=i))
+            throw std::runtime_error("warning counts lost during warp aggregation");
+    }
+}
 int main() {
     constexpr int n=65539;
     std::vector<Result> host(n);
@@ -125,7 +153,7 @@ int main() {
     cudaGraphExec_t executable{};
     checked(cudaMalloc(&ptr,n*sizeof(Result)));
     checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
-    deviceBoundaries(stream);
+    deviceBoundaries(stream);deviceWarnings(n);
     checked(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
     runCases<<<(n+127)/128,128,0,stream>>>(ptr,n);
     checked(cudaGetLastError());

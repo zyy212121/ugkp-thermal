@@ -47,8 +47,15 @@ deviceSteadyControls.windowSamples=windowSamples;deviceSteadyControls.minimumWin
 deviceSteadyControls.stableWindows=requiredStableWindows;
 deviceSteadyControls.meanTolerance=meanTolerance;deviceSteadyControls.inventoryTolerance=inventoryTolerance;
 resident.configureSteadyAdvance(deviceSteadyControls);
+// This clock advances particles and gas over a physical sample. It is
+// fixed, even when a separate pseudo-time solve uses adjustable LTS.
+ugkp::solverControls::GasTimeStepControls samplingGas;
+ugkp::solverControls::resolveGasTransport(runTime,mesh.name(),samplingGas,
+    gasTurbulenceModel==3,sstWallTreatment==0,gasTimeIntegrator);
+ugkp::gpu::AdvanceRequest samplingAdvance;
+samplingAdvance.transport=samplingGas.transport;
 auto enqueueSteadyBoundary=[&]{
-    auto request=ugkp::gpu::foamAdvanceBoundary(runTime,{},progressLogInterval,ugkp::gpu::AdvanceClock::sampling);
+    auto request=ugkp::gpu::foamAdvanceBoundary(runTime,samplingAdvance,progressLogInterval,ugkp::gpu::AdvanceClock::sampling);
     request.maximumSteps=std::min(request.maximumSteps,std::uint64_t(windowSamples-samplesInWindow%windowSamples));
     resident.enqueueAdvance(request);
 };
