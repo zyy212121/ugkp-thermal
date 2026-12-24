@@ -235,7 +235,8 @@ public:
             if(restart_&&!isFile(IOobject(name,time.timeName(),mesh).objectPath(false)))
                 FatalErrorInFunction<<"gas restart is missing "<<name<<exit(FatalError);
             speciesDensity_.set(species,new volScalarField(IOobject(name,time.timeName(),mesh,
-                IOobject::READ_IF_PRESENT,IOobject::AUTO_WRITE),physicalSpeciesDensity(rho,massFractions_[species])));
+                restart_?IOobject::READ_IF_PRESENT:IOobject::NO_READ,IOobject::AUTO_WRITE),
+                physicalSpeciesDensity(rho,massFractions_[species])));
 
         }
         if(restart_) forAll(rho,cell) {
