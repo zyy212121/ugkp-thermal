@@ -7,6 +7,36 @@ __device__ void mergeConvergence(SolidThermalConvergence& a,const SolidThermalCo
     a.temperatureChange=std::fmax(a.temperatureChange,b.temperatureChange);a.surfaceChange=std::fmax(a.surfaceChange,b.surfaceChange);
     a.surfaceFluxChange=std::fmax(a.surfaceFluxChange,b.surfaceFluxChange);
 }
+__device__ void mergeConvergence(SolidContactConvergence& a,const SolidContactConvergence& b){
+    a.temperatureChange=std::fmax(a.temperatureChange,b.temperatureChange);
+    a.energyDifference+=b.energyDifference;
+    a.energyScale+=b.energyScale;
+}
+
+template<class State>
+__device__ inline void reduceConvergence(State* values,State v,State* target){
+    const int lane=threadIdx.x;
+    values[lane]=v;
+    __syncthreads();
+    int active=blockDim.x;
+    while(active>32){
+        const int offset=(active+1)/2;
+        if(lane<active-offset)mergeConvergence(values[lane],values[lane+offset]);
+        __syncthreads();
+        active=offset;
+    }
+    if(lane<32){
+        const unsigned mask=blockDim.x<32 ? (0xffffffffu>>(32-blockDim.x)) : 0xffffffffu;
+        while(active>1){
+            const int offset=(active+1)/2;
+            if(lane<active-offset)mergeConvergence(values[lane],values[lane+offset]);
+            __syncwarp(mask);
+            active=offset;
+        }
+        if(lane==0)*target=values[0];
+    }
+}
+
 __global__ void thermalConvergenceParts(int cells,int surfaces,int boundary,const ThermalPropertyResult* properties,const ThermalScalar* volume,
     const int* surfaceIndex,const ThermalScalar* flux,const ThermalScalar* temperature,ThermalScalar* previous,const ThermalScalar* gradient,
     const ThermalScalar* energy,const ThermalScalar* area,const ThermalScalar* appliedConductivity,ThermalScalar interval,SolidThermalConvergence* partial,const double* deviceInterval=nullptr,FixedGradientBoundary prescribedBoundary={}){
@@ -37,13 +67,42 @@ __global__ void thermalConvergenceParts(int cells,int surfaces,int boundary,cons
             v.surfaceFluxChange=state->fluxChange(gradientEnergy[i]/(area[i]*interval));
         }
         previous[i]=temperature[i];}
-    values[threadIdx.x]=v;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){const int offset=(active+1)/2;if(threadIdx.x<active-offset)mergeConvergence(values[threadIdx.x],values[threadIdx.x+offset]);__syncthreads();}
-    if(!threadIdx.x)partial[blockIdx.x]=values[0];
+    reduceConvergence(values,v,partial+blockIdx.x);
 }
 __global__ void thermalConvergenceFinish(int count,const SolidThermalConvergence* partial,SolidThermalConvergence* result){
     extern __shared__ __align__(16) unsigned char storage[];auto* values=reinterpret_cast<SolidThermalConvergence*>(storage);SolidThermalConvergence v;
-    for(int i=threadIdx.x;i<count;i+=blockDim.x)mergeConvergence(v,partial[i]);values[threadIdx.x]=v;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){const int offset=(active+1)/2;if(threadIdx.x<active-offset)mergeConvergence(values[threadIdx.x],values[threadIdx.x+offset]);__syncthreads();}
-    if(!threadIdx.x)*result=values[0];
+    for(int i=threadIdx.x;i<count;i+=blockDim.x)mergeConvergence(v,partial[i]);
+    reduceConvergence(values,v,result);
+}
+
+__device__ inline GpuReal relativeContactTemperature(GpuReal current,GpuReal previous){
+    const GpuReal scale=std::fmax(GpuReal(1),std::fmax(std::fabs(current),std::fabs(previous)));
+    return std::fabs(current-previous)/scale;
+}
+
+__global__ void contactConvergenceParts(int primary,int auxiliary,
+    const GpuReal* primaryT,const GpuReal* auxiliaryT,
+    const GpuReal* previousPrimary,const GpuReal* previousAuxiliary,
+    const GpuReal* energy,GpuReal* previousEnergy,SolidContactConvergence* parts){
+    extern __shared__ __align__(16) unsigned char storage[];
+    auto* values=reinterpret_cast<SolidContactConvergence*>(storage);
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    SolidContactConvergence v{0,0,0};
+    if(i<primary)v.temperatureChange=relativeContactTemperature(primaryT[i],previousPrimary[i]);
+    if(i<auxiliary){
+        v.temperatureChange=std::fmax(v.temperatureChange,relativeContactTemperature(auxiliaryT[i],previousAuxiliary[i]));
+        v.energyDifference=std::fabs(energy[i]-previousEnergy[i]);
+        v.energyScale=std::fabs(energy[i]);
+        previousEnergy[i]=energy[i];
+    }
+    reduceConvergence(values,v,parts+blockIdx.x);
+}
+
+__global__ void contactConvergenceFinish(int count,const SolidContactConvergence* parts,
+    SolidContactConvergence* output){
+    extern __shared__ __align__(16) unsigned char storage[];
+    auto* values=reinterpret_cast<SolidContactConvergence*>(storage);
+    SolidContactConvergence v{0,0,GpuReal(threadIdx.x==0)};
+    for(int i=threadIdx.x;i<count;i+=blockDim.x)mergeConvergence(v,parts[i]);
+    reduceConvergence(values,v,output);
 }

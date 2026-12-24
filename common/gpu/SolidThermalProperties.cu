@@ -72,31 +72,14 @@ __global__ void contactOppositeEnergy(int count,const int* offsets,const int* so
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=count)return;GpuReal value=0;
     for(int i=offsets[f];i<offsets[f+1];++i)value+=-input[sources[i]];output[f]=value;
 }
-__device__ void mergeContactConvergence(SolidContactConvergence& a,const SolidContactConvergence& b){
-    a.temperatureChange=std::fmax(a.temperatureChange,b.temperatureChange);a.energyDifference+=b.energyDifference;a.energyScale+=b.energyScale;
-}
-__global__ void contactConvergenceParts(int primary,int auxiliary,const GpuReal* primaryT,const GpuReal* auxiliaryT,
-    const GpuReal* previousPrimary,const GpuReal* previousAuxiliary,const GpuReal* energy,GpuReal* previousEnergy,SolidContactConvergence* parts){
-    extern __shared__ GpuReal contactScratch[]; auto* temperature=contactScratch;auto* difference=temperature+blockDim.x;auto* scale=difference+blockDim.x;const int i=blockIdx.x*blockDim.x+threadIdx.x;GpuReal change=0,delta=0,total=0;
-    if(i<primary)change=std::fabs(primaryT[i]-previousPrimary[i])/std::fmax(GpuReal(1),std::fmax(std::fabs(primaryT[i]),std::fabs(previousPrimary[i])));
-    if(i<auxiliary){change=std::fmax(change,std::fabs(auxiliaryT[i]-previousAuxiliary[i])/std::fmax(GpuReal(1),std::fmax(std::fabs(auxiliaryT[i]),std::fabs(previousAuxiliary[i]))));
-        delta=std::fabs(energy[i]-previousEnergy[i]);total=std::fabs(energy[i]);previousEnergy[i]=energy[i];}
-    temperature[threadIdx.x]=change;difference[threadIdx.x]=delta;scale[threadIdx.x]=total;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){const int d=(active+1)/2;if(threadIdx.x<active-d){temperature[threadIdx.x]=std::fmax(temperature[threadIdx.x],temperature[threadIdx.x+d]);difference[threadIdx.x]+=difference[threadIdx.x+d];scale[threadIdx.x]+=scale[threadIdx.x+d];}__syncthreads();}
-    if(!threadIdx.x)parts[blockIdx.x]={temperature[0],difference[0],scale[0]};
-}
-__global__ void contactConvergenceFinish(int count,const SolidContactConvergence* parts,SolidContactConvergence* output){
-
-    SolidContactConvergence result;
-    for(int i=0;i<count;++i)mergeContactConvergence(result,parts[i]);*output=result;
-}
 
 }
 void fitSolidThermalBlocks(WorkPlan& work){
     auto& width=work.thermalBlockThreads;
     fitWorkBlock("gpuThermalBlockThreads",width,thermalConvergenceParts,sizeof(SolidThermalConvergence));
     fitWorkBlock("gpuThermalBlockThreads",width,evaluateResidentProperties);
-    fitWorkBlock("gpuThermalBlockThreads",width,contactConvergenceParts,3*sizeof(GpuReal));
+    fitWorkBlock("gpuThermalBlockThreads",width,contactConvergenceParts,sizeof(SolidContactConvergence));
+    fitWorkBlock("gpuThermalBlockThreads",width,contactConvergenceFinish,sizeof(SolidContactConvergence));
 }
 struct SolidThermalProperties::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;int knotCount=0;
@@ -428,9 +411,11 @@ void SolidThermalContact::enqueueEvaluate(const ThermalSolidContactDeviceView& p
 const SolidContactConvergence* SolidThermalContact::enqueueConvergence(const ThermalSolidContactDeviceView& primary,
     const ThermalSolidContactDeviceView& auxiliary,void* executionStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(executionStream);
-    const int blocks=(std::max(d.primary,d.auxiliary)+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads;
-    if(blocks)contactConvergenceParts<<<blocks,ugkp::gpu::workPlan().thermalBlockThreads,3*ugkp::gpu::workPlan().thermalBlockThreads*sizeof(GpuReal),stream>>>(d.primary,d.auxiliary,primary.temperature,auxiliary.temperature,
+    const int width=ugkp::gpu::workPlan().thermalBlockThreads;
+    const int blocks=(std::max(d.primary,d.auxiliary)+width-1)/width;
+    const auto shared=sizeof(SolidContactConvergence)*width;
+    if(blocks)contactConvergenceParts<<<blocks,width,shared,stream>>>(d.primary,d.auxiliary,primary.temperature,auxiliary.temperature,
         d.previousPrimary.ptr,d.previousAuxiliary.ptr,d.auxiliaryEnergy.ptr,d.previousEnergy.ptr,d.parts.ptr);
-    contactConvergenceFinish<<<1,1,0,stream>>>(blocks,d.parts.ptr,d.result.ptr);return d.result.ptr;
+    contactConvergenceFinish<<<1,width,shared,stream>>>(blocks,d.parts.ptr,d.result.ptr);return d.result.ptr;
 }
 }}
