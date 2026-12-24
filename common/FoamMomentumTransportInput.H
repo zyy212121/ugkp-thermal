@@ -21,7 +21,7 @@ inline Foam::word rasModel(const Foam::dictionary& ras,const Foam::word& fallbac
     return fallback.empty() ? Foam::word(ras.lookup("model")) : ras.lookupOrDefault<Foam::word>("model",fallback);
 }
 
-struct FoamSstCoefficients : ugkwp::SstModelInput<Foam::scalar> {
+struct FoamSstCoefficients : ugkwp::SstModelInput<double> {
     Foam::scalar minimumK=1e-12,minimumOmega=1e-6;
 };
 

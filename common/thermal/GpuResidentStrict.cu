@@ -892,27 +892,6 @@ int syncDeviceState(DeviceState* s, const char* name, bool invalidateParticleGra
 
 
 
-int syncSstConfiguration(DeviceState* s, const char* name)
-{
-    const size_t first = offsetof(DeviceState, sstConfigured);
-    const size_t last =
-        offsetof(DeviceState, sstThermalYPlus)
-      + sizeof(s->sstThermalYPlus);
-    const cudaError_t err = cudaMemcpy
-    (
-        reinterpret_cast<unsigned char*>(s->deviceState) + first,
-        reinterpret_cast<const unsigned char*>(s) + first,
-        last - first,
-        cudaMemcpyHostToDevice
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError(name, err);
-        return 1;
-    }
-    return 0;
-}
-
 int prepareSstOwners(DeviceState* s)
 {
 
@@ -3802,174 +3781,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasScalarSolvers(
     return 0;
 }
 
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1Wire,
-    double alphaK2Wire,
-    double alphaOmega1Wire,
-    double alphaOmega2Wire,
-    double beta1Wire,
-    double beta2Wire,
-    double betaStarWire,
-    double gamma1Wire,
-    double gamma2Wire,
-    double a1Wire,
-    double b1Wire,
-    double c1Wire,
-    double kMinWire,
-    double omegaMinWire,
-    int wallTreatment,
-    double wallKappaWire,
-    double wallEWire,
-    double wallCmuWire,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
-)
-{
-    wallTreatment = ugkwp::gaswall::canonicalWallTreatment(wallTreatment);
-    const GpuReal alphaK1 = static_cast<GpuReal>(alphaK1Wire);
-    const GpuReal alphaK2 = static_cast<GpuReal>(alphaK2Wire);
-    const GpuReal alphaOmega1 = static_cast<GpuReal>(alphaOmega1Wire);
-    const GpuReal alphaOmega2 = static_cast<GpuReal>(alphaOmega2Wire);
-    const GpuReal beta1 = static_cast<GpuReal>(beta1Wire);
-    const GpuReal beta2 = static_cast<GpuReal>(beta2Wire);
-    const GpuReal betaStar = static_cast<GpuReal>(betaStarWire);
-    const GpuReal gamma1 = static_cast<GpuReal>(gamma1Wire);
-    const GpuReal gamma2 = static_cast<GpuReal>(gamma2Wire);
-    const GpuReal a1 = static_cast<GpuReal>(a1Wire);
-    const GpuReal b1 = static_cast<GpuReal>(b1Wire);
-    const GpuReal c1 = static_cast<GpuReal>(c1Wire);
-    const GpuReal kMin = static_cast<GpuReal>(kMinWire);
-    const GpuReal omegaMin = static_cast<GpuReal>(omegaMinWire);
-    const GpuReal wallKappa = static_cast<GpuReal>(wallKappaWire);
-    const GpuReal wallE = static_cast<GpuReal>(wallEWire);
-    const GpuReal wallCmu = static_cast<GpuReal>(wallCmuWire);
-    DeviceState* s = asState(handle);
-    if (validateState(s, "configure SST") != 0)
-    {
-        return 1;
-    }
-    if
-    (
-        k == nullptr
-     || omega == nullptr
-     || wallDistance == nullptr
-     || boundaryKMode == nullptr
-     || boundaryOmegaMode == nullptr
-     || boundaryK == nullptr
-     || boundaryOmega == nullptr
-    )
-    {
-        setLastErrorText("null SST configuration array");
-        return 1;
-    }
-    if (prepareSstOwners(s) != 0) return 1;
-
-    s->sstCoefficients = ugkwp::SstCoefficients
-    {
-        alphaK1,
-        alphaK2,
-        alphaOmega1,
-        alphaOmega2,
-        beta1,
-        beta2,
-        betaStar,
-        gamma1,
-        gamma2,
-        a1,
-        b1,
-        c1
-    };
-    s->sstKMin = kMin;
-    s->sstOmegaMin = omegaMin;
-    s->sstWallTreatment = wallTreatment;
-    s->sstWallKappa = wallKappa;
-    s->sstWallE = wallE;
-    s->sstWallCmu = wallCmu;
-    s->sstConfigured = 1;
-
-    int rc = 0;
-    const size_t nc = static_cast<size_t>(s->nCells);
-    const size_t nf = static_cast<size_t>(s->nFaces);
-    rc |= copyToDevice(s->k, k, nc, "cudaMemcpy SST k");
-    rc |= copyToDevice(s->omega, omega, nc, "cudaMemcpy SST omega");
-    rc |= copyToDevice
-    (
-        s->sstWallDistance,
-        wallDistance,
-        nc,
-        "cudaMemcpy SST wallDistance"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryKMode,
-        boundaryKMode,
-        nf,
-        "cudaMemcpy SST boundaryKMode"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmegaMode,
-        boundaryOmegaMode,
-        nf,
-        "cudaMemcpy SST boundaryOmegaMode"
-    );
-    rc |= copyToDevice(s->sstBoundaryK, boundaryK, nf, "cudaMemcpy SST boundaryK");
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmega,
-        boundaryOmega,
-        nf,
-        "cudaMemcpy SST boundaryOmega"
-    );
-    if (rc != 0 || syncSstConfiguration(s, "cudaMemcpy SST configuration") != 0)
-    {
-        return 1;
-    }
-
-    const int block = s->fixedCellBlockThreads;
-    const int grid = (s->nCells + block - 1)/block;
-    initialiseSstConservativeStateKernel<<<grid, block>>>(s->deviceState);
-    cudaError_t err = cudaGetLastError();
-    if (err == cudaSuccess)
-    {
-        err = cudaDeviceSynchronize();
-
-    if(err==cudaSuccess) {
-        err=s->diagnosticOwner->observeCompletedWork();
-        if(s->diagnosticOwner->dispatchPending())return 1;
-    }
-    }
-
-
-
-    if (err == cudaSuccess)
-    {
-        const size_t first = offsetof(DeviceState, sstJayatillekeP);
-        const size_t last = offsetof(DeviceState, sstThermalYPlus)
-            + sizeof(s->sstThermalYPlus);
-        err = cudaMemcpy
-        (
-            reinterpret_cast<unsigned char*>(s) + first,
-            reinterpret_cast<const unsigned char*>(s->deviceState) + first,
-            last - first,
-            cudaMemcpyDeviceToHost
-        );
-    }
-    if (err != cudaSuccess)
-    {
-        setLastError("initialiseSstConservativeStateKernel", err);
-        return 1;
-    }
-    return 0;
-}
-
 using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
 
@@ -6112,6 +5923,7 @@ extern "C" int ugkwpGpuResidentStrictSetDiagnosticOperation(void* handle,std::ui
 #include "gasTransport/MolecularTransportResident.inl"
 
 #include "gasTransport/ResidentSpeciesAdapter.cuh"
+#include "gasNumerics/ResidentSst.inl"
 
 #include "gasTransport/ResidentWallAdapter.cuh"
 #include "gasTransport/ResidentWallProfileAdapter.cuh"

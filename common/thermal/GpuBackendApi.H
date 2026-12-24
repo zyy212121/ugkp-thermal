@@ -3,6 +3,7 @@
 #include "../wall/ShearDetachmentLaw.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
+#include "gasNumerics/SstConfiguration.H"
 #include "gasTransport/GasWallApi.H"
 #include "gasTransport/GasSpeciesApi.H"
 #ifndef UGKWP_GPU_BACKEND_API_H
@@ -128,36 +129,6 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
     void* handle, double dt, double simulationTime
-);
-
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1,
-    double alphaK2,
-    double alphaOmega1,
-    double alphaOmega2,
-    double beta1,
-    double beta2,
-    double betaStar,
-    double gamma1,
-    double gamma2,
-    double a1,
-    double b1,
-    double c1,
-    double kMin,
-    double omegaMin,
-    int wallTreatment,
-    double wallKappa,
-    double wallE,
-    double wallCmu,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadSst

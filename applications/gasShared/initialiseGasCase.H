@@ -209,19 +209,11 @@ volScalarField omega
 
 #include "../gasShared/initialiseConservativeGas.H"
 
-const volScalarField* sstWallDistancePtr = nullptr;
-if (gasTurbulenceModel == 3)
-{
-    sstWallDistancePtr = &wallDist::New(mesh).y();
-    Info<< "Gas turbulence: RAS kOmegaSST, explicit resident CUDA; "
-        << "wallTreatment=" << sstWallTreatmentName
-        << " wallKappa=" << sstWallKappa
-        << " wallE=" << sstWallE
-        << " wallCmu=" << sstWallCmu
-        << "; kMin=" << sstCoefficients.minimumK
-        << " omegaMin=" << sstCoefficients.minimumOmega
-        << nl;
-}
+const ResidentSstInput sstInput
+(
+    k,omega,gasTurbulenceModel==3,sstCoefficients,sstWallTreatment,
+    sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu
+);
 
 const scalar rhoMinStrict = rhoMinG.value();
 const scalar TgasMinStrict = TgasMinG.value();
@@ -231,41 +223,7 @@ const auto gasScalarSolvers=ugkp::gasNumerics::readGasScalarSolverControls<GasSo
 const auto configureResidentSst = [&](auto& resident)
 {
     resident.configureGasScalarSolvers(gasScalarSolvers);
-    if (gasTurbulenceModel != 3)
-    {
-        return;
-    }
-    if (sstWallDistancePtr == nullptr)
-    {
-        FatalErrorInFunction
-            << "SST wall-distance geometry was not constructed."
-            << exit(FatalError);
-    }
-    resident.configureSst
-    (
-        mesh,
-        k,
-        omega,
-        *sstWallDistancePtr,
-        sstCoefficients.sigmaK1,
-        sstCoefficients.sigmaK2,
-        sstCoefficients.sigmaOmega1,
-        sstCoefficients.sigmaOmega2,
-        sstCoefficients.beta1,
-        sstCoefficients.beta2,
-        sstCoefficients.betaStar,
-        sstCoefficients.gamma1,
-        sstCoefficients.gamma2,
-        sstCoefficients.a1,
-        sstCoefficients.b1,
-        sstCoefficients.productionLimit,
-        sstCoefficients.minimumK,
-        sstCoefficients.minimumOmega,
-        sstWallTreatment,
-        sstWallKappa,
-        sstWallE,
-        sstWallCmu
-    );
+    resident.configureSst(sstInput);
 };
 
 auto initialiseGas = [&](GpuGasResidentSolver& resident)

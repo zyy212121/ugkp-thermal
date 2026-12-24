@@ -1,4 +1,5 @@
 #include "FoamBoundaryInjectionSampling.H"
+#include "gasBoundary/FoamResidentSst.H"
 #include "FoamParticleGasDynamics.H"
 #include "thermal/ParticleTrackingGeometry.H"
 #include "gasBoundary/Api.H"
@@ -339,41 +340,6 @@ extern "C" void ugkwpGpuResidentStrictRelease(void* handle);
 extern "C" const char* ugkwpGpuResidentStrictLastError();
 
 
-
-template<class To,class From>
-inline To gpuHostValue(const From value)
-{
-    if (std::numeric_limits<To>::is_integer
-        && (static_cast<long double>(value)<static_cast<long double>(std::numeric_limits<To>::lowest())
-            || static_cast<long double>(value)>static_cast<long double>(std::numeric_limits<To>::max())))
-        FatalErrorInFunction<<"Consumed index cannot be represented by the GPU C ABI: "
-            <<static_cast<long double>(value)<<exit(FatalError);
-    return static_cast<To>(value);
-}
-
-
-
-template<class To>
-class GpuHostReadView
-{
-    Field<To> converted_;
-    const To* values_;
-public:
-
-
-    template<class From> explicit GpuHostReadView(const UList<From>& values)
-    {
-        if (std::is_same<To,From>::value)
-            values_=reinterpret_cast<const To*>(values.begin());
-        else
-        {
-            converted_.setSize(values.size());
-            forAll(values,i) converted_[i]=gpuHostValue<To>(values[i]);
-            values_=converted_.begin();
-        }
-    }
-    const To* begin() const {return values_;}
-};
 
 class GpuResidentStrictBase
 {
@@ -828,148 +794,12 @@ protected:
     }
 
 public:
-    void configureSst
-    (
-        const fvMesh& mesh,
-        const volScalarField& k,
-        const volScalarField& omega,
-        const volScalarField& wallDistance,
-        const scalar alphaK1,
-        const scalar alphaK2,
-        const scalar alphaOmega1,
-        const scalar alphaOmega2,
-        const scalar beta1,
-        const scalar beta2,
-        const scalar betaStar,
-        const scalar gamma1,
-        const scalar gamma2,
-        const scalar a1,
-        const scalar b1,
-        const scalar c1,
-        const scalar kMin,
-        const scalar omegaMin,
-        const label wallTreatment,
-        const scalar wallKappa,
-        const scalar wallE,
-        const scalar wallCmu
-    )
+    void configureSst(const ResidentSstInput& input)
     {
+        if (!input.active()) return;
         requireInitialised("configure SST");
-        if
-        (
-            k.size() < hostMirrorCells_
-         || omega.size() < hostMirrorCells_
-         || wallDistance.size() < hostMirrorCells_
-         || mesh.nFaces() < hostMirrorFaces_
-        )
-        {
-            FatalErrorInFunction
-                << "SST fields and wall distance must use the resident mesh."
-                << exit(FatalError);
-        }
-
-        List<int> boundaryKMode(mesh.nFaces(), 0);
-        List<int> boundaryOmegaMode(mesh.nFaces(), 0);
-        Field<double> boundaryK(mesh.nFaces(), kMin);
-        Field<double> boundaryOmega(mesh.nFaces(), omegaMin);
-        forAll(mesh.boundary(), patchI)
-        {
-            const polyPatch& patch = mesh.boundaryMesh()[patchI];
-            const fvPatchScalarField& kPatch = k.boundaryField()[patchI];
-            const fvPatchScalarField& omegaPatch =
-                omega.boundaryField()[patchI];
-
-            const bool kInletOutlet =
-                isA<inletOutletFvPatchScalarField>(kPatch);
-            const bool omegaInletOutlet =
-                isA<inletOutletFvPatchScalarField>(omegaPatch);
-            const inletOutletFvPatchScalarField* kIo = kInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(kPatch)
-              : nullptr;
-            const inletOutletFvPatchScalarField* omegaIo = omegaInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(omegaPatch)
-              : nullptr;
-
-            forAll(patch, patchFaceI)
-            {
-                const label faceI = patch.start() + patchFaceI;
-                if (isA<wallPolyPatch>(patch))
-                {
-                    boundaryKMode[faceI] = wallTreatment == 0 ? 1 : 0;
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryK[faceI] =
-                        wallTreatment == 0 ? scalar(0) : kMin;
-                    boundaryOmega[faceI] = wallTreatment == 0
-                      ? max(omegaPatch[patchFaceI], omegaMin)
-                      : omegaMin;
-                    continue;
-                }
-
-                if (kInletOutlet)
-                {
-                    boundaryKMode[faceI] = 2;
-                    boundaryK[faceI] = max(kIo->refValue()[patchFaceI], kMin);
-                }
-                else if (kPatch.fixesValue())
-                {
-                    boundaryKMode[faceI] = 1;
-                    boundaryK[faceI] = max(kPatch[patchFaceI], kMin);
-                }
-
-                if (omegaInletOutlet)
-                {
-                    boundaryOmegaMode[faceI] = 2;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaIo->refValue()[patchFaceI],
-                        omegaMin
-                    );
-                }
-                else if (omegaPatch.fixesValue())
-                {
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaPatch[patchFaceI],
-                        omegaMin
-                    );
-                }
-            }
-        }
-
-        check
-        (
-            ugkwpGpuResidentStrictConfigureSst
-            (
-                handle_,
-                alphaK1,
-                alphaK2,
-                alphaOmega1,
-                alphaOmega2,
-                beta1,
-                beta2,
-                betaStar,
-                gamma1,
-                gamma2,
-                a1,
-                b1,
-                c1,
-                kMin,
-                omegaMin,
-                gpuHostValue<int>(wallTreatment),
-                wallKappa,
-                wallE,
-                wallCmu,
-                GpuHostReadView<double>(k.primitiveField()).begin(),
-                GpuHostReadView<double>(omega.primitiveField()).begin(),
-                GpuHostReadView<double>(wallDistance.primitiveField()).begin(),
-                boundaryKMode.begin(),
-                boundaryOmegaMode.begin(),
-                boundaryK.begin(),
-                boundaryOmega.begin()
-            ),
-            "configure GPU resident explicit SST"
-        );
+        check(input.upload(handle_,hostMirrorCells_,hostMirrorFaces_),
+            "configure GPU resident explicit SST");
     }
 
     void configureParticleGasDynamics(const dictionary& properties)

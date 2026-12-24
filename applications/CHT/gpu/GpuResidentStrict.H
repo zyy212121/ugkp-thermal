@@ -6,6 +6,7 @@
 #include "FoamWallInteractionConfiguration.H"
 #include "FoamParticleGasDynamics.H"
 #include "FoamBoundaryInjectionSampling.H"
+#include "gasBoundary/FoamResidentSst.H"
 #include "thermal/ParticleTrackingGeometry.H"
 #include "gasBoundary/Api.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
@@ -1771,136 +1772,12 @@ protected:
     }
 
 public:
-    void configureSst
-    (
-        const fvMesh& mesh,
-        const volScalarField& k,
-        const volScalarField& omega,
-        const volScalarField& wallDistance,
-        const scalar alphaK1,
-        const scalar alphaK2,
-        const scalar alphaOmega1,
-        const scalar alphaOmega2,
-        const scalar beta1,
-        const scalar beta2,
-        const scalar betaStar,
-        const scalar gamma1,
-        const scalar gamma2,
-        const scalar a1,
-        const scalar b1,
-        const scalar c1,
-        const scalar kMin,
-        const scalar omegaMin,
-        const label wallTreatment,
-        const scalar wallKappa,
-        const scalar wallE,
-        const scalar wallCmu
-    )
+    void configureSst(const ResidentSstInput& input)
     {
+        if (!input.active()) return;
         requireInitialised("configure SST");
-
-        labelList boundaryKMode(mesh.nFaces(), 0);
-        labelList boundaryOmegaMode(mesh.nFaces(), 0);
-        scalarField boundaryK(mesh.nFaces(), kMin);
-        scalarField boundaryOmega(mesh.nFaces(), omegaMin);
-        forAll(mesh.boundary(), patchI)
-        {
-            const polyPatch& patch = mesh.boundaryMesh()[patchI];
-            const fvPatchScalarField& kPatch = k.boundaryField()[patchI];
-            const fvPatchScalarField& omegaPatch =
-                omega.boundaryField()[patchI];
-
-            const bool kInletOutlet =
-                isA<inletOutletFvPatchScalarField>(kPatch);
-            const bool omegaInletOutlet =
-                isA<inletOutletFvPatchScalarField>(omegaPatch);
-            const inletOutletFvPatchScalarField* kIo = kInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(kPatch)
-              : nullptr;
-            const inletOutletFvPatchScalarField* omegaIo = omegaInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(omegaPatch)
-              : nullptr;
-
-            forAll(patch, patchFaceI)
-            {
-                const label faceI = patch.start() + patchFaceI;
-                if (isA<wallPolyPatch>(patch))
-                {
-                    boundaryKMode[faceI] = wallTreatment == 0 ? 1 : 0;
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryK[faceI] =
-                        wallTreatment == 0 ? scalar(0) : kMin;
-                    boundaryOmega[faceI] = wallTreatment == 0
-                      ? max(omegaPatch[patchFaceI], omegaMin)
-                      : omegaMin;
-                    continue;
-                }
-
-                if (kInletOutlet)
-                {
-                    boundaryKMode[faceI] = 2;
-                    boundaryK[faceI] = max(kIo->refValue()[patchFaceI], kMin);
-                }
-                else if (kPatch.fixesValue())
-                {
-                    boundaryKMode[faceI] = 1;
-                    boundaryK[faceI] = max(kPatch[patchFaceI], kMin);
-                }
-
-                if (omegaInletOutlet)
-                {
-                    boundaryOmegaMode[faceI] = 2;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaIo->refValue()[patchFaceI],
-                        omegaMin
-                    );
-                }
-                else if (omegaPatch.fixesValue())
-                {
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaPatch[patchFaceI],
-                        omegaMin
-                    );
-                }
-            }
-        }
-
-        check
-        (
-            ugkwpGpuResidentStrictConfigureSst
-            (
-                handle_,
-                alphaK1,
-                alphaK2,
-                alphaOmega1,
-                alphaOmega2,
-                beta1,
-                beta2,
-                betaStar,
-                gamma1,
-                gamma2,
-                a1,
-                b1,
-                c1,
-                kMin,
-                omegaMin,
-                int(wallTreatment),
-                wallKappa,
-                wallE,
-                wallCmu,
-                k.primitiveField().begin(),
-                omega.primitiveField().begin(),
-                wallDistance.primitiveField().begin(),
-                boundaryKMode.begin(),
-                boundaryOmegaMode.begin(),
-                boundaryK.begin(),
-                boundaryOmega.begin()
-            ),
-            "configure GPU resident explicit SST"
-        );
+        check(input.upload(handle_,hostMirrorCells_,hostMirrorFaces_),
+            "configure GPU resident explicit SST");
     }
 
     void downloadSstToHostMirror

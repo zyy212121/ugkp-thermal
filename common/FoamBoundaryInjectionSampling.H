@@ -2,7 +2,7 @@
 #include "BoundaryInjectionApi.H"
 #include "FoamParticleInjectionVelocity.H"
 #include "gasBoundary/FoamParticleTheta.H"
-#include <limits>
+#include "FoamGpuReadView.H"
 #include <vector>
 namespace Foam {
 
@@ -47,8 +47,7 @@ void uploadFoamBoundarySources
         patches.push_back(patchI);
         count+=patch.size();
     }
-    if (count>std::numeric_limits<int>::max())
-        FatalErrorInFunction<<"Too many boundary sources for the GPU C ABI "<<count<<exit(FatalError);
+    gpuHostValue<int>(count);
 
     BoundaryInjectionGeometry geometry;
     std::vector<int> cells,faces,functions;
