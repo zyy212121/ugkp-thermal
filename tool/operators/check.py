@@ -14,24 +14,21 @@ from materialize_sources import materialize
 
 def check_shared(sources):
     """Keep numerical operators in the same source across materialized field precisions."""
-    families = ("chemistry", "gasBoundary", "gasNumerics", "gasTransport", "gasWall", "operators", "wall", "thermal")
-    applications = ("gasUGKP", "gasUGKPSteady", "gasShared", "CHT", "CHMT")
-    files = ("GpuAdvanceSequence.cuh", "GpuGasAdvance.cuh", "GpuCollisionPoolCell.cuh",
-             "GpuPoolSelection.cuh", "GpuPairedParticleHeat.H", "GpuParticleCaloric.H",
-             "gpu/ThermalFieldOperators.H", "gpu/ThermalFieldOperators.cu", "gpu/FoamThermalFieldOperators.H",
-             "gpu/SolidThermalMath.H", "gpu/SolidThermalProperties.H", "gpu/SolidThermalProperties.cu",
-             "gpu/SolidThermalConvergence.cuh", "gpu/GpuCouplingMath.H", "gpu/SpecularReflection.H", "gpu/ThermalInterfaceDeviceView.H",
-             "gpu/MaximumReduction.cuh", "thermal/SolidEnergyBalance.H", "FoamGasTimeStepControls.H")
     fp32, fp64 = sources
-    paths = {Path("common") / name for name in files}
-    shared = [Path("common") / name for name in families]
-    shared.extend(Path("applications") / name for name in applications)
-    for family in shared:
-        for tree in (fp32, fp64):
-            if not (tree / family).is_dir():
-                raise SystemExit(f"Missing operator directory {tree / family}")
-            paths.update(path.relative_to(tree) for path in (tree / family).rglob("*") if path.is_file() and path.suffix in {".C", ".H", ".cuh", ".cu", ".inc", ".inl", ".h", ".cpp"})
-    paths.discard(Path("applications/CHMT/core/MaterialStateLayout.inc"))
+    distinct = {
+        Path("applications/CHMT/core/MaterialStateLayout.inc"),
+        Path("common/PrecisionBuild.H"),
+        Path("common/GpuPrecisionTypes.H"),
+        Path("common/ParticleFieldManifest.json"),
+        Path("common/gpu/ScaledThermalSum.H"),
+    }
+    paths = set()
+    for tree in (fp32, fp64):
+        for component in ("applications", "common", "gpu"):
+            if not (tree / component).is_dir():
+                raise SystemExit(f"Missing operator directory {tree / component}")
+            paths.update(path.relative_to(tree) for path in (tree / component).rglob("*") if path.is_file())
+    paths.difference_update(distinct)
     changed = sorted(str(name) for name in paths if not (fp32/name).is_file()
                      or not (fp64/name).is_file() or (fp32/name).read_bytes() != (fp64/name).read_bytes())
     if changed:
