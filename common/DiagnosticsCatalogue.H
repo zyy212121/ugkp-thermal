@@ -26,7 +26,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {38527,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","finishIteration",264,"material conduction linear residual or boundary energy"},
         {38528,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","finishIteration",308,"implicit material iteration budget exhausted, accepted bounded iterate"},
         {38529,"applications/CHMT/materials/MaterialThermalOffset.H","recoverCaloricOffset",83,"finite material temperature-offset inversion residual"},
-        {42004,"common/thermal/GpuResidentStrict.cu","ugkwpGpuResidentStrictDownloadSourceResidualMass",3655,"particle source residual download needs a count and enough destination storage"},
+        {42004,"common/GpuBoundarySourceApi.cuh","ugkwpGpuResidentStrictDownloadSourceResidualMass",94,"particle source residual download needs a count and enough destination storage"},
         {36006,"common/thermal/GpuResidentStrict.cu","ugkwpGpuResidentStrictUploadParticleRestartMirror",5893,"selected contact model requires actual cold-profile enthalpy; particle and node identify missing/invalid input"},
         {36031,"common/wall/GpuParticleSolidContact.cuh","exchangeParticleHeatWithSolidKernel",0,"solid or particle contact response could not be evaluated; stage identifies the failed thermal operation"},
         {36032,"common/wall/GpuParticleSolidContact.cuh","exchangeParticleHeatWithSolidKernel",0,"solid owner temperature inversion behind the explicit particle contact exhausted its iteration budget"},

@@ -4,6 +4,29 @@ void releaseBoundaryInjection(ugkwp::BoundaryInjectionStorage& g) {
     release(g.counts); release(g.triangles);
 }
 
+void releaseBoundarySources(DeviceState* s) {
+    releaseBoundaryInjection(s->boundaryInjection);
+    release(s->sourceCell);
+    release(s->sourceFace);
+    release(s->sourcePx);
+    release(s->sourcePy);
+    release(s->sourcePz);
+    release(s->sourceUx);
+    release(s->sourceUy);
+    release(s->sourceUz);
+    release(s->sourceT);
+    release(s->sourceTheta);
+    release(s->sourceThetaFunction);
+#if GPU_OPERATOR_THERMAL
+    release(s->diameterTable);
+    s->diameterRows=0;
+#elif defined(UGKP_DEVELOPMENT_PROBES)
+    release(s->sourceInjectedCount);
+#endif
+    release(s->sourceMassRate);
+    release(s->sourceResidualMass);
+    s->nBoundarySources=0;
+}
 
 bool validBoundarySourceAddressing(const DeviceState& s,int n,const int* cells,const int* faces){
     if(n<0||(n&&(!cells||!faces))){setLastErrorText("invalid boundary source addresses");return false;}

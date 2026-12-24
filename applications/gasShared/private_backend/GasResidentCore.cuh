@@ -893,7 +893,9 @@ void scrubHostCalculationScalars(DeviceState* s)
 
 
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "GpuBoundaryInjectionStorage.cuh"
+#endif
 
 #include "operators/releaseParticleGasExchange.cuh"
 #include "../../../common/GpuActiveParticlePredicate.cuh"
@@ -1153,23 +1155,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->preInjectionHeavyCellTaskCount);
     release(s->preInjectionHeavyPartials);
 
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceThetaFunction);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
-#ifdef UGKP_DEVELOPMENT_PROBES
-    release(s->sourceInjectedCount);
-#endif
+    releaseBoundarySources(s);
 
     release(s->compactPx);
     release(s->compactPy);
@@ -2131,215 +2117,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
 #include "GpuParticleInjectionVelocityConfiguration.cuh"
 #include "GpuParticleGasDynamicsConfiguration.cuh"
 
-extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
-(
-    void* handle,
-    int nBoundarySources,
-    const int* sourceCell,
-    const int* sourceFace,
-    const double* sourcePx,
-    const double* sourcePy,
-    const double* sourcePz,
-    const double* sourceUx,
-    const double* sourceUy,
-    const double* sourceUz,
-    const double* sourceT,
-    const double* sourceTheta,
-    const double* sourceMassRate, const int* sourceThetaFunction
-)
-{
-    DeviceState* s = asState(handle);
-    if(validateState(s,"boundary source upload")
-        ||!validBoundarySourceAddressing(*s,nBoundarySources,sourceCell,sourceFace))return 1;
-
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceThetaFunction);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
-#ifdef UGKP_DEVELOPMENT_PROBES
-    release(s->sourceInjectedCount);
-#endif
-    s->nBoundarySources = 0;
-
-
-    const size_t n = static_cast<size_t>(nBoundarySources);
-    if (n == 0)
-    {
-        return syncDeviceState(s, "cudaMemcpy strict deviceState after empty boundary source upload");
-    }
-
-    if
-    (
-        sourceCell == nullptr
-     || sourceFace == nullptr
-     || sourcePx == nullptr
-     || sourcePy == nullptr
-     || sourcePz == nullptr
-     || sourceUx == nullptr
-     || sourceUy == nullptr
-     || sourceUz == nullptr
-     || sourceT == nullptr
-     || sourceTheta == nullptr
-     || sourceMassRate == nullptr
-    )
-    {
-        setLastErrorText("null GPU resident boundary source array");
-        return 1;
-    }
-
-    int rc = 0;
-    rc |= allocate(s->sourceCell, n, "cudaMalloc strict sourceCell");
-    rc |= allocate(s->sourceFace, n, "cudaMalloc strict sourceFace");
-    rc |= allocate(s->sourcePx, n, "cudaMalloc strict sourcePx");
-    rc |= allocate(s->sourcePy, n, "cudaMalloc strict sourcePy");
-    rc |= allocate(s->sourcePz, n, "cudaMalloc strict sourcePz");
-    rc |= allocate(s->sourceUx, n, "cudaMalloc strict sourceUx");
-    rc |= allocate(s->sourceUy, n, "cudaMalloc strict sourceUy");
-    rc |= allocate(s->sourceUz, n, "cudaMalloc strict sourceUz");
-    rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
-    rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
-    if(sourceThetaFunction)rc |= allocate(s->sourceThetaFunction,n,"allocate theta function indices");
-    rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
-    rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
-#ifdef UGKP_DEVELOPMENT_PROBES
-    rc |= allocate
-    (
-        s->sourceInjectedCount,
-        n,
-        "cudaMalloc diagnostic sourceInjectedCount"
-    );
-#endif
-    if (rc != 0)
-    {
-        return 1;
-    }
-
-    rc |= copyToDevice(s->sourceCell, sourceCell, n, "cudaMemcpy strict sourceCell");
-    rc |= copyToDevice(s->sourceFace, sourceFace, n, "cudaMemcpy strict sourceFace");
-    rc |= copyToDevice(s->sourcePx, sourcePx, n, "cudaMemcpy strict sourcePx");
-    rc |= copyToDevice(s->sourcePy, sourcePy, n, "cudaMemcpy strict sourcePy");
-    rc |= copyToDevice(s->sourcePz, sourcePz, n, "cudaMemcpy strict sourcePz");
-    rc |= copyToDevice(s->sourceUx, sourceUx, n, "cudaMemcpy strict sourceUx");
-    rc |= copyToDevice(s->sourceUy, sourceUy, n, "cudaMemcpy strict sourceUy");
-    rc |= copyToDevice(s->sourceUz, sourceUz, n, "cudaMemcpy strict sourceUz");
-    rc |= copyToDevice(s->sourceT, sourceT, n, "cudaMemcpy strict sourceT");
-    rc |= copyToDevice(s->sourceTheta, sourceTheta, n, "cudaMemcpy strict sourceTheta");
-    if(sourceThetaFunction)rc |= copyToDevice(s->sourceThetaFunction,sourceThetaFunction,n,"copy theta function indices");
-    rc |= copyToDevice(s->sourceMassRate, sourceMassRate, n, "cudaMemcpy strict sourceMassRate");
-    if (rc != 0)
-    {
-        return 1;
-    }
-    for (int i = 0; i < nBoundarySources; ++i)
-    {
-        if (std::isfinite(sourceMassRate[i]) && sourceMassRate[i] > 0.0)
-        {
-            s->particlesMayBePresent = true;
-            break;
-        }
-    }
-
-    cudaError_t err = cudaMemset(s->sourceResidualMass, 0, n*sizeof(GpuReal));
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemset strict sourceResidualMass", err);
-        return 1;
-    }
-#ifdef UGKP_DEVELOPMENT_PROBES
-    err = cudaMemset(s->sourceInjectedCount, 0, n*sizeof(int));
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemset diagnostic sourceInjectedCount", err);
-        return 1;
-    }
-#endif
-
-    s->nBoundarySources = nBoundarySources;
-
-
-    if(s->nBoundarySources>0)s->particlesMayBePresent=true;
-    return syncDeviceState(s, "cudaMemcpy strict deviceState after boundary source upload");
-}
-
-
-
-extern "C" int ugkwpGpuResidentStrictDownloadSourceResidualMass
-(
-    void* handle,
-    int* nSources,
-    int maxSources,
-    int* sourceFace,
-    double* residualMass
-)
-{
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual download") != 0 || nSources == nullptr)
-    {
-        return 1;
-    }
-    *nSources = s->nBoundarySources;
-    if (maxSources == 0)
-    {
-        return 0;
-    }
-    if
-    (
-        maxSources < s->nBoundarySources
-     || sourceFace == nullptr
-     || residualMass == nullptr
-    )
-    {
-        setLastErrorText("invalid source residual download buffers");
-        return 1;
-    }
-    const size_t n = static_cast<size_t>(s->nBoundarySources);
-    int rc = 0;
-    rc |= copyToHost(sourceFace, s->sourceFace, n, "cudaMemcpy strict sourceFace restart");
-    rc |= copyToHost(residualMass, s->sourceResidualMass, n, "cudaMemcpy strict source residual restart");
-    return s->diagnosticOwner->completeReadback(rc == 0 ? 0 : 1, n != 0);
-}
-
-extern "C" int ugkwpGpuResidentStrictUploadSourceResidualMass
-(
-    void* handle,
-    int nSources,
-    const int* sourceFace,
-    const double* residualMass
-)
-{
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual upload") != 0)
-    {
-        return 1;
-    }
-    if
-    (
-        nSources != 0 && residualMass == nullptr
-    )
-    {
-        setLastErrorText("source residual restart count/buffer mismatch");
-        return 1;
-    }
-
-    (void)sourceFace;
-    return copyToDevice
-    (
-        s->sourceResidualMass,
-        residualMass,
-        static_cast<size_t>(nSources),
-        "cudaMemcpy strict source residual upload"
-    );
-}
+#include "GpuBoundarySourceApi.cuh"
 #endif
 #include "gasBoundary/BackendApi.inl"
 
