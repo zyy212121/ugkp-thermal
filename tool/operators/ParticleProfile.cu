@@ -101,6 +101,7 @@ template<bool write> __global__ void exercise(R* storage,int* errors)
         mobileExchangeView(s,i).load(a,s,0);
         ok=a.drag==rate && a.lambda==lambda && a.decay==rate*(2-rate) && !signbit(a.drag);
         ok=ok && a.dx==rate*u && a.dy==rate*v && a.dz==rate*w && a.seenT==T && a.heat==R(i);
+        ok=ok && (a.wallDrag || a.lambda==a.drag);
         ok=ok && a.wallDrag==fromWall && a.useFluxDrift(1)==(!fromWall && rate>0) && !a.useFluxDrift(0);
     }
     if(!ok)atomicAdd(errors+(write?0:1),1);

@@ -286,8 +286,7 @@ __device__ __forceinline__ ParticleFlightVector mobileFlightShift
     dx+=(yy+zz)*ax-xy*ay-xz*az;
     dy+=(xx+zz)*ay-xy*ax-yz*az;
     dz+=(xx+yy)*az-xz*ax-yz*ay;
-    const GpuReal response=fmin(GpuReal(1),p.lambda/p.drag);
-    const GpuReal factor=GpuReal(2)*scale*response/total;
+    const GpuReal factor=GpuReal(2)*scale/total;
     return {dx*factor,dy*factor,dz*factor};
 }
 

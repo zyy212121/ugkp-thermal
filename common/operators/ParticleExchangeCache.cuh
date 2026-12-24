@@ -11,7 +11,7 @@ struct ExchangeResponse
 
     __device__ bool useFluxDrift(GpuReal scale) const
     {
-        return !wallDrag && lambda>0 && drag>0 && scale>0;
+        return !wallDrag && drag>0 && scale>0;
     }
 };
 
