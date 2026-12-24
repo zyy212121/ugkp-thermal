@@ -12,6 +12,8 @@
 #include "gasNumerics/GpuLesAlgebra.cuh"
 #include "gasNumerics/OpenFoamViscousFlux.cuh"
 #include "GpuPairedParticleHeat.H"
+#include "gpu/GpuCouplingMath.H"
+#include "gpu/SpecularReflection.H"
 #include "ParticleCaloricHeatResponse.H"
 #include "GpuParticleThermalConsumers.H"
 #include "wall/ParticleContactBudget.H"
@@ -39,6 +41,32 @@ static void check(bool ok, const char* name, int line) {
 #define CHECK(x) check(bool(x), #x, __LINE__)
 static L relative(L x,L y) {
     return std::abs(x-y)/std::max({std::abs(x),std::abs(y),L(1e-30)});
+}
+
+static void relaxation() {
+    const R tiny=R(eps*.125L);
+    CHECK(ugkwp::relaxationFraction(tiny)>0);
+    CHECK(ugkwp::relaxationFraction(R(0))==0);
+    for(R a : {R(1e-18),R(.1),R(1),R(1e18),R(1e22)})
+    for(R b : {R(1e-18),R(.3),R(1),R(1e18),R(1e22)})
+    for(R dt : {R(1e-16),tiny,R(.01),R(1),R(80)}) {
+        const L share=L(a)/(L(a)+L(b));
+        const L exact=L(b)*share*(-std::expm1(-L(dt)/share))*L(820);
+        const R heat=gpuFiniteCapacityHeatExchange(a,b,R(1120),R(300),R(1),dt);
+        CHECK(std::isfinite(heat) && heat>0 && relative(heat,exact)<8*eps);
+        CHECK(gpuFiniteCapacityHeatExchange(a,b,R(300),R(1120),R(1),dt)==-heat);
+        const R fraction=ugkwp::relaxationFraction(dt);
+        const R beta=ugkwp::pairedHeatBathFraction(fraction,b,a);
+        CHECK(beta>=0 && beta<=1);
+        const L viaPaired=L(b)*L(fraction)*L(beta)*L(820);
+        CHECK(relative(viaPaired,exact)<16*eps+2*std::numeric_limits<R>::denorm_min()/share);
+    }
+    CHECK(gpuFiniteCapacityHeatExchange(R(0),R(1),R(800),R(200),R(1),1)==0);
+    CHECK(gpuFiniteCapacityHeatExchange(R(1),R(1),R(800),R(200),R(1),-1)==0);
+    const auto reflection=ugkp::gpu::specularReflection(
+        {{{1,0,0}},{{-1,0,0}},{{0,1,0}},{{0,-1,0}}},{1,1,1,1},{1,0,0});
+    CHECK(reflection.size()==4 && reflection[1].size()==1);
+    CHECK(reflection[1][0].donor==0 && reflection[1][0].weight==1);
 }
 
 static void policy() {
@@ -504,6 +532,6 @@ int main() {
     surfaceComposition<1>();surfaceComposition<2>();surfaceComposition<3>();surfaceComposition<5>();
     packing();pores<1>();pores<2>();pores<3>();pores<5>();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
-    policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
+    relaxation();policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
     std::cout<<" checks="<<checks<<" PASS\n";
 }

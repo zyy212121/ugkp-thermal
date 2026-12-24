@@ -1,4 +1,5 @@
 #pragma once
+#include "../operators/Relaxation.H"
 #include <cmath>
 
 #ifdef __CUDACC__
@@ -84,7 +85,7 @@ UGKP_RECOIL_HD inline Real coldWallViscousTangentialLoss
     const Real b2 = beta*beta;
     const Real integral = coldWallViscousTangentialIntegral(peak,b2);
     const Real k = Real(0.84628437532163443)*std::sqrt(ohnesorge*durationOverCapillary)*b2*integral;
-    return -std::expm1(-k);
+    return ugkwp::relaxationFraction(k);
 }
 
 template<class Real>

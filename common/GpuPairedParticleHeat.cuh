@@ -40,7 +40,7 @@ __device__ __forceinline__ PairedParticleHeatCandidate pairedParticleHeatCandida
   if(secant>0.f)cp=secant;
  }
  const GpuReal rate=conductancePerMass/cp;
- const GpuReal a=ugkwp::thermalRelaxationFraction((rate>0.f?rate:0.f)*GpuReal(dt));
+ const GpuReal a=ugkwp::relaxationFraction((rate>0.f?rate:0.f)*GpuReal(dt));
  GpuReal deltaT=a*(Tg-Ti);
  const GpuReal lowerT=GpuReal(s.TpMin)-Ti;
  const GpuReal upperT=GpuReal(s.TpMax)-Ti;

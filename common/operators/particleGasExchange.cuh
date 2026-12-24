@@ -70,7 +70,7 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
     if (gasDragModelActive(s.dragModelId))
     {
         const GpuReal rate=clampMin(dragInverseTimeDevice(s,c,rho,s.epsGPrev[c],d,speed,model),GpuReal(0));
-        const GpuReal a=-std::expm1(-rate*t);
+        const GpuReal a=ugkwp::relaxationFraction(rate*t);
         const GpuReal j=rate>0?a/rate:t;
         p.drag=a; p.lambda=a*response;
         p.dx=a*x; p.dy=a*y; p.dz=a*z;

@@ -14,14 +14,12 @@ UGKWP_PAIRED_HEAT_HD inline GpuReal pairedHeatBathFraction(
 {
     if (!(a>0 && capacity>0 && gasCapacity>0)) return 1;
     if (a>1) a=1;
-    const GpuReal invR=gasCapacity>=capacity
-        ? GpuReal(1)/(GpuReal(1)+capacity/gasCapacity)
-        : (gasCapacity/capacity)/(GpuReal(1)+gasCapacity/capacity);
+    const GpuReal invR=capacityShare(gasCapacity,capacity);
     if (a==1 || invR==0) return invR;
     const GpuReal d=-std::log1p(-a), x=d/invR;
     const GpuReal beta=x<GPU_R(1e-5)
         ? (GpuReal(1)-x*GpuReal(.5)+x*x/GpuReal(6))*(d/a)
-        : (invR/a)*thermalRelaxationFraction(x);
+        : (invR/a)*relaxationFraction(x);
     return beta<0 ? 0 : (beta>1 ? 1 : beta);
 }
 

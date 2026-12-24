@@ -17,6 +17,7 @@ def check_shared(sources):
     families = ("chemistry", "gasBoundary", "gasNumerics", "gasTransport", "gasWall", "operators", "wall")
     files = ("GpuAdvanceSequence.cuh", "GpuGasAdvance.cuh", "GpuCollisionPoolCell.cuh",
              "GpuPoolSelection.cuh", "GpuPairedParticleHeat.H", "GpuParticleCaloric.H",
+             "gpu/GpuCouplingMath.H", "gpu/SpecularReflection.H", "gpu/ThermalInterfaceDeviceView.H",
              "gpu/MaximumReduction.cuh", "thermal/SolidEnergyBalance.H", "FoamGasTimeStepControls.H")
     fp32, fp64 = (source / "common" for source in sources)
     paths = set(map(Path, files))
