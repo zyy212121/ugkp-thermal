@@ -302,11 +302,12 @@ bool archiveCoupledRecord(Backend& b){
         {records,walls,nullptr},b.interfaceFailure.data(),int(b.host.accepted.solid.size()),
         b.diagnostics.device(),b.fixedFaceBlockThreads,b.gasCaptureStream);
     if(b.windowImplicit)enqueueImplicitMaterialFrame(*b.windowImplicit,records,count,b.historyFrameCount+1,
-        b.particles.active(),b.gasCaptureStream);
+        b.particles.active(),b.gasCaptureStream,b.windowWallHeat.data());
     if(!b.surfaceTransferFault.check(cudaGetLastError(),"archive accepted coupled exchange")){
         b.error=b.surfaceTransferFault.message;return false;
     }
     b.historyArchive->accepted(b.gasCaptureStream);
+    b.wallHeatReady=b.windowImplicit!=nullptr;
     b.record.gasTraceTime=b.stageTime;++b.historyFrameCount;
     return true;
 }

@@ -161,6 +161,11 @@ bool bindImplicitGasWindowMaterial(Backend& b,MaterialBackend& material,bool app
         error="gas window has no unused implicit material binding";return false;
     }
     if(!b.windowBatchPrepared)orderImplicitWindow(material,b.gasCaptureStream);
+    if((!b.windowBatchPrepared||!b.historyArchive->retainsHistory())
+        &&(!b.windowWallHeat.resize(b.interfaceRecords.size(),b.executionFault)
+        ||!b.windowWallHeat.zero(b.gasCaptureStream))){
+        error=b.executionFault.message;return false;
+    }
     b.windowImplicit=&material;b.windowImplicitSolve=appendSolve;error.clear();return true;
 }
 static void orderGasMaterialInputs(Backend& b){
@@ -412,10 +417,6 @@ bool prepareGasWindow(Backend& b,Real cap,std::string& error,bool retainDriveHis
         else if(prepareCoupledGeometry(&b)){error=b.error;return false;}
         const auto count=b.interfaceRecords.size();
         if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.gasBoundaryLayer.enabled,&b.historyTransfers,retainDriveHistory);
-        if(!retainDriveHistory && (!b.windowWallHeat.resize(count,b.executionFault)
-            ||!b.windowWallHeat.zero(b.gasCaptureStream))){
-            error=b.executionFault.message;return false;
-        }
         GasWindowControls controls;
         controls.cap=cap;controls.maximum=b.model.physics.maxDt;controls.fixedDt=Real(b.options.fixedDeltaT);
         controls.cfl=b.model.physics.cfl;controls.growth=Real(b.options.maximumTimeStepGrowth);

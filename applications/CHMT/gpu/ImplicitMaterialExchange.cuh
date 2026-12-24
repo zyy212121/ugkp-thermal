@@ -215,9 +215,9 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialExchange(MaterialBackend& b,
 }
 
 void enqueueImplicitMaterialFrame(MaterialBackend& b,const CoupledSurfaceDownload* surface,std::size_t faces,
-    std::uint64_t acceptedFrame,bool particles,void* stream){
+    std::uint64_t acceptedFrame,bool particles,void* stream,WallHeatIntegral* heat){
     implicitWindowGpu::enqueueExchange(b,{surface,nullptr,nullptr,1,faces,stream},nullptr,acceptedFrame,particles,
-        static_cast<cudaStream_t>(stream),nullptr);
+        static_cast<cudaStream_t>(stream),heat);
 }
 
 void orderImplicitWindow(MaterialBackend& b,void* destination){
