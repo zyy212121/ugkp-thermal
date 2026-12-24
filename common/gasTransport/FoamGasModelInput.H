@@ -17,9 +17,11 @@
 namespace Foam
 {
 
-
 class SharedGasModelInput
 {
+    using GasReal=ugkwp::GasTableReal;
+    static constexpr int N=ugkwp::compiledGasSpecies;
+    using Thermo=ugkwp::SpeciesThermoView<GasReal,N>;
     ugkwp::GasModelConfiguration model_;
     ugkwp::GasMechanismConfiguration mechanism_;
     std::string modelText_;
@@ -45,34 +47,69 @@ class SharedGasModelInput
         return {1,static_cast<std::uint32_t>(ugkwp::compiledGasSpecies),model_.speciesOrderHash,
                 model_.thermoHash,mechanism_.mechanismHash};
     }
-    void pointState(scalar pressure,scalar temperature,const vector& velocity,const double* y,
+    static void validateFractions(const GasReal (&y)[N],label patch,label index)
+    {
+        GasReal sum=0;
+        for(int k=0;k<N;++k) {
+            if (!std::isfinite(y[k]) || y[k]<0 || y[k]>GasReal(1))
+                FatalErrorInFunction<<"Invalid initial mass fraction Y["<<k<<"]="<<y[k]
+                    <<" at patch "<<patch<<", index "<<index<<exit(FatalError);
+            sum+=y[k];
+        }
+        if (std::abs(sum-GasReal(1))>GasReal(16*N)*std::numeric_limits<GasReal>::epsilon())
+            FatalErrorInFunction<<"Initial mass fractions sum to "<<sum<<" at patch "<<patch
+                <<", index "<<index<<". Expected unity."<<exit(FatalError);
+    }
+    void pointState(const Thermo& thermo,scalar pressure,scalar temperature,const vector& velocity,const GasReal* y,
                     scalar& density,scalar& energy) const
     {
-        const auto thermo=model_.thermoView<ugkwp::compiledGasSpecies>();
-        double rho=std::numeric_limits<double>::quiet_NaN();
+        GasReal rho=std::numeric_limits<GasReal>::quiet_NaN();
         const auto densityStatus=ugkwp::mixtureDensityFromPressureTemperature(
-            double(pressure),double(temperature),y,thermo,rho);
-
+            GasReal(pressure),GasReal(temperature),y,thermo,rho);
 
         if(densityStatus!=ugkwp::ThermoStatus::Success)
             FatalErrorInFunction<<"Mixture density expression unavailable; status="
                 <<static_cast<int>(densityStatus)<<exit(FatalError);
-        double internal=std::numeric_limits<double>::quiet_NaN();
+        GasReal internal=std::numeric_limits<GasReal>::quiet_NaN();
         bool evaluated=false;
         const auto energyStatus=ugkwp::evaluateMixtureInternalEnergy(
-            y,double(temperature),thermo,internal,&evaluated);
+            y,GasReal(temperature),thermo,internal,&evaluated);
         if(energyStatus!=ugkwp::ThermoStatus::Success || !evaluated)
             FatalErrorInFunction<<"Mixture energy expression unavailable; status="
                 <<static_cast<int>(energyStatus)<<exit(FatalError);
-        const scalar total=rho*(internal+0.5*magSqr(velocity));
+        const GasReal ux=static_cast<GasReal>(velocity.x());
+        const GasReal uy=static_cast<GasReal>(velocity.y());
+        const GasReal uz=static_cast<GasReal>(velocity.z());
+        const GasReal total=rho*(internal+GasReal(0.5)*(ux*ux+uy*uy+uz*uz));
         if(!std::isfinite(total))
             FatalErrorInFunction<<"Nonfinite mixture total energy: "<<total<<exit(FatalError);
-        density=rho;energy=total;
+        density=static_cast<scalar>(rho);energy=static_cast<scalar>(total);
+    }
+    static vector physicalMomentum(scalar density,const vector& velocity)
+    {
+        const GasReal rho=static_cast<GasReal>(density);
+        return vector(static_cast<scalar>(rho*static_cast<GasReal>(velocity.x())),
+                      static_cast<scalar>(rho*static_cast<GasReal>(velocity.y())),
+                      static_cast<scalar>(rho*static_cast<GasReal>(velocity.z())));
+    }
+    static tmp<volScalarField> physicalSpeciesDensity
+    (const volScalarField& rho,const volScalarField& fractions)
+    {
+
+        tmp<volScalarField> result=volScalarField::New
+            ('('+rho.name()+'*'+fractions.name()+')',rho.mesh(),rho.dimensions()*fractions.dimensions());
+        auto& values=result.ref().primitiveFieldRef();
+        forAll(values,cell)
+            values[cell]=static_cast<scalar>(static_cast<GasReal>(rho[cell])
+                *static_cast<GasReal>(fractions[cell]));
+        auto& boundary=result.ref().boundaryFieldRef();
+        forAll(boundary,patch) forAll(boundary[patch],face)
+            boundary[patch][face]=static_cast<scalar>(static_cast<GasReal>(rho.boundaryField()[patch][face])
+                *static_cast<GasReal>(fractions.boundaryField()[patch][face]));
+        return result;
     }
     void initialiseIdentity(const Time& time,const fvMesh& mesh)
     {
-
-
 
         restart_=time.value()!=0
             ||isFile(IOobject("rhoU",time.timeName(),mesh).objectPath(false))
@@ -82,8 +119,23 @@ class SharedGasModelInput
                 throw std::runtime_error(ugkp::diagnostics::inputError(
                     {36003,__FILE__,__func__,__LINE__,"gas restart is missing conserved field "+std::string(name)}));
         restartIdentity_.reset(new IOdictionary(IOobject("gasModelIdentity",time.timeName(),mesh,
-            IOobject::NO_READ,IOobject::AUTO_WRITE)));
+            restart_?IOobject::READ_IF_PRESENT:IOobject::NO_READ,IOobject::AUTO_WRITE)));
         auto& dict=restartIdentity_();
+        // Historical cold starts may have conserved fields but no identity.
+        // Never reinterpret a tagged checkpoint using a different species table.
+        if (restart_ && !dict.empty()) {
+            const auto matches=[&](const char* key,std::uint64_t hash) {
+                return dict.lookupOrDefault<string>(key,string())==string(std::to_string(hash));
+            };
+            if (dict.lookupOrDefault<label>("schemaVersion",0)!=1
+                || dict.lookupOrDefault<label>("speciesCount",0)!=N
+                || dict.lookupOrDefault<label>("mode",-1)!=label(model_.mode)
+                || !matches("speciesOrderHash",model_.speciesOrderHash)
+                || !matches("thermoHash",model_.thermoHash)
+                || !matches("mechanismHash",mechanism_.mechanismHash))
+                throw std::runtime_error("gasModelIdentity mismatch: verify the species order, "
+                    "thermo, gas mode and mechanism used to write this checkpoint");
+        }
         dict.set("schemaVersion",label(1));
         dict.set("speciesCount",label(ugkwp::compiledGasSpecies));
         dict.set("mode",label(model_.mode));
@@ -152,24 +204,27 @@ public:
             massFractions_[species].correctBoundaryConditions();
         }
         ugkp::boundary::foam::initialiseStaticPatches(U);ugkp::boundary::foam::initialiseStaticPatches(p);ugkp::boundary::foam::initialiseStaticPatches(temperature);
+        const auto thermo=model_.thermoView<N>();
         if(!restart_)forAll(rho,cell)
         {
-            double y[ugkwp::compiledGasSpecies];
-            forAll(massFractions_,species) y[species]=massFractions_[species][cell];
-            scalar density=0,energy=0;pointState(p[cell],temperature[cell],U[cell],y,density,energy);
-            rho[cell]=density;rhoU[cell]=density*U[cell];rhoE[cell]=energy;
+            GasReal y[ugkwp::compiledGasSpecies];
+            forAll(massFractions_,species) y[species]=static_cast<GasReal>(massFractions_[species][cell]);
+            validateFractions(y,-1,cell);
+            scalar density=0,energy=0;pointState(thermo,p[cell],temperature[cell],U[cell],y,density,energy);
+            rho[cell]=density;rhoU[cell]=physicalMomentum(density,U[cell]);rhoE[cell]=energy;
         }
         if(!restart_)forAll(mesh.boundary(),patch)
         {
             forAll(rho.boundaryField()[patch],face)
             {
-                double y[ugkwp::compiledGasSpecies];
-                forAll(massFractions_,species) y[species]=massFractions_[species].boundaryField()[patch][face];
+                GasReal y[ugkwp::compiledGasSpecies];
+                forAll(massFractions_,species) y[species]=static_cast<GasReal>(massFractions_[species].boundaryField()[patch][face]);
                 scalar density=0,energy=0;
-                pointState(p.boundaryField()[patch][face],temperature.boundaryField()[patch][face],
+                validateFractions(y,patch,face);
+                pointState(thermo,p.boundaryField()[patch][face],temperature.boundaryField()[patch][face],
                     U.boundaryField()[patch][face],y,density,energy);
                 rho.boundaryFieldRef()[patch][face]=density;
-                rhoU.boundaryFieldRef()[patch][face]=density*U.boundaryField()[patch][face];
+                rhoU.boundaryFieldRef()[patch][face]=physicalMomentum(density,U.boundaryField()[patch][face]);
                 rhoE.boundaryFieldRef()[patch][face]=energy;
             }
         }
@@ -180,8 +235,25 @@ public:
             if(restart_&&!isFile(IOobject(name,time.timeName(),mesh).objectPath(false)))
                 FatalErrorInFunction<<"gas restart is missing "<<name<<exit(FatalError);
             speciesDensity_.set(species,new volScalarField(IOobject(name,time.timeName(),mesh,
-                IOobject::READ_IF_PRESENT,IOobject::AUTO_WRITE),rho*massFractions_[species]));
+                IOobject::READ_IF_PRESENT,IOobject::AUTO_WRITE),physicalSpeciesDensity(rho,massFractions_[species])));
 
+        }
+        if(restart_) forAll(rho,cell) {
+            GasReal sum=0;
+            const GasReal total=GasReal(rho[cell]);
+            constexpr GasReal eps=GasReal(64*N)*std::numeric_limits<GasReal>::epsilon();
+            forAll(speciesDensity_,k) {
+                const GasReal mass=GasReal(speciesDensity_[k][cell]);
+                const GasReal y=GasReal(massFractions_[k][cell]);
+                if (!(mass>=0 && y>=0 && std::isfinite(y) && std::isfinite(mass))
+                    || std::abs(y*total-mass)>eps*total)
+                    FatalErrorInFunction<<"Inconsistent restart Y and rhoY for "
+                        <<word(model_.speciesNames[k])<<" at cell "<<cell<<exit(FatalError);
+                sum+=mass;
+            }
+            if (!(total>0 && std::isfinite(total) && std::abs(sum-total)<=eps*total))
+                FatalErrorInFunction<<"Restart species density sum "<<sum<<" differs from rho "
+                    <<total<<" at cell "<<cell<<exit(FatalError);
         }
     }
     void configureResident(void* handle) const
@@ -216,7 +288,7 @@ public:
                 const auto& field=massFractions_[species].boundaryField()[patch];
                 const word type=field.type();
                 if(!field.fixesValue() && type!="zeroGradient" && type!="cyclic" && type!="empty"
-                   && type!="symmetry" && type!="symmetryPlane")
+                   && type!="symmetry" && type!="symmetryPlane" && type!="wedge")
                     FatalErrorInFunction<<"Unsupported mixture composition boundary type "<<type<<exit(FatalError);
                 if(field.fixesValue()!=patchFixed)
                     FatalErrorInFunction<<"All species must share the composition boundary operator on patch "<<mesh_.boundary()[patch].name()<<exit(FatalError);
@@ -226,6 +298,12 @@ public:
                     fixed[face]=patchFixed?1:0;
                     y[std::size_t(species)*mesh_.nFaces()+face]=field[localFace];
                 }
+            }
+            if (patchFixed && restart_) forAll(mesh_.boundary()[patch],i) {
+                GasReal boundary[N];
+                for (int k=0;k<N;++k)
+                    boundary[k]=GasReal(massFractions_[k].boundaryField()[patch][i]);
+                validateFractions(boundary,patch,i);
             }
         }
         checkResult(ugkwpGpuResidentStrictUploadSpeciesBoundaryV1(handle,&id,fixed.data(),y.data()),"upload shared species boundary composition");
@@ -242,14 +320,15 @@ public:
         {
             forAll(rho,cell)
             {
-                const double value=values[std::size_t(species)*mesh_.nCells()+cell];
-                speciesDensity_[species][cell]=value;
-                massFractions_[species][cell]=value/rho[cell];
+                const GasReal value=static_cast<GasReal>(values[std::size_t(species)*mesh_.nCells()+cell]);
+                speciesDensity_[species][cell]=static_cast<scalar>(value);
+                massFractions_[species][cell]=static_cast<scalar>(value/static_cast<GasReal>(rho[cell]));
             }
             massFractions_[species].correctBoundaryConditions();
             forAll(mesh_.boundary(),patch) forAll(speciesDensity_[species].boundaryField()[patch],face)
                 speciesDensity_[species].boundaryFieldRef()[patch][face]=
-                    rho.boundaryField()[patch][face]*massFractions_[species].boundaryField()[patch][face];
+                    static_cast<scalar>(static_cast<GasReal>(rho.boundaryField()[patch][face])
+                        *static_cast<GasReal>(massFractions_[species].boundaryField()[patch][face]));
         }
     }
 };
