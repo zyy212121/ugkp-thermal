@@ -10,6 +10,34 @@
 using namespace chmt;
 using namespace chmt::implicitMaterial;
 namespace {
+// The mass flux is already converged. Equal sweeps cross the same
+// face in opposite directions between differently dilated cells.
+bool checkDenseSweep(){
+    PhysicsConfig p{};
+    p.meshMotion.policy=MeshMotionPolicy::CoupledRecessionThermalExpansion;
+    p.enableReactions=false;
+    p.condensed[0].rho=1000;
+    const Real volumes[]{1.,1.};
+    MaterialPrimitive phases[2]{};
+    for(Real ale:{-.125,.125}){
+        const Real rho=ale<0?800:900;
+        const PhysicalReal dt=.25;
+        SolidQ flux{};flux.condensed[0]=PhysicalReal(-rho*ale/dt);
+        Face f{0,1,0};
+        f.transfer[0]=dt*flux.condensed[0];
+        Amount left{},right{};left[0]=800-f.transfer[0];right[0]=900+f.transfer[0];
+        DenseSweep a,b;
+        PhysicalReal residual=0;
+        if(updateMass(f,left,&right,volumes,p,phases,flux,MaterialFaceTransport{},
+            0,0,0,ale,dt,false,false,residual,a,&b))return false;
+        if(residual!=0||a.current!=ale||a.current!=-b.current||a.reference!=-b.reference)return false;
+        if(transportedPorosity(0,.8,(left[0]-800)/1000.,1,1+ale,true,1e-10,a)!=0)return false;
+        if(transportedPorosity(0,.9,(right[0]-900)/1000.,1,1-ale,true,1e-10,b)!=0)return false;
+        if(transportedPorosity(0,.9,(right[0]-900)/1000.,1,1-ale*.9,true,1e-10,b)==0)return false;
+    }
+    return true;
+}
+
 struct Sample {
     Real x,retained,temperature,mass,porosity,energy,darcy,erosion,stress,strain;
 };
@@ -27,7 +55,7 @@ __global__ void advance(const PhysicsConfig* configs,Sample* samples){
         const PhysicalReal t=it?w.temperature:600;
         PhysicalReal residual=0;
         if(!updateReactions(m,progress,volume,t,p,dt,residual)
-            ||prepareCell(m,initial,t,volume,volume,p,base,q,cal,w))return;
+            ||prepareCell(m,initial,t,volume,volume,p,base,q,cal,w,i))return;
         q.energy=base.energy;
         if(!recoverMaterial(q,volume,p,w))return;
     }
@@ -41,6 +69,7 @@ __global__ void advance(const PhysicsConfig* configs,Sample* samples){
 }
 }
 int main(){
+    if(!checkDenseSweep()){std::cerr<<"dense donor-volume failure\n";return 1;}
     std::vector<PhysicsConfig> host(6);
     for(int i=0;i<6;++i){
         auto& p=host[i];p.enableReactions=true;p.nReactions=1;p.gasConductivity=.05;

@@ -29,12 +29,17 @@ def main():
                            env=env, check=True)
             subprocess.run([host], env=env, check=True)
         if args.cuda:
-            for name in ("DeviceContracts", "DefectGraph", "WedgeFlight", "SpeciesTransport", "ReactingSpecies"):
-                device = output / f"{name.lower()}-{bits}"
+            tests = ("DeviceContracts", "DefectGraph", "WedgeFlight", "SpeciesTransport", "ReactingSpecies")
+            paths = [ROOT/"tool/operators"/(name+".cu") for name in tests]
+            for name in ("material_response_test", "gas_shear_test"):
+                paths.append(ROOT/"tool/CHMT"/(name+".cu"))
+            for path in paths:
+                device = output / f"{path.stem.lower()}-{bits}"
+                material = (["-DUGKWP_GAS_SPECIES=3", "-I", source/"applications/CHMT", "-I", source]
+                            if path.parent.name == "CHMT" else [])
                 subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
                                 "--expt-relaxed-constexpr", "--fmad=false", "-arch=native",
-                                "-I", source / "common",
-                                ROOT / "tool/operators" / (name + ".cu"), "-o", device],
+                                *material, "-I", source / "common", path, "-o", device],
                                env=env, check=True)
                 subprocess.run([device], env=env, check=True)
 
