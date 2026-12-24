@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../common/gpu/MaximumReduction.cuh"
 #include "gpu/GasWindowControl.H"
 #include "gpu/ResidentMaterialDrive.H"
 #include "gpu/GasTimeStepControl.H"
@@ -53,28 +54,6 @@ __global__ void reference(State* physics,GasWindowProgress* progress,const GasWi
     setClock(physics->gasResidentInterval,time,p.reference);
     p.refreshed=c.adaptive&&ugkwp::courantRefreshDue(p.stepsSinceCourant,c.courantPeriod);
     cudaGraphSetConditional(refresh,p.refreshed&&!ugkp::diagnostics::hasFatal(physics->diagnostics));
-}
-__device__ inline GasWindowCourant merge(GasWindowCourant a,GasWindowCourant b){
-    return {a.value!=a.value?a.value:b.value!=b.value?b.value:fmax(a.value,b.value),a.unavailable||b.unavailable};
-}
-template<class Real>
-__global__ void courantParts(const Real* field,const int* status,int count,GasWindowCourant* parts){
-    extern __shared__ GasWindowCourant shared[];
-    const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    shared[threadIdx.x]=c<count?GasWindowCourant{double(field[c]),status&&status[c]==int(ugkwp::GasTransportCode::InvalidStorage)}
-        :GasWindowCourant{-std::numeric_limits<double>::infinity(),0};
-    __syncthreads();
-
-    for(unsigned stride=blockDim.x/2;stride;stride/=2){
-        if(threadIdx.x<stride)shared[threadIdx.x]=merge(shared[threadIdx.x],shared[threadIdx.x+stride]);
-        __syncthreads();
-    }
-    if(!threadIdx.x)parts[blockIdx.x]=shared[0];
-}
-__global__ void courantFinish(const GasWindowCourant* parts,int count,GasWindowCourant* result){
-    if(threadIdx.x||blockIdx.x)return;
-    GasWindowCourant value{-std::numeric_limits<double>::infinity(),0};
-    for(int i=0;i<count;++i)value=merge(value,parts[i]);*result=value;
 }
 template<class State>
 __global__ void select(State* physics,GasWindowProgress* progress,const GasWindowControls* controls,

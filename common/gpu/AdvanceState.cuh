@@ -2,6 +2,7 @@
 #define UGKP_GPU_ADVANCE_STATE_CUH
 #include "AdvanceState.H"
 #include "ParabolicStorage.cuh"
+#include "MaximumReduction.cuh"
 #include "PhysicalEventClock.H"
 #include "AdvanceExtension.H"
 #include "GraphContinuationTask.cuh"
@@ -96,28 +97,9 @@ struct AdvanceGraphStorage {
     }
 };
 template<class Real>
-__global__ void advanceMaximumPartials(const Real* values,int count,int parts,double* output){
-    extern __shared__ double shared[];double value=-INFINITY;
-    for(int i=blockIdx.x*blockDim.x+threadIdx.x;i<count;i+=parts*blockDim.x){
-        const double next=values[i];value=isnan(value)?value:isnan(next)?next:fmax(value,next);
-    }
-    shared[threadIdx.x]=value;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){
-        if(threadIdx.x<active/2){const double next=shared[threadIdx.x+(active+1)/2];
-            auto& current=shared[threadIdx.x];current=isnan(current)?current:isnan(next)?next:fmax(current,next);}
-        __syncthreads();
-    }
-    if(!threadIdx.x)output[blockIdx.x]=shared[0];
-}
-template<class Real>
 inline void advanceMaximum(const Real* values,int count,int block,AdvanceGraphStorage& owner){
-    const int parts=int(owner.maximumParts);
-    advanceMaximumPartials<<<parts,block,block*sizeof(double),owner.stream>>>(values,count,parts,
-        parts==1?owner.maximumWorkspace+parts:owner.maximumWorkspace);
-    executionGraphDetail::checked(cudaGetLastError());
-    if(parts==1)return;
-    advanceMaximumPartials<<<1,block,block*sizeof(double),owner.stream>>>(owner.maximumWorkspace,parts,1,owner.maximumWorkspace+parts);
-    executionGraphDetail::checked(cudaGetLastError());
+    executionGraphDetail::checked(reduceMaximum(values,count,1,block,
+        int(owner.maximumParts),owner.maximumWorkspace,owner.stream));
 }
 __device__ inline bool advanceMayContinue(AdvanceState& state,const AdvanceRequest& request,
     const diagnostics::DeviceContext* diagnostics){

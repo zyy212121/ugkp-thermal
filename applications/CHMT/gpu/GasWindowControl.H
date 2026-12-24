@@ -1,4 +1,5 @@
 #pragma once
+#include "../../../common/gpu/MaximumStatus.H"
 #include "gpu/CoupledGasInterval.H"
 #include "../../../common/ParticleResidentInterval.H"
 namespace chmt {
@@ -19,5 +20,5 @@ struct GasWindowProgress {
     bool refreshed=false;
     GasWindowStop stop=GasWindowStop::Running;
 };
-struct GasWindowCourant {double value=0;int unavailable=0;};
+using GasWindowCourant=ugkp::gpu::MaximumStatus;
 }
