@@ -14,6 +14,7 @@
 #include "GpuParticleExecutionContext.H"
 #include "GpuParticleDirectoryGraph.H"
 #include "gasTransport/GasResidentInterval.H"
+#include "gasNumerics/ResidentSstArrays.cuh"
 #include "gasBoundary/Resident.cuh"
 #include "gasBoundary/Evaluate.H"
 #include "gasTransport/MixturePorosity.H"
@@ -1025,27 +1026,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasGradientLimiterP);
     release(s->gasGradientLimiterT);
     release(s->nut);
-    release(s->rhoK);
-    release(s->rhoOmega);
-    release(s->rhoKInitial);
-    release(s->rhoOmegaInitial);
-    release(s->k);
-    release(s->omega);
-    release(s->sstWallDistance);
-    release(s->sstF1);
-    release(s->sstF2);
-    release(s->gradKX);
-    release(s->gradKY);
-    release(s->gradKZ);
-    release(s->gradOmegaX);
-    release(s->gradOmegaY);
-    release(s->gradOmegaZ);
-    release(s->sstPhiRhoK);
-    release(s->sstPhiRhoOmega);
-    release(s->sstBoundaryKMode);
-    release(s->sstBoundaryOmegaMode);
-    release(s->sstBoundaryK);
-    release(s->sstBoundaryOmega);
+    ugkwp::visitSstArrays(*s,[](auto*& field,size_t,const char*){release(field);});
     release(s->Ux);
     release(s->Uy);
     release(s->Uz);
@@ -1344,27 +1325,10 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->nut, nc, "cudaMalloc strict nut");
     if (s->hostTurbulenceModel == 3)
     {
-        rc |= allocate(s->rhoK, nc, "cudaMalloc SST rhoK");
-        rc |= allocate(s->rhoOmega, nc, "cudaMalloc SST rhoOmega");
-        rc |= allocate(s->rhoKInitial, nc, "cudaMalloc SST rhoKInitial");
-        rc |= allocate(s->rhoOmegaInitial, nc, "cudaMalloc SST rhoOmegaInitial");
-        rc |= allocate(s->k, nc, "cudaMalloc SST k");
-        rc |= allocate(s->omega, nc, "cudaMalloc SST omega");
-        rc |= allocate(s->sstWallDistance, nc, "cudaMalloc SST wallDistance");
-        rc |= allocate(s->sstF1, nc, "cudaMalloc SST F1");
-        rc |= allocate(s->sstF2, nc, "cudaMalloc SST F2");
-        rc |= allocate(s->gradKX, nc, "cudaMalloc SST gradKX");
-        rc |= allocate(s->gradKY, nc, "cudaMalloc SST gradKY");
-        rc |= allocate(s->gradKZ, nc, "cudaMalloc SST gradKZ");
-        rc |= allocate(s->gradOmegaX, nc, "cudaMalloc SST gradOmegaX");
-        rc |= allocate(s->gradOmegaY, nc, "cudaMalloc SST gradOmegaY");
-        rc |= allocate(s->gradOmegaZ, nc, "cudaMalloc SST gradOmegaZ");
-        rc |= allocate(s->sstPhiRhoK, nf, "cudaMalloc SST phiRhoK");
-        rc |= allocate(s->sstPhiRhoOmega, nf, "cudaMalloc SST phiRhoOmega");
-        rc |= allocate(s->sstBoundaryKMode, nf, "cudaMalloc SST boundaryKMode");
-        rc |= allocate(s->sstBoundaryOmegaMode, nf, "cudaMalloc SST boundaryOmegaMode");
-        rc |= allocate(s->sstBoundaryK, nf, "cudaMalloc SST boundaryK");
-        rc |= allocate(s->sstBoundaryOmega, nf, "cudaMalloc SST boundaryOmega");
+        ugkwp::visitSstArrays(*s,[&](auto*& field,size_t count,const char* name)
+        {
+            rc |= allocate(field,count,name);
+        });
     }
     rc |= allocate(s->Ux, nc, "cudaMalloc strict Ux");
     rc |= allocate(s->Uy, nc, "cudaMalloc strict Uy");
