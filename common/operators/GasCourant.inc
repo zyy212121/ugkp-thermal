@@ -191,7 +191,9 @@ __global__ void computeGasConvectiveCourantByCellKernel
     const bool nativeRefinement=false,
     const GPU_OPERATOR_REAL diffusionWeight=GPU_OPERATOR_R(0),
     const GPU_OPERATOR_REAL* internalEdge=nullptr,
-    ugkwp::transport::DefectRate<GPU_OPERATOR_REAL>* terms=nullptr
+    ugkwp::transport::DefectRate<GPU_OPERATOR_REAL>* terms=nullptr,
+    const GPU_OPERATOR_REAL localCourant=GPU_OPERATOR_R(0),
+    const GPU_OPERATOR_TIME localCap=0
 )
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -259,6 +261,21 @@ __global__ void computeGasConvectiveCourantByCellKernel
         if (!(mass>0) || !ugkwp::gasFinite(mass) || co<0) {
             ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);
             co=ugkwp::gasThermoDetail::invalidValue<GPU_OPERATOR_REAL>();
+        }
+    }
+    if constexpr(WithDiffusion&&ugkwp::HasGasPseudoTime<GasState>::value){
+        if(localCourant>0){
+            // A unit interval is supplied to the Courant pass for LTS.
+            // Reuse this gather instead of reading every face twice from
+            // consecutive neighbourhoods in an application-local kernel.
+            const auto rate=co+(s.sstConfigured?s.omega[c]:GPU_OPERATOR_R(0));
+            if(!ugkwp::gasFinite(rate)||rate<0||!s.gasPseudoDt){
+                ugkwp::gasRecordCellFailure(s,c,!s.gasPseudoDt?ugkwp::GasTransportCode::InvalidStorage
+                    :ugkwp::GasTransportCode::InvalidThermodynamics);
+                return;
+            }
+            s.gasPseudoDt[c]=fmin(localCap,GPU_OPERATOR_TIME(localCourant/
+                fmax(rate,std::numeric_limits<GPU_OPERATOR_REAL>::min())));
         }
     }
     s.gasFluxPositivityScale[c] = nativeRefinement && !ugkwp::gasFinite(co) ? OfGreat : co;

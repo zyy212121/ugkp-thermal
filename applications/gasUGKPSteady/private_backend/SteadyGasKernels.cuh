@@ -1,59 +1,7 @@
 #pragma once
 #include "SteadyChemistryResidual.cuh"
-
-
-
-
-__global__ void prepareSteadyGasTimeStepKernel(DeviceState* sp,double courant,double maximumDt)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    DeviceState& s=*sp;
-    const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if(c>=s.nCells)return;
-    const bool mixture=ugkwp::mixtureGasActive(s);
-    const double cp=mixture?s.gasSpecies.heatCapacity[c]:s.gasCp;
-    const double R=mixture?s.gasSpecies.gasConstant[c]:s.Rgas;
-    const double cv=cp-R;
-    double diffusionRate=0;
-    const int begin=s.cellPlaneStart[c],count=s.cellPlaneCount[c];
-    for(int j=0;j<count;++j)
-    {
-        const int f=s.cellFaceId[begin+j];
-        const int other=coupledFaceNeighbour(s,f);
-        const int own=s.faceOwner[f];
-        const double mu=ugkwp::gasFaceMolecularViscosity(s,f,own,other);
-        const int adjacent=own==c?other:own;
-        const double nut=fmax(s.nut[c],adjacent>=0?s.nut[adjacent]:s.nut[c]);
-        const double faceCp=ugkwp::gasFaceMolecularHeatCapacity(s,f,own,other);
-        const double densityRatio=adjacent>=0?fmax(1.0,s.rho[adjacent]/s.rho[c]):1.0;
-        const double nu=mu/s.rho[c];
-        const double thermal=s.gasThermalConductivity>=0
-            ?s.gasThermalConductivity/(s.rho[c]*cv)
-            :nu*faceCp/(cv*(ugkwp::gasVariablePrandtl(s)?ugkwp::gasFaceMolecularPrandtl(s,f,own,other):s.gasPr));
-        double diffusivity=fmax(4.0/3.0*(nu+densityRatio*nut),
-            fmax(thermal+densityRatio*nut*faceCp/(cv*s.turbulentPrandtl),nu+densityRatio*nut));
-        if(mixture)
-            for(int k=0;k<ugkwp::compiledGasSpecies;++k)
-            {
-                const double w=ugkwp::gasTransportFaceWeight(s,f,own,other);
-                const double T=ugkwp::gasTransportFaceTemperature(s,f,own,other);
-                const double pressure=other>=0?w*s.p[own]+(1-w)*s.p[other]
-                    :(s.riemannBoundaryPFix[f]?s.riemannBoundaryP[f]:s.p[own]);
-                const double D=ugkwp::gasLocalMolecularDiffusivity(s,k,T,pressure);
-
-
-                diffusivity=fmax(diffusivity,2*densityRatio*(D+nut/s.gasSpecies.turbulentSchmidt));
-            }
-        diffusionRate+=2*diffusivity*s.magSf[f]*s.deltaCoeffs[f]/s.V[c];
-    }
-
-
-    const double sourceRate=s.sstConfigured?s.omega[c]:0;
-    const double rate=s.gasFluxPositivityScale[c]+diffusionRate+sourceRate;
-    s.gasPseudoDt[c]=fmin(maximumDt,courant/fmax(rate,1e-300));
-}
-
-
+#include <cmath>
+#include <limits>
 
 __global__ void steadyGasSpatialResidualKernel(DeviceState* sp)
 {

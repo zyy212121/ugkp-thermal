@@ -8,7 +8,8 @@ template<class GasHostState,class Time>
 int computeGasCurrentCourantField
 (
     GasHostState* s, Time dt, Time scheduleTime,
-    int cellBlock, int faceBlock, cudaStream_t stream
+    int cellBlock, int faceBlock, cudaStream_t stream,
+    double localCourant=0, double localCap=0
 )
 {
     const int cellGrid = (s->nCells + cellBlock - 1)/cellBlock;
@@ -36,7 +37,10 @@ int computeGasCurrentCourantField
     }
 
     using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
-    const auto weight=GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
+    // LTS uses the same conductances as a physical step. Its Courant
+    // control scales the full acoustic, diffusive and source rate.
+    const bool local=ugkwp::HasGasPseudoTime<Cell>::value&&localCourant>0;
+    const auto weight=local?GPU_OPERATOR_R(2):GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
     const auto scratch=s->transportScratch;
     if (weight>0 && s->hostTurbulenceModel==3)
     {
@@ -58,7 +62,7 @@ int computeGasCurrentCourantField
     }
     if(weight>0)
         computeGasConvectiveCourantByCellKernel<Cell,true><<<cellGrid,cellBlock,0,stream>>>(
-            s->deviceState,dt,false,weight,scratch.edge,scratch.rate);
+            s->deviceState,dt,false,weight,scratch.edge,scratch.rate,GPU_OPERATOR_R(localCourant),localCap);
     else
         computeGasConvectiveCourantByCellKernel<Cell><<<cellGrid,cellBlock,0,stream>>>(s->deviceState,dt);
     err = cudaGetLastError();

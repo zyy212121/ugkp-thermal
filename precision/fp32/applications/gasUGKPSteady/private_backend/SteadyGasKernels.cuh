@@ -3,61 +3,6 @@
 #include <cmath>
 #include <limits>
 
-
-
-
-__global__ void prepareSteadyGasTimeStepKernel(DeviceState* sp,GpuReal courant,GpuTime maximumDt)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    DeviceState& s=*sp;
-    const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if(c>=s.nCells)return;
-    const bool mixture=ugkwp::mixtureGasActive(s);
-    const GpuReal cp=mixture?s.gasSpecies.heatCapacity[c]:s.gasCp;
-    const GpuReal R=mixture?s.gasSpecies.gasConstant[c]:s.Rgas;
-    const GpuReal cv=cp-R;
-    GpuReal diffusionRate=0;
-    const int begin=s.cellPlaneStart[c],count=s.cellPlaneCount[c];
-    for(int j=0;j<count;++j)
-    {
-        const int f=s.cellFaceId[begin+j];
-        const int other=coupledFaceNeighbour(s,f);
-        const int own=s.faceOwner[f];
-        const GpuReal mu=ugkwp::gasFaceMolecularViscosity(s,f,own,other);
-        const int adjacent=own==c?other:own;
-        const GpuReal nut=std::fmax(s.nut[c],adjacent>=0?s.nut[adjacent]:s.nut[c]);
-        const GpuReal faceCp=ugkwp::gasFaceMolecularHeatCapacity(s,f,own,other);
-        const GpuReal densityRatio=adjacent>=0?std::fmax(GpuReal(1),s.rho[adjacent]/s.rho[c]):GpuReal(1);
-        const GpuReal nu=mu/s.rho[c];
-        const GpuReal thermal=s.gasThermalConductivity>=0
-            ?s.gasThermalConductivity/(s.rho[c]*cv)
-            :nu*faceCp/(cv*(ugkwp::gasVariablePrandtl(s)?ugkwp::gasFaceMolecularPrandtl(s,f,own,other):s.gasPr));
-        GpuReal diffusivity=std::fmax(GpuReal(4)/GpuReal(3)*(nu+densityRatio*nut),
-            std::fmax(thermal+densityRatio*nut*faceCp/(cv*s.turbulentPrandtl),nu+densityRatio*nut));
-        if(mixture)
-            for(int k=0;k<ugkwp::compiledGasSpecies;++k)
-            {
-                const GpuReal w=ugkwp::gasTransportFaceWeight(s,f,own,other);
-                const GpuReal T=ugkwp::gasTransportFaceTemperature(s,f,own,other);
-                const GpuReal pressure=other>=0?w*s.p[own]+(1-w)*s.p[other]
-                    :(s.riemannBoundaryPFix[f]?s.riemannBoundaryP[f]:s.p[own]);
-                const GpuReal D=ugkwp::gasLocalMolecularDiffusivity(s,k,T,pressure);
-
-
-                diffusivity=std::fmax(diffusivity,2*densityRatio*(D+nut/s.gasSpecies.turbulentSchmidt));
-            }
-        diffusionRate+=2*diffusivity*s.magSf[f]*s.deltaCoeffs[f]/s.V[c];
-    }
-
-
-    const GpuReal sourceRate=s.sstConfigured?s.omega[c]:0;
-    const GpuReal rate=s.gasFluxPositivityScale[c]+diffusionRate+sourceRate;
-    s.gasPseudoDt[c]=std::fmin(maximumDt,GpuTime(courant
-        /std::fmax(rate,std::numeric_limits<GpuReal>::min())));
-}
-
-
-
 __global__ void steadyGasSpatialResidualKernel(DeviceState* sp)
 {
     DeviceState& s=*sp;

@@ -13,17 +13,21 @@ enum class GasStageInputs { Conservative, Primitive, Courant, CourantSst };
 template<class Host>
 GasStageInputs gasCourantInputs(const Host& state)
 {
-    return state.hostTurbulenceModel==3 && state.transportPolicy.diffusionWeight>0
+    bool sampled=state.transportPolicy.diffusionWeight>0;
+    if constexpr(ugkwp::HasGasPseudoTime<Host>::value)sampled=sampled||state.gasSteadyMode;
+    return state.hostTurbulenceModel==3 && sampled
         ? GasStageInputs::CourantSst : GasStageInputs::Courant;
 }
 
 template<class Host>
 GasStageInputs pureGasStageInputs(const Host& state)
 {
-    // Only the physical single-gas graph uses this adapter. A positive
-    // diffusion weight guarantees adaptive per-step refresh.
+    // A physical adaptive budget or the LTS graph guarantees a
+    // current sample. Chemistry and wall-layer preflight change it.
+    bool fresh=state.transportPolicy.diffusionWeight>0;
+    if constexpr(ugkwp::HasGasPseudoTime<Host>::value)fresh=fresh||state.gasSteadyMode;
     if(state.advanceRecording && state.advanceGraph && state.advanceGraph->pureGas
-        && state.transportPolicy.diffusionWeight>0 && !ugkwp::gasBoundaryLayerEnabled(state))
+        && fresh && !ugkwp::gasBoundaryLayerEnabled(state))
         return gasCourantInputs(state);
     return GasStageInputs::Conservative;
 }
@@ -753,7 +757,12 @@ int advanceGasTrial
     ugkwp::invalidateGasBoundaryLayerPreparation(*s);
     if (TrialPolicy::begin(s) != 0)
     { ugkwp::invalidateGasBoundaryLayerPreparation(*s); return 1; }
-    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement) != 0
+    bool reuse=false;
+    if constexpr(ugkwp::HasGasPseudoTime<GasHostState>::value){
+        reuse=!nativeRefinement&&s->gasSteadyMode&&s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
+            &&pureGasStageInputs(*s)!=GasStageInputs::Conservative;
+    }
+    if (advancePreparedGasTransport<TrialPolicy>(s,dt,simulationTime,nativeRefinement,reuse) != 0
         || (!nativeRefinement && validateGasTrialState<TrialPolicy>(s,nativeRefinement,0) != 0)
         || applyGasTrialSources<TrialPolicy>(s,dt,nativeRefinement,0) != 0
         || finaliseGasTrialSources<TrialPolicy>(s,dt,nativeRefinement) != 0
