@@ -73,13 +73,18 @@ def audit(root):
             result["rateError"] = abs(end_mass[0]/budget[0]-np.exp(-rate*duration))
             budget = np.r_[budget[:2].sum(), budget[2:]]
             end_mass = np.r_[end_mass[:2].sum(), end_mass[2:]]
-        result["speciesDrift"] = ((end_mass-budget)/budget).tolist()
+        result["speciesDrift"] = np.divide(end_mass-budget, budget,
+                                           out=np.zeros_like(budget), where=budget!=0).tolist()
+        if np.any(budget==0):
+            result["initiallyAbsentMass"] = float(np.abs(end_mass[budget==0]).sum())
         result["massDrift"] = rho.sum()/rho0.sum()-1
         if "type wall" not in mesh:
             result["energyDrift"] = energy.sum()/energy0.sum()-1
     limits = {"sumY": 16*n*eps, "sumRhoY": 16*n*eps, "consistency": 4*eps,
               "idealGas": 128*n*eps, "energy": 256*n*eps,
               "speciesDrift": 128*n*eps, "massDrift": 128*n*eps, "energyDrift": 128*n*eps}
+    if "initiallyAbsentMass" in result:
+        limits["initiallyAbsentMass"] = 0.
     if "rateError" in result:
         # Cover second-order splitting/integration and one storage round per stage.
         limits["rateError"] = (rate*duration)*(rate*dt)**2 + 8*(1+duration/dt)*eps
