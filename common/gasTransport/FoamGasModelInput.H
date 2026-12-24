@@ -125,8 +125,7 @@ class SharedGasModelInput
             const auto matches=[&](const char* key,std::uint64_t hash) {
                 return dict.lookupOrDefault<string>(key,string())==string(std::to_string(hash));
             };
-            if (dict.lookupOrDefault<label>("schemaVersion",0)!=1
-                || dict.lookupOrDefault<label>("speciesCount",0)!=N
+            if (dict.lookupOrDefault<label>("speciesCount",0)!=N
                 || dict.lookupOrDefault<label>("mode",-1)!=label(model_.mode)
                 || !matches("speciesOrderHash",model_.speciesOrderHash)
                 || !matches("thermoHash",model_.thermoHash)
