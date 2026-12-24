@@ -93,6 +93,14 @@ static void transport() {
         const L k=(L(w)*ml*1000+(1-L(w))*mr*1200)/.9L;
         const L diag=std::max(4*(mu+.01L)/3,(k+.03L)/700)*7.5L;
         CHECK(relative(g,diag)<9*eps);
+        const R D[]={ml,mr,R(.25)};
+        const R mob=speciesMobilityBound(D,rho,w,R(.75));
+        const L limit=std::max({L(ml),L(mr),.25L});
+        CHECK(relative(mob,L(rho)*(limit+L(w)/.75L))<6*eps);
+        const R binary[]={ml,mr};
+        // The binary eigenvalue lies between D0 and D1.
+        const L binaryExact=L(rho)*(L(w)*mr+(1-L(w))*ml+L(w)/.75L);
+        CHECK(binaryExact<=L(speciesMobilityBound(binary,rho,w,R(.75)))*(1+6*eps));
         CHECK(relative(combinedCourant(R(.45),R(.45),h,g,rho*v),
             .45L+.45L*h*diag/(L(rho)*v))<13*eps);
     }
@@ -356,6 +364,10 @@ static void parabolic() {
     for(int it=0;it<20000;++it) {
         R a=R(d(rng)),g=R(d(rng)),h=R(d(rng)),target=R(.05+.94*d(rng));
         const R dt=target/Scheme::courant(a,target,h,g);
+        const R species=R(4)*R(d(rng));
+        const R safe=target/Scheme::courant(a,target,h,g,species);
+        CHECK(safe<=dt);
+        CHECK(safe*(a/target+h+species)<=1+8*eps);
         CHECK(dt*a<=target*(1+5*eps));
         CHECK(dt*g<=Scheme::bound()*(1+5*eps));
         const auto t=Scheme::activeFraction(dt*g,dt*(a+h));

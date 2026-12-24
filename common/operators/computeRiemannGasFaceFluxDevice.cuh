@@ -1029,8 +1029,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
 
     if constexpr (faceSpeciesCount>1)
     {
-        if (!ordinaryInviscid && ugkwp::mixtureGasActive(s) && (s.gasSpecies.diffusivity || ugkwp::gasVariableDiffusivity(s) || (IncludeTurbulence && s.turbulenceModel!=0))
-            && (nei>=0 || (boundaryKind==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0)))
+        if (!ordinaryInviscid && ugkwp::speciesDiffusionActive(s,f,nei,boundaryKind,IncludeTurbulence))
         {
             constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
             GPU_OPERATOR_REAL Y[Ns], gradArea[Ns], diffusion[Ns], enthalpyFlux=GPU_OPERATOR_R(0.0);

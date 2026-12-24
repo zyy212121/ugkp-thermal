@@ -7,6 +7,7 @@
 #include <cfloat>
 #include "gasStencilDiagnostics.cuh"
 #include "gasTransport/GasStateView.H"
+#include "gasTransport/SpeciesDiffusion.H"
 #include "gasTransport/GasCapabilities.H"
 #include "gasTransport/MixtureThermo.H"
 #include "gasTransport/GasGeometryValidation.H"

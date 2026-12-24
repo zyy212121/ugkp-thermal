@@ -155,9 +155,28 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
     );
     const GPU_OPERATOR_REAL amaxSf = spectralRadius*area;
     if constexpr (WithDiffusion) {
-        const auto g=gasDiffusiveConductance(s,f,own,coupledFaceNeighbour(s,f));
-        if(internalEdge && f<s.nInternalFaces)internalEdge[f]=g;
-        else s.gasPhiRhoUx[f]=g;
+        using R=GPU_OPERATOR_REAL;
+        const int other=coupledFaceNeighbour(s,f);
+        const R g=gasDiffusiveConductance(s,f,own,other);
+        R species=0;
+        constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
+        if constexpr(N>1){
+            if(ugkwp::speciesDiffusionActive(s,f,other,other>=0?0:s.riemannBoundaryKind[f],true)){
+                R D[N],rho,nut,T;
+                ugkwp::gasFaceSpeciesTransportProperties(s,f,own,other,left,right,true,D,rho,nut,T);
+                species=ugkwp::transport::speciesMobilityBound(D,rho,nut,
+                    R(s.gasSpecies.turbulentSchmidt))*R(s.magSf[f])*R(s.deltaCoeffs[f]);
+                if(!ugkwp::gasFinite(species)||species<0){
+                    ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidThermodynamics);
+                    s.gasPhiRhoE[f]=ugkwp::gasThermoDetail::invalidValue<R>();
+                    return;
+                }
+            }
+        }
+        if(internalEdge && f<s.nInternalFaces){
+            internalEdge[f]=g;
+            if constexpr(N>1)s.gasPhiRhoUx[f]=species;
+        }else s.gasPhiRhoUx[f]=g<species?species:g;
     }
 
     s.gasPhiRhoE[f] = nativeRefinement && !ugkwp::gasFinite(amaxSf) ? OfGreat : amaxSf;
@@ -197,7 +216,7 @@ __global__ void computeGasConvectiveCourantByCellKernel
         stabilityVolume=fmin(oldVolume,newVolume);
     }
     GPU_OPERATOR_REAL sumAmaxSf = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL diffusionSum=0, internal=0;
+    GPU_OPERATOR_REAL diffusionSum=0, internal=0, species=0;
     const int start = s.cellPlaneStart[c];
     const int count = s.cellPlaneCount[c];
     if(!gasStencilRangeValid(s,c,start,count))return;
@@ -211,8 +230,11 @@ __global__ void computeGasConvectiveCourantByCellKernel
         const auto aperture=ugkwp::gasFaceAperture(s,f);
         sumAmaxSf += aperture*s.gasPhiRhoE[f];
         if constexpr (WithDiffusion) {
-            if(internalEdge && f<s.nInternalFaces)internal+=aperture*internalEdge[f];
-            else diffusionSum+=aperture*s.gasPhiRhoUx[f];
+            if(internalEdge && f<s.nInternalFaces){
+                internal+=aperture*internalEdge[f];
+                if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount>1)
+                    species+=aperture*s.gasPhiRhoUx[f];
+            }else diffusionSum+=aperture*s.gasPhiRhoUx[f];
         }
     }
 
@@ -232,7 +254,7 @@ __global__ void computeGasConvectiveCourantByCellKernel
             // own open volume exactly once, including for a moving mesh.
             terms[c]={internal,diffusionSum+R(.5)*sumAmaxSf*R(s.rho[c])};
             co=ugkwp::transport::DefectScheme<R>::courant(co,diffusionWeight,
-                step*diffusionSum/mass,step*internal/mass);
+                step*diffusionSum/mass,step*internal/mass,step*species/mass);
         } else co=ugkwp::transport::combinedCourant(co,diffusionWeight,step,diffusionSum,mass);
         if (!(mass>0) || !ugkwp::gasFinite(mass) || co<0) {
             ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);

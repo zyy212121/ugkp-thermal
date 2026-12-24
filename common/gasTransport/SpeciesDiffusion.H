@@ -6,6 +6,18 @@ namespace ugkwp
 {
 
 
+// The explicit time-step diagonal and the physical face operator must
+// select the same faces, including prescribed compositions at inlets.
+template<class State>
+UGKWP_GAS_HD inline bool speciesDiffusionActive(const State& s,int f,int neighbour,
+    int boundaryKind,bool includeTurbulence)
+{
+    if constexpr(GasStateTraits<State>::speciesCount<2)return false;
+    else return mixtureGasActive(s) && (s.gasSpecies.diffusivity || gasVariableDiffusivity(s)
+        || (includeTurbulence && s.turbulenceModel!=0))
+        && (neighbour>=0 || (boundaryKind==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0));
+}
+
 template<class State,class Primitive,class R>
 UGKWP_GAS_HD inline void gasFaceSpeciesTransportProperties(const State& s,int f,int own,int nei,
     const Primitive& left,const Primitive& right,bool includeTurbulence,

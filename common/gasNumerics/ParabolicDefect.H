@@ -48,8 +48,10 @@ template<class R> struct DefectScheme {
     }
     // Acoustic and exterior terms stay explicit. Only internal faces may
     // borrow the larger parabolic interval. No change in the user's maxCo.
-    UGKP_DEFECT_HD static R courant(R co,R target,R exterior,R internal) {
-        const R acoustic=co+target*exterior;
+    UGKP_DEFECT_HD static R courant(R co,R target,R exterior,R internal,R species=R(0)) {
+        // No species equation participates in the six-field correction.
+        // Its molecular and turbulent fluxes always spend an explicit budget.
+        const R acoustic=co+target*(exterior+species);
         const R parabolic=target*(co+exterior+internal/bound());
         return acoustic>parabolic?acoustic:parabolic;
     }

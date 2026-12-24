@@ -6,6 +6,7 @@
 #include "EquilibriumOdeMath.H"
 #include "WallIntervalConduction.H"
 #include "../gasTransport/SpeciesDiffusion.H"
+#include "../gasNumerics/TransportStability.H"
 
 
 #if defined(__CUDA_ARCH__)
@@ -417,9 +418,7 @@ template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_
                 // Majorize the spectrum of (I - Y 1^T) diag(rho D)
                 // on the zero-sum subspace. Only the iteration uses this
                 // scalar. The residual keeps each corrected physical J_i.
-                R largest=localD[0];
-                for(int j=1;j<N;++j)largest=max(largest,localD[j]);
-                *integral={mu,rho*(largest+nut/c.turbulentSchmidt)};
+                *integral={mu,transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt)};
             }
             if(throughflow&&molecular>0){
                 speciesBias=equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility));

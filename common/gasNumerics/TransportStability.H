@@ -89,6 +89,23 @@ UGKP_STABILITY_HD inline R conductance
     return (gas > scalar ? gas : scalar)*area*inverseDistance;
 }
 
+// On sum dY_i = 0 the mixture-averaged diffusion operator
+// (I - Y 1^T) diag(D_i) has non-negative eigenvalues bounded by max D_i.
+// In sqrt(Y) coordinates it is a projected diagonal on the orthogonal
+// complement of sqrt(Y). Zero fractions follow by continuity.
+template<class R,int N>
+UGKP_STABILITY_HD inline R speciesMobilityBound(const R (&molecular)[N],R rho,R nut,R sc)
+{
+    if constexpr(N<2)return R(0);
+    if(!(rho>0&&nut>=0&&sc>0))return std::numeric_limits<R>::quiet_NaN();
+    R largest=0;
+    for(int k=0;k<N;++k){
+        if(!(molecular[k]>=0))return std::numeric_limits<R>::quiet_NaN();
+        if(molecular[k]>largest)largest=molecular[k];
+    }
+    return rho*(largest+nut/sc);
+}
+
 template<class R>
 UGKP_STABILITY_HD inline R combinedCourant
 (
