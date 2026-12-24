@@ -74,7 +74,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
     }
     OdeStressUpdate update;
     bool block=false;
-    double previous=std::numeric_limits<double>::infinity();
+    double previous=std::numeric_limits<double>::infinity(),older=previous;
     for(int it=0;it<=c.maxIterations;++it){
         ctx.equilibriumWallStress=stress;ctx.equilibriumWallTraction[0]=cx*stress;ctx.equilibriumWallTraction[1]=cy*stress;
         bool valid=true;
@@ -176,7 +176,8 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             local=max(local,abs(rest));
         }
         if(!team.all(gasFinite(R(local))))return false;
-        double error=team.maximum(R(local));
+        const double defect=team.maximum(R(local));
+        double error=defect;
         converged=team.all(local<=tolerance);
         if(reacting&&(converged||it==c.maxIterations)){
             // The reaction at the matching node is the only missing
@@ -250,13 +251,18 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
         }
         // For stiff mixtures switch to the block solve on stagnation,
         // or at mid-budget unless the next Picard step predicts convergence.
-        const bool slow=2*(it+1)>=c.maxIterations&&error*error>previous*tolerance;
-        if(!reacting&&N>2&&(error>=previous||slow))return false;
-        if(reacting&&(error>=previous||slow)){
-            if(block&&error>=previous)return false;
+        // The block update uses the preceding stress. One temporary
+        // increase while the stress catches up is not a stalled solve.
+        // Judge progress on the unrounded defect; the final balance
+        // can remain on a one-ulp plateau across several updates.
+        const bool slow=2*(it+1)>=c.maxIterations&&defect*defect>previous*tolerance;
+        if(!reacting&&N>2&&(defect>=previous||slow))return false;
+        if(reacting&&(defect>=previous||slow)){
+            if(block&&defect>=previous&&previous>=older)return false;
             block=true;
         }
-        previous=error;
+        older=previous;
+        previous=defect;
         if(!(sum.m>0&&sum.h>0&&sum.y>0&&sum.y*slope<1&&abs(ctx.mass)*max(sum.m,sum.y)<1))return false;
         const double estimate=-sum.dm/sum.m;
         const double heat=sum.dh/sum.h;
