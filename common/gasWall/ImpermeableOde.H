@@ -20,25 +20,38 @@ struct ImpermeableRow {
     OdeResistance r;
 };
 
-template<class R,int M,class T,class Team>
-UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const WallModelConfig<R>& c,
-    LayerContext<R,1,false>& ctx,WallWorkspace<R,1,M>& w,const Team& team,R tolerance,
+template<class R,int N,int M,class T,class Team>
+UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,N,T>& in,const WallModelConfig<R>& c,
+    LayerContext<R,N,false>& ctx,WallWorkspace<R,N,M>& w,const Team& team,R tolerance,
     R laminarStress,R& norm,int& updates,bool& converged){
     using Column=OdeColumn<Team,M,ImpermeableRow>;
     using Row=typename Column::Row;
-    const auto& sp=in.model.thermo.species[0];
-    const auto* cpdata=in.model.thermo.coefficients+sp.coefficientOffset;
-    if(c.model!=BoundaryLayerModel::EquilibriumOde||in.model.mode!=GasMode::SingleLegacy||
-       ctx.mass!=0||in.suctionReference||
-       sp.model!=SpeciesThermoModel::LinearCp||cpdata[1]!=0)return false;
+    // With no reactions and zero flux of EACH species the exact stationary
+    // composition is the matching composition. Counterdiffusion at zero net
+    // flux must still use the coupled transport solve.
+    if(c.model!=BoundaryLayerModel::EquilibriumOde||in.model.mode==GasMode::MixtureChemistry
+        ||ctx.mass!=0||in.suctionReference||in.coarseReactionIntegral)return false;
+    if constexpr(N>1)if(in.model.mode!=GasMode::MixtureFrozen||!ctx.trialStorageComplete)return false;
+    double yGas[N],cp0=0,cp1=0,gasR=0;
+    for(int k=0;k<N;++k){
+        const auto& sp=in.model.thermo.species[k];
+        if(sp.model!=SpeciesThermoModel::LinearCp||in.massFlux[k]!=0)return false;
+        yGas[k]=N==1?1.:double(in.matching.massFraction[k]);
+    }
+    if constexpr(N>1)if(closeSpeciesTotal(yGas,ctx.dependent,1.)<0)return false;
+    for(int k=0;k<N;++k){
+        const auto& sp=in.model.thermo.species[k];
+        const auto* cpdata=in.model.thermo.coefficients+sp.coefficientOffset;
+        cp0+=yGas[k]*cpdata[0];cp1+=yGas[k]*cpdata[1];
+        gasR+=yGas[k]*universalGasConstant<double>()/sp.molarMass;
+    }
     const int n=c.nodes;
     Column a(team,n);
     const int start=a.start,end=start+a.span;
-    const double cp=cpdata[0],yGas[1]={1};
-    const double prandtl=molecularPrandtl<1>(in.model.molecularViscosity,double(in.model.molecularPrandtl),yGas);
+    const bool fromPr=in.model.molecularPrandtl>0;
+    const double prandtl=molecularPrandtl<N>(in.model.molecularViscosity,double(in.model.molecularPrandtl),yGas);
     const double ux=ctx.edgeU[0],uy=ctx.edgeU[1],speed2=ux*ux+uy*uy,speed=std::sqrt(speed2);
     const double edge=double(in.matching.temperature)-in.temperature;
-    const double gasR=universalGasConstant<double>()/sp.molarMass;
     double stress=ctx.equilibriumWallStress;
     OdeStressUpdate update;
     for(int i=start;i<end;++i){
@@ -53,13 +66,13 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const Wa
         for(int i=start;i<end;++i){
             auto& p=a[i];
             const double temperature=in.temperature+p.t;
-            const double mu=molecularViscosity<1>(in.model.molecularViscosity,double(in.model.viscosity),temperature,yGas);
+            const double mu=molecularViscosity<N>(in.model.molecularViscosity,double(in.model.viscosity),temperature,yGas);
             const double rho=double(in.pressure)/(gasR*temperature);
             const double eddy=equilibriumDynamicViscosity(rho,stress,i<n?double(w.y[i]):0.,
                 mu,double(c.equilibriumKappa),double(c.equilibriumAPlus));
             p.mu=mu+eddy;
-            p.mobility=(in.model.molecularPrandtl>0?mu/prandtl:double(in.model.conductivity)/cp)+eddy/c.turbulentPrandtl;
-            valid=valid&&(i>=n||(temperature>0&&p.mu>0&&p.mobility>0&&gasFinite(p.mu)&&gasFinite(p.mobility)));
+            p.mobility=(fromPr?mu/prandtl:0.)+eddy/c.turbulentPrandtl;
+            valid=valid&&(i>=n||(temperature>0&&p.mu>0&&(fromPr?p.mobility>0:p.mobility>=0)&&gasFinite(p.mu)&&gasFinite(p.mobility)));
         }
         if(!team.all(valid))return false;
         for(int i=start;i<end;++i){
@@ -70,8 +83,14 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const Wa
             if(i==0||i>=n)continue;
             const double dy=double(w.y[i])-w.y[l];
             if(!(dy>0)){valid=false;continue;}
-            const double mu=transportConductance(ml,p.mu),k=cp*transportConductance(bl,p.mobility);
-            const double weight=thermalWorkVelocityWeight(ml,p.mu,bl,p.mobility);
+            // Exact integral mean Cp for a linear caloric polynomial, using the
+            // same endpoint mobilities as wallIntervalConduction.
+            const double cp=cp0+cp1*(double(in.temperature)+.5*(tl+p.t));
+            if(!(cp>0)){valid=false;continue;}
+            const double molecular=fromPr?0.:double(in.model.conductivity)/cp;
+            const double left=bl+molecular,right=p.mobility+molecular;
+            const double mu=transportConductance(ml,p.mu),k=cp*transportConductance(left,right);
+            const double weight=thermalWorkVelocityWeight(ml,p.mu,left,right);
             if(!(mu>0&&k>0&&gasFinite(weight))){valid=false;continue;}
             const double rm=dy/mu,rt=dy/k;
             p.r={rm,rt,rt*rm*weight};
@@ -116,9 +135,11 @@ UGKWP_GAS_HD inline bool solveImpermeableOde(const WallInput<R,1,T>& in,const Wa
                 for(int i=start;i<end&&i<n;++i){
                     auto& p=a[i];
                     w.state[i][0]=R(p.x*ux);w.state[i][1]=R(p.x*uy);
-                    w.state[i][2]=R(p.t);w.state[i][3]=0;w.state[i][4]=1;
+                    w.state[i][2]=R(p.t);
+                    for(int j=0;j<N-1;++j)w.state[i][3+j]=in.matching.massFraction[ctx.independent[j]];
+                    w.state[i][N+2]=0;w.state[i][N+3]=1;
                     if(i>0){
-                        LayerFlux<R,1> flux;
+                        LayerFlux<R,N> flux;
                         flux.momentum[0]=R(-p.tx);flux.momentum[1]=R(-p.ty);
                         flux.energy=R(p.heat);flux.stressWork=R(p.stressWork);flux.conductivity=R(p.k);
                         storeIntervalFlux(flux,w.upper[i-1]);
