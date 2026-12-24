@@ -1,53 +1,66 @@
 
 void releaseBoundaryInjection(ugkwp::BoundaryInjectionStorage& g) {
     release(g.offsets); release(g.vertices); release(g.scratch);
-    release(g.counts); release(g.points); release(g.triangles);
+    release(g.counts); release(g.triangles);
 }
 
 
-__global__ void buildBoundaryInjectionKernel(DeviceState* sp) {
-    DeviceState& s=*sp;
+bool validBoundarySourceAddressing(const DeviceState& s,int n,const int* cells,const int* faces){
+    if(n<0||(n&&(!cells||!faces))){setLastErrorText("invalid boundary source addresses");return false;}
+    for(int j=0;j<n;++j)if(cells[j]<0||cells[j]>=s.nCells||faces[j]<0||faces[j]>=s.nFaces){
+        setLastErrorText("boundary source outside the mesh");return false;
+    }
+    return true;
+}
+
+template<bool moving>
+__global__ void buildBoundaryInjectionKernel(DeviceState* sp,const ugkp::gpu::geometry::Point* points) {
     const int j=blockIdx.x*blockDim.x+threadIdx.x;
-    if(j>=s.nBoundarySources)return;
-    auto& g=s.boundaryInjection;
-    const int f=s.sourceFace[j];
-    const ugkp::gpu::geometry::Point shift{
-        s.sourcePx[j]-s.faceCx[f],s.sourcePy[j]-s.faceCy[f],s.sourcePz[j]-s.faceCz[f]};
-    const int begin=g.offsets[j],count=g.offsets[j+1]-begin;
-    g.counts[j]=ugkwp::buildBoundaryInjectionTriangles(g.points,
-        g.vertices+begin,count,g.scratch+begin,g.triangles+begin,
-        {s.faceCx[f],s.faceCy[f],s.faceCz[f]},
-        {s.Sfx[f],s.Sfy[f],s.Sfz[f]},shift);
+    if(j<sp->nBoundarySources)ugkwp::rebuildBoundaryInjectionSource<moving>(*sp,j,points);
 }
 
 extern "C" int ugkwpGpuResidentStrictUploadBoundarySourceGeometry
 (void* handle,int nVertices,const int* offsets,const int* vertices,
  int nPoints,const ugkp::gpu::geometry::Point* points) {
     DeviceState* s=asState(handle);
+    if(validateState(s,"boundary injection polygon upload"))return 1;
+    if(nVertices<0||nPoints<0){setLastErrorText("negative injection polygon size");return 1;}
     ugkwp::BoundaryInjectionStorage g;
+    ugkp::gpu::geometry::Point* initial=nullptr;
     int rc=0;
     if(nVertices>0&&s->nBoundarySources>0) {
+        if(nPoints<=0||!points||!offsets||!vertices||offsets[0]!=0||offsets[s->nBoundarySources]!=nVertices){
+            setLastErrorText("invalid injection polygon extents");return 1;
+        }
+        for(int j=0;j<s->nBoundarySources;++j)if(offsets[j+1]<offsets[j]){
+            setLastErrorText("unordered injection polygon offsets");return 1;
+        }
+        for(int v=0;v<nVertices;++v)if(vertices[v]<0||vertices[v]>=nPoints){
+            setLastErrorText("injection vertex outside mesh");return 1;
+        }
+        g.pointCount=nPoints;
         rc|=allocate(g.offsets,size_t(s->nBoundarySources+1),"allocate injection polygon offsets");
         rc|=allocate(g.vertices,size_t(nVertices),"allocate injection polygon vertices");
         rc|=allocate(g.scratch,size_t(nVertices),"allocate injection polygon scratch");
         rc|=allocate(g.counts,size_t(s->nBoundarySources),"allocate injection triangle counts");
-        rc|=allocate(g.points,size_t(nPoints),"allocate injection polygon points");
+        rc|=allocate(initial,size_t(nPoints),"allocate injection polygon points");
         rc|=allocate(g.triangles,size_t(nVertices),"allocate injection triangles");
-        if(rc){releaseBoundaryInjection(g);return rc;}
+        if(rc){releaseBoundaryInjection(g);release(initial);return rc;}
         rc|=copyToDevice(g.offsets,offsets,size_t(s->nBoundarySources+1),"copy injection polygon offsets");
         rc|=copyToDevice(g.vertices,vertices,size_t(nVertices),"copy injection polygon vertices");
-        rc|=copyToDevice(g.points,points,size_t(nPoints),"copy injection polygon points");
+        rc|=copyToDevice(initial,points,size_t(nPoints),"copy injection polygon points");
     }
-    if(rc){releaseBoundaryInjection(g);return rc;}
+    if(rc){releaseBoundaryInjection(g);release(initial);return rc;}
     auto previous=s->boundaryInjection;
     s->boundaryInjection=g;
     rc=syncDeviceState(s,"publish boundary injection storage");
-    if(rc){s->boundaryInjection=previous;releaseBoundaryInjection(g);return rc;}
+    if(rc){s->boundaryInjection=previous;releaseBoundaryInjection(g);release(initial);return rc;}
     releaseBoundaryInjection(previous);
     if(!g.offsets)return 0;
-    buildBoundaryInjectionKernel<<<(s->nBoundarySources+s->fixedFaceBlockThreads-1)/s->fixedFaceBlockThreads,s->fixedFaceBlockThreads>>>(s->deviceState);
+    buildBoundaryInjectionKernel<false><<<(s->nBoundarySources+s->fixedFaceBlockThreads-1)/s->fixedFaceBlockThreads,s->fixedFaceBlockThreads>>>(s->deviceState,initial);
     auto err=cudaGetLastError();
     if(err==cudaSuccess)err=cudaStreamSynchronize(nullptr);
+    release(initial);
     if(err!=cudaSuccess){setLastError("build initial injection polygons",err);return 1;}
     return 0;
 }

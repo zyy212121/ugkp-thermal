@@ -84,6 +84,16 @@ int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryVi
        && (!boundary.kind||!boundary.restitution||!boundary.tangential))) {
         setLastErrorText("particle tracking requires matching resident boundary topology/coefficients");return 1;
     }
+    if(s->nBoundarySources&&s->boundaryInjection.offsets&&(boundary.nPoints||boundary.points)){
+        if(!boundary.points||boundary.nPoints!=s->boundaryInjection.pointCount){
+            setLastErrorText("moving injection requires the original point topology");return 1;
+        }
+        const int threads=s->fixedFaceBlockThreads;
+        buildBoundaryInjectionKernel<true><<<(s->nBoundarySources+threads-1)/threads,threads,0,stream>>>(
+            s->deviceState,boundary.points);
+        const auto error=cudaGetLastError();
+        if(error!=cudaSuccess){setLastError("refresh moving injection polygons",error);return 1;}
+    }
     if(s->nCells) {
         refreshParticleTrackingGeometryKernel<<<(s->nCells+s->fixedCellBlockThreads-1)/s->fixedCellBlockThreads,s->fixedCellBlockThreads,0,stream>>>(s->deviceState,boundary);
         const auto error=cudaGetLastError();

@@ -3440,12 +3440,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
 {
 
     DeviceState* s = asState(handle);
-    if (validateState(s, "boundary source upload") != 0)
-    {
-        return 1;
-    }
-
-
+    if(validateState(s,"boundary source upload")
+        ||!validBoundarySourceAddressing(*s,nBoundarySources,sourceCell,sourceFace))return 1;
 
     releaseBoundaryInjection(s->boundaryInjection);
     release(s->sourceCell);

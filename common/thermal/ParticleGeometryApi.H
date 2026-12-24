@@ -11,6 +11,8 @@ struct ParticleTrackingBoundaryView {
     const int* kind=nullptr;
     const double* restitution=nullptr;
     const double* tangential=nullptr;
+    int nPoints=0;
+    const ParticleGeometryPoint* points=nullptr;
 };
 
 

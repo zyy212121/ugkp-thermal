@@ -278,8 +278,10 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
         if(b.movingWindow){
             particles=appendRecorded(physicalBody,{particles},stream,[&]{
                 auto& geometry=*b.residentGeometry;
-                if(!b.particles.mapGeometry(geometry.particleGeometry(b.storage,false),geometry.particleGeometry(b.storage,true),stream,b.error)
-                    ||!geometry.finish(b.storage,stream,b.error,b.particles.movingCarrier())||!b.particles.refreshTrackingGeometry(b.storage,stream,b.error))
+                const auto endpoint=geometry.particleGeometry(b.storage,true);
+                if(!b.particles.mapGeometry(geometry.particleGeometry(b.storage,false),endpoint,stream,b.error)
+                    ||!geometry.finish(b.storage,stream,b.error,b.particles.movingCarrier())
+                    ||!b.particles.refreshTrackingGeometry(b.storage,stream,b.error,&endpoint))
                     throw std::runtime_error(b.error);
             });
             if(b.particles.active())particles=ugkp::thermal::appendParticleGeometryMoments(b.particles.owner(),physicalBody,particles,stream);

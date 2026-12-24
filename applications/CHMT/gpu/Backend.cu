@@ -360,11 +360,12 @@ int prepareCoupledGeometry(Backend* b){
 int finishCoupledGeometry(Backend* b){
     if(!b->movingWindow)return 0;
     auto& geometry=*b->residentGeometry;
-    if(!b->particles.mapGeometry(geometry.particleGeometry(b->storage,false),geometry.particleGeometry(b->storage,true),
+    const auto endpoint=geometry.particleGeometry(b->storage,true);
+    if(!b->particles.mapGeometry(geometry.particleGeometry(b->storage,false),endpoint,
         b->gasCaptureStream,b->error)||!geometry.finish(b->storage,b->gasCaptureStream,b->error,b->particles.movingCarrier()))return 1;
     b->host.editTrial().gasMesh.geometryVersion=b->endpointGasVersion;b->host.editTrial().solidMesh.geometryVersion=b->endpointSolidVersion;
     bindSharedGasStorage(*b);
-    if(!b->particles.refreshTrackingGeometry(b->storage,b->gasCaptureStream,b->error))return 1;
+    if(!b->particles.refreshTrackingGeometry(b->storage,b->gasCaptureStream,b->error,&endpoint))return 1;
     return 0;
 }
 int advanceCoupledParticles(Backend* b,Real dt){
@@ -479,7 +480,7 @@ bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error)
         }
         if(b.residentTrajectoryAdvanced||b.acceptedGeometryChanged){
             bindSharedGasStorage(b);
-            if(!b.particles.retainAcceptedGeometry(b.storage,b.gasCaptureStream,error))return false;
+            if(!b.particles.retainAcceptedGeometry(snapshot.gasMesh,b.storage,b.gasCaptureStream,error))return false;
         }
         b.host.startFrom(snapshot);error.clear();return true;
     }

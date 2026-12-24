@@ -15,9 +15,11 @@ struct BoundaryInjectionTriangle {
     double a[3], ab[3], ac[3], cumulativeArea;
 };
 
-
-
-
+UGKP_INJECTION_HD inline ugkp::gpu::geometry::Point injectionAnchor(
+    ugkp::gpu::geometry::Point face,ugkp::gpu::geometry::Point owner)
+{
+    return face+(owner-face)*1.e-6;
+}
 
 UGKP_INJECTION_HD inline ugkp::gpu::geometry::Point injectionPlanePoint(
     ugkp::gpu::geometry::Point point,ugkp::gpu::geometry::Point centre,

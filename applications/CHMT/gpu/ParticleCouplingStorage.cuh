@@ -15,6 +15,15 @@ class ParticleCouplingStorage {
     CudaFault fault_;
     Buffer<int> boundaryKind_,faceOffsets_,facePoints_;
     Buffer<ugkp::thermal::ParticleGeometryPoint> currentPoints_,nextPoints_;
+    bool movingSources_=false;
+    bool uploadPoints(const std::vector<Vec3>& points,Buffer<ugkp::thermal::ParticleGeometryPoint>& storage,
+        SharedGasDeviceStorage& gas,std::string& error){
+        std::vector<ugkp::thermal::ParticleGeometryPoint> values;values.reserve(points.size());
+        for(const auto& p:points)values.push_back({p.x,p.y,p.z});
+        if(!storage.resize(values.size(),fault_)||!gas.write(storage.data(),values)){
+            error=fault_.message.empty()?gas.error():fault_.message;return false;}
+        return true;
+    }
     Buffer<double> restitution_,tangential_;
     Buffer<double> impactMass_;
     Buffer<ugkp::thermal::ShearDetachmentStep> stripping_;
@@ -95,7 +104,8 @@ public:
                 temperature(inlet.faces.size(),inlet.temperature),theta(inlet.faces.size(),std::isfinite(inlet.theta)&&inlet.theta>0?inlet.theta:0);
             for(int f:inlet.faces){
                 const int cell=state.gasMesh.owner.at(f);cells.push_back(cell);
-                const auto x=state.gasMesh.faceCentres.at(f)+(state.gasMesh.cellCentres.at(cell)-state.gasMesh.faceCentres.at(f))*1e-6;
+                const auto a=state.gasMesh.faceCentres.at(f),c=state.gasMesh.cellCentres.at(cell);
+                const auto x=ugkwp::injectionAnchor({a.x,a.y,a.z},{c.x,c.y,c.z});
                 px.push_back(x.x);py.push_back(x.y);pz.push_back(x.z);
             }
             if(!result(ugkwpGpuResidentStrictUploadBoundarySources(owner_,inlet.faces.size(),cells.data(),inlet.faces.data(),
@@ -117,31 +127,41 @@ public:
         }
         if(config.dynamics.active() && !result(ugkwpGpuResidentStrictConfigureParticleGasDynamics(
             owner_,&config.dynamics,nullptr,nullptr),error))return false;
-        return load(model,state,gas,stream,error);
+        if(!load(model,state,gas,stream,error))return false;
+        movingSources_=!inlet.faces.empty()&&motion.policy!=MeshMotionPolicy::Static;
+        return true;
     }
-    bool refreshGeometry(SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
+    bool refreshGeometry(const HostMesh& mesh,SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
         if(!owner_)return true;
         if(!result(ugkp::thermal::bindParticleGas(owner_,gasBinding(gas)),error))return false;
         gas.hostView().gasVolumeFraction=gasFraction();gas.hostView().particleWall=wallExchange();
         if(!gas.refreshView()){error=gas.error();return false;}
+        if(movingSources_&&!uploadPoints(mesh.points,nextPoints_,gas,error))return false;
         return refreshTrackingGeometry(gas,stream,error);
     }
 
-    bool refreshTrackingGeometry(const SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
+    bool refreshTrackingGeometry(const SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error,
+        const ugkp::thermal::ParticleSurfaceGeometry* endpoint=nullptr){
         if(!owner_)return true;
-        return result(ugkp::thermal::refreshParticleTrackingGeometry(owner_,
-            {gas.hostView().nFaces,boundaryKind_.data(),restitution_.data(),tangential_.data()},stream),error);
+        ugkp::thermal::ParticleTrackingBoundaryView view{
+            gas.hostView().nFaces,boundaryKind_.data(),restitution_.data(),tangential_.data()};
+        if(movingSources_){
+            view.nPoints=endpoint?endpoint->nPoints:int(nextPoints_.size());
+            view.points=endpoint?endpoint->points:nextPoints_.data();
+            if(!view.points||!view.nPoints){error="particle injection requires moving mesh points";return false;}
+        }
+        return result(ugkp::thermal::refreshParticleTrackingGeometry(owner_,view,stream),error);
     }
-    bool retainAcceptedGeometry(SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
+    bool retainAcceptedGeometry(const HostMesh& mesh,SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
         if(!owner_)return true;
-        return refreshGeometry(gas,stream,error)
+        return refreshGeometry(mesh,gas,stream,error)
             &&result(ugkp::thermal::refreshAcceptedParticleGeometryMoments(owner_,stream),error);
     }
     bool load(const ModelConfig& model,const HostState& state,SharedGasDeviceStorage& gas,
         cudaStream_t stream,std::string& error){
         if(!owner_)return true;
         if(!gas.observeDiagnostics()){error=gas.error();return false;}
-        if(!refreshGeometry(gas,stream,error)||!gas.observeDiagnostics()){
+        if(!refreshGeometry(state.gasMesh,gas,stream,error)||!gas.observeDiagnostics()){
             if(error.empty())error=gas.error();return false;}
 
         std::vector<ugkp::thermal::ParticleState<>> particles;particles.reserve(state.particles.size());
@@ -181,13 +201,8 @@ public:
                 ||!gas.write(faceOffsets_.data(),previous.faceOffsets)||!gas.write(facePoints_.data(),previous.facePoints)){
                 error=fault_.message.empty()?gas.error():fault_.message;return false;}
         }
-        auto uploadPoints=[&](const std::vector<Vec3>& points,auto& storage){
-            std::vector<ugkp::thermal::ParticleGeometryPoint> values;values.reserve(points.size());
-            for(const auto& p:points)values.push_back({p.x,p.y,p.z});
-            return storage.resize(values.size(),fault_)&&gas.write(storage.data(),values);
-        };
-        if(!uploadPoints(previous.points,currentPoints_)||!uploadPoints(next.points,nextPoints_)){
-            error=fault_.message.empty()?gas.error():fault_.message;return false;}
+        if(!uploadPoints(previous.points,currentPoints_,gas,error)
+            ||!uploadPoints(next.points,nextPoints_,gas,error))return false;
         ugkp::thermal::ParticleSurfaceGeometry old{int(previous.owner.size()),int(previous.points.size()),
             faceOffsets_.data(),facePoints_.data(),gas.hostView().faceOwner,currentPoints_.data()};
         auto endpoint=old;endpoint.points=nextPoints_.data();
