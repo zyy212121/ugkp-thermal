@@ -126,7 +126,79 @@ static void policy() {
     }
 }
 
+static void viscousTransfer()
+{
+    using namespace ugkptransport;
+    using V=Vector3T<R>;
+    std::mt19937 rng(714);
+    std::uniform_real_distribution<R> uniform(-1,1);
+    auto sample=[&](){return uniform(rng);};
+    auto vector=[&](){return V{sample(),sample(),sample()};};
+    auto aligned=[](const V& u,const V& v){return u.x==v.x && u.y==v.y && u.z==v.z;};
+    auto product=[](const V& u,const V& v){return L(u.x)*v.x+L(u.y)*v.y+L(u.z)*v.z;};
+    for(int i=0;i<20000;++i) {
+        const R deficit=std::exp(R(14)*sample());
+        const R base=i%4==0?0:std::exp(R(14)*sample());
+        const R curve=i%4==1?0:i%4==0?deficit:std::exp(R(14)*sample());
+        const R t=viscousBlend(-deficit,base,curve);
+        CHECK(viscousBlend(deficit,base,curve)==0);
+        const L linear=L(base)+deficit+curve;
+        const L delta=L(base)+deficit-curve;
+        const L exact=2*L(deficit)/(linear+std::sqrt(delta*delta+4*L(base)*curve));
+        const L margin=t*(L(base)+(1-L(t))*curve)-(1-L(t))*deficit;
+        CHECK(t>0 && t<=1 && t<=(1+8*eps)*deficit/(L(base)+deficit));
+        CHECK(std::abs(margin)<=32*eps*deficit);
+        CHECK(std::abs(t-exact)<=4*std::sqrt(eps)*exact);
+    }
+    int changed=0,untouched=0;
+    for(int i=0;i<60000;++i) {
+        const R mu=i%4==0?0:std::exp(R(5)*sample());
+        const R lambda=i%4==1?0:std::exp(R(5)*sample());
+        const R delta=std::exp(R(3)*sample()),u=std::exp(R(5)*sample());
+        const R low=R(1),cv=R(700);
+        const auto v=vector();
+        const auto normal=scale(v,R(1)/std::sqrt(dot(v,v)));
+        const auto left=scale(vector(),u),right=scale(vector(),u);
+        const auto face=linearInterpolate(left,right,(sample()+1)*R(.5));
+        const R ti=low+(i%8==0?0:std::exp(R(6)*sample()));
+        const R tj=low+(i%8==5?0:std::exp(R(6)*sample()));
+        const V stress=scale(vector(),mu*delta*u*R(4));
+        const R power=dot(face,stress),sn=delta*(tj-ti+sample()*R(20));
+        V forward=stress,reverse=scale(stress,R(-1));
+        R w=power,q=sn,wr=-power,qr=-sn;
+        const R t=limitViscousTransfer(forward,w,q,mu,lambda,delta,low,ti,tj,normal,left,right,face);
+        const R s=limitViscousTransfer(reverse,wr,qr,mu,lambda,delta,low,tj,ti,
+            scale(normal,R(-1)),right,left,face);
+        CHECK(t>=0 && t<=1 && t==s);
+        CHECK(w==-wr && q==-qr && aligned(forward,scale(reverse,R(-1))));
+        if(t==0) {
+            ++untouched;
+            CHECK(w==power && q==sn && aligned(forward,stress));
+        } else ++changed;
+        const L mass=std::max(4*L(mu)/3,L(lambda)/cv)*delta;
+        const L energy=w+L(lambda)*q;
+        const L kinetic=product(forward,forward)/(2*mass);
+        const L tolerance=128*eps*(1+mass*u*u+std::abs(L(power))+std::abs(L(sn)*lambda)
+            +L(lambda)*delta*(ti+tj)+kinetic);
+        CHECK(mass*cv*(ti-low)+energy-product(left,forward)-kinetic>=-tolerance);
+        CHECK(mass*cv*(tj-low)-energy+product(right,forward)-kinetic>=-tolerance);
+    }
+    CHECK(changed>10000 && untouched>1000);
+    const V n{1,0,0},shift{-4,8,16};
+    for(const R grad:{R(-200),R(0),R(200)}) {
+        V a{2,8,0},b=a;
+        const V l{1,2,-3},r{-3,4,1},f{-1,3,-1};
+        R w=dot(f,a),wb=dot(add(f,shift),b),q=grad,qb=grad;
+        const auto t=limitViscousTransfer(a,w,q,R(1),R(1),R(2),R(1),R(50),R(50),n,l,r,f);
+        const auto u=limitViscousTransfer(b,wb,qb,R(1),R(1),R(2),R(1),R(50),R(50),n,
+            add(l,shift),add(r,shift),add(f,shift));
+        CHECK(t==u && aligned(a,b) && q==qb && ((t==0)==(grad==0)));
+        CHECK(std::abs(L(wb)-w-product(shift,a))<512*eps);
+    }
+}
+
 static void transport() {
+    viscousTransfer();
     using namespace ugkwp::transport;
     std::mt19937 gen(20261224);
     std::uniform_real_distribution<double> a(0,1);

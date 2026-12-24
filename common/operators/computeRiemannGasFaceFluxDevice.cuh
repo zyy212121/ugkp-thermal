@@ -945,7 +945,7 @@ __device__ bool computeRiemannGasFaceFluxDevice
             GPU_GAS_WALL_EXPOSURE(s, f, nei, boundaryKind);
         if (muEffective > GPU_OPERATOR_R(0.0) || kEffective > GPU_OPERATOR_R(0.0))
         {
-            const ugkptransport::Vector3 traction =
+            ugkptransport::Vector3 traction =
                 ugkptransport::openFoamNewtonianTraction
                 (
                     muEffective,
@@ -989,14 +989,24 @@ __device__ bool computeRiemannGasFaceFluxDevice
                 faceUy = right.uy;
                 faceUz = right.uz;
             }
+            const ugkptransport::Vector3 faceVelocity{faceUx, faceUy, faceUz};
+            GPU_OPERATOR_REAL stressWork = ugkptransport::dot(traction, faceVelocity);
+            if (nei >= 0)
+            {
+                ugkptransport::limitViscousTransfer<GPU_OPERATOR_REAL>
+                (
+                    traction, stressWork, normalTemperatureGradient,
+                    muEffective, kEffective, s.deltaCoeffs[f], s.TgasMin,
+                    s.Tgas[own], s.Tgas[nei], unitNormal,
+                    {s.Ux[own], s.Uy[own], s.Uz[own]},
+                    {s.Ux[nei], s.Uy[nei], s.Uz[nei]}, faceVelocity
+                );
+            }
             storeBoundaryShear(s,f,boundaryKind,traction,unitNormal);
             momentumFluxX -= traction.x;
             momentumFluxY -= traction.y;
             momentumFluxZ -= traction.z;
-            energyFlux -=
-                traction.x*faceUx
-              + traction.y*faceUy
-              + traction.z*faceUz;
+            energyFlux -= stressWork;
             if (boundaryHeatPower)
             {
                 // Heat already uses the exposed wall area. Carry it apart from

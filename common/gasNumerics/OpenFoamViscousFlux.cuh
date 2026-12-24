@@ -176,6 +176,55 @@ UGKP_TRANSPORT_HD Vector3T<Real> openFoamNewtonianTraction
     );
 }
 
+template<class Real>
+UGKP_TRANSPORT_HD Real viscousBlend(Real margin, Real base, Real curvature)
+{
+    if (margin >= Real(0)) return Real(0);
+    const Real linear = base - margin + curvature;
+    const Real slope = -margin/linear;
+    const Real discriminant = Real(1) - Real(4)*slope*(curvature/linear);
+    const Real root = Real(2)*slope/(Real(1) + std::sqrt(maximum(Real(0), discriminant)));
+    return root < Real(1) ? root : Real(1);
+}
+
+template<class Real>
+UGKP_TRANSPORT_HD Real limitViscousTransfer
+(
+    Vector3T<Real>& traction, Real& work, Real& normalGradT,
+    Real viscosity, Real conductivity, Real delta, Real minimumT,
+    Real ownerT, Real neighbourT, const Vector3T<Real>& unitNormal,
+    const Vector3T<Real>& owner, const Vector3T<Real>& neighbour,
+    const Vector3T<Real>& face
+)
+{
+    const Real thermal = conductivity*delta;
+    const Real shear = viscosity*delta;
+    const Real scaleFactor = shear > Real(0) ? shear : Real(1);
+    const Real impulse = Real(0.375)*dot(traction, traction);
+    const Real heat = conductivity*normalGradT;
+    const Real ownerBudget = thermal*(ownerT - minimumT);
+    const Real neighbourBudget = thermal*(neighbourT - minimumT);
+    const Real a = scaleFactor*(ownerBudget + heat + dot(subtract(face, owner), traction)) - impulse;
+    const Real b = scaleFactor*(neighbourBudget - heat + dot(subtract(neighbour, face), traction)) - impulse;
+    if (a >= Real(0) && b >= Real(0)) return Real(0);
+
+    const auto jump = subtract(neighbour, owner);
+    const Real normalJump = dot(jump, unitNormal);
+    const auto base = scale(add(jump, scale(unitNormal, normalJump/Real(3))), shear);
+    const auto tangent = subtract(jump, scale(unitNormal, normalJump));
+    const Real room = Real(0.125)*shear*dot(tangent, tangent);
+    const Real baseA = scaleFactor*maximum(neighbourBudget + room, Real(0));
+    const Real baseB = scaleFactor*maximum(ownerBudget + room, Real(0));
+    const auto change = subtract(traction, base);
+    const Real curvature = Real(0.375)*dot(change, change);
+    const Real t = maximum(viscousBlend(a, baseA, curvature), viscousBlend(b, baseB, curvature));
+    const Real keep = Real(1) - t;
+    traction = add(scale(traction, keep), scale(base, t));
+    work = keep*work + t*Real(0.5)*dot(add(owner, neighbour), base);
+    normalGradT = keep*normalGradT + t*delta*(neighbourT - ownerT);
+    return t;
+}
+
 using Vector3 = Vector3T<GpuReal>;
 using SnGradGeometry = SnGradGeometryT<GpuReal>;
 
