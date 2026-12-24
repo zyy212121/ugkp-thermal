@@ -44,7 +44,7 @@
 | 低雷诺数或代数壁函数 SST、自适应、未指定刷新周期 | 每步刷新 |
 | 上述壁面且 SST、自适应、每步刷新、Euler 或 SSPRK2/3 | 各级做半隐式内面修正，组分、外边界和声学项仍按显式预算 |
 | 上述条件显式选择 diffusionIntegration explicit | 显式扩散上限默认为 1 |
-| 上述壁面且 SST、Euler | 启用 k 和 ω 流出库存约束 |
+| 上述壁面且 SST、Euler 或 SSPRK2/3 | 在每个推进级约束 k 和 ω 流出量 |
 | 上述壁面且 SST、固定时间步 | 保留给定步长，在需要的单元做半隐式内面修正 |
 | 显式给定 maxDiffusionNumber | 尊重显式预算，不能与半隐式同时指定。0 关闭显式扩散步长约束 |
 | 独立积分壁层、非 SST、用户指定多步才刷新 Courant | 不自动套用体内扩散步长修正 |
@@ -52,6 +52,10 @@
 `b1` 是 SST 涡黏性分母中应变项的系数，缺省 1。`c1` 是 SST 产生项模型系数，缺省 10。更改它会改变物理模型。正常使用无需试选 1、3、5。显式时间步、特殊计算与历史对照的覆盖项位于 `gasTimeStep`，不向用户暴露内部迭代阶数。手动关闭某项保护不代表稳定。
 
 `TransportStability.H` 用 $F_{\rho k}-k_{min} F_\rho$ 运输相对下限的余量。ω 同理。气体通量先确定，隐式耗散同时预留下限所需的库存。供体因子与生产、耗散在梯度使用结束后复用梯度存储，最终散度与质量守恒共用单元汇入。纯源项造成的下限修正仍有记录。2623 是推进时的诊断，2624 是恢复时的诊断，需结合观测值符号判断。
+
+Euler 使用分离的耗散对角项。SSPRK2 和 SSPRK3 在每个 Euler 子步先检验 $Q-Q_{min}+\Delta t(P-DQ)$，其中 $Q$ 是当前守恒量，$P$ 是产生率，$D$ 是衰减率。若结果非负，保持显式净源项和原积分阶。若仅源项即可耗尽余量，则对该单元该分量分离耗散，再计算可用的流出量。刚性区使用局部半隐式处理，不保证该区仍具有显式高阶格式的阶数。壁面约束的 ω 单独处理。两个相邻单元按同一供体因子读取共享面的流量，不额外维护一份受限面场。
+
+各级合并在 `transport::stageBlend` 只接收一个权重 $w$，用 $a+w(b-a)$ 合并密度、动量、总能量、部分密度、组分闭合余差、$\rho k$ 和 $\rho\omega$。初值和阶段值相同时精确返回原值。异号大数相减溢出时分两次融合乘加。稳态 LTS 的补偿求和保留高低位，使用同一个仿射公式。
 
 ### 内面黏性功与导热
 
@@ -111,6 +115,12 @@ CHT 颗粒接触面用气相开度 $a$ 计算穿壁焓与做功，用裸露分�
 - 楔形几何传递实际旋转，平面镜像使用原有投影。只对已验证的单层镜像几何允许显式选择 `particle { wedgeMean noSwirl; }`。仅对归约后的气相平均冲量施加镜像约束，保留单颗粒三维速度和能量。默认保留物理旋流。
 - 稠密干固体的 ALE 重映射使用供体实际接受的带符号面扫掠量。临时预测态与转移后的填充状态分开检查。已有孔隙、真实体积变化和非一致转移仍保留。气相体反应按物理孔隙体积执行输运前后两个半步。
 
+### CHMT 接受窗口与力载荷
+
+`ImplicitMaterialExchange.cuh` 只累计已接受的子步。直接执行与 CUDA 图执行都用当前窗口的积分缓冲。保留逐步交换历史的路径从历史重建，避免重复累计。固体得到的界面动量冲量含压力和黏性牵引。由穿壁质量携带的对流动量先扣除。无覆盖时完整传递法向和切向载荷，有颗粒覆盖时按裸露份额处理切向牵引。
+
+`meshMotion.solidMechanics.gasLoads` 同时控制两种机械载荷。传递的是壁面闭合给出的机械压力，未减去环境压力。力学步把窗口冲量除以时间，再按面角点权重分给受约束系统，与温度诱发的本征应变共同求解。剪切侵蚀有自己的开关。打开气动力后，输出位移含载荷响应，不能当作单独的热膨胀量。
+
 ### 动网格、入口及续算
 
 - 流场持有气相边界程序、波动出口历史和 Riemann 边界数据。绑定在同一设备场的颗粒推进借用同一份视图。不能在绑定颗粒时按初始字典再次上传压力。独立分配者负责释放，重放期间借用地址保持有效。
@@ -154,6 +164,7 @@ UGKWP_GAS_SPECIES="$N" FOAM_USER_APPBIN="$PWD/bin/species/$N" \
 ```bash
 python3 tool/operators/check.py --build-root "$CHECK_ROOT" --cuda
 python3 tool/operators/verify_species.py "$TEST_ROOT/transient" "$GAS_BINARY" "$N" --bits "$BITS"
+python3 tool/operators/verify_species.py "$TEST_ROOT/long-mass" "$GAS_BINARY" "$N" --bits "$BITS" --profiles rk3Mass
 python3 tool/operators/verify_species.py "$TEST_ROOT/resolved" "$GAS_BINARY" "$N" --bits "$BITS" --shape 192 24 12 --profiles step muscl
 python3 tool/operators/verify_species.py "$TEST_ROOT/steady" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
 if [ "$N" -ge 2 ]; then
