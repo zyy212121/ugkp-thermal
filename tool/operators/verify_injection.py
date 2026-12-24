@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check scheduled inlet mass, particle sampling and continuation on matching physical steps."""
+"""Check scheduled inlet mass, particle sampling and continuation across scheduling, time steps and continuation."""
 import argparse
 import json
 import os
@@ -41,7 +41,7 @@ def prepare(case, n, bits):
                 f"in {{ type uniformFixedValue; uniformValue table ({table}); value uniform 0; }}")
 
 
-def solve(case, binary, level, bits):
+def solve(case, binary, level, bits, steps=40):
     replace(case/"constant/schedulingProperties", "gasCell L2;", f"gasCell {level};")
     env = dict(os.environ, UGKP_PRECISION=str(bits), UGKP_DIAGNOSTIC_WARNINGS="1",
                TMPDIR=str(case), TMP=str(case), TEMP=str(case))
@@ -49,7 +49,7 @@ def solve(case, binary, level, bits):
     with log.open("w") as stream:
         subprocess.run([binary], cwd=case, stdout=stream, stderr=subprocess.STDOUT, env=env, check=True)
     text = log.read_text()
-    if f"gasCell={level}" not in text or "UGKP_REPRO step=40 " not in text:
+    if f"gasCell={level}" not in text or f"UGKP_REPRO step={steps} " not in text:
         raise ValueError(f"missing schedule or last step in {log}")
     frames = sorted((p for p in case.iterdir() if p.is_dir() and p.name[0].isdigit()),
                     key=lambda p: float(p.name))
@@ -71,9 +71,9 @@ def solve(case, binary, level, bits):
     residual = np.loadtxt(frames[-1]/"gpuResidentStrictSourceResidual.dat", skiprows=1, ndmin=2)
     if residual.shape != (16, 2) or np.any(residual[:, 1] < 0) or np.any(residual[8:, 1] != 0):
         raise ValueError(f"invalid residuals on the eight inlet and eight outlet faces in {case}")
-    dt = 1e-7
+    dt = 4e-6/steps
     times, eps = zip(*FRACTIONS)
-    requested = 1000 * 55 * (.004*.002) * dt * np.interp(np.arange(1, 41)*dt, times, eps).sum()
+    requested = 1000 * 55 * (.004*.002) * dt * np.interp(np.arange(1, steps+1)*dt, times, eps).sum()
     gap = abs((q["pm"].sum() + residual[:, 1].sum())/requested - 1)
     tol = np.finfo(f"f{bits//8}").eps
     if not gap < 64*tol:
@@ -120,6 +120,20 @@ def main():
                     raise ValueError(f"mismatched {name} for {tag}")
             if not np.array_equal(residual, budget):
                 raise ValueError(f"mismatched face residuals for {tag}")
+
+    refined = root/"refined"
+    shutil.copytree(template, refined)
+    replace(refined/"system/controlDict", "deltaT 1e-7;", "deltaT 5e-8;")
+    replace(refined/"system/controlDict", "writeInterval 20;", "writeInterval 40;")
+    _, data, _ = solve(refined, binary, "L2", args.bits, steps=80)
+    common, left, right = np.intersect1d(reference["orig_id"], data["orig_id"],
+                                         assume_unique=True, return_indices=True)
+    if len(common) != min(len(reference["orig_id"]), len(data["orig_id"])):
+        raise ValueError("inlet sequences differ before the shorter run's last emitted packet")
+    for name in ("pd", "pm"):
+        if not np.array_equal(reference[name][left], data[name][right]):
+            raise ValueError(f"sampled {name} depends on time-step partition")
+    print(json.dumps(dict(matchedAcrossSteps=len(common))), flush=True)
 
     dense = root/"dense"
     shutil.copytree(template, dense)
