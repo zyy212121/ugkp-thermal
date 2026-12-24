@@ -1,4 +1,5 @@
 #include "gasWall/EquilibriumOdeWallLayer.H"
+#include "gasTransport/GasBoundaryLayerEvaluation.H"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +17,66 @@ void near(R actual,double expected,double scale,const char* name){
         std::cerr<<name<<" actual="<<actual<<" expected="<<expected<<" normalized error="<<error<<'\n';
         throw std::runtime_error(name);
     }
+}
+
+template<int N> R contact(const WallInput<R,N>& in,const WallOutput<R,N>& out)
+{
+    struct State
+    {
+        GasSpeciesState<R,N> gasSpecies{};
+        GasBoundaryLayerState<R> gasBoundaryLayer{};
+        struct {WallModelConfig<R> config; int faces[1]{};} gasBoundaryLayerModel{};
+        ugkp::diagnostics::DeviceContext* diagnostics=nullptr;
+        int nInternalFaces=0,nFaces=1;
+        bool particleStuckModelConfigured=true,particlesMayBePresent=true;
+        int particleStuckCandidateMask[1]{},riemannBoundaryKind[1]{2};
+        const int* facePeriodicPair=nullptr;
+        R boundaryHeatPower[1]{},gasPhiRhoE[1]{},rho[1]{1},faceWeight[1]{};
+        const R* epsGPrev=nullptr;
+        int nCells=1,faceOwner[1]{0},faceNeighbour[1]{-1};
+    } state;
+    state.gasSpecies.mode=GasMode::MixtureFrozen;
+    state.gasBoundaryLayerModel.config.model=BoundaryLayerModel::EquilibriumOde;
+    GasBoundaryLayerExchange<R> exchange;
+    GasBoundaryLayerSstClosure<R> closure;
+    R flux[N]{};
+    const int slot=0;
+    int status=0;
+    auto& wall=state.gasBoundaryLayer;
+    wall.count=1;wall.enabled=true;wall.faceSlot=&slot;
+    wall.exchange=&exchange;wall.sst=&closure;wall.speciesFlux=flux;wall.status=&status;
+    const R area=R(.004),sweep=R(.03);
+    const auto evaluate=[&](){
+        if(!publishGasBoundaryLayerOutput(state,slot,in,out,area,sweep)||!exchange.ready)
+            throw std::runtime_error("wall exchange");
+        return exchange;
+    };
+    if(usesExplicitWallHeat(state,0))throw std::runtime_error("uncoupled heat");
+    const auto full=evaluate();
+    state.particleStuckCandidateMask[0]=1;
+    if(!usesExplicitWallHeat(state,0))throw std::runtime_error("missing wall contact area");
+    const auto split=evaluate();
+    if(split.mass!=full.mass||split.momentumX!=full.momentumX||split.momentumY!=full.momentumY
+        ||split.momentumZ!=full.momentumZ||split.k!=full.k)throw std::runtime_error("wall mechanical flux");
+    for(int k=0;k<N;++k)near(flux[k],-area*out.wallSpeciesFlux[k],1,"wall species exchange");
+    const double scale=1+std::abs(full.energy)+std::abs(split.energy)+area*std::abs(out.conductiveHeatFlux);
+    state.gasPhiRhoE[0]=split.energy;
+    const R aperture=R(.71);
+    state.epsGPrev=&aperture;
+    for(const R covered:{R(0),R(.375),R(1)}){
+        R exposed;
+        if(!wallHeatExposedFraction(area,area*covered,exposed))throw std::runtime_error("wall exposure");
+        const R heat=-exposed*out.conductiveHeatFlux*area;
+        near(split.energy+heat,full.energy+area*covered*out.conductiveHeatFlux,scale,"wall heat partition");
+        near(exposedWallEnergyFlux(state,0,heat),
+             aperture*full.energy+(aperture-exposed)*area*out.conductiveHeatFlux,scale,"solid exchange");
+        wall.enabled=false;
+        near(exposedWallEnergyFlux(state,0,heat),heat,scale,"algebraic wall");
+        wall.enabled=true;
+    }
+    state.particlesMayBePresent=false;
+    if(usesExplicitWallHeat(state,0)||evaluate().energy!=full.energy)throw std::runtime_error("pure gas heat");
+    return split.energy;
 }
 
 template<int N> void run(){
@@ -59,6 +120,17 @@ template<int N> void run(){
         const double k=mode==1?mu*(cp0+cp1*.5*(in.temperature+in.matching.temperature))/in.model.molecularPrandtl
             :in.model.conductivity;
         const double q=mode==2?0:(k*(in.temperature-in.matching.temperature)-mu*u*u*.5)/depth;
+        const R sealed=contact(in,out);
+        if constexpr(N>1){
+            auto counterflow=out;
+            const R transport=R(.125);
+            counterflow.wallSpeciesFlux[0]=transport;
+            counterflow.wallSpeciesFlux[N-1]=-transport;
+            const double T=out.traceTemperature;
+            const auto h=[&](int j){return coeff[3*j+2]+T*(coeff[3*j]+.5*T*coeff[3*j+1]);};
+            const double delta=.004*transport*(h(N-1)-h(0));
+            near(contact(in,counterflow)-sealed,delta,std::abs(delta)+std::abs(sealed),"counterflow enthalpy");
+        }
         near(out.conductiveHeatFlux,q,k*in.matching.temperature/depth,"wall heat");
         near(out.traction[0],mu*u/depth,mu*180/depth,"traction");
         if(mode==2)near(out.traceTemperature,in.matching.temperature+mu*u*u/(2*k),in.matching.temperature,"recovery temperature");
@@ -138,6 +210,7 @@ template<int N> void permeation(double damkohler=.35){
             near(work->state[i][3],y,1,"profile");
             if(i==0)near(out.traceMassFraction[0],y,1,"trace");
         }
+        contact(in,out);
         near(out.conductiveHeatFlux,0,in.model.conductivity*in.temperature/L,"isothermal flux");
         for(int k=0;k<N;++k){
             near(out.speciesBalanceResidual[k],0,scale,"source balance");

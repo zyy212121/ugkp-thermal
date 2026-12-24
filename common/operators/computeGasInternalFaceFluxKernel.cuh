@@ -52,7 +52,7 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
                     s.gasSpecies.flux[k*s.nFaces+f]=GPU_OPERATOR_R(0);
         return;
     }
-    if constexpr (!UpwindInterior && HasBoundaryHeatPower<GasState>::value && ugkwp::GasStateTraits<GasState>::speciesCount==1)
+    if constexpr (!UpwindInterior && HasBoundaryHeatPower<GasState>::value)
     {
         if (!wallHeat) return;
         const int slot=ugkwp::gasBoundaryLayerFaceSlot(s,f);

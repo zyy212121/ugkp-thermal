@@ -1,6 +1,7 @@
 #pragma once
 #include "MixtureThermo.H"
-#include "GasStateView.H"
+#include "GasBoundaryLayerState.H"
+#include "GasPoreGeometry.H"
 #include "../ParticleWallCoverage.H"
 namespace ugkwp {
 
@@ -21,12 +22,15 @@ template<class State> struct HasBoundaryHeatPower<State,
 template<class State>
 UGKWP_GAS_HD inline bool usesExplicitWallHeat(const State& s, int f)
 {
-    if (!wallUsesContactArea(s, f) || s.riemannBoundaryKind[f] != 2
-        || (s.facePeriodicPair && s.facePeriodicPair[f] >= 0)) return false;
-    if (gasBoundaryLayerFaceSlot(s, f) >= 0)
-        return GasStateTraits<State>::speciesCount == 1 && !mixtureGasActive(s)
-            && s.gasBoundaryLayerModel.config.model == gaswall::BoundaryLayerModel::EquilibriumOde;
-    return true;
+    return wallUsesContactArea(s, f) && s.riemannBoundaryKind[f] == 2
+        && (!s.facePeriodicPair || s.facePeriodicPair[f] < 0);
+}
+
+template<class State,class Real>
+UGKWP_GAS_HD inline Real exposedWallEnergyFlux(const State& s,int face,Real heat)
+{
+    if(gasBoundaryLayerFaceSlot(s,face)<0)return heat;
+    return heat+gasFaceAperture(s,face)*s.gasPhiRhoE[face];
 }
 
 template<class Real>

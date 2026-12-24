@@ -35,7 +35,7 @@ __device__ __forceinline__ void publishLimitedGasWallEnergy(State& s, int f, Rea
         {
             auto& heat = s.boundaryHeatPower[f - s.nInternalFaces];
             if (scale != Real(1)) heat = ugkwp::scaleInventoryFlux(heat, scale);
-            if (ledger) s.wallEnergy.gasWallFlux[f] = heat;
+            if (ledger) s.wallEnergy.gasWallFlux[f] = ugkwp::exposedWallEnergyFlux(s,f,heat);
         }
         else if (ledger)
         {

@@ -101,7 +101,7 @@ UGKWP_GAS_HD inline bool publishGasBoundaryLayerOutput
     candidate.momentumY=-area*(mass*output.traceVelocity[1]+input.pressure*input.normal[1]-output.traction[1]);
     candidate.momentumZ=-area*(mass*output.traceVelocity[2]+input.pressure*input.normal[2]-output.traction[2]);
     Real heat=output.conductiveHeatFlux;
-    if constexpr (Ns==1 && HasBoundaryHeatPower<State>::value)
+    if constexpr (HasBoundaryHeatPower<State>::value)
         if (usesExplicitWallHeat(state,state.gasBoundaryLayerModel.faces[slot])) heat=Real(0);
     candidate.energy=-area*(enthalpy+Real(.5)*mass*speed2+heat
         +input.pressure*normalSweepRate-viscousWork);
