@@ -40,25 +40,27 @@ CHMT_DRY_HD PoreFlux<Ns> poreFaceFlux(const PoreFaceState<Ns>& left,
 {
     PoreFlux<Ns> out;
     out.darcyVelocity=superficialVelocity;
-    PhysicalReal raw[Ns];
-    const PhysicalReal faceDensity=PhysicalReal(.5)*(left.density+right.density);
-    PhysicalReal rawSum=0, maximumDiffusivity=0;
-    for(std::size_t s=0;s<Ns;++s) {
-        if(effectiveDiffusivity[s]>maximumDiffusivity)maximumDiffusivity=effectiveDiffusivity[s];
-        const auto gradient=(right.massFraction[s]-left.massFraction[s])/distance;
-        raw[s]=-faceDensity*effectiveDiffusivity[s]*gradient;
-        rawSum+=raw[s];
-    }
+    if constexpr(Ns>1){
+        PhysicalReal raw[Ns];
+        const PhysicalReal faceDensity=PhysicalReal(.5)*(left.density+right.density);
+        PhysicalReal rawSum=0, maximumDiffusivity=0;
+        for(std::size_t s=0;s<Ns;++s) {
+            if(effectiveDiffusivity[s]>maximumDiffusivity)maximumDiffusivity=effectiveDiffusivity[s];
+            const auto gradient=(right.massFraction[s]-left.massFraction[s])/distance;
+            raw[s]=-faceDensity*effectiveDiffusivity[s]*gradient;
+            rawSum+=raw[s];
+        }
 
-    const PhysicalReal diagonal=faceDensity*maximumDiffusivity/distance;
-    out.diffusionLossLeft=diagonal+(rawSum<0?-rawSum:0);
-    out.diffusionLossRight=diagonal+(rawSum>0?rawSum:0);
-    const auto& correctionDonor=rawSum<=0 ? left : right;
-    if constexpr(Ns==2)out.suctionDiffusionConductance=faceDensity*(
-        correctionDonor.massFraction[0]*effectiveDiffusivity[1]+
-        correctionDonor.massFraction[1]*effectiveDiffusivity[0])/distance;
-    if constexpr(Ns>2)out.suctionDiffusionConductance=out.diffusionLossRight;
-    ugkwp::projectDiffusiveFlux(correctionDonor.massFraction.data(),raw,rawSum,out.diffusion.data());
+        const PhysicalReal diagonal=faceDensity*maximumDiffusivity/distance;
+        out.diffusionLossLeft=diagonal+(rawSum<0?-rawSum:0);
+        out.diffusionLossRight=diagonal+(rawSum>0?rawSum:0);
+        const auto& correctionDonor=rawSum<=0 ? left : right;
+        if constexpr(Ns==2)out.suctionDiffusionConductance=faceDensity*(
+            correctionDonor.massFraction[0]*effectiveDiffusivity[1]+
+            correctionDonor.massFraction[1]*effectiveDiffusivity[0])/distance;
+        else out.suctionDiffusionConductance=out.diffusionLossRight;
+        ugkwp::projectDiffusiveFlux(correctionDonor.massFraction.data(),raw,rawSum,out.diffusion.data());
+    }
     const auto& donor=advectiveDonor?*advectiveDonor:(superficialVelocity>=0?left:right);
     const ThermalReal faceTemperature=ThermalReal(.5)*(left.temperature+right.temperature);
     out.conductionEnergy=-ThermalReal(effectiveConductivity)*(right.temperature-left.temperature)/ThermalReal(distance);

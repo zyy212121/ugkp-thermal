@@ -632,6 +632,22 @@ template<std::size_t N> static void pores() {
         CHECK(std::abs(energy-left.energy)<=32*N*eps*(std::abs(energy)+1.e5));
         CHECK(left.energy==-right.energy);
         CHECK((N==1)==(left.suctionDiffusionConductance==0));
+        CHECK(left.diffusionLossLeft==right.diffusionLossRight);
+        CHECK(left.diffusionLossRight==right.diffusionLossLeft);
+        if constexpr(N==1){
+            CHECK(left.diffusion[0]==0);
+            CHECK(left.diffusionLossLeft==0&&left.diffusionLossRight==0);
+            CHECK(left.species[0]==u*donor.density);
+            auto noDiffusion=poreFaceFlux(a,b,dx,u,std::array<R,1>{},kappa,LinearPoreGas{});
+            CHECK(noDiffusion.energy==left.energy);
+        }else{
+            CHECK(left.diffusionLossLeft>0&&left.diffusionLossRight>0);
+            for(std::size_t k=0;k<N;++k){
+                const L allowance=16*N*eps*std::max(left.diffusionLossLeft,left.diffusionLossRight);
+                CHECK(left.diffusion[k]<=left.diffusionLossLeft*a.massFraction[k]+allowance);
+                CHECK(-left.diffusion[k]<=left.diffusionLossRight*b.massFraction[k]+allowance);
+            }
+        }
         MaterialState<2,N> one{},two{};
         exchangePoreFlux(one,two,left,R(.006),R(1.e-5));
         CHECK(one.energy==-two.energy);
