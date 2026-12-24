@@ -161,6 +161,12 @@ template<class Archive,class Value> void visitVec3Fields(Archive& a,Value& x){
 }
 template<class Archive,class Scalar> void visit(Archive& a,Vector3<Scalar>& x){visitVec3Fields(a,x);}
 template<class Archive,class Scalar> void visit(Archive& a,const Vector3<Scalar>& x){visitVec3Fields(a,x);}
+template<class Archive,class Value> void visitChemistryAuditFields(Archive& a,Value& x){
+    a(x.speciesMassChange);a(x.massResidual);a(x.maximumElementResidual);a(x.energyResidual);
+    a(x.maximumLocalError);a(x.integratedTime);a(x.acceptedSteps);a(x.rejectedSteps);a(x.nonlinearIterations);
+}
+template<class Archive> void visit(Archive& a,ugkwp::ChemistryAudit<PhysicalReal,Ns>& x){visitChemistryAuditFields(a,x);}
+template<class Archive> void visit(Archive& a,const ugkwp::ChemistryAudit<PhysicalReal,Ns>& x){visitChemistryAuditFields(a,x);}
 template<class Archive,class Value> void visitGasQFields(Archive& a,Value& x){
     a(x.mass);
     a(x.momentum);
