@@ -188,9 +188,13 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         const bool reactions=b.physics.enableReactions;
         reconstructCells<<<cells,threads,0,stream>>>(v,s.transport,reactions);
         if(s.transport){
-            prepareState<false><<<cells,threads,0,stream>>>(v,false,false);
-            porePressure<<<cells,threads,0,stream>>>(v);
-            if(faces)transportRates<<<faces,threads,0,stream>>>(v);
+            prepareState<false,true><<<cells,threads,0,stream>>>(v,false,false);
+            if(s.darcy||s.diffusionActive){
+                porePressure<<<cells,threads,0,stream>>>(v);
+                if(faces)transportRates<true><<<faces,threads,0,stream>>>(v);
+            }else if(faces){
+                transportRates<false><<<faces,threads,0,stream>>>(v);
+            }
             for(std::size_t i=1;i<s.colorOffsets.size();++i){
                 const int first=s.colorOffsets[i-1],count=s.colorOffsets[i]-first;
                 massColor<<<blocks(count,threads),threads,0,stream>>>(v,first,count,s.darcy,s.diffusionActive);

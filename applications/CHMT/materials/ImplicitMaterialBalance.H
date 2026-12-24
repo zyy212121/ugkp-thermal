@@ -121,6 +121,7 @@ CHMT_HD inline void applyFaceEnergy(const Face& face,EnergyReal flux,EnergyReal*
 
 struct CellThermal {EnergyReal anchor,minimum,capacity;};
 
+template<bool FluxPredictor=false>
 CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,PhysicalReal temperature,
     Real volume,Real baseVolume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive,
     int cell,const MaterialInventoryCarry* before=nullptr,const MaterialInventoryCarry* after=nullptr){
@@ -134,7 +135,13 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
     q=inventory(mass);
     if(hasThermalExpansion(p.meshMotion.policy)){
         q.porosity=base.porosity;
-        if(hasSurfaceRecession(p.meshMotion.policy)||p.enableReactions){
+        bool dry=!p.enableReactions&&base.porosity==0;
+        for(int k=0;k<Ns&&dry;++k)dry=base.pore[k]==0&&q.pore[k]==0;
+        // A dense, dry predictor has no pore pressure or pore heat inventory.
+        // Its face sweep has not been applied yet, so the old mass and new
+        // volume do not describe a packing state. The post-transfer call
+        // always recomputes the packing with the signed face ledger.
+        if((hasSurfaceRecession(p.meshMotion.policy)||p.enableReactions)&&!(FluxPredictor&&dry)){
             // The material solve sees the recession-only mesh. Change its packing
             // with inventory and cell volume; subsequent dilation transports this porosity.
             Real occupied=0,change=0;
@@ -148,8 +155,6 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
                 change+=((Real(q.condensed[k])-Real(base.condensed[k]))+deltaLow)/density;
             }
             if(!(occupied>0 && baseVolume>0 && volume>0))return "invalid initial condensed or mesh volume";
-            bool dry=!p.enableReactions&&base.porosity==0;
-            for(int k=0;k<Ns&&dry;++k)dry=base.pore[k]==0&&q.pore[k]==0;
             q.porosity=PhysicalReal(transportedPorosity(base.porosity,occupied,change,
                 baseVolume,volume,dry,p.numerics.meshMotion.relativeVolumeTolerance));
         }

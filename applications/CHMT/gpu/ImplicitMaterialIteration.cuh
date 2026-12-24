@@ -138,14 +138,19 @@ __device__ inline void reconstructDryInventory(IterationView v,int c,bool transp
     }
 }
 
-template<bool CorrectDry>
+template<bool CorrectDry,bool FluxPredictor=false>
 __global__ void prepareState(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     if constexpr(CorrectDry)reconstructDryInventory(v,c,transport,reactions);
-    if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
+    if(prepareCell<FluxPredictor>(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
         v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c],c,
         CorrectDry?v.committedCarry+c:nullptr,CorrectDry?v.trialCarry+c:nullptr)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
+    }
+    if constexpr(FluxPredictor){
+        // Pressure recovery will replace this when the porous model is active.
+        v.transport.poreVelocity[c]={};
+        return;
     }
     auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];
     const auto origin=v.referenceTemperature;
@@ -172,13 +177,14 @@ __device__ bool activeFace(const Face& face,const Real* swept){
     return face.right>=0||(swept&&swept[face.geometry]!=0);
 }
 
+template<bool PhysicalTransport>
 __global__ void transportRates(IterationView v){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=v.faceCount||hasFatal(v.diagnostics))return;
     const auto& face=v.faces[f];
     if(!activeFace(face,v.swept))return;
     const int slot=face.geometry;
     v.transport.splitFlux[slot]={};
-    const auto error=materialTransport::face(v.mesh,v.state,*v.physics,v.swept,v.controls->dt,slot,v.transport);
+    const auto error=materialTransport::face<PhysicalTransport>(v.mesh,v.state,*v.physics,v.swept,v.controls->dt,slot,v.transport);
     if(error!=MaterialTransportError::None)fail(v.diagnostics,38522,EntityKind::Face,slot,int(error));
 }
 
@@ -189,7 +195,7 @@ __global__ void massColor(IterationView v,int first,int count,bool darcy,bool di
     auto& metrics=v.faceMetrics[slot];metrics={};
     if(!activeFace(f,v.swept))return;
     PhysicalReal spacing=0,area=0;
-    if(f.right>=0){
+    if(f.right>=0&&(darcy||diffusion)){
         const auto normal=v.mesh.areaVectors[physical];
         const auto distance=v.mesh.neighbour[physical]>=0
             ?v.mesh.cellCentres[f.right]-v.mesh.cellCentres[f.left]

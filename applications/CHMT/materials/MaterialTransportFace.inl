@@ -42,6 +42,7 @@ CHMT_HD inline bool reconstructDarcy(const MaterialMeshView& m,const SolidQ* q,c
     return true;
 }
 
+template<bool PhysicalTransport=true>
 CHMT_HD inline MaterialTransportError face(const MaterialMeshView& m,const SolidQ* q,
     const PhysicsConfig& p,const Real* swept,Real interval,int f,const MaterialTransportWorkspace& w) {
     w.faceDiffusionLossLeft[f]=0;w.faceDiffusionLossRight[f]=0;
@@ -65,7 +66,7 @@ CHMT_HD inline MaterialTransportError face(const MaterialMeshView& m,const Solid
             flux=materialAleFlux(density,1,meshRate);
             if(split)for(int s=0;s<Ns;++s)split->sweptPore[s]=flux.pore[s];
         }
-        if(right>=0){const PhysicalVec3 dx=displacement(m,left,f,right);const PhysicalReal distance=dot(dx,normal);MaterialPrimitive a=w.primitive[left],b=w.primitive[right];
+        if constexpr(PhysicalTransport)if(right>=0){const PhysicalVec3 dx=displacement(m,left,f,right);const PhysicalReal distance=dot(dx,normal);MaterialPrimitive a=w.primitive[left],b=w.primitive[right];
             SolidQ physical;
             PhysicalReal normalPressureGradient=0;
             if(!darcyNormalPressureGradient<false>(dx,normal,b.pressure-a.pressure,
