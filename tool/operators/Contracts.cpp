@@ -1,5 +1,6 @@
 // Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
+#include "../applications/CHMT/materials/dry/PoreTransport.H"
 #include "../applications/CHMT/materials/CondensedPacking.H"
 #include "gasBoundary/Wire.H"
 #include "DiagnosticsHost.H"
@@ -375,6 +376,50 @@ static void parabolic() {
     CHECK(Scheme::activeFraction(R(.75),R(.25))==0);
 }
 
+struct LinearPoreGas {
+    R enthalpy(int k,R t) const {return R(1100+30*k)*t+R(12345*k);}
+};
+
+template<std::size_t N> static void pores() {
+    using namespace chmt::dry;
+    static_assert(std::is_same<R,PhysicalReal>::value,"incorrect material precision");
+    for(int i=0;i<1024;++i){
+        PoreFaceState<N> a{},b{};
+        a.density=R(.25);b.density=R(2.25);
+        a.temperature=R(444);b.temperature=R(2200);
+        const R dx=R(.00025),u=R(i%9-4),kappa=R(.01);
+        std::array<R,N> d{};
+        R sumA=0,sumB=0;
+        for(std::size_t k=0;k<N;++k){
+            sumA+=(a.massFraction[k]=R(1+((i+5)*(k+1))%79));
+            sumB+=(b.massFraction[k]=R(1+((i+1)*(k+3))%121));
+            d[k]=R(1+k)*R(1e-5);
+        }
+        for(std::size_t k=0;k<N;++k){
+            a.massFraction[k]/=sumA;b.massFraction[k]/=sumB;
+        }
+        const auto left=poreFaceFlux(a,b,dx,u,d,kappa,LinearPoreGas{});
+        const auto right=poreFaceFlux(b,a,dx,-u,d,kappa,LinearPoreGas{});
+        L total=0,diff=0,energy=-(L)kappa*(b.temperature-a.temperature)/dx;
+        const auto& donor=u>=0?a:b;
+        for(std::size_t k=0;k<N;++k){
+            total+=left.species[k];diff+=left.diffusion[k];
+            energy+=L(left.advection[k])*LinearPoreGas{}.enthalpy(k,donor.temperature)
+                +L(left.diffusion[k])*LinearPoreGas{}.enthalpy(k,(a.temperature+b.temperature)/2);
+            CHECK(left.species[k]==-right.species[k]&&left.speciesEnergy[k]==-right.speciesEnergy[k]);
+        }
+        CHECK(std::abs(diff)<=4*N*eps);
+        CHECK(std::abs(total-L(u)*donor.density)<=16*N*eps);
+        CHECK(std::abs(energy-left.energy)<=32*N*eps*(std::abs(energy)+1.e5));
+        CHECK(left.energy==-right.energy);
+        CHECK((N==1)==(left.suctionDiffusionConductance==0));
+        MaterialState<2,N> one{},two{};
+        exchangePoreFlux(one,two,left,R(.006),R(1.e-5));
+        CHECK(one.energy==-two.energy);
+        for(std::size_t k=0;k<N;++k)CHECK(one.poreMass[k]==-two.poreMass[k]);
+    }
+}
+
 static void packing() {
     using chmt::implicitMaterial::transportedPorosity;
     for(double v : {1.,1e-5,1e-10,1e-18}){
@@ -393,7 +438,7 @@ static void packing() {
 }
 
 int main() {
-    packing();
+    packing();pores<1>();pores<2>();pores<3>();pores<5>();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
     policy();transport();wall();wallResistance();boundaries();diagnosticBuckets();parabolic();
     std::cout<<" checks="<<checks<<" PASS\n";

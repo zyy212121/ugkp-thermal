@@ -62,9 +62,7 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
     }
     // Mixture-averaged correction velocity. Compute the dependent diffusive
     // flux by closure. Subtracting a common h avoids a large cancelling sum.
-    const int dependent=largestSpecies(massFraction);
-    for(int k=0;k<Ns;++k)flux[k]=std::fma(-massFraction[k],sumRaw,raw[k]);
-    closeSpeciesTotal(flux,dependent,Real(0));
+    projectDiffusiveFlux(massFraction,raw,sumRaw,flux);
     Real energy=0,reference=0;
     for(int k=0;k<Ns;++k) {
         gasThermoDetail::SpeciesValues<Real> values;

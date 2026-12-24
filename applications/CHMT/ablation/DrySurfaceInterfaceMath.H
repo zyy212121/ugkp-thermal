@@ -136,7 +136,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
                 superficial,effectiveDiffusivity,0,dryAdapter::GasCalorics{p});
 
             const PhysicalReal poreSweep=-material.porosity*trial.solidWallSpeed;
-            poreConductance=solidRatio*physical.binaryDiffusionConductance;
+            poreConductance=solidRatio*physical.suctionDiffusionConductance;
             for (int species=0; species<Ns; ++species) {
                 const PhysicalReal poreDensity=material.porosity>0
                     ? in.solid.pore[species]/(material.porosity*in.solidVolume) : 0;

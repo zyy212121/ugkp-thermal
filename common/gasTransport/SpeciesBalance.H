@@ -28,6 +28,22 @@ UGKWP_GAS_HD inline R closeSpeciesTotal(R (&x)[N],int carrier,R total) noexcept
     return value;
 }
 
+// The face chooses the correction composition (interpolated in gas, upwind
+// for the pore correction velocity). The conservative projection is identical.
+template<class R,int N>
+UGKWP_GAS_HD inline void projectDiffusiveFlux(
+    const R* y,const R (&raw)[N],R rawSum,R* flux) noexcept
+{
+    int dependent=N-1;
+    R largest=y[dependent],corrected[N];
+    for(int k=0;k<N;++k){
+        if(y[k]>largest){largest=y[k];dependent=k;}
+        corrected[k]=std::fma(-y[k],rawSum,raw[k]);
+    }
+    closeSpeciesTotal(corrected,dependent,R(0));
+    for(int k=0;k<N;++k)flux[k]=corrected[k];
+}
+
 // Project the gradient onto sum(dY)=0. A single step along that tangent
 // limits *all* slopes. The last ulp protects a trace at the simplex boundary.
 template<class R,int N>
