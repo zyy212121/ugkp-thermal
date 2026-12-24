@@ -67,13 +67,12 @@ struct PhaseBalanceResult
     PhaseBalanceMetrics metrics;
 };
 
-struct InternalFaceUpwindCoefficients
+template<class Real>
+struct FaceUpwindCoefficients
 {
-    scalar ownerDiag;
-    scalar neighbourDiag;
-    scalar upper;
-    scalar lower;
+    Real ownerDiag{},neighbourDiag{},upper{},lower{};
 };
+using InternalFaceUpwindCoefficients=FaceUpwindCoefficients<scalar>;
 
 struct RadiationConservationAssessment
 {
@@ -112,22 +111,12 @@ inline RadiationConservationAssessment assessRadiationConservation
     return result;
 }
 
-inline InternalFaceUpwindCoefficients internalFaceUpwindCoefficients
-(
-    const scalar orientedAreaFlux
-)
+template<class Real>
+inline FaceUpwindCoefficients<Real> internalFaceUpwindCoefficients(Real flux)
 {
-    InternalFaceUpwindCoefficients result{scalar(0), scalar(0), scalar(0), scalar(0)};
-    if (orientedAreaFlux > scalar(0))
-    {
-        result.ownerDiag = orientedAreaFlux;
-        result.lower = -orientedAreaFlux;
-    }
-    else if (orientedAreaFlux < scalar(0))
-    {
-        result.neighbourDiag = -orientedAreaFlux;
-        result.upper = orientedAreaFlux;
-    }
+    FaceUpwindCoefficients<Real> result;
+    if (flux>0) { result.ownerDiag=flux; result.lower=-flux; }
+    else if (flux<0) { result.neighbourDiag=-flux; result.upper=flux; }
     return result;
 }
 

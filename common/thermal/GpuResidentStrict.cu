@@ -1500,13 +1500,15 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->faceCy, nf, "cudaMalloc strict faceCy");
     rc |= allocate(s->faceCz, nf, "cudaMalloc strict faceCz");
     rc |= allocate(s->Sfx, nf, "cudaMalloc strict Sfx");
-    rc |= allocate(s->trackingSfx, nf, "cudaMalloc tracking Sfx");
     rc |= allocate(s->Sfy, nf, "cudaMalloc strict Sfy");
-    rc |= allocate(s->trackingSfy, nf, "cudaMalloc tracking Sfy");
     rc |= allocate(s->Sfz, nf, "cudaMalloc strict Sfz");
-    rc |= allocate(s->trackingSfz, nf, "cudaMalloc tracking Sfz");
     rc |= allocate(s->magSf, nf, "cudaMalloc strict magSf");
-    rc |= allocate(s->trackingMagSf, nf, "cudaMalloc tracking magSf");
+    if(s->particleCapacity>0&&!std::is_same_v<GpuReal,GpuGeometry>){
+        rc |= allocate(s->trackingSfx, nf, "cudaMalloc tracking Sfx");
+        rc |= allocate(s->trackingSfy, nf, "cudaMalloc tracking Sfy");
+        rc |= allocate(s->trackingSfz, nf, "cudaMalloc tracking Sfz");
+        rc |= allocate(s->trackingMagSf, nf, "cudaMalloc tracking magSf");
+    }
     rc |= allocate(s->deltaCoeffs, nf, "cudaMalloc strict deltaCoeffs");
     rc |= allocate(s->faceWeight, nf, "cudaMalloc strict faceWeight");
     rc |= allocate(s->cellLength, nc, "cudaMalloc strict cellLength");
@@ -3387,13 +3389,15 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     rc |= copyToDevice(s->faceCy, faceCy, nf, "cudaMemcpy strict faceCy");
     rc |= copyToDevice(s->faceCz, faceCz, nf, "cudaMemcpy strict faceCz");
     rc |= copyToDevice(s->Sfx, Sfx, nf, "cudaMemcpy strict Sfx");
-    rc |= copyToDevice(s->trackingSfx, Sfx, nf, "cudaMemcpy tracking Sfx");
     rc |= copyToDevice(s->Sfy, Sfy, nf, "cudaMemcpy strict Sfy");
-    rc |= copyToDevice(s->trackingSfy, Sfy, nf, "cudaMemcpy tracking Sfy");
     rc |= copyToDevice(s->Sfz, Sfz, nf, "cudaMemcpy strict Sfz");
-    rc |= copyToDevice(s->trackingSfz, Sfz, nf, "cudaMemcpy tracking Sfz");
     rc |= copyToDevice(s->magSf, magSf, nf, "cudaMemcpy strict magSf");
-    rc |= copyToDevice(s->trackingMagSf, magSf, nf, "cudaMemcpy tracking magSf");
+    if(s->trackingSfx){
+        rc |= copyToDevice(s->trackingSfx, Sfx, nf, "cudaMemcpy tracking Sfx");
+        rc |= copyToDevice(s->trackingSfy, Sfy, nf, "cudaMemcpy tracking Sfy");
+        rc |= copyToDevice(s->trackingSfz, Sfz, nf, "cudaMemcpy tracking Sfz");
+        rc |= copyToDevice(s->trackingMagSf, magSf, nf, "cudaMemcpy tracking magSf");
+    }
     rc |= copyToDevice(s->deltaCoeffs, deltaCoeffs, nf, "cudaMemcpy strict deltaCoeffs");
     rc |= copyToDevice(s->faceWeight, faceWeight, nf, "cudaMemcpy strict faceWeight");
     rc |= copyToDevice(s->cellLength, cellLength, nc, "cudaMemcpy strict cellLength");
@@ -4495,6 +4499,11 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
         gas.faceWeight,gas.deltaCoeffs,gas.gasBoundaryP,gas.gasBoundaryT,gas.gasPhiRho};
     for(const void* field:cells)if(s->nCells && !field){setLastErrorText("missing particle gas cell field");return 1;}
     for(const void* field:faces)if(s->nFaces && !field){setLastErrorText("missing particle gas face field");return 1;}
+    if constexpr(!std::is_same_v<GpuReal,GpuGeometry>){
+        if(s->nFaces&&(!gas.trackingSfx||!gas.trackingSfy||!gas.trackingSfz||!gas.trackingMagSf)){
+            setLastErrorText("missing particle tracking metrics from gas owner");return 1;
+        }
+    }
     if(s->nCellPlanes && !gas.cellFaceId){setLastErrorText("missing particle gas cell face addressing");return 1;}
     if(gas.sstConfigured && (!gas.rhoK||!gas.rhoOmega||!gas.k||!gas.omega||!gas.nut)) {
         setLastErrorText("missing particle gas SST fields");return 1;

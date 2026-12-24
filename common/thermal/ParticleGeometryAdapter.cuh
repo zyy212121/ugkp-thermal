@@ -9,7 +9,6 @@ __global__ void invalidateParticleGeometryDirectory(DeviceState* sp,bool planesC
 }
 
 
-
 #include "GpuParticleRelocation.cuh"
 
 int refreshParticleGeometryMoments(DeviceState* s){
@@ -21,6 +20,11 @@ int refreshParticleGeometryMoments(DeviceState* s){
     if(!code)s->particleGeometryDirty=false;
     return code;
 }
+template<class Scalar> __device__ inline GpuGeometry trackingMetric(
+    const Scalar* field,const GpuGeometry* tracking,int face) {
+    if constexpr(std::is_same_v<Scalar,GpuGeometry>)return field[face];
+    return tracking[face];
+}
 __global__ void refreshParticleTrackingGeometryKernel(DeviceState* sp,
     ugkp::thermal::ParticleTrackingBoundaryView boundary) {
     DeviceState& s=*sp;
@@ -30,7 +34,9 @@ __global__ void refreshParticleTrackingGeometryKernel(DeviceState* sp,
     for(int p=begin;p<end;++p) {
         const int f=s.cellFaceId[p];
         const auto plane=ugkp::thermal::particleTrackingPlane(c,s.faceOwner[f],
-            s.Sfx[f],s.Sfy[f],s.Sfz[f],s.magSf[f],s.faceCx[f],s.faceCy[f],s.faceCz[f],GpuReal(OfSmall));
+            trackingMetric(s.Sfx,s.trackingSfx,f),trackingMetric(s.Sfy,s.trackingSfy,f),
+            trackingMetric(s.Sfz,s.trackingSfz,f),trackingMetric(s.magSf,s.trackingMagSf,f),
+            s.faceCx[f],s.faceCy[f],s.faceCz[f],GpuGeometry(OfSmall));
         s.planeNx[p]=plane.x;s.planeNy[p]=plane.y;s.planeNz[p]=plane.z;s.planeD[p]=plane.d;
         const bool internal=f<s.nInternalFaces;
         const int kind=internal?0:boundary.kind[f];
@@ -69,6 +75,11 @@ namespace ugkp { namespace thermal {
 int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryView& boundary,cudaStream_t stream) {
     auto* s=asState(owner);
     if(validateState(s,"refresh resident particle tracking geometry"))return 1;
+    if constexpr(!std::is_same_v<GpuReal,GpuGeometry>){
+        if(s->nFaces&&(!s->trackingSfx||!s->trackingSfy||!s->trackingSfz||!s->trackingMagSf)){
+            setLastErrorText("particle face geometry is unavailable");return 1;
+        }
+    }
     if(boundary.nFaces!=s->nFaces || (s->nFaces>s->nInternalFaces
        && (!boundary.kind||!boundary.restitution||!boundary.tangential))) {
         setLastErrorText("particle tracking requires matching resident boundary topology/coefficients");return 1;

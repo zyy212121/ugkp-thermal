@@ -31,14 +31,23 @@ namespace Foam
 {
 namespace gpuThermal
 {
+using RadiationField=Field<RadiationReal>;
+using RadiationVector=Vector<RadiationReal>;
+using RadiationVectorField=Field<RadiationVector>;
+inline RadiationVector physicalRadiationVector(const vector& v) {
+    return {RadiationReal(v.x()),RadiationReal(v.y()),RadiationReal(v.z())};
+}
+inline RadiationReal radiationMagnitude(const RadiationVector& v) {
+    return std::sqrt(v.x()*v.x()+v.y()*v.y()+v.z()*v.z());
+}
 
 struct PatchRadiationControls
 {
     word type;
     bool hasSpecifiedTemperature;
-    scalar specifiedTemperatureK;
-    scalar absorptivity;
-    scalar fixedIntensity;
+    RadiationReal specifiedTemperatureK;
+    RadiationReal absorptivity;
+    RadiationReal fixedIntensity;
 };
 
 namespace
@@ -47,7 +56,7 @@ namespace
 (
     const std::string& reason,
     const label iteration = 0,
-    const scalar residual = std::numeric_limits<scalar>::quiet_NaN(),
+    const RadiationReal residual = std::numeric_limits<RadiationReal>::quiet_NaN(),
     const label cell = -1,
     const label patch = -1,
     const label face = -1
@@ -106,14 +115,14 @@ bool readScalarIfPresent
 (
     const dictionary& dict,
     const word& name,
-    scalar& value
+    RadiationReal& value
 )
 {
     if (!dict.found(name))
     {
         return false;
     }
-    value = readScalar(dict.lookup(name));
+    value = RadiationReal(readScalar(dict.lookup(name)));
     return true;
 }
 
@@ -140,7 +149,7 @@ void applyPatchDictionary
 {
     readWordIfPresent(dict, "type", controls.type);
 
-    scalar temperature = controls.specifiedTemperatureK;
+    RadiationReal temperature = controls.specifiedTemperatureK;
     if
     (
         readScalarIfPresent(dict, "T", temperature)
@@ -176,7 +185,7 @@ void validatePatchControls
           + std::string(controls.type.c_str()) + "' on patch '"
           + std::string(patchName.c_str()) + "'",
             0,
-            std::numeric_limits<scalar>::quiet_NaN(),
+            std::numeric_limits<RadiationReal>::quiet_NaN(),
             -1,
             patchI,
             -1
@@ -189,33 +198,33 @@ void buildAngularQuadrature
 (
     const label nTheta,
     const label nPhi,
-    vectorField& directions,
-    scalarField& weights
+    RadiationVectorField& directions,
+    RadiationField& weights
 )
 {
     const label nDirections = nTheta*nPhi;
     directions.setSize(nDirections);
     weights.setSize(nDirections);
 
-    const scalar pi = fourPiConstant()/scalar(4);
-    const scalar deltaTheta = pi/scalar(nTheta);
-    const scalar deltaPhi = scalar(2)*pi/scalar(nPhi);
-    scalar weightSum = 0;
+    const RadiationReal pi = RadiationReal(fourPiConstant())/RadiationReal(4);
+    const RadiationReal deltaTheta = pi/RadiationReal(nTheta);
+    const RadiationReal deltaPhi = RadiationReal(2)*pi/RadiationReal(nPhi);
+    RadiationReal weightSum = 0;
     label directionI = 0;
 
     for (label thetaI = 0; thetaI < nTheta; ++thetaI)
     {
-        const scalar theta = (scalar(thetaI) + scalar(0.5))*deltaTheta;
-        const scalar sinTheta = Foam::sin(theta);
-        const scalar cosTheta = Foam::cos(theta);
+        const RadiationReal theta = (RadiationReal(thetaI) + RadiationReal(0.5))*deltaTheta;
+        const RadiationReal sinTheta = std::sin(theta);
+        const RadiationReal cosTheta = std::cos(theta);
 
         for (label phiI = 0; phiI < nPhi; ++phiI)
         {
-            const scalar phi = (scalar(phiI) + scalar(0.5))*deltaPhi;
-            directions[directionI] = vector
+            const RadiationReal phi = (RadiationReal(phiI) + RadiationReal(0.5))*deltaPhi;
+            directions[directionI] = RadiationVector
             (
-                sinTheta*Foam::cos(phi),
-                sinTheta*Foam::sin(phi),
+                sinTheta*std::cos(phi),
+                sinTheta*std::sin(phi),
                 cosTheta
             );
             weights[directionI] = sinTheta*deltaTheta*deltaPhi;
@@ -226,21 +235,21 @@ void buildAngularQuadrature
 
     forAll(weights, i)
     {
-        weights[i] *= fourPiConstant()/weightSum;
+        weights[i] *= RadiationReal(fourPiConstant())/weightSum;
     }
 }
 
 label nearestDirection
 (
-    const vector& target,
-    const vectorField& directions
+    const RadiationVector& target,
+    const RadiationVectorField& directions
 )
 {
     label best = 0;
-    scalar bestDot = -GREAT;
+    RadiationReal bestDot = -std::numeric_limits<RadiationReal>::max();
     forAll(directions, directionI)
     {
-        const scalar alignment = target & directions[directionI];
+        const RadiationReal alignment = target & directions[directionI];
         if (alignment > bestDot)
         {
             bestDot = alignment;
@@ -263,15 +272,15 @@ public:
     MieDoControls controls;
     boolList isCoupledPatch;
     List<PatchRadiationControls> patchControls;
-    vectorField directions;
-    scalarField weights;
-    List<scalarField> directionInternalFlux;
-    List<scalarField> directionTransportDiagonal;
-    List<List<scalarField>> directionBoundaryFlux;
-    List<scalarField> diffuseDenominator;
-    scalar sourceRelaxation;
-    scalar linearSolverTolerance;
-    scalar linearSolverRelativeTolerance;
+    RadiationVectorField directions;
+    RadiationField weights;
+    List<RadiationField> directionInternalFlux;
+    List<RadiationField> directionTransportDiagonal;
+    List<List<RadiationField>> directionBoundaryFlux;
+    List<RadiationField> diffuseDenominator;
+    RadiationReal sourceRelaxation;
+    RadiationReal linearSolverTolerance;
+    RadiationReal linearSolverRelativeTolerance;
     label linearSolverMaxIterations;
 
     MieDoRadiationSolverData
@@ -292,7 +301,7 @@ public:
         patchControls(mesh.boundary().size()),
         diffuseDenominator(mesh.boundary().size()),
         sourceRelaxation(1),
-        linearSolverTolerance(min(scalar(1e-12),controls.sourceRelativeTolerance*scalar(0.01))),
+        linearSolverTolerance(min(RadiationReal(1e-12),controls.sourceRelativeTolerance*RadiationReal(0.01))),
         linearSolverRelativeTolerance(0),
         linearSolverMaxIterations(1000)
     {
@@ -331,7 +340,7 @@ public:
             const label patchI = coupledPatchIds[coupledI];
             if (patchI < 0 || patchI >= mesh.boundary().size())
             {
-                solveFailure("coupled solid patch id is out of range", 0, scalar(0), -1, patchI, -1);
+                solveFailure("coupled solid patch id is out of range", 0, RadiationReal(0), -1, patchI, -1);
             }
             isCoupledPatch[patchI] = true;
         }
@@ -341,20 +350,20 @@ public:
             "IBoundaryCondition",
             word("diffuseGrey")
         );
-        const scalar defaultAbsorptivity =
-            radiationProperties.lookupOrDefault<scalar>
+        const RadiationReal defaultAbsorptivity =
+            radiationProperties.lookupOrDefault<RadiationReal>
             (
                 "boundaryAbsorptivity",
-                scalar(1)
+                RadiationReal(1)
             );
-        const scalar defaultFixedIntensity =
-            radiationProperties.lookupOrDefault<scalar>("IFixed", scalar(0));
+        const RadiationReal defaultFixedIntensity =
+            radiationProperties.lookupOrDefault<RadiationReal>("IFixed", RadiationReal(0));
 
         PatchRadiationControls defaults
         {
             defaultType,
             false,
-            scalar(0),
+            RadiationReal(0),
             defaultAbsorptivity,
             defaultFixedIntensity
         };
@@ -382,7 +391,7 @@ public:
                 (
                     "unsupported serial fvPatch type '" + std::string(polyType.c_str()) + "'",
                     0,
-                    scalar(0),
+                    RadiationReal(0),
                     -1,
                     patchI,
                     -1
@@ -411,7 +420,7 @@ public:
                 (
                     "coupled solid patch requires diffuseGrey radiation type",
                     0,
-                    scalar(0),
+                    RadiationReal(0),
                     -1,
                     patchI,
                     -1
@@ -436,22 +445,21 @@ public:
         directionBoundaryFlux.setSize(directions.size());
         forAll(directions, directionI)
         {
-            scalarField& internalFlux = directionInternalFlux[directionI];
-            scalarField& transportDiagonal =
+            RadiationField& internalFlux = directionInternalFlux[directionI];
+            RadiationField& transportDiagonal =
                 directionTransportDiagonal[directionI];
-            List<scalarField>& boundaryFlux =
+            List<RadiationField>& boundaryFlux =
                 directionBoundaryFlux[directionI];
             internalFlux.setSize(mesh.nInternalFaces());
-            transportDiagonal.setSize(mesh.nCells(), scalar(0));
+            transportDiagonal.setSize(mesh.nCells(), RadiationReal(0));
             boundaryFlux.setSize(mesh.boundary().size());
 
             forAll(internalFlux, faceI)
             {
-                const scalar orientedAreaFlux =
-                    directions[directionI] & internalAreas[faceI];
+                const RadiationReal orientedAreaFlux =
+                    directions[directionI] & physicalRadiationVector(internalAreas[faceI]);
                 internalFlux[faceI] = orientedAreaFlux;
-                const InternalFaceUpwindCoefficients coefficients =
-                    internalFaceUpwindCoefficients(orientedAreaFlux);
+                const auto coefficients=internalFaceUpwindCoefficients(orientedAreaFlux);
                 transportDiagonal[owner[faceI]] += coefficients.ownerDiag;
                 transportDiagonal[neighbour[faceI]] += coefficients.neighbourDiag;
             }
@@ -465,10 +473,10 @@ public:
                 boundaryFlux[patchI].setSize(faceCells.size());
                 forAll(faceCells, faceI)
                 {
-                    const scalar orientedAreaFlux =
-                        directions[directionI] & faceAreas[faceI];
+                    const RadiationReal orientedAreaFlux =
+                        directions[directionI] & physicalRadiationVector(faceAreas[faceI]);
                     boundaryFlux[patchI][faceI] = orientedAreaFlux;
-                    if (orientedAreaFlux > scalar(0))
+                    if (orientedAreaFlux > RadiationReal(0))
                     {
                         transportDiagonal[faceCells[faceI]] += orientedAreaFlux;
                     }
@@ -479,17 +487,18 @@ public:
         forAll(mesh.boundary(), patchI)
         {
             const vectorField& faceAreas = mesh.Sf().boundaryField()[patchI];
-            diffuseDenominator[patchI].setSize(faceAreas.size(), scalar(0));
+            diffuseDenominator[patchI].setSize(faceAreas.size(), RadiationReal(0));
             forAll(faceAreas, faceI)
             {
-                const scalar areaMagnitude = mag(faceAreas[faceI]);
+                const RadiationVector area = physicalRadiationVector(faceAreas[faceI]);
+                const RadiationReal areaMagnitude = radiationMagnitude(area);
 
-                const vector outwardNormal = faceAreas[faceI]/areaMagnitude;
-                scalar denominator = 0;
+                const RadiationVector outwardNormal = area/areaMagnitude;
+                RadiationReal denominator = 0;
                 forAll(directions, directionI)
                 {
-                    const scalar cosineOut = directions[directionI] & outwardNormal;
-                    if (cosineOut < scalar(0))
+                    const RadiationReal cosineOut = directions[directionI] & outwardNormal;
+                    if (cosineOut < RadiationReal(0))
                     {
                         denominator += weights[directionI]*(-cosineOut);
                     }
@@ -500,7 +509,7 @@ public:
         }
     }
 
-    scalar boundaryTemperature
+    RadiationReal boundaryTemperature
     (
         const MieDoSnapshot& snapshot,
         const label patchI,
@@ -511,10 +520,10 @@ public:
         {
             return patchControls[patchI].specifiedTemperatureK;
         }
-        return snapshot.wallTemperatureK.boundaryField()[patchI][faceI];
+        return RadiationReal(snapshot.wallTemperatureK.boundaryField()[patchI][faceI]);
     }
 
-    scalar boundaryEmissivity
+    RadiationReal boundaryEmissivity
     (
         const MieDoSnapshot& snapshot,
         const label patchI,
@@ -523,7 +532,7 @@ public:
     {
         if (isCoupledPatch[patchI])
         {
-            return snapshot.coupledWallEmissivity[patchI][faceI];
+            return RadiationReal(snapshot.coupledWallEmissivity[patchI][faceI]);
         }
         return patchControls[patchI].absorptivity;
     }
@@ -553,7 +562,7 @@ public:
                 snapshot.wallTemperatureK.boundaryField()[patchI];
             if (temperature.size() < mesh.boundary()[patchI].size())
             {
-                solveFailure("wall-temperature patch size mismatch", 0, scalar(0), -1, patchI, -1);
+                solveFailure("wall-temperature patch size mismatch", 0, RadiationReal(0), -1, patchI, -1);
             }
 
             if (isCoupledPatch[patchI])
@@ -561,7 +570,7 @@ public:
                 const scalarField& emissivity = snapshot.coupledWallEmissivity[patchI];
                 if (emissivity.size() < mesh.boundary()[patchI].size())
                 {
-                    solveFailure("coupled-wall emissivity patch size mismatch", 0, scalar(0), -1, patchI, -1);
+                    solveFailure("coupled-wall emissivity patch size mismatch", 0, RadiationReal(0), -1, patchI, -1);
                 }
 
             }
@@ -583,8 +592,8 @@ ugkp::gpu::RadiationGeometry radiationGeometry(const MieDoRadiationSolverData& d
     forAll(mesh.cells(),cellI){for(const label face:mesh.cells()[cellI])if(face<mesh.nInternalFaces())result.cellFaces.push_back(face);
         result.cellOffsets.push_back(result.cellFaces.size());}
     forAll(mesh.V(),cellI)result.volume.push_back(mesh.V()[cellI]);
-    for(const scalar weight:data.weights)result.weights.push_back(weight);
-    for(const vector& a:data.directions)for(const vector& b:data.directions)result.directionCosines.push_back(max(scalar(-1),min(scalar(1),a&b)));
+    for(const RadiationReal weight:data.weights)result.weights.push_back(weight);
+    for(const RadiationVector& a:data.directions)for(const RadiationVector& b:data.directions)result.directionCosines.push_back(max(RadiationReal(-1),min(RadiationReal(1),a&b)));
     forAll(mesh.boundary(),patchI){const word& type=data.patchControls[patchI].type;
         RadiationBoundary kind=RadiationBoundary::Diffuse;
         if(isSpecularType(type))kind=RadiationBoundary::Specular;
@@ -593,19 +602,20 @@ ugkp::gpu::RadiationGeometry radiationGeometry(const MieDoRadiationSolverData& d
         else if(type=="blackBody"||type=="black")kind=RadiationBoundary::Black;
         forAll(mesh.boundary()[patchI],faceI){
             result.boundaryOwner.push_back(mesh.boundary()[patchI].faceCells()[faceI]);result.boundaryPatch.push_back(patchI);result.boundaryFace.push_back(faceI);
-            result.boundaryType.push_back(kind);result.boundaryArea.push_back(mag(mesh.Sf().boundaryField()[patchI][faceI]));
+            result.boundaryType.push_back(kind);result.boundaryArea.push_back(radiationMagnitude(physicalRadiationVector(mesh.Sf().boundaryField()[patchI][faceI])));
             result.diffuseDenominator.push_back(data.diffuseDenominator[patchI][faceI]);result.fixedIntensity.push_back(data.patchControls[patchI].fixedIntensity);
         }
     }
     {const auto numbering=ugkp::gpu::foamBoundaryNumbering(mesh);result.boundarySlot=numbering.slot;result.meshBoundaryFace=numbering.mesh;}
-    std::vector<std::array<double,3>> angularDirections;
-    for(const vector& v:data.directions)angularDirections.push_back({v.x(),v.y(),v.z()});
+    std::vector<std::array<RadiationReal,3>> angularDirections;
+    std::vector<RadiationReal> angularWeights(data.weights.begin(),data.weights.end());
+    for(const RadiationVector& v:data.directions)angularDirections.push_back({v.x(),v.y(),v.z()});
     std::vector<std::vector<std::vector<ugkp::gpu::ReflectionEntry>>> reflection;
     int boundaryIndex=0;
     forAll(mesh.boundary(),patchI)forAll(mesh.boundary()[patchI],faceI){
-        const vector area=mesh.Sf().boundaryField()[patchI][faceI],normal=area/mag(area);
+        const RadiationVector area=physicalRadiationVector(mesh.Sf().boundaryField()[patchI][faceI]),normal=area/radiationMagnitude(area);
         if(result.boundaryType[boundaryIndex++]==RadiationBoundary::Specular)
-            reflection.push_back(ugkp::gpu::specularReflection(angularDirections,result.weights,{normal.x(),normal.y(),normal.z()}));
+            reflection.push_back(ugkp::gpu::specularReflection(angularDirections,angularWeights,{normal.x(),normal.y(),normal.z()}));
         else reflection.emplace_back(data.directions.size());
     }
     result.reflectionOffsets.push_back(0);
@@ -614,15 +624,15 @@ ugkp::gpu::RadiationGeometry radiationGeometry(const MieDoRadiationSolverData& d
         result.reflectionOffsets.push_back(result.reflectionDonors.size());
     }
     forAll(data.directions,directionI){
-        for(const scalar flux:data.directionInternalFlux[directionI])result.internalFlux.push_back(flux);
-        for(const scalar diagonal:data.directionTransportDiagonal[directionI])result.transportDiagonal.push_back(diagonal);
+        for(const RadiationReal flux:data.directionInternalFlux[directionI])result.internalFlux.push_back(flux);
+        for(const RadiationReal diagonal:data.directionTransportDiagonal[directionI])result.transportDiagonal.push_back(diagonal);
         forAll(mesh.boundary(),patchI)forAll(mesh.boundary()[patchI],faceI){
-            const vector area=mesh.Sf().boundaryField()[patchI][faceI];
+            const RadiationVector area=physicalRadiationVector(mesh.Sf().boundaryField()[patchI][faceI]);
             result.boundaryFlux.push_back(data.directionBoundaryFlux[directionI][patchI][faceI]);
-            result.boundaryCosine.push_back(data.directions[directionI]&(area/mag(area)));
-            const vector normal=area/max(mag(area),VSMALL);
-            vector reflected=data.directions[directionI]-scalar(2)*(data.directions[directionI]&normal)*normal;
-            const scalar magnitude=mag(reflected);if(magnitude>VSMALL)reflected/=magnitude;
+            result.boundaryCosine.push_back(data.directions[directionI]&(area/radiationMagnitude(area)));
+            const RadiationVector normal=area/std::max(radiationMagnitude(area),std::numeric_limits<RadiationReal>::min());
+            RadiationVector reflected=data.directions[directionI]-RadiationReal(2)*(data.directions[directionI]&normal)*normal;
+            const RadiationReal magnitude=radiationMagnitude(reflected);if(magnitude>std::numeric_limits<RadiationReal>::min())reflected/=magnitude;
             result.reflectedDirection.push_back(nearestDirection(reflected,data.directions));
         }
     }
@@ -633,7 +643,7 @@ ugkp::gpu::RadiationControls radiationControls(const MieDoRadiationSolverData& d
     ugkp::gpu::RadiationControls result;
     result.activeEpsilonMinimum=data.controls.radiationActiveEpsilonMin;result.phaseTolerance=data.controls.phaseBalanceTolerance;
     result.sourceTolerance=data.controls.sourceRelativeTolerance;result.linearTolerance=data.linearSolverTolerance;
-    result.linearRelativeTolerance=data.linearSolverRelativeTolerance;result.sourceRelaxation=data.sourceRelaxation;result.small=SMALL;
+    result.linearRelativeTolerance=data.linearSolverRelativeTolerance;result.sourceRelaxation=data.sourceRelaxation;result.small=RadiationReal(SMALL);
     result.phaseIterations=data.controls.maxPhaseBalanceIterations;result.sourceIterations=data.controls.maxSourceIterations;result.linearIterations=data.linearSolverMaxIterations;
     result.maximumConcurrentAngles=min(max(data.controls.angleParallelThreads,label(1)),max(data.directions.size(),label(1)));
     result.parallelAngles=result.maximumConcurrentAngles>1;
@@ -695,10 +705,10 @@ MieDoResult publishedRadiationResult(const fvMesh& mesh,MieDoRadiationWorkspaceD
     copyRadiationField(output.incident,result.incidentRadiationG_Wm2);copyRadiationField(output.power,result.particlePowerDensityWm3);
     result.boundaryQrOutwardWm2.setSize(mesh.boundary().size());result.integratedParticlePowerW=0;result.integratedBoundaryPowerW=0;
     result.sourceIterations=output.sourceIterations;result.angleThreadsUsed=1;
-    forAll(result.particlePowerDensityWm3,cellI)result.integratedParticlePowerW+=result.particlePowerDensityWm3[cellI]*mesh.V()[cellI];
+    forAll(result.particlePowerDensityWm3,cellI)result.integratedParticlePowerW+=output.power[cellI]*RadiationReal(mesh.V()[cellI]);
     std::size_t index=0;
     forAll(mesh.boundary(),patchI){auto& values=result.boundaryQrOutwardWm2[patchI];values.setSize(mesh.boundary()[patchI].size());
-        forAll(values,faceI){values[faceI]=output.boundaryFlux[index++];result.integratedBoundaryPowerW+=values[faceI]*mag(mesh.Sf().boundaryField()[patchI][faceI]);}}
+        forAll(values,faceI){values[faceI]=output.boundaryFlux[index++];result.integratedBoundaryPowerW+=RadiationReal(values[faceI])*radiationMagnitude(physicalRadiationVector(mesh.Sf().boundaryField()[patchI][faceI]));}}
     result.conservationResidualW=result.integratedParticlePowerW+result.integratedBoundaryPowerW;
     return result;
 }
