@@ -1,49 +1,3 @@
-template<bool AlgebraicWall,class GasState>
-__device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
-(
-    const GasState& s, int f, int owner, int neighbour
-)
-{
-    using R=GPU_OPERATOR_REAL;
-    const int kind=neighbour>=0 ? 0 : s.riemannBoundaryKind[f];
-    if (kind==1 || kind==3 || kind==4) return R(0);
-    const int right=neighbour>=0 ? neighbour : owner;
-    const R w=neighbour>=0 ? clampRange(s.faceWeight[f],R(0),R(1)) : R(1);
-    R cpL=s.gasCp, cpR=s.gasCp, cvL=cpL-s.Rgas, cvR=cvL;
-    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount>0) {
-        if (ugkwp::mixtureGasActive(s)) {
-            cpL=s.gasSpecies.heatCapacity[owner];
-            cpR=s.gasSpecies.heatCapacity[right];
-            cvL=cpL-s.gasSpecies.gasConstant[owner];
-            cvR=cpR-s.gasSpecies.gasConstant[right];
-        }
-    }
-    const R mu=ugkwp::gasFaceMolecularViscosity(s,f,owner,neighbour);
-    const R lambda=gasFaceMolecularConductivity(s,f,owner,neighbour,mu);
-    R sigma=0;
-    ugkwp::transport::EddyTransport<R> eddy{};
-    if (s.sstConfigured) {
-        if(kind!=2){
-            eddy=ugkwp::transport::interpolateEddy<R>(w,s.rho[owner]*s.nut[owner],
-                s.rho[right]*s.nut[right],cpL,cpR,s.turbulentPrandtl);
-        }else if constexpr(AlgebraicWall){
-            const auto wall=evaluateCompressibleSstWallFace(s,f,owner,mu);
-            if(!wall.valid)return ugkwp::gasThermoDetail::invalidValue<R>();
-            eddy={wall.dynamicViscosity,fmax(wall.excessConductivity,R(0))};
-        }
-        const auto& p=s.sstCoefficients;
-        sigma=fmax(fmax(p.alphaK1,p.alphaK2),fmax(p.alphaOmega1,p.alphaOmega2));
-    }
-    const R diagonal=ugkwp::transport::conductance<R>(mu,lambda,eddy,fmin(cvL,cvR),
-        sigma,s.magSf[f],s.deltaCoeffs[f]);
-    if (!(cvL>0 && cvR>0 && mu>=0 && lambda>=0 && eddy.viscosity>=0 &&
-        eddy.conductivity>=0 && diagonal>=0) || !ugkwp::gasFinite(diagonal)) {
-        ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidThermodynamics);
-        return ugkwp::gasThermoDetail::invalidValue<R>();
-    }
-    return diagonal;
-}
-
 template<class GasState, bool WithDiffusion=false, bool AlgebraicWall=false>
 __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false,
     GPU_OPERATOR_REAL* internalEdge=nullptr,const int* pureSpecies=nullptr)
@@ -158,12 +112,15 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
     if constexpr (WithDiffusion) {
         using R=GPU_OPERATOR_REAL;
         const int other=coupledFaceNeighbour(s,f);
-        const R g=gasDiffusiveConductance<AlgebraicWall>(s,f,own,other);
+        const int kind=other>=0?0:s.riemannBoundaryKind[f];
+        const R g=(kind==1 || kind==3 || kind==4) ? R(0) :
+            gasDiffusiveConductance<AlgebraicWall>(s,f,own,other,
+                ugkwp::gasFaceMolecularViscosity(s,f,own,other));
         R species=0;
         constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
         if constexpr(N>1){
             const bool zero=f<s.nInternalFaces&&ugkwp::PureSpeciesStencil::matches(pureSpecies,own,other);
-            if(!zero&&ugkwp::speciesDiffusionActive(s,f,other,other>=0?0:s.riemannBoundaryKind[f],true)){
+            if(!zero&&ugkwp::speciesDiffusionActive(s,f,other,kind,true)){
                 R D[N],rho,nut,T;
                 ugkwp::gasFaceSpeciesTransportProperties(s,f,own,other,left,right,true,D,rho,nut,T);
                 species=ugkwp::transport::speciesMobilityBound(D,rho,nut,

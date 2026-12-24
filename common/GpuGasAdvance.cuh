@@ -233,7 +233,12 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             setLastError("computeSstGradientsKernel launch", err);
             return 1;
         }
-        computeSstFaceFluxKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>(s->deviceState);
+        using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
+        if(s->transportPolicy.parabolicCorrection && !gradientsReady)
+            computeSstFaceFluxKernel<Cell,true><<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(
+                s->deviceState,s->transportScratch.edge);
+        else
+            computeSstFaceFluxKernel<Cell><<<faceGrid,faceBlock,0,s->gasCaptureStream>>>(s->deviceState);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
@@ -258,7 +263,6 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             err=parabolic::correct(s,dt,gradientsReady);
             if(err!=cudaSuccess){setLastError("parabolic transport correction",err);return 1;}
         }
-        using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
         if (s->transportPolicy.limitSstOutflow)
         {
             applySstFluxAndSourceKernel<Cell,SstSweep::Budget><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(

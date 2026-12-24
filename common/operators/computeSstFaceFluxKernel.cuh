@@ -65,8 +65,10 @@ __device__ void sstInternalRhoDiffusivities
        *(nuNei + ugkwp::sstAlphaOmega(s.sstF1[nei], s.sstCoefficients)*s.nut[nei]);
 }
 
-template<class GasState>
-__global__ void computeSstFaceFluxKernel(GasState* sp)
+#include "GasDiffusiveConductance.cuh"
+
+template<class GasState,bool PublishConductance=false>
+__global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nullptr)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;
@@ -130,6 +132,9 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
       ? ownerWeight*s.sstF1[own] + (GPU_OPERATOR_R(1.0) - ownerWeight)*s.sstF1[nei]
       : s.sstF1[own];
     const GPU_OPERATOR_REAL molecularViscosity = ugkwp::gasFaceMolecularViscosity(s,f,own,nei);
+    if constexpr(PublishConductance)
+        if(f<s.nInternalFaces)
+            edge[f]=gasDiffusiveConductance<false>(s,f,own,nei,molecularViscosity);
     GPU_OPERATOR_REAL nutFace = nei >= 0
       ? ownerWeight*s.nut[own] + (GPU_OPERATOR_R(1.0) - ownerWeight)*s.nut[nei]
       : s.nut[own];

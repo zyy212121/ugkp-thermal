@@ -4,18 +4,6 @@ using Scheme=ugkwp::transport::DefectScheme<R>;
 using Work=ugkwp::transport::DefectView<R>;
 using Increment=ugkwp::transport::SpecificIncrement<R>;
 
-template<class Cell> __global__ void refreshEdges(Cell* sp,Work w) {
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    auto& s=*sp;
-    const int f=blockIdx.x*blockDim.x+threadIdx.x;
-    if(f>=s.nInternalFaces)return;
-    const int i=s.faceOwner[f],j=s.faceNeighbour[f];
-    if(i<0 || i>=s.nCells || j<0 || j>=s.nCells) {
-        gasStencilIndexFailure(s,i,i<0||i>=s.nCells?i:j,30021);return;
-    }
-    w.edge[f]=gasDiffusiveConductance<false>(s,f,i,j);
-}
-
 __device__ inline void addCell(Work w,int c) {
     if(!atomicCAS(w.marked+c,0,1))w.cells[atomicAdd(w.count,1)]=c;
 }
@@ -251,7 +239,7 @@ cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
     const auto w=s->transportScratch;
     if(!w.count || !w.branch || w.gridLimit<=0)return cudaErrorInvalidDevicePointer;
     const auto stream=s->gasCaptureStream;
-    const int block=s->fixedCellBlockThreads,faceBlock=s->fixedFaceBlockThreads;
+    const int block=s->fixedCellBlockThreads;
     const int cells=(s->nCells+block-1)/block;
     const int active=cells<w.gridLimit?cells:w.gridLimit;
     const bool adaptive=s->transportPolicy.diffusionWeight>0;
@@ -261,8 +249,6 @@ cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
         activate<std::remove_pointer_t<decltype(s->deviceState)>,true><<<cells,block,0,stream>>>(
             s->deviceState,w,dt,adaptive);
     else {
-        if(s->nInternalFaces)
-            refreshEdges<<<(s->nInternalFaces+faceBlock-1)/faceBlock,faceBlock,0,stream>>>(s->deviceState,w);
         activate<std::remove_pointer_t<decltype(s->deviceState)>,false><<<cells,block,0,stream>>>(
             s->deviceState,w,dt,adaptive);
     }
