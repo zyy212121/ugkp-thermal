@@ -44,7 +44,7 @@ IterationView view(MaterialBackend& b){
     auto& s=b.implicit;auto transport=b.workspace();transport.splitFlux=s.splitFlux.data();
     return {b.mesh(),transport,b.devicePhysics.data(),b.initial.data(),b.next.data(),b.initialVolumes.data(),s.swept.data(),
         s.nativeVolume.data(),s.exchange.data(),s.mechanicalFraction.data(),s.committedCarry.data(),s.trialCarry.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
-        int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
+        int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.transfers.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.temperatureOffsetLow.data(),s.solutionLow.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
         s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
         s.cellMetrics.data(),s.faceMetrics.data(),s.controls.data(),s.report.data(),b.diagnostics.device()};
@@ -94,7 +94,7 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
     const int threads=ugkp::gpu::workPlan().materialBlockThreads;
     const int count=std::max(cells,int(s.face.size()));
     if(!b.upload(s.nativeVolume,volumes)||!b.allocate(s.fixedMass,cells)||!b.allocate(s.mass,cells)
-        ||!b.allocate(s.extents,cells)||!b.allocate(s.fixedEnergy,cells)||!b.allocate(s.target,cells)
+        ||!b.allocate(s.transfers,cells)||!b.allocate(s.fixedEnergy,cells)||!b.allocate(s.target,cells)
         ||!b.allocate(s.conducted,cells)||!b.allocate(s.temperature,cells)||!b.allocate(s.temperatureOffset,cells)
         ||!b.allocate(s.temperatureOffsetLow,cells)||!b.allocate(s.solutionLow,cells)
         ||!b.allocate(s.conservativeOffset,cells)||!b.allocate(s.referenceEnergy,cells)||!b.allocate(s.storageChange,cells)
@@ -137,7 +137,7 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(m.cellFaceOffsets);signature.add(m.cellFaces);signature.add(m.cellFaceSigns);
     signature.add(w.primitive);signature.add(w.pressureGradient);signature.add(w.poreVelocity);
     signature.add(w.gradientSensitivity);signature.add(w.faceFlux);signature.add(w.faceDiffusionLossLeft);signature.add(w.faceDiffusionLossRight);
-    signature.add(s.nativeVolume.data());signature.add(s.fixedMass.data());signature.add(s.mass.data());signature.add(s.extents.data());
+    signature.add(s.nativeVolume.data());signature.add(s.fixedMass.data());signature.add(s.mass.data());signature.add(s.transfers.data());
     signature.add(s.fixedEnergy.data());signature.add(s.target.data());signature.add(s.conducted.data());signature.add(s.temperature.data());
     signature.add(s.referenceTemperature);signature.add(s.temperatureOffset.data());signature.add(s.temperatureOffsetLow.data());signature.add(s.solutionLow.data());signature.add(s.conservativeOffset.data());
     signature.add(s.referenceEnergy.data());signature.add(s.storageChange.data());

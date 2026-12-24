@@ -55,8 +55,11 @@ struct ImplicitWindowStorage {
     Buffer<Real> swept;
     Buffer<PhysicalReal> nativeVolume;
     Buffer<implicitMaterial::Amount> fixedMass,mass;
-    struct Extents {PhysicalReal values[Nr]{};};
-    Buffer<Extents> extents;
+    struct CellTransfers {
+        PhysicalReal extents[Nr]{};
+        implicitMaterial::DenseSweep sweep{};
+    };
+    Buffer<CellTransfers> transfers;
     Buffer<EnergyReal> fixedEnergy,target,conducted;
     Buffer<PhysicalReal> temperature,temperatureOffset,temperatureOffsetLow,solutionLow;
     Buffer<implicitMaterial::CaloricOffset> conservativeOffset;

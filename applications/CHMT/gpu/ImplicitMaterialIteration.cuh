@@ -23,7 +23,7 @@ struct IterationView {
     int faceCount;
     Amount* fixedMass;
     Amount* mass;
-    ImplicitWindowStorage::Extents* extents;
+    ImplicitWindowStorage::CellTransfers* transfers;
     EnergyReal* fixedEnergy;
     EnergyReal* target;
     EnergyReal* conducted;
@@ -81,7 +81,7 @@ __global__ void startCells(IterationView v){
     }
     v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=offset.shifted(origin).high;
     v.temperatureOffset[c]=offset.high;v.temperatureOffsetLow[c]=offset.low;v.conservativeOffset[c]=offset;
-    v.extents[c]={};v.conducted[c]=0;
+    v.transfers[c]={};v.conducted[c]=0;
 }
 
 __global__ void clearFaces(Face* faces,int n,const ImplicitWindowReport* report){
@@ -115,7 +115,11 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
         }
     }
     if(reactions)for(int r=0;r<v.physics->nReactions;++r)
-        applyExtent(mass,v.physics->reactions[r],r,v.extents[c].values[r]);
+        applyExtent(mass,v.physics->reactions[r],r,v.transfers[c].extents[r]);
+    // The existing face coloring gives each cell a single writer per
+    // color. Accumulate accepted volumes with mass, without atomics or
+    // another face gather, and reset between nonlinear trials.
+    if(transport)v.transfers[c].sweep={};
     v.mass[c]=mass;v.cellMetrics[c]={};
 }
 
@@ -129,7 +133,7 @@ __device__ inline void reconstructDryInventory(IterationView v,int c,bool transp
         for(int k=0;k<Nc;++k)delta[k]+=f.left==c?-Real(f.transfer[k]):Real(f.transfer[k]);
     }
     if(reactions)for(int r=0;r<v.physics->nReactions;++r)
-        for(int k=0;k<Nc;++k)delta[k]+=Real(v.extents[c].values[r])*v.physics->reactions[r].condensedNu[k];
+        for(int k=0;k<Nc;++k)delta[k]+=Real(v.transfers[c].extents[r])*v.physics->reactions[r].condensedNu[k];
     for(int k=0;k<Nc;++k){
         const Real before=v.base[c].condensed[k];
         const auto rounded=PhysicalReal(before+delta[k]);
@@ -144,7 +148,7 @@ __global__ void prepareState(IterationView v,bool transport,bool reactions){
     if constexpr(CorrectDry)reconstructDryInventory(v,c,transport,reactions);
     if(prepareCell<FluxPredictor>(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
         v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c],c,
-        CorrectDry?v.committedCarry+c:nullptr,CorrectDry?v.trialCarry+c:nullptr)){
+        CorrectDry?v.committedCarry+c:nullptr,CorrectDry?v.trialCarry+c:nullptr,v.transfers[c].sweep)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
     }
     if constexpr(FluxPredictor){
@@ -206,13 +210,14 @@ __global__ void massColor(IterationView v,int first,int count,bool darcy,bool di
     if(updateMass(f,v.mass[f.left],f.right>=0?&v.mass[f.right]:nullptr,v.mesh.volumes,*v.physics,
         v.transport.primitive,v.transport.faceFlux[physical],v.transport.splitFlux[physical],
         v.transport.faceDiffusionLossLeft[physical]+v.transport.faceDiffusionLossRight[physical],spacing,area,
-        v.swept?PhysicalReal(v.swept[physical]):PhysicalReal(0),v.controls->dt,darcy,diffusion,metrics.mass))
+        v.swept?v.swept[physical]:Real(0),v.controls->dt,darcy,diffusion,metrics.mass,
+        v.transfers[f.left].sweep,f.right>=0?&v.transfers[f.right].sweep:nullptr))
         fail(v.diagnostics,38523,EntityKind::Face,physical);
 }
 
 __global__ void reactCells(IterationView v){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    if(!constitutive::updateReactions(v.mass[c],v.extents[c].values,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
+    if(!constitutive::updateReactions(v.mass[c],v.transfers[c].extents,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
         *v.physics,v.controls->dt,v.cellMetrics[c].mass))
         fail(v.diagnostics,38524,EntityKind::Cell,c);
 }

@@ -457,6 +457,17 @@ static void packing() {
                 CHECK(transportedPorosity(0,v,delta,v,next,true,0)!=0);
             }
         }
+        for(double sign:{-1.,1.}){
+            const double sweep=sign*v*.075,transfer=sweep*.84;
+            chmt::implicitMaterial::DenseSweep dense,partial;
+            dense.add(transfer,transfer,sweep);
+            partial.add(.8*transfer,transfer,sweep);
+            CHECK(transportedPorosity(0,v*.97,transfer,v,v+sweep,true,1e-10,dense)==0);
+            CHECK(transportedPorosity(0,v*.97,transfer,v,v+sweep,false,1e-10,dense)!=0);
+            CHECK(transportedPorosity(0,v*.97,transfer,v,v+sweep*1.01,true,1e-10,dense)!=0);
+            CHECK(transportedPorosity(0,v*.97,.8*transfer,v,v+sweep,true,1e-10,partial)!=0);
+            CHECK(transportedPorosity(0,v*.97,transfer-.01*v*.97,v,v+sweep-.01*v,true,1e-10,dense)==0);
+        }
         CHECK(transportedPorosity(0,v,v*.001,v,v,true,1.e-10)<0);
         CHECK(transportedPorosity(0,v,-v*.001,v,v,true,1.)>0);
         CHECK(std::abs(transportedPorosity(.2,v,-v*.125,v,v,false,1e-10)-.3)<1e-14);

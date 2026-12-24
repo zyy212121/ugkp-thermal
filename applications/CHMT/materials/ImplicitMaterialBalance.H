@@ -124,7 +124,7 @@ struct CellThermal {EnergyReal anchor,minimum,capacity;};
 template<bool FluxPredictor=false>
 CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,PhysicalReal temperature,
     Real volume,Real baseVolume,const PhysicsConfig& p,const SolidQ& base,SolidQ& q,MaterialCaloric& caloric,MaterialPrimitive& primitive,
-    int cell,const MaterialInventoryCarry* before=nullptr,const MaterialInventoryCarry* after=nullptr){
+    int cell,const MaterialInventoryCarry* before=nullptr,const MaterialInventoryCarry* after=nullptr,DenseSweep sweep={}){
     for(int k=0;k<components;++k){
         if(!finite(mass[k])||mass[k]<-maxValue(p.tolerances.absoluteMass,
             PhysicalReal(32)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(initial[k]))){
@@ -156,7 +156,7 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
             }
             if(!(occupied>0 && baseVolume>0 && volume>0))return "invalid initial condensed or mesh volume";
             q.porosity=PhysicalReal(transportedPorosity(base.porosity,occupied,change,
-                baseVolume,volume,dry,p.numerics.meshMotion.relativeVolumeTolerance));
+                baseVolume,volume,dry,p.numerics.meshMotion.relativeVolumeTolerance,sweep));
         }
     }
     bool numerical=true;
@@ -175,11 +175,11 @@ CHMT_HD inline const char* prepareCell(Amount mass,const Amount& initial,Physica
 
 CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const Real* volumes,
     const PhysicsConfig& p,const MaterialPrimitive* primitive,const SolidQ& flux,const MaterialFaceTransport& split,
-    PhysicalReal diffusionLoss,PhysicalReal spacing,PhysicalReal area,PhysicalReal ale,PhysicalReal dt,
-    bool darcy,bool diffusion,PhysicalReal& residual){
+    PhysicalReal diffusionLoss,PhysicalReal spacing,PhysicalReal area,Real ale,PhysicalReal dt,
+    bool darcy,bool diffusion,PhysicalReal& residual,DenseSweep& leftSweep,DenseSweep* rightSweep){
     f.sweptFromLeft=ale<=0||!right;
     const int sweptDonor=f.sweptFromLeft?f.left:f.right;
-    const PhysicalReal aleSensitivity=absValue(ale)/PhysicalReal(volumes[sweptDonor]);
+    const PhysicalReal aleSensitivity=absValue(PhysicalReal(ale))/PhysicalReal(volumes[sweptDonor]);
     f.sweptTemperatureOffset=ale!=0?split.sweptTemperature-EnergyReal(primitive[sweptDonor].temperature):EnergyReal(0);
     f.darcyFromLeft=split.darcyFromLeft;
     if(right){
@@ -237,6 +237,22 @@ CHMT_HD inline const char* updateMass(Face& f,Amount& left,Amount* right,const R
         left[k]-=delta;
         if(right)(*right)[k]+=delta;
         f.transfer[k]+=delta;
+    }
+    if(ale!=0&&!p.enableReactions&&hasThermalExpansion(p.meshMotion.policy)
+        &&hasSurfaceRecession(p.meshMotion.policy)&&primitive[sweptDonor].porosity==0){
+        // Condensed matter crosses this face only by mesh motion. The
+        // unmodified flux is its donor density times the signed sweep.
+        Real target=0,actual=0;
+        for(int k=0;k<Nc;++k){
+            const PhysicalReal desired=dt*flux.condensed[k];
+            if(desired==0&&f.transfer[k]==0)continue;
+            const Real rho=p.condensed[k].rho;
+            if(!(rho>0))return "invalid swept material reference density";
+            target+=Real(desired)/rho;
+            actual+=Real(f.transfer[k])/rho;
+        }
+        leftSweep.add(-actual,-target,ale);
+        if(rightSweep)rightSweep->add(actual,target,-ale);
     }
     for(int s=0;s<Ns;++s){
         if(!right||(!darcy&&!diffusion))f.sweptPore[s]=f.transfer[Nc+s];
