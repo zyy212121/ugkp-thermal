@@ -1,4 +1,5 @@
 #include "PolyhedralGeometry.H"
+#include "WallDistanceSearch.cuh"
 #include "HarmonicSweepCorrection.H"
 #include "WorkPlan.H"
 #include "WarpReduction.cuh"
@@ -26,7 +27,6 @@
 #include <stdexcept>
 #include <string>
 namespace ugkp { namespace gpu { namespace geometry { namespace {
-void checked(cudaError_t status){if(status!=cudaSuccess)throw std::runtime_error(std::string("CUDA polyhedral geometry: ")+cudaGetErrorString(status));}
 template<class Stage,class Input,class... Args>
 void launchStageGraph(cudaGraphExec_t& executable,Stage& stage,Input* input,cudaStream_t stream,Args... args){
     if(!executable){
@@ -40,15 +40,6 @@ void launchStageGraph(cudaGraphExec_t& executable,Stage& stage,Input* input,cuda
     }
     checked(cudaGraphLaunch(executable,stream));
 }
-template<class T> struct Array {
-    T* pointer=nullptr;std::size_t capacity=0;
-    ~Array(){if(pointer)cudaFree(pointer);}
-    Array()=default;Array(const Array&)=delete;Array& operator=(const Array&)=delete;
-    void reserve(std::size_t count){if(count<=capacity)return;T* next=nullptr;checked(cudaMalloc(reinterpret_cast<void**>(&next),count*sizeof(T)));
-        if(pointer)cudaFree(pointer);pointer=next;capacity=count;}
-    void upload(const std::vector<T>& value,PinnedTransferQueue& transfer){reserve(value.size());transfer.upload(pointer,value.data(),value.size()*sizeof(T));}
-    void download(std::vector<T>& value,std::size_t count,PinnedTransferQueue& transfer){value.resize(count);transfer.download(value.data(),pointer,count*sizeof(T));}
-};
 __global__ void facesKernel(int count,TopologyView t,const Point* points,FaceResult* out){
     const int face=blockIdx.x*blockDim.x+threadIdx.x;if(face<count)out[face]=faceGeometry(face,t,points);}
 __global__ void rebuildFacesKernel(int count,TopologyView t,const Point* points,FaceResult* out,Point* area){
@@ -88,262 +79,6 @@ __global__ void boundaryMotionKernel(int count,Input input,
     for(int j=0;j<constraints;++j){recession=recession-basis[j]*dot(recession,basis[j]);r.direction=r.direction-basis[j]*dot(r.direction,basis[j]);}
     if(constraints==3){recession={};r.direction={};}
     r.displacement=recession+support;r.direction=normalized(r.direction);out[p]=r;
-}
-constexpr double maximumDistance=std::numeric_limits<double>::max();
-
-
-
-struct WallBox {Point lo,hi;bool safe=false;};
-constexpr int wallGroupSize=32;
-int wallGroupCount(int count){return count/wallGroupSize+(count%wallGroupSize!=0);}
-std::size_t wallBoxCount(int count){
-    return std::size_t(count)+(count>wallGroupSize?wallGroupCount(count):0);
-}
-
-__global__ void wallBoxesKernel(int count,TopologyView t,const Point* points,const int* walls,WallBox* boxes,const int* coordinatesDiffer=nullptr){
-    const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
-    WallBox box;const int face=walls[i],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
-    if(end-begin<3){boxes[i]=box;return;}
-    box.lo=points[t.facePoints[begin]];box.hi=box.lo;
-    const double safe=maximumDistance/8;
-    for(int j=begin;j<end;++j){const auto q=points[t.facePoints[j]];
-        if(!finite(q)||fabs(q.x)>safe||fabs(q.y)>safe||fabs(q.z)>safe){boxes[i]=box;return;}
-        box.lo.x=fmin(box.lo.x,q.x);box.lo.y=fmin(box.lo.y,q.y);box.lo.z=fmin(box.lo.z,q.z);
-        box.hi.x=fmax(box.hi.x,q.x);box.hi.y=fmax(box.hi.y,q.y);box.hi.z=fmax(box.hi.z,q.z);
-    }
-    box.safe=true;boxes[i]=box;
-}
-
-
-// Each enclosing box follows a contiguous run in the existing wall list.
-__global__ void wallGroupBoxesKernel(int count,WallBox* boxes,const int* coordinatesDiffer){
-    const int group=blockIdx.x*blockDim.x+threadIdx.x;
-    if(group>(count-1)/wallGroupSize||(coordinatesDiffer&&!*coordinatesDiffer))return;
-    const int begin=group*wallGroupSize;
-    WallBox enclosing=boxes[begin];
-    const int size=min(wallGroupSize,count-begin);
-    for(int j=1;j<size&&enclosing.safe;++j){
-        const WallBox member=boxes[begin+j];
-        if(!member.safe){enclosing.safe=false;break;}
-        enclosing.lo.x=fmin(enclosing.lo.x,member.lo.x);
-        enclosing.lo.y=fmin(enclosing.lo.y,member.lo.y);
-        enclosing.lo.z=fmin(enclosing.lo.z,member.lo.z);
-        enclosing.hi.x=fmax(enclosing.hi.x,member.hi.x);
-        enclosing.hi.y=fmax(enclosing.hi.y,member.hi.y);
-        enclosing.hi.z=fmax(enclosing.hi.z,member.hi.z);
-    }
-    boxes[std::size_t(count)+group]=enclosing;
-}
-
-void prepareWallBounds(int count,TopologyView topology,const Point* points,const int* walls,
-    WallBox* boxes,cudaStream_t stream,const int* coordinatesDiffer=nullptr){
-    if(!count)return;
-    const int threads=workPlan().faceBlockThreads;
-    wallBoxesKernel<<<1+(count-1)/threads,threads,0,stream>>>(count,topology,points,walls,boxes,coordinatesDiffer);
-    checked(cudaGetLastError());
-    if(count>wallGroupSize){
-        const int groups=wallGroupCount(count);
-        wallGroupBoxesKernel<<<1+(groups-1)/threads,threads,0,stream>>>(count,boxes,coordinatesDiffer);
-        checked(cudaGetLastError());
-    }
-}
-
-__device__ bool usableWallBox(Point p,const WallBox& box){
-    const double safe=maximumDistance/8;
-    return box.safe&&finite(p)&&fabs(p.x)<=safe&&fabs(p.y)<=safe&&fabs(p.z)<=safe;
-}
-__device__ double wallBoxLowerBound(Point p,const WallBox& box,double* squared=nullptr){
-    if(!usableWallBox(p,box))return -1;
-    const double x=fmax(0.,fmax(box.lo.x-p.x,p.x-box.hi.x));
-    const double y=fmax(0.,fmax(box.lo.y-p.y,p.y-box.hi.y));
-    const double z=fmax(0.,fmax(box.lo.z-p.z,p.z-box.hi.z));
-    if(squared)*squared=x*x+y*y+z*z;
-    return nextafter(fmax(x,fmax(y,z)),0.);
-}
-
-// Every triangle of the face lies in its box. Round the squared box distance
-// down and the squared incumbent up, so equality and overflow retain the face.
-__device__ bool wallBoxOutsideRadius(Point centre,const WallBox& box,double radius){
-    if(!usableWallBox(centre,box))return false;
-    const double x=fmax(0.,fmax(__dsub_rd(box.lo.x,centre.x),__dsub_rd(centre.x,box.hi.x)));
-    const double y=fmax(0.,fmax(__dsub_rd(box.lo.y,centre.y),__dsub_rd(centre.y,box.hi.y)));
-    const double z=fmax(0.,fmax(__dsub_rd(box.lo.z,centre.z),__dsub_rd(centre.z,box.hi.z)));
-    if(fmax(x,fmax(y,z))>radius)return true;
-    return __fma_rd(x,x,__fma_rd(y,y,__dmul_rd(z,z)))>__dmul_ru(radius,radius);
-}
-// One representative bound per group supplies an attainable upper bound for the
-// minimum face-box bound. The exact seed is still found by the fine scan.
-__device__ double wallSeedCeiling(Point centre,const WallBox* boxes,int count){
-    if(count<=wallGroupSize||blockDim.x%warpSize)return maximumDistance;
-    const int lane=threadIdx.x%warpSize;
-    const int groups=1+(count-1)/wallGroupSize;
-    double ceiling=maximumDistance;
-    for(int g=lane;g<groups;g+=warpSize){
-        const double bound=wallBoxLowerBound(centre,boxes[g*wallGroupSize]);
-        if(bound>=0)ceiling=fmin(ceiling,bound);
-    }
-    for(int offset=warpSize/2;offset;offset/=2)
-        ceiling=fmin(ceiling,__shfl_down_sync(0xffffffff,ceiling,offset));
-    return __shfl_sync(0xffffffff,ceiling,0);
-}
-
-template<class Visit>
-__device__ void visitWallCandidates(Point centre,const WallBox* boxes,int count,double ceiling,Visit visit){
-    if(count<=wallGroupSize||blockDim.x%warpSize){
-        for(int i=threadIdx.x;i<count;i+=blockDim.x)if(visit(i))break;
-        return;
-    }
-    const int lane=threadIdx.x%warpSize;
-    const int warps=blockDim.x/warpSize;
-    const int groups=1+(count-1)/wallGroupSize;
-    bool finished=false;
-    for(int base=threadIdx.x/warpSize;base<groups;base+=warpSize*warps){
-        const int g=base+lane*warps;
-        const bool keep=g<groups && wallBoxLowerBound(centre,boxes[std::size_t(count)+g])<=ceiling;
-        unsigned survivors=__ballot_sync(0xffffffff,keep);
-        while(survivors){
-            const int group=base+(__ffs(survivors)-1)*warps;
-            const int i=group*wallGroupSize+lane;
-            if(!finished&&i<count)finished=visit(i);
-            survivors&=survivors-1;
-        }
-    }
-}
-
-__device__ bool wallTriangleBeyond(Point p,Point a,Point b,Point c,double best){
-    if(!(best<maximumDistance))return false;
-    constexpr double limit=1e100;
-    const auto moderate=[](Point q){return fabs(q.x)<=limit&&fabs(q.y)<=limit&&fabs(q.z)<=limit;};
-    if(!moderate(p)||!moderate(a)||!moderate(b)||!moderate(c))return false;
-    const Point ab=b-a,ac=c-a,ap=p-a;
-    const double lab=dot(ab,ab),lac=dot(ac,ac),nn=dot(cross(ab,ac),cross(ab,ac));
-    if(!(nn>1e-6*lab*lac))return false;
-    Point q;
-    const double d1=dot(ab,ap),d2=dot(ac,ap);
-    const Point bp=p-b;const double d3=dot(ab,bp),d4=dot(ac,bp);
-    const Point cp=p-c;const double d5=dot(ab,cp),d6=dot(ac,cp);
-    const double vc=d1*d4-d3*d2,vb=d5*d2-d1*d6,va=d3*d6-d5*d4;
-    if(d1<=0&&d2<=0)q=a;
-    else if(d3>=0&&d4<=d3)q=b;
-    else if(d6>=0&&d5<=d6)q=c;
-    else if(vc<=0&&d1>=0&&d3<=0)q=a+ab*(d1/(d1-d3));
-    else if(vb<=0&&d2>=0&&d6<=0)q=a+ac*(d2/(d2-d6));
-    else if(va<=0&&d4-d3>=0&&d5-d6>=0)q=b+(c-b)*((d4-d3)/((d4-d3)+(d5-d6)));
-    else{const double inverse=1/(va+vb+vc);q=a+ab*(vb*inverse)+ac*(vc*inverse);}
-    const double scale=magnitude(ap)+::sqrt(lab)+::sqrt(lac);
-    const double estimate=magnitude(p-q);
-    return std::isfinite(estimate)&&std::isfinite(scale)&&estimate-1e-7*scale>best;
-}
-
-__global__ void findWallSeeds(int count,const Point* centres,int wallCount,const WallBox* boxes,
-    WallDistanceResult* output,const int* coordinatesDiffer){
-    const int cell=blockIdx.x;
-    if(cell>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
-    const Point centre=centres[cell];
-    const double ceiling=wallSeedCeiling(centre,boxes,wallCount);
-    double nearest=maximumDistance,lower=maximumDistance;
-    int seed=INT_MAX,previous=INT_MAX;
-    bool regular=true;
-    visitWallCandidates(centre,boxes,wallCount,ceiling,[&](int i){
-        double squared=0;
-        const double bound=wallBoxLowerBound(centre,boxes[i],&squared);
-        regular=regular&&bound>=0&&std::isfinite(squared);
-        if(bound>=0&&bound<lower){lower=bound;previous=i;}
-        if(squared<nearest){nearest=squared;seed=i;}
-        return false;
-    });
-    constexpr unsigned mask=0xffffffffu;
-    if(!__all_sync(mask,regular)){nearest=lower;seed=previous;}
-    for(int step=warpSize/2;step;step/=2){
-        const double other=__shfl_down_sync(mask,nearest,step);
-        const int index=__shfl_down_sync(mask,seed,step);
-        if(other<nearest||(other==nearest&&index<seed)){nearest=other;seed=index;}
-    }
-    if(!threadIdx.x)output[cell].invalidFace=seed;
-}
-__global__ void boundWallSeeds(int count,TopologyView t,const Point* points,const Point* centres,
-    const int* walls,WallDistanceResult* output,const int* coordinatesDiffer){
-    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
-    if(cell>=count||(coordinatesDiffer&&!*coordinatesDiffer))return;
-    const int seed=output[cell].invalidFace;
-    double upper=maximumDistance;
-    bool invalid=false;
-    if(seed!=INT_MAX){
-        const int face=walls[seed],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
-        const Point centre=centres[cell];
-        for(int j=begin+1;j+1<end;++j){
-            const double q=extended::triangleDistance(centre,points[t.facePoints[begin]],
-                points[t.facePoints[j]],points[t.facePoints[j+1]]);
-            if(!std::isfinite(q))invalid=true;
-            else if(q<upper)upper=q;
-        }
-    }
-    output[cell].distance=upper;
-    if(invalid)output[cell].invalidFace=~seed;
-}
-__global__ void wallDistanceKernel(int count,TopologyView t,const Point* points,const Point* centres,
-    int wallCount,const int* walls,const WallBox* boxes,WallDistanceResult* output,CoincidentWallDistance reuse={}){
-    const int cell=blockIdx.x;if(cell>=count)return;
-    if(reuse.coordinatesDiffer && !*reuse.coordinatesDiffer){
-        if(!threadIdx.x)output[cell]=reuse.previous[cell];
-        return;
-    }
-    extern __shared__ double distance[];int* invalid=reinterpret_cast<int*>(distance+blockDim.x);
-
-
-    const Point centre=centres[cell];
-    const int prepared=output[cell].invalidFace;
-    const bool seedInvalid=prepared<0;
-    const int seedWall=seedInvalid?~prepared:prepared;
-    double best=output[cell].distance;
-    int firstInvalid=INT_MAX;
-    visitWallCandidates(centre,boxes,wallCount,nextafter(best,maximumDistance),[&](int i){
-        if(wallBoxOutsideRadius(centre,boxes[i],nextafter(best,maximumDistance)))return false;
-        // Visit surviving groups in the original order for this lane, including
-        // the seed's original position, to retain the first invalid wall.
-        if(i==seedWall){
-            if(seedInvalid)firstInvalid=i;
-            return bool(seedInvalid);
-        }
-        const int face=walls[i],begin=t.faceOffsets[face],end=t.faceOffsets[face+1];
-        for(int j=begin+1;j+1<end;++j){
-            if(wallTriangleBeyond(centre,points[t.facePoints[begin]],points[t.facePoints[j]],points[t.facePoints[j+1]],best))continue;
-            const double triangle=extended::triangleDistance(centre,points[t.facePoints[begin]],
-                points[t.facePoints[j]],points[t.facePoints[j+1]]);
-            if(!std::isfinite(triangle)){firstInvalid=i;return true;}
-            if(triangle<best)best=triangle;
-        }
-        return false;
-    });
-    distance[threadIdx.x]=best;invalid[threadIdx.x]=firstInvalid;__syncthreads();
-    for(int active=blockDim.x;active>1;active=(active+1)/2){const int half=(active+1)/2;if(threadIdx.x<active-half){
-        if(distance[threadIdx.x+half]<distance[threadIdx.x])distance[threadIdx.x]=distance[threadIdx.x+half];
-        if(invalid[threadIdx.x+half]<invalid[threadIdx.x])invalid[threadIdx.x]=invalid[threadIdx.x+half];}__syncthreads();}
-    if(!threadIdx.x){WallDistanceResult result;result.distance=wallCount?distance[0]:0;
-        if(invalid[0]!=INT_MAX)result.invalidFace=walls[invalid[0]];output[cell]=result;}
-}
-__global__ void emptyWallDistances(int count,WallDistanceResult* output,CoincidentWallDistance reuse){
-    const int cell=blockIdx.x*blockDim.x+threadIdx.x;
-    if(cell<count)output[cell]=(reuse.coordinatesDiffer&&!*reuse.coordinatesDiffer)
-        ?reuse.previous[cell]:WallDistanceResult{};
-}
-void evaluateWallDistances(int count,TopologyView t,const Point* points,const Point* centres,int wallCount,
-    const int* walls,const WallBox* boxes,WallDistanceResult* output,cudaStream_t stream,CoincidentWallDistance reuse={}){
-    if(!count)return;
-    const int width=workPlan().cellBlockThreads,reduce=workPlan().reductionBlockThreads;
-    const int blocks=1+(count-1)/width;
-    if(!wallCount){
-        emptyWallDistances<<<blocks,width,0,stream>>>(count,output,reuse);
-        checked(cudaGetLastError());
-        return;
-    }
-    findWallSeeds<<<count,wallGroupSize,0,stream>>>(count,centres,wallCount,boxes,output,reuse.coordinatesDiffer);
-    checked(cudaGetLastError());
-    boundWallSeeds<<<blocks,width,0,stream>>>(count,t,points,centres,walls,output,reuse.coordinatesDiffer);
-    checked(cudaGetLastError());
-    wallDistanceKernel<<<count,reduce,reduce*(sizeof(double)+sizeof(int)),stream>>>(count,t,points,centres,
-        wallCount,walls,boxes,output,reuse);
-    checked(cudaGetLastError());
 }
 struct MotionControl {double residual=0,tolerance=0;int iterations=0,maximumIterations=0,active=0,errorPoint=INT_MAX;};
 template<class Points>
@@ -608,13 +343,13 @@ struct ResidentPolyhedralGeometry::Implementation {
     Array<CellResult> cell;
     Array<Point> area,centre;
     Array<WallDistanceResult> distance;
-    Array<WallBox> boxes;
+    WallSearchStorage boxes;
     Array<SweepResult> sweptFaces;
     TopologyView topology{};
     const int* wallFaces=nullptr;
     void reserveFields(){
         face.reserve(faces);area.reserve(faces);sweptFaces.reserve(faces);
-        cell.reserve(cells);centre.reserve(cells);distance.reserve(cells);boxes.reserve(wallBoxCount(wallCount));
+        cell.reserve(cells);centre.reserve(cells);distance.reserve(cells);boxes.reserve(wallCount);
     }
 };
 ResidentPolyhedralGeometry::ResidentPolyhedralGeometry(const Topology& topology,const std::vector<int>& walls)
@@ -665,12 +400,12 @@ void ResidentPolyhedralGeometry::rebuild(const Point* points,void* streamHandle,
     }
     if(d.cells){
         if(d.wallCount){
-            prepareWallBounds(d.wallCount,t,points,d.wallFaces,d.boxes.pointer,stream,reuse.coordinatesDiffer);
+            prepareWallBounds(d.wallCount,t,points,d.wallFaces,d.boxes,stream,reuse.coordinatesDiffer);
         }
         rebuildCellsKernel<<<(d.cells+workPlan().cellBlockThreads-1)/workPlan().cellBlockThreads,workPlan().cellBlockThreads,0,stream>>>(d.cells,t,points,d.area.pointer,d.cell.pointer,d.centre.pointer);
         checked(cudaGetLastError());
         evaluateWallDistances(d.cells,t,points,d.centre.pointer,d.wallCount,
-            d.wallFaces,d.boxes.pointer,d.distance.pointer,stream,reuse);
+            d.wallFaces,d.boxes.tree.pointer,d.distance.pointer,stream,reuse);
     }
 }
 void ResidentPolyhedralGeometry::sweep(const Point* old,const Point* endpoint,void* streamHandle){
@@ -807,7 +542,7 @@ struct PolyhedralGeometry::Implementation {
     Array<SurfaceEdge> edges;Array<EdgeResult> edgeResult;
     Array<BoundaryMotionFace> motionFaces;Array<BoundaryMotionPoint> motionPoints;
     Array<int> motionOffsets,motionIncident,sideOffsets,sideIncident,sidePatch;Array<Point> sideNormals;
-    Array<WallBox> wallBoxes;
+    WallSearchStorage wallBoxes;
     Array<Point> points,endpoint,area,centres;Array<int> walls;Array<WallDistanceResult> distance;Array<FaceResult> faceResult;Array<CellResult> cellResult;Array<SweepResult> sweepResult;
     Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);}
     ~Implementation(){transfer.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
@@ -819,8 +554,8 @@ struct PolyhedralGeometry::Implementation {
 #undef FIELD
     }
     void prepareWallBoxes(int count){
-        wallBoxes.reserve(wallBoxCount(count));
-        prepareWallBounds(count,view(),points.pointer,walls.pointer,wallBoxes.pointer,stream);
+        wallBoxes.reserve(count);
+        prepareWallBounds(count,view(),points.pointer,walls.pointer,wallBoxes,stream);
     }
     TopologyView view()const{return {faceOffsets.pointer,facePoints.pointer,cellOffsets.pointer,cellFaces.pointer,cellSigns.pointer,vertexOffsets.pointer,vertices.pointer};}
 };
@@ -895,7 +630,7 @@ std::vector<WallDistanceResult> PolyhedralGeometry::wallDistance(const Topology&
     d.centres.upload(centres,d.transfer);d.walls.upload(walls,d.transfer);const int count=centres.size();d.distance.reserve(count);
     if(count)d.prepareWallBoxes(walls.size());
     evaluateWallDistances(count,d.view(),d.points.pointer,d.centres.pointer,walls.size(),
-        d.walls.pointer,d.wallBoxes.pointer,d.distance.pointer,d.stream);
+        d.walls.pointer,d.wallBoxes.tree.pointer,d.distance.pointer,d.stream);
     std::vector<WallDistanceResult> result;d.distance.download(result,count,d.transfer);d.transfer.finish();return result;
 }
 std::vector<SweepResult> PolyhedralGeometry::sweep(const Topology& t,const std::vector<Point>& p,const std::vector<Point>& endpoint){
@@ -1504,8 +1239,9 @@ std::vector<Point> SweepLinearization::correction(){auto& d=*data_;PinnedTransfe
 
 namespace ugkp { namespace gpu {
 void fitGeometryBlocks(WorkPlan& work){
+    fitWorkBlock("gpuCellBlockThreads",work.cellBlockThreads,geometry::findWallSeeds);
     fitWorkBlock("gpuCellBlockThreads",work.cellBlockThreads,geometry::boundWallSeeds);
-    fitWorkBlock("gpuReductionBlockThreads",work.reductionBlockThreads,geometry::wallDistanceKernel,sizeof(double)+sizeof(int));
+    fitWorkBlock("gpuReductionBlockThreads",work.reductionBlockThreads,geometry::wallDistanceKernel);
     fitWorkBlock("gpuCellBlockThreads",work.cellBlockThreads,geometry::certifyTrajectory);
     fitWorkBlock("gpuFaceBlockThreads",work.faceBlockThreads,geometry::surfaceEdgesKernel);
     fitWorkBlock("gpuFaceBlockThreads",work.faceBlockThreads,geometry::surfaceEdgeMetrics);
