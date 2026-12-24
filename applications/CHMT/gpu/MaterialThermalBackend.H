@@ -4,25 +4,34 @@
 #include <memory>
 #include <vector>
 namespace chmt {
+struct MaterialConductionInventory {
+    PhysicalReal condensed[Nc]{},pore[Ns]{},porosity=0;
+    CHMT_HD MaterialConductionInventory& operator=(const SolidQ& q){
+        porosity=PhysicalReal(q.porosity);
+        for(int i=0;i<Nc;++i)condensed[i]=PhysicalReal(q.condensed[i]);
+        for(int i=0;i<Ns;++i)pore[i]=PhysicalReal(q.pore[i]);return *this;
+    }
+};
+
 struct MaterialThermalInput {
     MaterialCaloric caloric;
-    SolidQ inventory;
-    Real anchor=0,target=0,nativeVolume=0,materialVolume=0;
+    MaterialConductionInventory inventory;
+    PhysicalReal anchor=0,target=0,nativeVolume=0,materialVolume=0;
 };
 struct MaterialThermalCoefficients {
-    Real capacity=0,source=0,conductivity=0,porosity=0,rawPorosity=0;
+    PhysicalReal capacity=0,source=0,conductivity=0,porosity=0,rawPorosity=0;
     int error=0;
 };
 CHMT_HD inline MaterialThermalCoefficients materialThermalCoefficients(const MaterialThermalInput& input,
-    Real temperature,Real dt,const PhysicsConfig& p){
+    PhysicalReal temperature,PhysicalReal dt,const PhysicsConfig& p){
     MaterialThermalCoefficients out;
-    const Real cs=input.caloric.secant<false>(temperature,input.anchor);
-    if(!(cs>0)||!finite(cs)){out.error=1;return out;}
+    const PhysicalReal cs=input.caloric.secant<false>(temperature,input.anchor);
+    if(!(cs>0)||!std::isfinite(cs)){out.error=1;return out;}
     out.capacity=cs/input.nativeVolume;
     out.source=(input.target-input.caloric.energy<false>(input.anchor)+cs*input.anchor)/(input.nativeVolume*dt);
-    Real occupied=0,k=0,poreMass=0;
+    PhysicalReal occupied=0,k=0,poreMass=0;
     for(int j=0;j<Nc;++j){if(input.inventory.condensed[j]==0)continue;
-        const Real v=input.inventory.condensed[j]/p.condensed[j].rho;occupied+=v;k+=v*p.condensed[j].conductivity/input.materialVolume;}
+        const PhysicalReal v=input.inventory.condensed[j]/PhysicalReal(p.condensed[j].rho);occupied+=v;k+=v*PhysicalReal(p.condensed[j].conductivity)/input.materialVolume;}
     for(int j=0;j<Ns;++j)poreMass+=input.inventory.pore[j];
     out.rawPorosity=1-occupied/input.materialVolume;
     if(hasThermalExpansion(p.meshMotion.policy) && occupied>0){
@@ -30,13 +39,13 @@ CHMT_HD inline MaterialThermalCoefficients materialThermalCoefficients(const Mat
         k*=((1-out.rawPorosity)*input.materialVolume)/occupied;
     }
     out.porosity=out.rawPorosity;
-    if(!finite(out.porosity)){out.error=2;return out;}
-    out.porosity=maxValue(Real(0),minValue(Real(1),out.porosity));
+    if(!std::isfinite(out.porosity)){out.error=2;return out;}
+    out.porosity=std::fmax(PhysicalReal(0),std::fmin(PhysicalReal(1),out.porosity));
     if(p.constitutive.conductivityTemperatureCoefficient!=0){
         k*=thermalConductivityRatio(p.constitutive,Real(temperature)-p.meshMotion.referenceTemperature);
-        if(!finite(k)||k<0){out.error=2;return out;}
+        if(!std::isfinite(k)||k<0){out.error=2;return out;}
     }
-    out.conductivity=k+(poreMass>0?out.porosity*p.gasConductivity:0);
+    out.conductivity=k+(poreMass>0?out.porosity*PhysicalReal(p.gasConductivity):0);
     return out;
 }
 class MaterialThermalBackend {

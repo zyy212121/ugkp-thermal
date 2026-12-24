@@ -38,7 +38,8 @@ struct ScaledThermalSum {
     UGKP_SUM_HD bool lessEqual(const ScaledThermalSum& other)const{
         return finite()&&other.finite()&&(value<other.value||(value==other.value&&correction<=other.correction));
     }
-    UGKP_SUM_HD GpuReal ratioTo(const ScaledThermalSum& other)const{return value/other.value;}
+    UGKP_SUM_HD GpuReal ratioTo(const ScaledThermalSum& other)const{return native()/other.native();}
+    UGKP_SUM_HD GpuReal native()const{return value+correction;}
     UGKP_SUM_HD double binary64()const{return double(value)+double(correction);}
     long double extended()const{return static_cast<long double>(value)+static_cast<long double>(correction);}
 };

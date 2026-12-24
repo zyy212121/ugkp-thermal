@@ -55,6 +55,7 @@ struct ScaledThermalSum {
     UGKP_SUM_HD double ratioTo(const ScaledThermalSum& denominator)const{
         return ldexp((value+correction)/(denominator.value+denominator.correction),exponent-denominator.exponent);
     }
+    UGKP_SUM_HD double native()const{return binary64();}
     UGKP_SUM_HD double binary64()const{return ldexp(value+correction,exponent);}
     long double extended()const{return std::ldexp(static_cast<long double>(value)+static_cast<long double>(correction),exponent);}
 };
