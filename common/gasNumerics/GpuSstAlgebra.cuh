@@ -5,6 +5,7 @@
 #define UGKWP_GPU_SST_ALGEBRA_CUH
 
 #include <cmath>
+#include "SstModel.H"
 
 #if defined(__CUDACC__)
 #define UGKWP_SST_HD __host__ __device__
@@ -48,20 +49,17 @@ template<class Real> struct SstCoefficientsT
 using SstCoefficients=SstCoefficientsT<GpuReal>;
 template<class Real> UGKWP_SST_HD inline SstCoefficientsT<Real> defaultSstCoefficientsT()
 {
-    return SstCoefficientsT<Real>{
-        Real(0.85),
-        Real(1.0),
-        Real(0.5),
-        Real(0.856),
-        Real(0.075),
-        Real(0.0828),
-        Real(0.09),
-        Real(5.0)/Real(9.0),
-        Real(0.44),
-        Real(0.31),
-        Real(1.0),
-        Real(10.0)
-    };
+    using D=SstDefaults<Real>;
+    return SstCoefficientsT<Real>{D::alphaK1,D::alphaK2,D::alphaOmega1,D::alphaOmega2,
+        D::beta1,D::beta2,D::betaStar,D::gamma1,D::gamma2,D::a1,D::b1,D::c1};
+}
+
+template<class R, class Config>
+UGKWP_SST_HD inline void configureSstModel(SstCoefficientsT<R>& target, const Config& s)
+{
+    target=SstCoefficientsT<R>{R(s.sigmaK1),R(s.sigmaK2),R(s.sigmaOmega1),R(s.sigmaOmega2),
+        R(s.beta1),R(s.beta2),R(s.betaStar),R(s.gamma1),R(s.gamma2),R(s.a1),
+        SstDefaults<R>::b1,R(s.productionLimit)};
 }
 
 UGKWP_SST_HD inline SstCoefficients defaultSstCoefficients()
@@ -299,6 +297,13 @@ UGKWP_SST_HD inline GpuReal sstNut
 )
 { return sstNut<GpuReal>(k, omega, s2, f2, coefficients); }
 
+template<class Real> UGKWP_SST_HD inline Real sstKProductionLimit(
+    Real k,Real omega,const SstCoefficientsT<Real>& coefficients)
+{
+    return coefficients.c1*coefficients.betaStar
+        *sstPositive(k,Real(0))*sstPositive(omega,Real(0));
+}
+
 template<class Real> UGKWP_SST_HD inline Real sstKProduction
 (
     const Real k,
@@ -308,11 +313,7 @@ template<class Real> UGKWP_SST_HD inline Real sstKProduction
     const SstCoefficientsT<Real>& coefficients
 )
 {
-    return sstMinimum(
-        nut*gByNu,
-        coefficients.c1*coefficients.betaStar
-       *sstPositive(k, Real(0.0))*sstPositive(omega, Real(0.0))
-    );
+    return sstMinimum(nut*gByNu,sstKProductionLimit(k,omega,coefficients));
 }
 
 UGKWP_SST_HD inline GpuReal sstKProduction

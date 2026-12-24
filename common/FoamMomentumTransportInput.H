@@ -3,6 +3,7 @@
 #include "OSspecific.H"
 #include "Switch.H"
 #include "Time.H"
+#include "gasNumerics/SstModel.H"
 
 namespace ugkp { namespace solverControls {
 
@@ -21,9 +22,10 @@ inline Foam::word rasModel(const Foam::dictionary& ras,const Foam::word& fallbac
 }
 
 struct FoamSstCoefficients {
-    Foam::scalar sigmaK1=0.85,sigmaK2=1.0,sigmaOmega1=0.5,sigmaOmega2=0.856;
-    Foam::scalar beta1=0.075,beta2=0.0828,betaStar=0.09,gamma1=5.0/9.0,gamma2=0.44;
-    Foam::scalar a1=0.31,productionLimit=10.0,minimumK=1e-12,minimumOmega=1e-6;
+    using D=ugkwp::SstDefaults<Foam::scalar>;
+    Foam::scalar sigmaK1=D::alphaK1,sigmaK2=D::alphaK2,sigmaOmega1=D::alphaOmega1,sigmaOmega2=D::alphaOmega2;
+    Foam::scalar beta1=D::beta1,beta2=D::beta2,betaStar=D::betaStar,gamma1=D::gamma1,gamma2=D::gamma2;
+    Foam::scalar a1=D::a1,productionLimit=D::c1,minimumK=1e-12,minimumOmega=1e-6;
 };
 
 template<class Coefficients>

@@ -1,32 +1,8 @@
 #include "GpuPrecisionTypes.H"
 #pragma once
 
-  
-                                                                   
-                                               
-  
-                                                      
-  
-                                    
-                                                
-  
-        
-  
-                                             
-                                               
-                                                      
-  
-                                                                     
-  
-                                                 
-  
-                                                                        
-                                                                         
-                                                                        
-                                                                    
-   
-
 #include <cmath>
+#include <limits>
 
 #if defined(__CUDACC__)
 #define UGKP_TRANSPORT_HD __host__ __device__ __forceinline__
@@ -37,37 +13,44 @@
 namespace ugkptransport
 {
 
-struct Vector3
+template<class Real> struct Vector3T
 {
-    GpuReal x;
-    GpuReal y;
-    GpuReal z;
+    Real x;
+    Real y;
+    Real z;
+    UGKP_TRANSPORT_HD Vector3T() :x(0),y(0),z(0) {}
+    template<class X,class Y,class Z> UGKP_TRANSPORT_HD Vector3T(X a,Y b,Z c)
+      :x(Real(a)),y(Real(b)),z(Real(c)) {}
 };
 
-struct SnGradGeometry
+template<class Real> struct SnGradGeometryT
 {
-    GpuReal delta;
-    Vector3 correction;
+    Real delta;
+    Vector3T<Real> correction;
 };
 
-UGKP_TRANSPORT_HD GpuReal dot(const Vector3& a, const Vector3& b)
+template<class Real>
+UGKP_TRANSPORT_HD Real dot(const Vector3T<Real>& a, const Vector3T<Real>& b)
 {
     return a.x*b.x + a.y*b.y + a.z*b.z;
 }
 
-UGKP_TRANSPORT_HD Vector3 add(const Vector3& a, const Vector3& b)
+template<class Real>
+UGKP_TRANSPORT_HD Vector3T<Real> add(const Vector3T<Real>& a, const Vector3T<Real>& b)
 {
-    return Vector3{a.x + b.x, a.y + b.y, a.z + b.z};
+    return Vector3T<Real>{a.x + b.x, a.y + b.y, a.z + b.z};
 }
 
-UGKP_TRANSPORT_HD Vector3 subtract(const Vector3& a, const Vector3& b)
+template<class Real>
+UGKP_TRANSPORT_HD Vector3T<Real> subtract(const Vector3T<Real>& a, const Vector3T<Real>& b)
 {
-    return Vector3{a.x - b.x, a.y - b.y, a.z - b.z};
+    return Vector3T<Real>{a.x - b.x, a.y - b.y, a.z - b.z};
 }
 
-UGKP_TRANSPORT_HD Vector3 scale(const Vector3& value, const GpuReal factor)
+template<class Real>
+UGKP_TRANSPORT_HD Vector3T<Real> scale(const Vector3T<Real>& value, const Real factor)
 {
-    return Vector3
+    return Vector3T<Real>
     {
         factor*value.x,
         factor*value.y,
@@ -75,91 +58,101 @@ UGKP_TRANSPORT_HD Vector3 scale(const Vector3& value, const GpuReal factor)
     };
 }
 
-UGKP_TRANSPORT_HD GpuReal magnitude(const Vector3& value)
+template<class Real>
+UGKP_TRANSPORT_HD Real magnitude(const Vector3T<Real>& value)
 {
     return sqrt(dot(value, value));
 }
 
-UGKP_TRANSPORT_HD GpuReal maximum(const GpuReal a, const GpuReal b)
+template<class Real>
+UGKP_TRANSPORT_HD Real maximum(const Real a, const Real b)
 {
     return a > b ? a : b;
 }
 
-UGKP_TRANSPORT_HD Vector3 linearInterpolate
+template<class Real>
+UGKP_TRANSPORT_HD Vector3T<Real> linearInterpolate
 (
-    const Vector3& owner,
-    const Vector3& neighbour,
-    const GpuReal ownerWeight
+    const Vector3T<Real>& owner,
+    const Vector3T<Real>& neighbour,
+    const Real ownerWeight
 )
 {
     return add
     (
         scale(owner, ownerWeight),
-        scale(neighbour, GPU_R(1.0) - ownerWeight)
+        scale(neighbour, Real(1.0) - ownerWeight)
     );
 }
 
-UGKP_TRANSPORT_HD SnGradGeometry makeInternalSnGradGeometry
+template<class Coordinate,class NormalReal>
+UGKP_TRANSPORT_HD SnGradGeometryT<GpuReal> makeInternalSnGradGeometry
 (
-    const Vector3& ownerCentre,
-    const Vector3& neighbourCentre,
-    const Vector3& unitNormal
+    const Vector3T<Coordinate>& ownerCentre,
+    const Vector3T<Coordinate>& neighbourCentre,
+    const Vector3T<NormalReal>& inputNormal
 )
 {
-    const Vector3 centreDelta = subtract(neighbourCentre, ownerCentre);
-    const GpuReal centreDistance = magnitude(centreDelta);
-    const GpuReal normalDistance = dot(unitNormal, centreDelta);
-    const GpuReal denominator = maximum
+    using Real=GpuReal;
+    const Vector3T<Real> unitNormal{Real(inputNormal.x),Real(inputNormal.y),Real(inputNormal.z)};
+
+    const Vector3T<Real> centreDelta{Real(neighbourCentre.x-ownerCentre.x),
+        Real(neighbourCentre.y-ownerCentre.y),Real(neighbourCentre.z-ownerCentre.z)};
+    const Real centreDistance = magnitude(centreDelta);
+    const Real normalDistance = dot(unitNormal, centreDelta);
+    const Real denominator = maximum
     (
         normalDistance,
-        GPU_R(0.05)*centreDistance
+        Real(0.05)*centreDistance
     );
-    const GpuReal delta =
-        denominator > GPU_TINY(2.22507385850720138309e-308)
-      ? GPU_R(1.0)/denominator
-      : GPU_R(0.0);
-    return SnGradGeometry
+    const Real delta =
+        denominator > std::numeric_limits<Real>::min()
+      ? Real(1.0)/denominator
+      : Real(0.0);
+    return SnGradGeometryT<Real>
     {
         delta,
         subtract(unitNormal, scale(centreDelta, delta))
     };
 }
 
-UGKP_TRANSPORT_HD GpuReal correctedSnGrad
+template<class Real,class Geometry,class Value>
+UGKP_TRANSPORT_HD Real correctedSnGrad
 (
-    const GpuReal ownerValue,
-    const GpuReal neighbourValue,
-    const Vector3& ownerGradient,
-    const Vector3& neighbourGradient,
-    const GpuReal ownerWeight,
-    const SnGradGeometry& geometry
+    const Value ownerValue,
+    const Value neighbourValue,
+    const Vector3T<Real>& ownerGradient,
+    const Vector3T<Real>& neighbourGradient,
+    const Real ownerWeight,
+    const SnGradGeometryT<Geometry>& geometry
 )
 {
-    const Vector3 interpolatedGradient = linearInterpolate
+    const Vector3T<Real> interpolatedGradient = linearInterpolate
     (
         ownerGradient,
         neighbourGradient,
         ownerWeight
     );
     return
-        geometry.delta*(neighbourValue - ownerValue)
-      + dot(geometry.correction, interpolatedGradient);
+        Real(geometry.delta)*(Real(neighbourValue) - Real(ownerValue))
+      + dot(Vector3T<Real>{geometry.correction.x,geometry.correction.y,geometry.correction.z}, interpolatedGradient);
 }
 
-UGKP_TRANSPORT_HD Vector3 openFoamNewtonianTraction
+template<class Real>
+UGKP_TRANSPORT_HD Vector3T<Real> openFoamNewtonianTraction
 (
-    const GpuReal dynamicViscosity,
-    const Vector3& unitNormal,
-    const Vector3& compactSnGradU,
-    const Vector3& gradUx,
-    const Vector3& gradUy,
-    const Vector3& gradUz
+    const Real dynamicViscosity,
+    const Vector3T<Real>& unitNormal,
+    const Vector3T<Real>& compactSnGradU,
+    const Vector3T<Real>& gradUx,
+    const Vector3T<Real>& gradUy,
+    const Vector3T<Real>& gradUz
 )
 {
-    const GpuReal divU = gradUx.x + gradUy.y + gradUz.z;
-    const Vector3 transposedGradientNormal
+    const Real divU = gradUx.x + gradUy.y + gradUz.z;
+    const Vector3T<Real> transposedGradientNormal
     (
-        Vector3
+        Vector3T<Real>
         {
             unitNormal.x*gradUx.x
           + unitNormal.y*gradUy.x
@@ -177,12 +170,15 @@ UGKP_TRANSPORT_HD Vector3 openFoamNewtonianTraction
         add
         (
             add(compactSnGradU, transposedGradientNormal),
-            scale(unitNormal, -(GPU_R(2.0)/GPU_R(3.0))*divU)
+            scale(unitNormal, -(Real(2.0)/Real(3.0))*divU)
         ),
         dynamicViscosity
     );
 }
 
-}                           
+using Vector3 = Vector3T<GpuReal>;
+using SnGradGeometry = SnGradGeometryT<GpuReal>;
+
+}
 
 #undef UGKP_TRANSPORT_HD

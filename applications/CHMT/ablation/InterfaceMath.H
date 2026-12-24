@@ -265,10 +265,7 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
         for(int s=0;s<Ns;++s)for(int e=0;e<p.nElements;++e)elements[s*p.nElements+e]=EnergyReal(p.species[s].element[e])*thermo.data[s].molarMass;
         input.model.mechanism=context.mechanism;input.model.mode=p.gasMode;
         input.model.molecularViscosity=molecularTransportView(p);input.model.viscosity=p.gasViscosity;input.model.conductivity=p.gasConductivity;input.model.molecularPrandtl=p.gasTransportCoefficients.prandtlSpecies>=0?PhysicalReal(1):PhysicalReal(0);
-        auto& coefficients=input.model.sstCoefficients;const auto& sst=p.sst;
-        coefficients.a1=sst.a1;coefficients.betaStar=sst.betaStar;coefficients.beta1=sst.beta1;coefficients.beta2=sst.beta2;
-        coefficients.gamma1=sst.gamma1;coefficients.gamma2=sst.gamma2;coefficients.alphaK1=sst.sigmaK1;coefficients.alphaK2=sst.sigmaK2;
-        coefficients.alphaOmega1=sst.sigmaOmega1;coefficients.alphaOmega2=sst.sigmaOmega2;coefficients.c1=sst.productionLimit;
+        ugkwp::configureSstModel(input.model.sstCoefficients,p.sst);
         const EnergyReal correction=normalSpeed-surfaceEnergyDot(velocity,normal);
         velocity={EnergyReal(velocity.x)+EnergyReal(normal.x)*correction,
             EnergyReal(velocity.y)+EnergyReal(normal.y)*correction,EnergyReal(velocity.z)+EnergyReal(normal.z)*correction};

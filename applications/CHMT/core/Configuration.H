@@ -17,9 +17,10 @@
 
 namespace chmt {
 struct SstConfig {
-    Real a1=0.31,betaStar=0.09,beta1=0.075,beta2=0.0828,gamma1=5.0/9.0,gamma2=0.44;
-    Real sigmaK1=0.85,sigmaK2=1.0,sigmaOmega1=0.5,sigmaOmega2=0.856;
-    Real turbulentPrandtl=0.9,turbulentSchmidt=0.7,productionLimit=10.0;
+    using D=ugkwp::SstDefaults<Real>;
+    Real a1=D::a1,betaStar=D::betaStar,beta1=D::beta1,beta2=D::beta2,gamma1=D::gamma1,gamma2=D::gamma2;
+    Real sigmaK1=D::alphaK1,sigmaK2=D::alphaK2,sigmaOmega1=D::alphaOmega1,sigmaOmega2=D::alphaOmega2;
+    Real turbulentPrandtl=0.9,turbulentSchmidt=0.7,productionLimit=D::c1;
     Real minimumK=0,minimumOmega=0;
 };
 struct MaterialPolicyConfig {

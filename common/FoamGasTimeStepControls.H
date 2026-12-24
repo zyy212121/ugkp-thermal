@@ -25,6 +25,10 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
     scheme.read("gasTimeStep","limitSstOutflow",donor,"transportPolicy",region);
     if (const char* error=regime.resolve(controls.maxCo,diffusion,donor,controls.transport))
         FatalErrorInFunction << error << Foam::exit(Foam::FatalError);
+    if (ugkp::precision::compiledBits==32 && diffusion>0
+        && (!(float(controls.transport.diffusionWeight)>0)
+            || !std::isfinite(float(controls.transport.diffusionWeight))))
+        FatalErrorInFunction << "diffusion weight outside FP32 range" << Foam::exit(Foam::FatalError);
 }
 
 inline bool readAdaptiveSwitch(const Foam::dictionary& control, bool defaultValue)
@@ -41,6 +45,17 @@ inline GasTimeStepControls readGasTimeStepControls(const Foam::Time& time,
     UGKP_GAS_TIME(maxCo);UGKP_GAS_TIME(maxDeltaT);
     UGKP_GAS_TIME(courantUpdateInterval);UGKP_GAS_TIME(maximumTimeStepGrowth);
 #undef UGKP_GAS_TIME
+    return c;
+}
+inline GasTimeStepControls physicalGasTimeControls(const Foam::Time& time,
+    const Foam::word& region,bool sst,bool lowRe,int integrator)
+{
+    GasTimeStepControls c;
+    // Omitted refresh control must be safe for resolved, adaptive SST.
+    // Explicit cadence is retained. Fixed-step cases keep their own clock.
+    if (sst && lowRe && readAdaptiveSwitch(time.controlDict(),false)) c.courantUpdateInterval=1;
+    c=readGasTimeStepControls(time,region,c);
+    resolveGasTransport(time,region,c,sst,lowRe,integrator);
     return c;
 }
 }}

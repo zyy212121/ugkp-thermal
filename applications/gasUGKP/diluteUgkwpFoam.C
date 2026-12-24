@@ -9,9 +9,8 @@ int main(int argc, char *argv[])
         "gasUGKP: weighted-parcel configurable-block dynamic-heavy resident CUDA solver";
     #include "../gasShared/initialiseGasCase.H"
 
-    auto gasTimeStepControls=ugkp::solverControls::readGasTimeStepControls(runTime,mesh.name());
-    ugkp::solverControls::resolveGasTransport(runTime,mesh.name(),gasTimeStepControls,
-        gasTurbulenceModel==3,sstWallTreatment==0,gasTimeIntegrator);
+    const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
+        runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment==0,gasTimeIntegrator);
     auto advance = [&](auto& resident, bool pureGas, auto snapshot)
     {
         const auto advanceControls=runTime.advanceControls(gasTimeStepControls);

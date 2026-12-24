@@ -5,16 +5,37 @@
 #include "gasTransport/GasBoundaryLayerHost.H"
 #include "operators/advanceGasChemistryKernel.cuh"
 
+// Inputs valid at the first stage only. Courant reuse requires a fresh sample
+// at the same time, unchanged geometry and no intervening chemistry or
+// particle work. Never infer freshness from a non-null scratch pointer.
+enum class GasStageInputs { Conservative, Primitive, Courant, CourantSst };
 
+template<class Host>
+GasStageInputs gasCourantInputs(const Host& state)
+{
+    return state.hostTurbulenceModel==3 && state.transportPolicy.diffusionWeight>0
+        ? GasStageInputs::CourantSst : GasStageInputs::Courant;
+}
 
-
-
-
-
+template<class Host>
+GasStageInputs pureGasStageInputs(const Host& state)
+{
+    // Only the physical single-gas graph uses this adapter. A positive
+    // diffusion weight guarantees adaptive per-step refresh.
+    if(state.advanceRecording && state.advanceGraph && state.advanceGraph->pureGas
+        && state.transportPolicy.diffusionWeight>0 && !ugkwp::gasBoundaryLayerEnabled(state))
+        return gasCourantInputs(state);
+    return GasStageInputs::Conservative;
+}
 
 template<class GasHostState>
-int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time ledgerDt, const GasHostPolicy::Time requestedTime, const bool nativeRefinement=false, const bool primitivesReady=false, const bool firstStage=true)
+int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
+    const GasHostPolicy::Time ledgerDt, const GasHostPolicy::Time requestedTime,
+    const bool nativeRefinement=false, const GasStageInputs inputs=GasStageInputs::Conservative,
+    const bool firstStage=true)
 {
+    const bool gradientsReady=inputs==GasStageInputs::CourantSst;
+    const bool mirrorsReady=gradientsReady || inputs==GasStageInputs::Courant;
     const GasHostPolicy::Time stageTime = ugkwp::gasStageTime(*s, requestedTime);
     const int cellBlock = s->fixedCellBlockThreads;
     const int faceBlock = s->fixedFaceBlockThreads;
@@ -24,9 +45,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
     cudaError_t err = cudaSuccess;
     const bool preparedBoundaryLayer=ugkwp::gasBoundaryLayerPreparationReusable(*s,dt,stageTime);
 
-
-
-    if (!primitivesReady)
+    if (inputs==GasStageInputs::Conservative)
     {
         recoverGasPrimitivesKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err = cudaGetLastError();
@@ -51,8 +70,8 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
         }
         return 0;
     };
-    if(!layer && updateMirrors())return 1;
-    if (s->hostTurbulenceModel == 3)
+    if(!layer && !mirrorsReady && updateMirrors())return 1;
+    if (s->hostTurbulenceModel == 3 && !gradientsReady)
     {
         recoverSstPrimitivesKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err = cudaGetLastError();
@@ -91,7 +110,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
             return 1;
         }
     }
-    if(!ugkwp::gasBoundaryLayerEnabled(*s))
+    if(!layer && !gradientsReady)
     {
         computeGasPrimitiveGradientsKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err = cudaGetLastError();
@@ -112,7 +131,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
         setLastError("computeGasGradientLimiterKernel launch",err);
         return 1;
     }
-    if (s->hostTurbulenceModel!=0) {
+    if (s->hostTurbulenceModel!=0 && !gradientsReady) {
         computeGasEddyViscosityKernel<<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(s->deviceState);
         err=cudaGetLastError();
         if (err!=cudaSuccess) {
@@ -322,7 +341,9 @@ int blendGasRungeKuttaStage
 }
 
 template<class GasHostState>
-int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time requestedTime, const bool nativeRefinement=false, const bool primitivesReady=false)
+int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
+    const GasHostPolicy::Time requestedTime, const bool nativeRefinement=false,
+    const GasStageInputs inputs=GasStageInputs::Conservative)
 {
     const GasHostPolicy::Time simulationTime = ugkwp::gasStageTime(*s, requestedTime);
 
@@ -333,7 +354,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
     const int preparationFaceGrid =
         (s->nFaces - s->nInternalFaces + preparationFaceBlock - 1)/preparationFaceBlock;
     cudaError_t preparationError=cudaSuccess;
-    if(!primitivesReady){
+    if(inputs==GasStageInputs::Conservative){
         recoverGasPrimitivesKernel<<<preparationCellGrid, preparationCellBlock, 0, s->gasCaptureStream>>>
         (
             s->deviceState,nativeRefinement);
@@ -348,7 +369,9 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
             return 1;
         }
     }
-    if (preparationFaceGrid > 0
+    const bool mirrored=inputs==GasStageInputs::Courant || inputs==GasStageInputs::CourantSst;
+    const auto firstInputs=mirrored ? inputs : GasStageInputs::Primitive;
+    if (preparationFaceGrid > 0 && !mirrored
         && !ugkwp::gasBoundaryLayerPreparationReusable(*s,dt,simulationTime))
     {
         updateLegacyGasBoundaryMirrorKernel
@@ -367,7 +390,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
 
     if (s->hostGasTimeIntegrator == 1)
     {
-        return advanceGasEulerSubstage(s, dt, dt, simulationTime, nativeRefinement, true);
+        return advanceGasEulerSubstage(s, dt, dt, simulationTime, nativeRefinement, firstInputs);
     }
 
     const int block = s->fixedCellBlockThreads;
@@ -381,11 +404,11 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
     }
 
     const GasHostPolicy::Time firstLedgerDt = GasHostPolicy::firstLedgerDt(s, dt);
-    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime, nativeRefinement, true) != 0)
+    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime, nativeRefinement, firstInputs) != 0)
     {
         return 1;
     }
-    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime+dt, nativeRefinement, true, false) != 0)
+    if (advanceGasEulerSubstage(s, dt, firstLedgerDt, simulationTime+dt, nativeRefinement, GasStageInputs::Primitive, false) != 0)
     {
         return 1;
     }
@@ -405,7 +428,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt, const Gas
     {
         return 1;
     }
-    if (advanceGasEulerSubstage(s, dt, GasHostPolicy::finalLedgerDt(dt), simulationTime+dt*GasHostPolicy::Time(0.5), nativeRefinement, true, false) != 0)
+    if (advanceGasEulerSubstage(s, dt, GasHostPolicy::finalLedgerDt(dt), simulationTime+dt*GasHostPolicy::Time(0.5), nativeRefinement, GasStageInputs::Primitive, false) != 0)
     {
         return 1;
     }
@@ -591,7 +614,7 @@ template<class State>struct HasResidentGasGraph<State,std::void_t<decltype(std::
     decltype(std::declval<State>().gasGraphClock)>>:std::true_type{};
 template<class GasHostState>
 int advanceGasFluxScheduled(GasHostState* s,const GasHostPolicy::Time dt,
-    const GasHostPolicy::Time time,const bool nativeRefinement=false,const bool primitivesReady=false)
+    const GasHostPolicy::Time time,const bool nativeRefinement=false,GasStageInputs inputs=GasStageInputs::Conservative)
 {
 #ifndef UGKP_DEVELOPMENT_PROBES
     if constexpr(HasResidentGasGraph<GasHostState>::value){
@@ -600,7 +623,7 @@ int advanceGasFluxScheduled(GasHostState* s,const GasHostPolicy::Time dt,
         if(s->gasGraphMode&&!nativeRefinement)return advanceResidentGasGraph(s,dt,time,false);
     }
 #endif
-    return advanceGasFluxStage(s,dt,time,nativeRefinement,primitivesReady);
+    return advanceGasFluxStage(s,dt,time,nativeRefinement,inputs);
 }
 
 template<class Policy,class State>
@@ -618,8 +641,6 @@ auto applyGasTrialSources(State* s,Time dt,bool nativeRefinement,int)
 template<class Policy,class State,class Time>
 int applyGasTrialSources(State* s,Time dt,bool,long)
 {return Policy::applySources(s,dt);}
-
-
 
 template<class TrialPolicy,class GasHostState>
 int prepareGasTrialTransport(GasHostState* s,const GasHostPolicy::Time dt,
@@ -646,8 +667,6 @@ int prepareGasTrialTransport(GasHostState* s,const GasHostPolicy::Time dt,
             }
             if(ugkwp::gasBoundaryLayerEnabled(*s))
             {
-
-
 
                 if(s->hostTurbulenceModel==3)
                 {
@@ -684,10 +703,12 @@ int prepareGasTrialTransport(GasHostState* s,const GasHostPolicy::Time dt,
 
 template<class TrialPolicy,class State>
 int advancePreparedGasTransport(State* state,GasHostPolicy::Time dt,GasHostPolicy::Time time,
-    bool nativeRefinement=false,bool primitivesReady=false){
-    if(prepareGasTrialTransport<TrialPolicy>(state,dt,time,nativeRefinement,primitivesReady))return 1;
+    bool nativeRefinement=false,bool freshCourant=false){
+    if(prepareGasTrialTransport<TrialPolicy>(state,dt,time,nativeRefinement,freshCourant))return 1;
     const bool retained=ugkwp::GasStateTraits<State>::speciesCount>0&&!ugkwp::gasBoundaryLayerEnabled(*state);
-    return advanceGasFluxScheduled(state,dt,time,nativeRefinement,retained);
+    const auto inputs=freshCourant ? gasCourantInputs(*state)
+        : retained ? GasStageInputs::Primitive : GasStageInputs::Conservative;
+    return advanceGasFluxScheduled(state,dt,time,nativeRefinement,inputs);
 }
 
 template<class TrialPolicy,class GasHostState>
@@ -715,9 +736,6 @@ int finaliseGasTrialSources(GasHostState* s,const GasHostPolicy::Time dt,
     }
     return 0;
 }
-
-
-
 
 template<class TrialPolicy, class GasHostState>
 int advanceGasTrial
@@ -747,9 +765,6 @@ struct GasRequestedIntervalControls
 {
 
 };
-
-
-
 
 template<class TrialPolicy, class GasHostState>
 int advanceGasRequestedInterval

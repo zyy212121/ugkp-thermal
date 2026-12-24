@@ -2,6 +2,9 @@
 #include "GpuPrecisionTypes.H"
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
+#include "gasNumerics/GasWindowStep.H"
+#include "gasNumerics/GpuLesAlgebra.cuh"
+#include "gasNumerics/OpenFoamViscousFlux.cuh"
 #include "GpuPairedParticleHeat.H"
 #include "ParticleCaloricHeatResponse.H"
 #include "GpuParticleThermalConsumers.H"
@@ -33,6 +36,10 @@ static L relative(L x,L y) {
 }
 
 static void policy() {
+    CHECK(ugkwp::courantRefreshDue(0,1));
+    CHECK(!ugkwp::courantRefreshDue(0,10));
+    CHECK(ugkwp::courantRefreshDue(-1,10));
+    CHECK(ugkwp::courantRefreshDue(10,10));
     using namespace ugkwp::transport;
     for (int mask=0;mask<32;++mask) {
         const Regime r{bool(mask&1),bool(mask&2),bool(mask&4),bool(mask&8),mask&16?1:37};
@@ -84,6 +91,21 @@ static void transport() {
             .45L+.45L*h*diag/(L(rho)*v))<13*eps);
     }
     const auto base=ugkwp::defaultSstCoefficientsT<R>();
+    CHECK(base.c1==R(10) && base.b1==R(1));
+    CHECK(ugkwp::waleNut(R(.5),R(.01),R(0),R(0),R(1.e-25))==0);
+    for(int i=-6;i<=8;++i) {
+        const R scale=std::pow(R(10),R(i));
+        const R a2=scale*scale, b2=R(1.2)*a2*a2;
+        const long double num=std::pow(L(b2),1.5L);
+        const long double den=std::pow(L(a2),2.5L)+std::pow(L(b2),1.25L);
+        const R nut=ugkwp::waleNut(R(.5),R(.01),a2,b2,R(1.e-25));
+        CHECK(relative(nut,den>1.e-25L?2.5e-5L*num/den:0.L)<32*eps);
+    }
+    using ugkptransport::Vector3;
+    const auto traction=ugkptransport::openFoamNewtonianTraction(R(2),
+        Vector3{0,1,0},Vector3{-3,0,0},Vector3{0,-3,0},Vector3{3,0,0},Vector3{0,0,0});
+    CHECK(traction.x==0 && traction.y==0 && traction.z==0);
+
     for (R c1 : {R(1),R(2),R(3),R(5),R(10),R(17)}) {
         auto c=base; c.c1=c1;
         const R prod=ugkwp::sstKProduction(R(2),R(3),R(1),R(1.e6),c);

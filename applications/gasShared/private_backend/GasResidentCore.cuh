@@ -4240,7 +4240,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 
     if
     (
-        advanceGasFluxStage(s, dt, simulationTime-dt) != 0
+        advanceGasFluxStage(s,dt,simulationTime-dt,false,pureGasStageInputs(*s)) != 0
     )
     {
         return 1;

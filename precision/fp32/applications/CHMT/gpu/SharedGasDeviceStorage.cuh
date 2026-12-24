@@ -522,11 +522,8 @@ private:
 
         view_.gasThermalConductivityConfigured=true;
         view_.turbulentPrandtl=model.physics.sst.turbulentPrandtl;
-        view_.sstCoefficients=ugkwp::defaultSstCoefficients();
-        const auto& st=model.physics.sst;auto& coeff=view_.sstCoefficients;
-        coeff.a1=st.a1;coeff.betaStar=st.betaStar;coeff.beta1=st.beta1;coeff.beta2=st.beta2;
-        coeff.gamma1=st.gamma1;coeff.gamma2=st.gamma2;coeff.alphaK1=st.sigmaK1;coeff.alphaK2=st.sigmaK2;
-        coeff.alphaOmega1=st.sigmaOmega1;coeff.alphaOmega2=st.sigmaOmega2;coeff.c1=st.productionLimit;
+        const auto& st=model.physics.sst;
+        ugkwp::configureSstModel(view_.sstCoefficients,st);
         view_.sstKMin=maxValue(st.minimumK,PhysicalReal(1e-12));view_.sstOmegaMin=maxValue(st.minimumOmega,PhysicalReal(1e-12));
         view_.turbulenceModel=model.physics.enableSst?3:0;view_.sstConfigured=model.physics.enableSst;view_.sstWallTreatment=int(model.physics.wallModel.family);
         view_.sstWallKappa=.41;view_.sstWallE=9.8;view_.sstWallCmu=.09;view_.lesDeltaCoeff=1;view_.waleCw=.325;view_.smagorinskyCs=.17;

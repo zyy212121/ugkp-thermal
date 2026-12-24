@@ -4,9 +4,9 @@
 #include <limits>
 
 #if defined(__CUDACC__)
-# define UGKP_TRANSPORT_HD __host__ __device__
+# define UGKP_STABILITY_HD __host__ __device__
 #else
-# define UGKP_TRANSPORT_HD
+# define UGKP_STABILITY_HD
 #endif
 
 // Shared by both precisions and by the physical and pseudo-time drivers.
@@ -34,7 +34,9 @@ struct Regime
     bool diffusionSupported() const { return lowRe && adaptive && refresh == 1; }
     double defaultDiffusionNumber() const
     {
-        return sst && diffusionSupported() ? 0.8 : 0.;
+        // Unit forward Euler diagonal budget. Convection consumes its
+        // fraction of the same budget, not a second independent maximum.
+        return sst && diffusionSupported() ? 1. : 0.;
     }
 
     // Resolve once before graph capture. An explicit zero is the compatibility
@@ -60,7 +62,7 @@ struct Regime
 template<class R> struct EddyTransport { R viscosity, conductivity; };
 
 template<class R>
-UGKP_TRANSPORT_HD inline EddyTransport<R> interpolateEddy
+UGKP_STABILITY_HD inline EddyTransport<R> interpolateEddy
 (
     R w, R muOwner, R muNeighbour, R cpOwner, R cpNeighbour, R prandtl
 )
@@ -72,7 +74,7 @@ UGKP_TRANSPORT_HD inline EddyTransport<R> interpolateEddy
 // The largest *mass* conductance bounds normal momentum, internal energy
 // and both SST equations. A face is counted once for each incident cell.
 template<class R>
-UGKP_TRANSPORT_HD inline R conductance
+UGKP_STABILITY_HD inline R conductance
 (
     R mu, R lambda, EddyTransport<R> turbulent, R cv, R sstSigma,
     R area, R inverseDistance
@@ -86,7 +88,7 @@ UGKP_TRANSPORT_HD inline R conductance
 }
 
 template<class R>
-UGKP_TRANSPORT_HD inline R combinedCourant
+UGKP_STABILITY_HD inline R combinedCourant
 (
     R acoustic, R weight, R dt, R sumConductance, R mass
 )
@@ -97,7 +99,7 @@ UGKP_TRANSPORT_HD inline R combinedCourant
 // Donor-only budget. A receiving cell may not finance another outgoing
 // transfer. Reserve stock only for rounding, never as a material coefficient.
 template<class R>
-UGKP_TRANSPORT_HD inline R fraction(R available, R demand, R reserve, bool reserveAtThreshold)
+UGKP_STABILITY_HD inline R fraction(R available, R demand, R reserve, bool reserveAtThreshold)
 {
     if (!(demand > R(0))) return R(1);
     if (available <= R(0)) return R(0);
@@ -106,7 +108,7 @@ UGKP_TRANSPORT_HD inline R fraction(R available, R demand, R reserve, bool reser
 }
 
 template<class R>
-UGKP_TRANSPORT_HD inline R implicitDonor
+UGKP_STABILITY_HD inline R implicitDonor
 (
     R stock, R production, R decay, R floor, R dt, R volume, R outflow
 )
@@ -117,7 +119,7 @@ UGKP_TRANSPORT_HD inline R implicitDonor
 }
 
 template<class R>
-UGKP_TRANSPORT_HD inline R directedFlux(R flux, int owner, int neighbour, const R* scale)
+UGKP_STABILITY_HD inline R directedFlux(R flux, int owner, int neighbour, const R* scale)
 {
     const int donor = flux > R(0) ? owner : neighbour;
     return donor < 0 ? flux : flux*scale[donor];
@@ -125,4 +127,4 @@ UGKP_TRANSPORT_HD inline R directedFlux(R flux, int owner, int neighbour, const 
 
 }} // namespace ugkwp::transport
 
-#undef UGKP_TRANSPORT_HD
+#undef UGKP_STABILITY_HD

@@ -155,6 +155,8 @@ extern "C" int ugkwpGpuResidentStrictEnqueueAdvance(void* handle,const ugkp::gpu
         if(!(request->boundary==request->boundary)||!request->maximumSteps||request->courantInterval<1)
             throw std::invalid_argument("invalid device advance boundary or step budget");
         state->restartHistory.finishRestore();
+        if(request->transport.diffusionWeight>0 && (!request->adjustTimeStep || request->courantInterval!=1))
+            throw std::invalid_argument("explicit diffusion requires a fresh adaptive Courant field");
         const bool transportChanged=state->transportPolicy!=request->transport;
         if(!owner.executable||owner.epoch!=state->particleGraphEpoch||transportChanged
             ||(request->adjustTimeStep&&!owner.includesCourant)) {
