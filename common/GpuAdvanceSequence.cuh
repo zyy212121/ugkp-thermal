@@ -3,8 +3,8 @@
 
 
 #include "gpu/AdvanceState.cuh"
-#include "ParticleSplitDirectory.cuh"
 #ifndef UGKWP_STEADY_APPLICATION
+#include "ParticleSplitDirectory.cuh"
 #include "GpuParticleCellLayout.cuh"
 
 namespace {
@@ -24,6 +24,7 @@ struct AdvanceParticleLayoutClock {
 #define UGKP_ADVANCE_TRIAL_POLICY SharedGasTrialPolicy
 #endif
 namespace {
+#ifndef UGKWP_STEADY_APPLICATION
 template<class State> void prepareAdvanceDirectoryMirror(State& state,int base){
     state.preBaseDirectoryReady=base;
     resetParticleSplitDirectory(state);
@@ -31,6 +32,7 @@ template<class State> void prepareAdvanceDirectoryMirror(State& state,int base){
 template<class State> void collectAdvanceDirectoryMirror(State& state,const ugkp::gpu::AdvanceGraphStorage& owner){
     state.useSplitPreDirectory=owner.splitActive;state.preInjectionSegmentActive=owner.injectionActive;
 }
+#endif
 void releaseAdvanceSequence(DeviceState* state){delete state->advanceGraph;state->advanceGraph=nullptr;}
 void buildAdvanceSequence(DeviceState* state,bool withCourant){
     using namespace ugkp::gpu;using namespace executionGraphDetail;
@@ -213,11 +215,13 @@ extern "C" int ugkwpGpuResidentStrictCollectAdvanceProgress(void* handle,ugkp::g
             if(result->submissionSteps==1)++owner.singleStepBatches;
             owner.longestBatch=std::max(owner.longestBatch,result->submissionSteps);
         }
+#ifndef UGKWP_STEADY_APPLICATION
         if(!owner.pureGas) {
             if(receipt.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
             state->preBaseDirectoryReady=receipt.baseReady;collectAdvanceDirectoryMirror(*state,owner);
             state->particlePhaseGraphs.submitted=false;
         }
+#endif
         state->gasGraphIntervalSubmitted=false;
         ugkwp::invalidateGasBoundaryLayerPreparation(*state);
         state->diagnosticOwner->consumeCompletedSnapshot(receipt.diagnostics);

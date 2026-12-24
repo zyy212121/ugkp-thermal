@@ -2737,7 +2737,6 @@ public:
         Field<double> UzF(hostMirrorCells_);
         Field<double> pF(hostMirrorCells_);
         Field<double> TgasF(hostMirrorCells_);
-        Field<double> zero(hostMirrorCells_);
 
         check
         (
@@ -2754,19 +2753,19 @@ public:
                 UzF.begin(),
                 pF.begin(),
                 TgasF.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin(),
-                zero.begin()
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr
             ),
             "download GPU resident pure-gas fields to host mirror"
         );
