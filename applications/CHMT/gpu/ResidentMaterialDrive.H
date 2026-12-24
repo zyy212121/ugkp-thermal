@@ -4,8 +4,6 @@
 #include "../../../common/gasTransport/GasDriveChange.H"
 namespace chmt {
 
-
-
 struct ResidentMaterialDriveRecord {
     const CoupledSurfaceDownload* surface=nullptr;
     const CoupledWallDownload* wall=nullptr;
@@ -16,7 +14,7 @@ struct ResidentMaterialDriveRecord {
     CHMT_HD std::size_t matchingCount()const{return matchingFaces;}
     CHMT_HD std::size_t receiverCount()const{return faces;}
     CHMT_HD const GasPrimitive& bulk(std::size_t i)const{return surface[i].bulk;}
-    CHMT_HD const Vec3& traction(std::size_t i)const{return surface[i].traction;}
+    CHMT_HD const PhysicalVec3& traction(std::size_t i)const{return surface[i].traction;}
     CHMT_HD const GasGradient& gradient(std::size_t i)const{return surface[i].gradient;}
     CHMT_HD const GasWallMatchingSample& matching(std::size_t i)const{return wall[i].matching;}
     CHMT_HD unsigned receiver(std::size_t i)const{return surface[i].radiationReceiver;}
@@ -31,9 +29,7 @@ struct ResidentMaterialDriveHistory {
     const ResidentMaterialDriveInterval* interval=nullptr;
     std::size_t frames=0,faces=0;
 
-
     void* producerStream=nullptr;
-
 
     const std::size_t* deviceFrames=nullptr;
     CHMT_HD ResidentMaterialDriveHistory resolved()const{
@@ -48,6 +44,5 @@ struct ResidentMaterialDriveHistory {
         return {surface?surface+offset:nullptr,wall?wall+offset:nullptr,faces,wall?faces:0};
     }
 };
-
 
 }

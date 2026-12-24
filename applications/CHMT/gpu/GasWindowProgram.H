@@ -5,22 +5,23 @@
 #include "gpu/CompensatedArithmetic.H"
 namespace chmt {
 
-
-
-CHMT_HD inline Real interpolateGasWallValue(Real a,Real b,Real alpha){
+CHMT_HD inline PhysicalReal interpolateGasWallValue(PhysicalReal a,PhysicalReal b,Real alpha){
+    const PhysicalReal weight=PhysicalReal(alpha);
 #if defined(__CUDA_ARCH__)
-    return __dadd_rn(a,__dmul_rn(alpha,__dsub_rn(b,a)));
+    if constexpr(std::is_same_v<PhysicalReal,float>)
+        return __fadd_rn(a,__fmul_rn(weight,__fsub_rn(b,a)));
+    return __dadd_rn(a,__dmul_rn(weight,__dsub_rn(b,a)));
 #else
-    return a+alpha*(b-a);
+    return a+weight*(b-a);
 #endif
 }
 CHMT_HD inline WallFaceSample interpolateGasWallFace(const WallFaceSample& x,const WallFaceSample& y,Real alpha){
     WallFaceSample q=x;
     if(x.temperatureLow!=0||y.temperatureLow!=0){
-        const ugkp::gpu::CompensatedValue<Real> a{x.temperature,x.temperatureLow},b{y.temperature,y.temperatureLow};
+        const ugkp::gpu::CompensatedValue<PhysicalReal> a{x.temperature,x.temperatureLow},b{y.temperature,y.temperatureLow};
         auto value=a;
         if(alpha==1)value=b;
-        else if(alpha!=0)value.addProduct(Real(alpha),b.minus(a));
+        else if(alpha!=0)value.addProduct(PhysicalReal(alpha),b.minus(a));
         q.temperature=value.high;q.temperatureLow=value.low;
     }else q.temperature=interpolateGasWallValue(x.temperature,y.temperature,alpha);
     q.shearStrengthRatio=interpolateGasWallValue(x.shearStrengthRatio,y.shearStrengthRatio,alpha);

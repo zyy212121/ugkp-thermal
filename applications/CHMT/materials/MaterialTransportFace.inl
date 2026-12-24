@@ -3,7 +3,7 @@ CHMT_HD inline bool reconstructDarcy(const MaterialMeshView& m,const SolidQ* q,c
     const bool periodic=m.owner[face]!=cell&&m.boundaryKind[face]==BoundaryKind::Periodic;
     const auto d=m.faceCentres[periodic?m.periodicPartner[face]:face]-m.cellCentres[cell];
     const PhysicalVec3 offset{PhysicalReal(d.x),PhysicalReal(d.y),PhysicalReal(d.z)};
-    materialPhysicalStencil::Symmetric3 matrix;
+    Symmetric3 matrix;
     PhysicalVec3 rhs[Ns+1]{};
     PhysicalReal centre[Ns+1],lo[Ns+1],hi[Ns+1];
     const auto componentAt=[&](int i,int k)->PhysicalReal{
@@ -21,12 +21,12 @@ CHMT_HD inline bool reconstructDarcy(const MaterialMeshView& m,const SolidQ* q,c
         const auto weight=d2>0?PhysicalReal(1)/d2:PhysicalReal(0);
         for(int k=0;k<=Ns;++k){
             const auto value=componentAt(other,k);
-            if(k==0)materialPhysicalStencil::addLeastSquares(matrix,rhs[k],dx,value-centre[k]);
+            if(k==0)addLeastSquares(matrix,rhs[k],dx,value-centre[k]);
             else rhs[k]+=dx*(weight*(value-centre[k]));
             lo[k]=minValue(lo[k],value);hi[k]=maxValue(hi[k],value);
         }
     }
-    const auto projection=materialPhysicalStencil::solveLeastSquares(matrix,offset,p.numerics.reconstructionMaximumIterations);
+    const auto projection=solveLeastSquares(matrix,offset,p.numerics.reconstructionMaximumIterations);
     for(int k=0;k<=Ns;++k){
         const auto delta=dot(projection,rhs[k]);
         if(!finite(delta))return false;

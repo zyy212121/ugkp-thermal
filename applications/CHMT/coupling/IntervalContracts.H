@@ -15,13 +15,12 @@
 
 namespace chmt {
 
-
 struct WallFaceSample {
-    Real temperature=0,temperatureLow=0; Vec3 velocity{};
+    PhysicalReal temperature=0,temperatureLow=0; PhysicalVec3 velocity{};
     ExchangeKind primaryKind=ExchangeKind::GasSolid;
-    Real speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{},poreReference[Ns]{};
-    Real radiationFlux=0,solidNormalVelocity=0,normalVelocity=0;
-    Real materialEffusivity=0;
+    PhysicalReal speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{},poreReference[Ns]{};
+    EnergyReal radiationFlux=0;PhysicalReal solidNormalVelocity=0,normalVelocity=0;
+    PhysicalReal materialEffusivity=0;
     PhysicalReal shearStrengthRatio=1;
 };
 struct WallKnot {
@@ -39,8 +38,8 @@ template<class Knot> inline WindowTime knotOffset(const CouplingInterval& interv
 }
 inline WindowTime intervalDuration(const CouplingInterval& interval){return windowOffset(interval.begin,interval.end);}
 struct GasWallMatchingSample {
-    Real pressure=0,mechanicalPressure=0;
-    ugkwp::gaswall::WallMatchingState<Real,Ns> state{};
+    EnergyReal pressure=0,mechanicalPressure=0;
+    ugkwp::gaswall::WallMatchingState<EnergyReal,Ns> state{};
 };
 struct GasIntervalRecord {
     std::uint64_t microSequence=0; Real begin=0,end=0,actualDt=0;
@@ -50,10 +49,10 @@ struct GasIntervalRecord {
     std::vector<ExchangePacket> packets{};
     std::vector<GasPrimitive> gasTrace{};
     std::vector<GasGradient> gasGradient{};
-    std::vector<Vec3> gasTraction{};
+    std::vector<PhysicalVec3> gasTraction{};
     ugkp::SharedSnapshotVector<WallFaceSample> gasAcceptedWall{};
     std::vector<GasWallMatchingSample> gasWallMatching{};
-    std::vector<Real> radiationEnergy{};
+    std::vector<EnergyReal> radiationEnergy{};
     std::vector<unsigned> radiationReceiver{};
 };
 
@@ -67,11 +66,12 @@ inline unsigned intervalProducerMask(ExchangeKind kind){
     return ConsumeGas;
 }
 
-CHMT_HD inline ExchangePacket scaledIntervalPacket(const ExchangePacket& p,Real scale){
+CHMT_HD inline ExchangePacket scaledIntervalPacket(const ExchangePacket& p,Real inputScale){
+    const PhysicalReal scale=PhysicalReal(inputScale);
     ExchangePacket q=p;
-    q.mass*=scale;q.momentum=q.momentum*scale;q.energy*=scale;
-    q.conductive*=scale;q.advective*=scale;q.pressureWork*=scale;
-    q.viscousWork*=scale;q.radiation*=scale;
+    q.mass*=scale;q.momentum=q.momentum*scale;q.energy*=EnergyReal(scale);
+    q.conductive*=EnergyReal(scale);q.advective*=EnergyReal(scale);q.pressureWork*=EnergyReal(scale);
+    q.viscousWork*=EnergyReal(scale);q.radiation*=EnergyReal(scale);
     for(int s=0;s<Ns;++s){q.species[s]*=scale;q.pore[s]*=scale;q.poreSweep[s]*=scale;}
     for(int c=0;c<Nc;++c)q.condensed[c]*=scale;
     return q;
@@ -95,23 +95,22 @@ CHMT_HD inline void addIntervalPacket(ExchangePacket& q,const ExchangePacket& p)
 
 class IntervalCursor;
 
-
 struct IntervalRadiationDeviceView {
-    const Real* energy=nullptr;std::size_t faces=0;void* producerStream=nullptr;
+    const EnergyReal* energy=nullptr;std::size_t faces=0;void* producerStream=nullptr;
 };
 class IntervalHistory {
     CouplingInterval interval_{};
     std::vector<GasIntervalRecord> records_{};
     bool started_=false;
-    std::vector<Real> externalRadiationEnergy_;
+    std::vector<EnergyReal> externalRadiationEnergy_;
     IntervalRadiationDeviceView deviceRadiation_{};
     std::function<void(std::size_t,GasIntervalRecord&)> payloadReader_;
 public:
     bool begin(const CouplingInterval& w,std::string& error){
         interval_=w;records_.clear();externalRadiationEnergy_.clear();deviceRadiation_={};payloadReader_={};started_=true;error.clear();return true;
     }
-    void setExternalRadiationEnergy(const std::vector<Real>& e){externalRadiationEnergy_=e;deviceRadiation_={};}
-    const std::vector<Real>& externalRadiationEnergy()const{return externalRadiationEnergy_;}
+    void setExternalRadiationEnergy(const std::vector<EnergyReal>& e){externalRadiationEnergy_=e;deviceRadiation_={};}
+    const std::vector<EnergyReal>& externalRadiationEnergy()const{return externalRadiationEnergy_;}
     void setExternalRadiationDevice(IntervalRadiationDeviceView value){externalRadiationEnergy_.clear();deviceRadiation_=value;}
     IntervalRadiationDeviceView externalRadiationDevice()const{return deviceRadiation_;}
 
@@ -140,25 +139,23 @@ public:
         if(!records_.empty())record.gasAcceptedWall.shareIdentical(records_.back().gasAcceptedWall);
         records_.push_back(std::move(record));error.clear();return true;
     }
-    bool sampleGasDriveLocal(WindowTime time,std::vector<GasPrimitive>& trace,std::vector<Vec3>& traction,std::string& error)const{
+    bool sampleGasDriveLocal(WindowTime time,std::vector<GasPrimitive>& trace,std::vector<PhysicalVec3>& traction,std::string& error)const{
         if(records_.empty())return intervalFailure(error,"gas drive time outside recorded history");
         for(const auto& r:records_)if(time<r.localEnd||(&r==&records_.back()&&time==r.localEnd)){
             const auto value=readRecord(&r-records_.data());trace=value.gasTrace;traction=value.gasTraction;error.clear();return true;}
         return intervalFailure(error,"gas driving history has a gap");
     }
     bool sampleGasDriveLocal(WindowTime time,std::vector<GasPrimitive>& trace,std::vector<GasGradient>& gradient,
-        std::vector<Vec3>& traction,std::string& error)const{
+        std::vector<PhysicalVec3>& traction,std::string& error)const{
         if(records_.empty())return intervalFailure(error,"gas drive time outside recorded history");
         for(const auto& r:records_)if(time<r.localEnd||(&r==&records_.back()&&time==r.localEnd)){
             const auto value=readRecord(&r-records_.data());trace=value.gasTrace;traction=value.gasTraction;gradient=value.gasGradient;error.clear();return true;}
         return intervalFailure(error,"gas driving history has a gap");
     }
-    bool sampleGasDrive(Real time,std::vector<GasPrimitive>& trace,std::vector<Vec3>& traction,std::string& error)const{return sampleGasDriveLocal(windowOffset(interval_.begin,time),trace,traction,error);}
-    bool sampleGasDrive(Real time,std::vector<GasPrimitive>& trace,std::vector<GasGradient>& gradient,std::vector<Vec3>& traction,std::string& error)const{return sampleGasDriveLocal(windowOffset(interval_.begin,time),trace,gradient,traction,error);}
+    bool sampleGasDrive(Real time,std::vector<GasPrimitive>& trace,std::vector<PhysicalVec3>& traction,std::string& error)const{return sampleGasDriveLocal(windowOffset(interval_.begin,time),trace,traction,error);}
+    bool sampleGasDrive(Real time,std::vector<GasPrimitive>& trace,std::vector<GasGradient>& gradient,std::vector<PhysicalVec3>& traction,std::string& error)const{return sampleGasDriveLocal(windowOffset(interval_.begin,time),trace,gradient,traction,error);}
     IntervalCursor cursor()const;
 };
-
-
 
 struct IntervalSliceRecordPart {Real fraction=0;bool last=false;};
 struct IntervalSliceMetadata {
@@ -167,22 +164,20 @@ struct IntervalSliceMetadata {
     Real externalFraction=0;bool externalLast=false;
 };
 
-
-
 class IntervalCursor {
     const IntervalHistory* history_=nullptr;
     WindowTime time_{};
     std::size_t record_=0;
     std::vector<ExchangePacket> used_{};
-    std::vector<Real> radiationUsed_{},externalRadiationUsed_{};
+    std::vector<EnergyReal> radiationUsed_{},externalRadiationUsed_{};
 public:
     explicit IntervalCursor(const IntervalHistory& h):history_(&h){}
     Real time()const{return windowAbsolute(history_->interval().begin,time_);}
     WindowTime localTime()const{return time_;}
     bool complete()const{return history_&&history_->complete()&&time_==history_->localEnd();}
-    bool takeThroughLocal(WindowTime target,std::vector<ExchangePacket>& packets,std::vector<Real>& radiation,std::string& error,IntervalSliceMetadata* metadata=nullptr){
+    bool takeThroughLocal(WindowTime target,std::vector<ExchangePacket>& packets,std::vector<EnergyReal>& radiation,std::string& error,IntervalSliceMetadata* metadata=nullptr){
         if(!history_)return intervalFailure(error,"invalid material slice endpoint");
-        IntervalCursor candidate=*this;std::vector<ExchangePacket> next;std::vector<Real> rad;
+        IntervalCursor candidate=*this;std::vector<ExchangePacket> next;std::vector<EnergyReal> rad;
         const auto& records=history_->records();
         IntervalSliceMetadata selected;selected.beginRecord=candidate.record_;
         while(candidate.time_<target){
@@ -200,7 +195,7 @@ public:
                 addIntervalPacket(candidate.used_[i],part);next.push_back(part);
             }
             for(std::size_t f=0;f<r.radiationEnergy.size();++f){
-                const Real part=last?r.radiationEnergy[f]-candidate.radiationUsed_[f]:fraction*r.radiationEnergy[f];
+                const EnergyReal part=last?r.radiationEnergy[f]-candidate.radiationUsed_[f]:EnergyReal(fraction)*r.radiationEnergy[f];
                 candidate.radiationUsed_[f]+=part;rad[f]+=part;
             }
             candidate.time_=stop;
@@ -222,23 +217,25 @@ public:
             const Real fraction=windowDuration(target,time_)/windowDuration(intervalDuration(history_->interval()),WindowTime{});
             if(metadata){selected.externalFraction=fraction;selected.externalLast=target==history_->localEnd();}
             for(std::size_t f=0;f<extra.size();++f){
-                const Real part=target==history_->localEnd()?extra[f]-candidate.externalRadiationUsed_[f]:extra[f]*fraction;
+                const EnergyReal part=target==history_->localEnd()?extra[f]-candidate.externalRadiationUsed_[f]:extra[f]*EnergyReal(fraction);
                 candidate.externalRadiationUsed_[f]+=part;rad[f]+=part;
             }
         }
         if(metadata){selected.endRecord=candidate.record_;*metadata=std::move(selected);}
         *this=std::move(candidate);packets=std::move(next);radiation=std::move(rad);error.clear();return true;
     }
-    bool takeThrough(Real target,std::vector<ExchangePacket>& packets,std::vector<Real>& radiation,std::string& error){return takeThroughLocal(windowOffset(history_->interval().begin,target),packets,radiation,error);}
+    bool takeThrough(Real target,std::vector<ExchangePacket>& packets,std::vector<EnergyReal>& radiation,std::string& error){return takeThroughLocal(windowOffset(history_->interval().begin,target),packets,radiation,error);}
 };
 inline IntervalCursor IntervalHistory::cursor()const{return IntervalCursor(*this);}
 
 struct IntervalDonorSum {
-    long double sum=0,correction=0;
-    long double value()const{return sum+correction;}
-    void add(long double x){
-        const long double next=sum+x;
-        correction+=std::fabs(sum)>=std::fabs(x)?(sum-next)+x:(x-next)+sum;
+    using Total=std::conditional_t<std::is_same_v<PhysicalReal,double>,long double,PhysicalReal>;
+    Total sum=0,correction=0;
+    Total value()const{return sum+correction;}
+    void add(Total x){
+        const Total next=sum+x;
+        if constexpr(sizeof(Total)>sizeof(PhysicalReal))
+            correction+=std::fabs(sum)>=std::fabs(x)?(sum-next)+x:(x-next)+sum;
         sum=next;
     }
     void merge(const IntervalDonorSum& other){add(other.value());}

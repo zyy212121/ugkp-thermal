@@ -5,14 +5,12 @@
 #include "gpu/MaterialSourceKernels.cuh"
 namespace chmt {
 
-
-
 __global__ void applyResidentMaterialSources(const ResidentMaterialState* state,
     const ResidentMaterialStep* step,const SolidQ* rates,ResidentMaterialSlice packets,
     const int* offsets,const int* indices,const int* radiationOffsets,const int* radiationFaces,
-    const Real* radiation,const unsigned* receivers,const PhysicsConfig* physics,
+    const EnergyReal* radiation,const unsigned* receivers,const PhysicsConfig* physics,
     SolidQ* donor,materialSourceDetail::MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     if(!step->active||step->error!=MaterialStepSelectionError::None||packets.plan->error!=ugkp::IntervalSliceError::None)return;
     const auto binding=*state;const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=binding.mesh.cells)return;
     materialSourceDetail::applyMaterialSourceCell(c,binding.current,rates,binding.initial,
@@ -21,21 +19,17 @@ __global__ void applyResidentMaterialSources(const ResidentMaterialState* state,
         binding.candidate,donor,status,reactionMaxStep,reactionCfl,reactionBudget);
 }
 
-
 __global__ void applyMaterialSliceSourcesKernel(int count,const SolidQ* current,const SolidQ* rates,
     const SolidQ* initial,const SolidQ* gasChange,SolidQ* candidateGasChange,ResidentMaterialSlice packets,const int* offsets,
     const int* indices,const int* radiationOffsets,const int* radiationFaces,
-    const Real* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
+    const EnergyReal* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
     Real dt,bool finalStep,SolidQ* next,SolidQ* donor,materialSourceDetail::MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=count)return;
     materialSourceDetail::applyMaterialSourceCell(c,current,rates,initial,gasChange,candidateGasChange,packets,offsets,
         indices,radiationOffsets,radiationFaces,radiation,receivers,volumes,physics,dt,finalStep,
         next,donor,status,reactionMaxStep,reactionCfl,reactionBudget);
 }
-
-
-
 
 __global__ void commitResidentMaterialState(ResidentMaterialState* state,const int* accepted){
     if(!blockIdx.x&&!threadIdx.x&&*accepted)acceptMaterialState(*state);

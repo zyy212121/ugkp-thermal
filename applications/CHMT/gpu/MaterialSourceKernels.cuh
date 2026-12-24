@@ -19,16 +19,14 @@ __device__ void reduceMaterialFailure(MaterialStepResult value,MaterialStepResul
     if(t==0)*result=values[0];
 }
 __device__ bool finishMaterialSourceCell(int c,SolidQ& result,
-    const int* radiationOffsets,const int* radiationFaces,const Real* radiation,
+    const int* radiationOffsets,const int* radiationFaces,const EnergyReal* radiation,
     const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
     Real dt,bool finalStep,MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     if(radiation)for(int e=radiationOffsets[c];e<radiationOffsets[c+1];++e){
         const int face=radiationFaces[e];
         if(receivers[face]==ConsumeSolid)result.energy+=radiation[face];
     }
-
-
 
     if(!validSolidInventory(result)){status[c]={3,0,c,true};return false;}
     SolidQ reactedResult;
@@ -47,9 +45,9 @@ template<class Packets>
 __device__ void applyMaterialSourceCell(int c,const SolidQ* current,const SolidQ* rates,
     const SolidQ* initial,const SolidQ* gasChange,SolidQ* candidateGasChange,Packets packets,const int* offsets,
     const int* indices,const int* radiationOffsets,const int* radiationFaces,
-    const Real* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
+    const EnergyReal* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
     Real dt,bool finalStep,SolidQ* next,SolidQ* donor,MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     status[c]={};
     const SolidQ transported=addSolid(current[c],rates[c],dt);
     SolidQ result;
@@ -66,15 +64,14 @@ __device__ void applyMaterialSourceCell(int c,const SolidQ* current,const SolidQ
 __global__ void applyMaterialSourcesKernel(int count,const SolidQ* current,const SolidQ* rates,
     const SolidQ* initial,const SolidQ* gasChange,SolidQ* candidateGasChange,const ExchangePacket* packets,const int* offsets,
     const int* indices,const int* radiationOffsets,const int* radiationFaces,
-    const Real* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
+    const EnergyReal* radiation,const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
     Real dt,bool finalStep,SolidQ* next,SolidQ* donor,MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=count)return;
     applyMaterialSourceCell(c,current,rates,initial,gasChange,candidateGasChange,packets,offsets,
         indices,radiationOffsets,radiationFaces,radiation,receivers,volumes,physics,dt,finalStep,
         next,donor,status,reactionMaxStep,reactionCfl,reactionBudget);
 }
-
 
 __global__ void beginStreamedMaterialPackets(int count,const SolidQ* current,
     const SolidQ* rates,const SolidQ* gasChange,Real dt,SolidQ* transported,
@@ -95,10 +92,10 @@ __global__ void appendStreamedMaterialPackets(int count,const ExchangePacket* pa
 }
 __global__ void finishStreamedMaterialSources(int count,const MaterialPacketAccumulator* accumulated,
     const SolidQ* initial,const SolidQ* candidateGasChange,
-    const int* radiationOffsets,const int* radiationFaces,const Real* radiation,
+    const int* radiationOffsets,const int* radiationFaces,const EnergyReal* radiation,
     const unsigned* receivers,const Real* volumes,const PhysicsConfig* physics,
     Real dt,bool finalStep,SolidQ* next,SolidQ* donor,MaterialStepResult* status,
-    Real reactionMaxStep,Real reactionCfl,int reactionBudget){
+    Real reactionMaxStep,PhysicalReal reactionCfl,int reactionBudget){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=count)return;
     SolidQ result;const auto code=accumulated[c].finish(next[c],result);
     if(code!=MaterialInventoryCode::Success){status[c]={2,int(code),c,true};return;}

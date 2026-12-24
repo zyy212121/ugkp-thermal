@@ -14,7 +14,7 @@ __global__ void plan(ResidentMaterialDriveHistory h,const ugkp::IntervalSliceCur
 }
 template<class Total>
 __global__ void prepare(ResidentMaterialSlice slice,MaterialSliceAccumulators candidate,
-    const Real* external,std::size_t externalFaces,Total totalValue,Real* radiation){
+    const EnergyReal* external,std::size_t externalFaces,Total totalValue,EnergyReal* radiation){
     const ugkp::CompensatedTime total=totalValue;
     const auto p=*slice.plan;if(p.error!=ugkp::IntervalSliceError::None)return;
     const auto h=slice.history.resolved();const auto count=h.faces>externalFaces?h.faces:externalFaces;
@@ -30,22 +30,22 @@ __global__ void prepare(ResidentMaterialSlice slice,MaterialSliceAccumulators ca
                 }
                 candidate.packets[local]=used;
             }
-            Real used=slice.used.radiation[f],sum=0;
+            EnergyReal used=slice.used.radiation[f],sum=0;
             for(std::size_t r=p.begin.record;r<p.past;++r){
                 const bool last=slice.recordLast(r);
-                const Real value=h.surface[r*h.faces+f].radiationEnergy;
-                const Real part=last?value-used:slice.recordFraction(r)*value;
+                const EnergyReal value=h.surface[r*h.faces+f].radiationEnergy;
+                const EnergyReal part=last?value-used:EnergyReal(slice.recordFraction(r))*value;
                 used+=part;sum+=part;if(last)used=0;
             }
             candidate.radiation[f]=used;
             if(p.hasRecords())radiation[f]=sum;
         }
         if(f<externalFaces){
-            Real used=slice.used.externalRadiation[f];
+            EnergyReal used=slice.used.externalRadiation[f];
             const Real fraction=slice.hostSelected?slice.externalFraction:(p.target-p.begin.time).value()/total.value();
             const bool finalPiece=slice.hostSelected?slice.externalLast:
                 p.target==(h.frames?h.interval[h.frames-1].end:ugkp::CompensatedTime{});
-            const Real part=finalPiece?external[f]-used:external[f]*fraction;
+            const EnergyReal part=finalPiece?external[f]-used:external[f]*EnergyReal(fraction);
             used+=part;candidate.externalRadiation[f]=used;
             if(!p.hasRecords()||!h.faces)radiation[f]=0;
             radiation[f]+=part;
@@ -53,11 +53,10 @@ __global__ void prepare(ResidentMaterialSlice slice,MaterialSliceAccumulators ca
     }
 }
 
-
-__global__ void prepareExternal(std::size_t count,const Real* total,const Real* used,
-    Real* candidate,Real fraction,bool last,Real* radiation){
+__global__ void prepareExternal(std::size_t count,const EnergyReal* total,const EnergyReal* used,
+    EnergyReal* candidate,Real fraction,bool last,EnergyReal* radiation){
     for(std::size_t f=std::size_t(blockIdx.x)*blockDim.x+threadIdx.x;f<count;f+=std::size_t(blockDim.x)*gridDim.x){
-        const Real part=last?total[f]-used[f]:total[f]*Real(fraction);
+        const EnergyReal part=last?total[f]-used[f]:total[f]*EnergyReal(fraction);
         candidate[f]=used[f]+part;radiation[f]+=part;
     }
 }
@@ -75,12 +74,10 @@ __global__ void commit(const ugkp::IntervalSlicePlan* plan,MaterialSliceAccumula
 inline unsigned blocks(std::size_t n){const auto count=n/ugkp::gpu::workPlan().materialBlockThreads+(n%ugkp::gpu::workPlan().materialBlockThreads!=0);return unsigned(count>65535?65535:(count?count:1));}
 }
 
-
-
 inline cudaError_t prepareResidentMaterialSlice(ResidentMaterialSlice slice,
     const ugkp::IntervalSliceCursor* cursor,const ugkp::CompensatedTime* target,
-    MaterialSliceAccumulators candidate,const Real* external,std::size_t externalFaces,
-    ugkp::CompensatedTime total,Real* radiation,ugkp::IntervalSlicePlan* plan,cudaStream_t stream){
+    MaterialSliceAccumulators candidate,const EnergyReal* external,std::size_t externalFaces,
+    ugkp::CompensatedTime total,EnergyReal* radiation,ugkp::IntervalSlicePlan* plan,cudaStream_t stream){
     material_slice_detail::plan<<<1,1,0,stream>>>(slice.history,cursor,target,externalFaces,plan);
     auto error=cudaGetLastError();if(error!=cudaSuccess)return error;
     slice.plan=plan;const auto count=slice.history.faces>externalFaces?slice.history.faces:externalFaces;
@@ -88,10 +85,9 @@ inline cudaError_t prepareResidentMaterialSlice(ResidentMaterialSlice slice,
     return cudaGetLastError();
 }
 
-
 inline cudaError_t prepareHostSelectedMaterialSlice(ResidentMaterialSlice slice,
-    MaterialSliceAccumulators candidate,const Real* external,std::size_t externalFaces,
-    Real* radiation,cudaStream_t stream){
+    MaterialSliceAccumulators candidate,const EnergyReal* external,std::size_t externalFaces,
+    EnergyReal* radiation,cudaStream_t stream){
     const auto count=slice.history.faces>externalFaces?slice.history.faces:externalFaces;
     if(count)material_slice_detail::prepare<<<material_slice_detail::blocks(count),ugkp::gpu::workPlan().materialBlockThreads,0,stream>>>(
         slice,candidate,external,externalFaces,ugkp::CompensatedTime{},radiation);

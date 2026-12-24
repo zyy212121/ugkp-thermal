@@ -5,17 +5,14 @@
 #include "materials/Thermodynamics.H"
 namespace chmt {
 struct CommonMixtureGasView : CommonGasView {
-    ugkwp::GasSpeciesState<Real,Ns> gasSpecies;
+    ugkwp::GasSpeciesState<PhysicalReal,Ns> gasSpecies;
 };
-
-
-
 
 class SharedMixtureStorage {
     ugkwp::GasModelConfiguration model_;
-    std::array<std::vector<Real>,5> bulk_;
-    std::vector<Real> volume_,nut_,rhoSpecies_,initial_,flux_,gx_,gy_,gz_,limiter_;
-    std::vector<Real> boundary_,positivity_,sound_,cp_,gasConstant_;
+    std::array<std::vector<PhysicalReal>,5> bulk_;
+    std::vector<PhysicalReal> volume_,nut_,rhoSpecies_,initial_,flux_,gx_,gy_,gz_,limiter_;
+    std::vector<PhysicalReal> boundary_,positivity_,sound_,cp_,gasConstant_;
     std::vector<int> boundaryFixed_,cellStatus_,faceStatus_;
 public:
     bool import(const HostState& source,const ugkwp::GasModelConfiguration& shared,
@@ -25,7 +22,7 @@ public:
             error="invalid mixture staging dimensions";return false;}
         ModelConfig validated=material;
         if(!bindSharedGasModel(shared,validated,error))return false;
-        SharedMixtureStorage candidate;candidate.model_=shared;candidate.volume_=source.gasMesh.volumes;
+        SharedMixtureStorage candidate;candidate.model_=shared;candidate.volume_.assign(source.gasMesh.volumes.begin(),source.gasMesh.volumes.end());
         for(auto& field:candidate.bulk_)field.resize(cells);
         candidate.nut_.assign(cells,0);
         candidate.rhoSpecies_.resize(Ns*cells);candidate.initial_.resize(Ns*cells);
@@ -36,12 +33,12 @@ public:
         candidate.sound_.resize(cells);candidate.cp_.resize(cells);candidate.gasConstant_.resize(cells);
         candidate.cellStatus_.assign(cells,0);candidate.faceStatus_.assign(faces,0);
         const auto thermo=shared.thermoView<Ns>();
-        for(std::size_t c=0;c<cells;++c){const auto& q=source.gas[c];const auto volume=gasPhaseVolume(source,c);
+        for(std::size_t c=0;c<cells;++c){const auto& q=source.gas[c];const PhysicalReal volume=static_cast<PhysicalReal>(gasPhaseVolume(source,c));
             GasPrimitive primitive;if(!recoverGas(q,volume,validated.physics,primitive,nullptr,static_cast<int>(c))){
                 error="invalid integral mixture state for shared storage";return false;}
             candidate.bulk_[0][c]=q.mass/volume;candidate.bulk_[1][c]=q.momentum.x/volume;
             candidate.bulk_[2][c]=q.momentum.y/volume;candidate.bulk_[3][c]=q.momentum.z/volume;
-            candidate.bulk_[4][c]=q.energy/volume;Real heatCapacity=0,gasConstant=0;
+            candidate.bulk_[4][c]=q.energy/volume;PhysicalReal heatCapacity=0,gasConstant=0;
             for(int s=0;s<Ns;++s){const auto i=s*cells+c;candidate.rhoSpecies_[i]=q.species[s]/volume;
                 candidate.initial_[i]=candidate.rhoSpecies_[i];
                 heatCapacity+=primitive.Y[s]*ugkwp::speciesCp(s,primitive.temperature,thermo);

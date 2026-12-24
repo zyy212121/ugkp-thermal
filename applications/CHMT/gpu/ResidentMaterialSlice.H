@@ -3,13 +3,10 @@
 #include "../../../common/IntervalSlice.H"
 namespace chmt {
 
-
-
-
 struct MaterialSliceAccumulators {
     ExchangePacket* packets=nullptr;
-    Real* radiation=nullptr;
-    Real* externalRadiation=nullptr;
+    EnergyReal* radiation=nullptr;
+    EnergyReal* externalRadiation=nullptr;
 };
 struct ResidentMaterialSlice {
     ResidentMaterialDriveHistory history{};

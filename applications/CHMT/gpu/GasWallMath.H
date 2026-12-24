@@ -3,44 +3,42 @@
 #include "ablation/InterfaceMath.H"
 namespace chmt {
 
-
-CHMT_HD inline Real gasPacketSpeciesWithdrawal(const ExchangePacket& packet,int species){
+CHMT_HD inline PhysicalReal gasPacketSpeciesWithdrawal(const ExchangePacket& packet,int species){
     return packet.kind==ExchangeKind::PoreGas
-        ?maxValue(0,-(packet.pore[species]-packet.poreSweep[species]))+maxValue(0,-packet.poreSweep[species])
-        :maxValue(0,-packet.species[species]);
+        ?energyArithmetic::maximum(0,-(packet.pore[species]-packet.poreSweep[species]))+energyArithmetic::maximum(0,-packet.poreSweep[species])
+        :energyArithmetic::maximum(0,-packet.species[species]);
 }
-
 
 struct GasWallInput {
     GasWallClosureContext wallContext{};
     bool preparedSuction=false;
-    const ugkwp::gaswall::WallExchangeOutput<Real,Ns>* preparedLayer=nullptr;
+    const ugkwp::gaswall::WallExchangeOutput<EnergyReal,Ns>* preparedLayer=nullptr;
 
-    const ugkwp::gaswall::WallMatchingState<Real,Ns>* preparedMatching=nullptr;
-    const Real* preparedMatchingPressure=nullptr;
+    const ugkwp::gaswall::WallMatchingState<EnergyReal,Ns>* preparedMatching=nullptr;
+    const EnergyReal* preparedMatchingPressure=nullptr;
     EnergyReal preparedTemperatureLow=0;
     GasPrimitive bulk{}; GasGradient gradient{};
-    Real temperature=0,temperatureLow=0,gasDistance=0,area=0,gasArea=0,dt=0,normalSpeed=0,sweptVolume=0;
-    Real exposedGasHeatFraction=1;
-    Vec3 normal{},velocity{};
+    EnergyReal temperature=0,temperatureLow=0;
+    PhysicalReal gasDistance=0,area=0,gasArea=0,normalSpeed=0;Real dt=0,sweptVolume=0;
+    PhysicalReal exposedGasHeatFraction=1;
+    PhysicalVec3 normal{},velocity{};
     ExchangeKind primaryKind=ExchangeKind::GasSolid;
-    Real speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{};
+    PhysicalReal speciesRate[Ns]{},condensedRate[Nc]{},poreRate[Ns]{},poreSweepRate[Ns]{};
 };
-struct GasWallResult { ExchangePacket primary{},pore{}; GasPrimitive trace{}; Vec3 traction{}; };
+struct GasWallResult { ExchangePacket primary{},pore{}; GasPrimitive trace{}; PhysicalVec3 traction{}; };
 CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketIdentity& identity,
     const PhysicsConfig& p,GasWallResult& output) {
-    const Real ratio=in.area/in.gasArea;
-    Real species[Ns]{};
+    const PhysicalReal ratio=in.area/in.gasArea;
+    PhysicalReal species[Ns]{};
     for(int s=0;s<Ns;++s)species[s]=(in.speciesRate[s]+in.poreRate[s])*ratio;
     if(p.wallModel.family==ugkwp::gaswall::WallFamily::WallFunction){
         for(int s=0;s<Ns;++s)if(in.speciesRate[s]!=0||in.poreRate[s]!=0||in.poreSweepRate[s]!=0)return false;
     }
     GasWallResult result;InterfaceGasClosure closure;
-    auto same=[](Real a,Real b){return a==b||(a!=a&&b!=b);};
+    auto same=[](EnergyReal a,EnergyReal b){return a==b||(a!=a&&b!=b);};
     bool reuse=in.preparedLayer&&p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
     if(reuse){
         const auto& layer=*in.preparedLayer;
-
 
         reuse=same(layer.traceTemperature,in.temperature)&&same(in.preparedTemperatureLow,in.temperatureLow);
         if(in.preparedMatchingPressure)reuse=reuse&&same(*in.preparedMatchingPressure,in.wallContext.matchingPressure);
@@ -50,7 +48,7 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
             for(int d=0;d<3;++d)reuse=reuse&&same(old.velocity[d],now.velocity[d]);
             if(p.enableSst)reuse=reuse&&same(old.k,now.k)&&same(old.omega,now.omega);
         }
-        Real mass=0;for(int s=0;s<Ns;++s){
+        PhysicalReal mass=0;for(int s=0;s<Ns;++s){
             if(in.preparedSuction)species[s]=layer.wallSpeciesFlux[s];
             else reuse=reuse&&same(layer.wallSpeciesFlux[s],species[s]);
             if(in.preparedMatching)reuse=reuse&&same(in.preparedMatching->massFraction[s],in.wallContext.matching.massFraction[s]);
@@ -58,20 +56,17 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
         if(reuse){
             if(!makeInterfacePrimitive(layer.traceMassFraction,in.temperature,in.wallContext.matchingPressure,in.velocity,
                 in.normal,in.normalSpeed,mass,p,closure.trace))return false;
-            const Vec3 preparedVelocity={layer.traceVelocity[0],layer.traceVelocity[1],layer.traceVelocity[2]};
+            const PhysicalVec3 preparedVelocity={layer.traceVelocity[0],layer.traceVelocity[1],layer.traceVelocity[2]};
             if(finite(preparedVelocity)&&finite(closure.trace.velocity))
-                reuse=!(mag(preparedVelocity-closure.trace.velocity)>1e-11*maxValue(1,mag(closure.trace.velocity)));
+                reuse=!(mag(preparedVelocity-closure.trace.velocity)>energyArithmetic::maximum(EnergyReal(PhysicalReal(1e-11)),EnergyReal(8)*std::numeric_limits<EnergyReal>::epsilon())*energyArithmetic::maximum(1,mag(closure.trace.velocity)));
             else{
-
 
                 reuse=same(preparedVelocity.x,closure.trace.velocity.x)
                     &&same(preparedVelocity.y,closure.trace.velocity.y)
                     &&same(preparedVelocity.z,closure.trace.velocity.z);
                 if(reuse){
 
-
-
-                    const Vec3 velocity=in.velocity-in.normal*dot(in.velocity,in.normal)+in.normal*in.normalSpeed;
+                    const PhysicalVec3 velocity=in.velocity-in.normal*dot(in.velocity,in.normal)+in.normal*in.normalSpeed;
                     closure.trace.velocity=velocity-in.normal*dot(velocity,in.normal)
                         +in.normal*(in.normalSpeed+mass/closure.trace.rho);
                 }
@@ -82,30 +77,31 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
     }
     if(!reuse){
         const bool evaluated=evaluateInterfaceGasClosure(in.bulk,in.gradient,in.temperature,in.gasDistance,in.velocity,in.normal,
-            in.normalSpeed,species,p.tolerances.absoluteMass/(in.dt*in.gasArea),p,in.wallContext,closure,
+            in.normalSpeed,species,p.tolerances.absoluteMass/(PhysicalReal(in.dt)*in.gasArea),p,in.wallContext,closure,
             nullptr,ugkwp::gaswall::detail::SerialWallTeam{},in.temperatureLow);
         if(!evaluated)return false;
     }
     result.trace=closure.trace;result.traction=closure.traction;
-    const Real mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+    const PhysicalReal mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
         ?in.wallContext.mechanicalPressure:result.trace.pressure;
-    const Real scale=in.area*in.dt,gasScale=in.gasArea*in.dt;
+    const PhysicalReal scale=in.area*PhysicalReal(in.dt),gasScale=in.gasArea*PhysicalReal(in.dt);
+    const EnergyReal energyScale=EnergyReal(in.area)*EnergyReal(in.dt);
     result.primary=surfacePacketIdentity(in.primaryKind,identity);
     result.pore=surfacePacketIdentity(identity.solidCell>=0?ExchangeKind::PoreGas:in.primaryKind,identity);
-    const Real kinetic=.5*dot(result.trace.velocity,result.trace.velocity);
+    const EnergyReal kinetic=EnergyReal(.5)*surfaceEnergyDot(result.trace.velocity,result.trace.velocity);
     for(int s=0;s<Ns;++s){
         const GasThermoAdapter<1> thermo(&p.species[s]);
-        const Real h=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-            ?ugkwp::gaswall::detail::wallProperty<true>(0,in.temperature,thermo.view())
+        const EnergyReal h=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+            ?ugkwp::gaswall::detail::wallProperty<true>(0,EnergyReal(in.temperature),thermo.view())
             :speciesH(p.species[s],in.temperature);
         result.primary.species[s]=scale*in.speciesRate[s];result.primary.mass+=result.primary.species[s];
-        result.primary.advective+=result.primary.species[s]*(h+kinetic);
-        if(identity.solidCell>=0||in.poreRate[s]!=0||in.poreSweepRate[s]!=0){result.pore.species[s]=result.pore.pore[s]=scale*in.poreRate[s];result.pore.poreSweep[s]=scale*in.poreSweepRate[s];result.pore.mass+=result.pore.species[s];result.pore.advective+=result.pore.species[s]*(h+kinetic);}
+        result.primary.advective+=energyScale*EnergyReal(in.speciesRate[s])*(h+kinetic);
+        if(identity.solidCell>=0||in.poreRate[s]!=0||in.poreSweepRate[s]!=0){result.pore.species[s]=result.pore.pore[s]=scale*in.poreRate[s];result.pore.poreSweep[s]=scale*in.poreSweepRate[s];result.pore.mass+=result.pore.species[s];result.pore.advective+=energyScale*EnergyReal(in.poreRate[s])*(h+kinetic);}
     }
     for(int c=0;c<Nc;++c)result.primary.condensed[c]=scale*in.condensedRate[c];
-    result.primary.conductive=gasScale*closure.conductiveHeatFlux*in.exposedGasHeatFraction;
-    result.primary.pressureWork=mechanicalPressure*in.sweptVolume;
-    result.primary.viscousWork=-gasScale*dot(result.traction,result.trace.velocity);
+    result.primary.conductive=EnergyReal(in.gasArea)*EnergyReal(in.dt)*closure.conductiveHeatFlux*EnergyReal(in.exposedGasHeatFraction);
+    result.primary.pressureWork=EnergyReal(mechanicalPressure)*EnergyReal(in.sweptVolume);
+    result.primary.viscousWork=-EnergyReal(in.gasArea)*EnergyReal(in.dt)*surfaceEnergyDot(result.traction,result.trace.velocity);
     result.primary.energy=result.primary.advective+result.primary.conductive+result.primary.pressureWork+result.primary.viscousWork;
     result.primary.momentum=result.trace.velocity*result.primary.mass+(in.normal*mechanicalPressure-result.traction)*gasScale;
     result.pore.energy=result.pore.advective;result.pore.momentum=result.trace.velocity*result.pore.mass;

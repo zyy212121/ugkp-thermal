@@ -8,7 +8,7 @@ namespace chmt { namespace materialTransportGpu {
 template<class Interval,class Cfl>
 static __global__ void initialize(const PhysicsConfig* p,Interval intervalValue,Cfl cflValue,int cells,
     MaterialTransportDeviceResult* result) {
-    const Real interval=intervalValue,cfl=cflValue;
+    const Real interval=intervalValue;const PhysicalReal cfl=cflValue;
     *result=MaterialTransportDeviceResult{};
     result->numerical=true;
     if(!(interval>0)||!finite(interval)||!(finite(cfl)&&cfl>0)){
@@ -48,7 +48,6 @@ static __global__ void faces(Mesh meshValue,State q,const PhysicsConfig* p,
     w.faceErrors[f]=int(materialTransport::face(mesh,q,*p,swept,interval,f,w));
 }
 
-
 static __global__ void compactErrors(const int* errors,int count,MaterialTransportDeviceResult* result) {
     if(result->errorCode)return;
     extern __shared__ int first[];
@@ -86,7 +85,6 @@ static __global__ void compactTimestep(const Real* dt,int count,MaterialTranspor
 }
 }
 
-
 template<class Mesh,class State,class Sweep,class Interval,class Cfl>
 inline cudaError_t launchMaterialTransport(int cellCount,int faceCount,Mesh mesh,State q,
     const PhysicsConfig* p,Sweep swept,Interval interval,Cfl cfl,
@@ -110,8 +108,6 @@ inline cudaError_t launchMaterialTransport(int cellCount,int faceCount,Mesh mesh
     compactTimestep<<<1,threads,threads*sizeof(Real),stream>>>(workspace.cellDtLimit,cellCount,result);
     return cudaGetLastError();
 }
-
-
 
 template<class State,class Sweep,class Interval,class Cfl>
 inline cudaError_t launchMaterialTransport(MaterialMeshView mesh,State q,
