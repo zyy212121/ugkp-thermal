@@ -1,4 +1,5 @@
 #pragma once
+#include "../gasNumerics/TransportStability.H"
 #include <cmath>
 #include <cstddef>
 #include <type_traits>
@@ -9,10 +10,6 @@
 #define UGKP_INVENTORY_HD
 #endif
 namespace ugkwp {
-
-
-
-
 
 template<int Species,class R>
 UGKP_INVENTORY_HD inline R speciesMassDefect(R sum,R density)
@@ -52,28 +49,63 @@ UGKP_INVENTORY_HD inline void rescaleSpeciesInventory(
     if(replacement>=R(0)&&std::abs(replacement-largest)<=bound*after)result[dependent]=replacement;
 }
 
-template<class R,class Volume,class Time>
-UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt,R outflow)
+// Bound a donor by *outgoing* fluxes only. A shared face is scaled once
+// at both ends. The reserve covers the face sum and the conservative update,
+// and is only used at exhaustion, not on ordinary advective fluxes.
+template<class R>
+UGKP_INVENTORY_HD inline R inventoryReserve(int faces)
 {
-    if(!(dt>R(0)) || !(outflow>R(0)))return R(1);
-    if(density<=R(0))return R(0);
-    int ed,ev,et,ef;
-    const R md=R(::frexp(density,&ed)),mv=R(::frexp(volume,&ev));
-    const R mt=R(::frexp(dt,&et)),mf=R(::frexp(outflow,&ef));
-    const R fraction=R(::ldexp((md*mv)/(mt*mf),ed+ev-et-ef));
-    if(!(fraction<R(1)))return R(1);
-    const R scale=R(.999)*fraction;
-
-
-    if constexpr(std::is_same<R,float>::value)return ::nextafterf(scale,0.f);
-    else return R(::nextafter(double(scale),0.));
+    const R rounding=(R(8)+R(2)*R(faces))*std::numeric_limits<R>::epsilon();
+    return rounding<R(1)?R(1)-rounding:R(0);
 }
 
+template<class R,class Volume,class Time>
+UGKP_INVENTORY_HD inline R inventoryOutflowScale(R density,Volume volume,Time dt,R outflow,int faces=1)
+{
+    if(!(dt>Time(0))||!(outflow>R(0)))return R(1);
+    if(density<=R(0)||volume<=Volume(0))return R(0);
+    const R available=density*R(volume),demand=R(dt)*outflow;
+    const R reserve=inventoryReserve<R>(faces);
+    // Normal products need neither exponent extraction nor a division in
+    // the common, unconstrained case. Keep a scaled fallback at both extremes.
+    const R tiny=std::numeric_limits<R>::min(),huge=std::numeric_limits<R>::max();
+    if(available>=tiny&&available<=huge&&demand>=tiny&&demand<=huge
+        &&R(volume)>=tiny&&R(dt)>=tiny)
+        return transport::fraction(available,demand,reserve,true);
+    int ed,ev,et,ef;
+    const R md=R(std::frexp(density,&ed)),mv=R(std::frexp(volume,&ev));
+    const R mt=R(std::frexp(dt,&et)),mf=R(std::frexp(outflow,&ef));
+    const R ratio=std::ldexp((md*mv)/(mt*mf),ed+ev-et-ef);
+    if(ratio*reserve>=R(1))return R(1);
+    return std::nextafter(reserve*ratio,R(0));
+}
 
-
-
-
-
+// A coupled boundary has already published a paired mass and heat exchange.
+// Reserve it before limiting the remaining outflow. A deficit in the prescribed
+// exchange itself cannot be fixed by scaling just the gas side.
+template<class R,class Volume,class Time>
+UGKP_INVENTORY_HD inline R inventoryAfterExchange(
+    R density,Volume volume,Time dt,R fixed,R ordinary,int faces)
+{
+    if(!(fixed>R(0)))return inventoryOutflowScale(density,volume,dt,ordinary,faces);
+    if(!(dt>Time(0)))return R(1);
+    if(density<=R(0)||volume<=Volume(0))return R(-1);
+    const R reserve=inventoryReserve<R>(faces);
+    // This branch is taken only for constrained owners of an exchanging wall.
+    // Normalize all three products with a common exponent before subtraction.
+    int ed,ev,et,ef,eo;
+    const R md=R(std::frexp(density,&ed)),mv=R(std::frexp(volume,&ev));
+    const R mt=R(std::frexp(dt,&et)),mf=R(std::frexp(fixed,&ef));
+    const R mo=R(std::frexp(ordinary,&eo));
+    const R stock=md*mv;
+    const R prescribed=std::ldexp(mt*mf,et+ef-ed-ev);
+    if(prescribed>stock)return R(-1);
+    if(!(ordinary>R(0)))return R(1);
+    const R rest=stock*reserve-prescribed;
+    if(!(rest>R(0)))return R(0);
+    const R demand=std::ldexp(mt*mo,et+eo-ed-ev);
+    return transport::fraction(rest,demand,R(1),false);
+}
 
 template<class R>
 UGKP_INVENTORY_HD inline R scaleInventoryFlux(R flux,R factor)
