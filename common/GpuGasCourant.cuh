@@ -9,7 +9,7 @@ int computeGasCurrentCourantField
 (
     GasHostState* s, Time dt, Time scheduleTime,
     int cellBlock, int faceBlock, cudaStream_t stream,
-    double localCourant=0, double localCap=0
+    double localCourant=0, double localCap=0, bool reuseStencil=false
 )
 {
     const int cellGrid = (s->nCells + cellBlock - 1)/cellBlock;
@@ -42,10 +42,16 @@ int computeGasCurrentCourantField
     const bool local=ugkwp::HasGasPseudoTime<Cell>::value&&localCourant>0;
     const auto weight=local?GPU_OPERATOR_R(2):GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
     const auto scratch=s->transportScratch;
+    int* pureSpecies=nullptr;
     if (weight>0 && s->hostTurbulenceModel==3)
     {
+        // The activation bitmap is idle until the parabolic corrector
+        // clears it. Reuse it only while sampling the same Euler stage.
+        if constexpr(ugkwp::GasStateTraits<Cell>::speciesCount>1)
+            if(reuseStencil&&scratch.edge&&s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen)
+                pureSpecies=scratch.marked;
         recoverSstPrimitivesKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
-        computeGasPrimitiveGradientsKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
+        computeGasPrimitiveGradientsKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState,false,pureSpecies);
         computeGasEddyViscosityKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
         err=cudaGetLastError();
         if(err!=cudaSuccess) {setLastError("current SST transport for gas Courant",err);return 1;}
@@ -54,7 +60,7 @@ int computeGasCurrentCourantField
     {
         if(weight>0)
             computeGasCourantFieldKernel<Cell,true><<<faceGrid,faceBlock,0,stream>>>(
-                s->deviceState,dt,false,scratch.edge);
+                s->deviceState,dt,false,scratch.edge,pureSpecies);
         else
             computeGasCourantFieldKernel<Cell><<<faceGrid,faceBlock,0,stream>>>(s->deviceState,dt);
         err=cudaGetLastError();

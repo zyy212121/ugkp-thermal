@@ -28,6 +28,21 @@ UGKWP_GAS_HD inline R closeSpeciesTotal(R (&x)[N],int carrier,R total) noexcept
     return value;
 }
 
+// A vertex of the composition simplex has just one nonzero species.
+// This exact test is limited to frozen Euler stages whose stencil is
+// unchanged between the Courant sample and the physical face evaluation.
+// Tiny partial densities are retained. Opposite gradients cannot cancel
+// the evidence that a neighbour contains another species.
+struct PureSpeciesStencil {
+    int carrier;
+    template<class R> UGKWP_GAS_HD void observeOther(R partial) noexcept {
+        if(partial!=R(0))carrier=-1;
+    }
+    UGKWP_GAS_HD static bool matches(const int* carriers,int a,int b) noexcept {
+        return carriers&&b>=0&&carriers[a]>=0&&carriers[a]==carriers[b];
+    }
+};
+
 // The face chooses the correction composition (interpolated in gas, upwind
 // for the pore correction velocity). The conservative projection is identical.
 template<class R,int N>

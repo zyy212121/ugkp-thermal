@@ -43,7 +43,7 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
 
 template<class GasState, bool WithDiffusion=false>
 __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false,
-    GPU_OPERATOR_REAL* internalEdge=nullptr)
+    GPU_OPERATOR_REAL* internalEdge=nullptr,const int* pureSpecies=nullptr)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;
@@ -161,7 +161,11 @@ __global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIM
         R species=0;
         constexpr int N=ugkwp::GasStateTraits<GasState>::speciesCount;
         if constexpr(N>1){
-            if(ugkwp::speciesDiffusionActive(s,f,other,other>=0?0:s.riemannBoundaryKind[f],true)){
+            // Both complete gradient stencils must occupy the very same
+            // simplex vertex. Then even the nonorthogonal correction is
+            // identically zero. Leave the actual physical flux unchanged.
+            const bool zero=f<s.nInternalFaces&&ugkwp::PureSpeciesStencil::matches(pureSpecies,own,other);
+            if(!zero&&ugkwp::speciesDiffusionActive(s,f,other,other>=0?0:s.riemannBoundaryKind[f],true)){
                 R D[N],rho,nut,T;
                 ugkwp::gasFaceSpeciesTransportProperties(s,f,own,other,left,right,true,D,rho,nut,T);
                 species=ugkwp::transport::speciesMobilityBound(D,rho,nut,

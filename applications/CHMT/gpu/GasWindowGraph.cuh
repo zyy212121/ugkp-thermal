@@ -235,9 +235,13 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
             b.wallClock.data(),b.interfaceKnotTime.data(),int(b.interfaceKnotTime.size()),refresh);
     });
     const auto referenceGeometry=appendGasWindowGeometry(b,body,requested,false);
+    const bool courantPrimitives=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
+        &&!b.movingWindow&&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
+        &&b.gasSpecies.mode!=ugkwp::GasMode::MixtureChemistry;
     cudaGraph_t cfl=nullptr;const auto refreshed=addIf(body,refresh,{referenceGeometry},cfl);
     appendRecorded(cfl,{},stream,[&]{
-        if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,b.fixedFaceBlockThreads,stream))
+        if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,
+            b.fixedFaceBlockThreads,stream,0,0,courantPrimitives))
             throw std::runtime_error(transport::lastError);
         gas_window_detail::courantParts<<<parts,reductionBlock,reductionBlock*sizeof(GasWindowCourant),stream>>>(
             b.storage.hostView().gasFluxPositivityScale,b.gasSpecies.cellStatus,b.nCells,b.windowCourant.data()+(parts==1?parts:0));
@@ -258,9 +262,6 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
             if(!b.storage.clearTrialStatus())throw std::runtime_error(b.storage.error());
             if(b.particles.active()&&ugkp::thermal::prepareParticleGasInterval(b.particles.owner(),stream))
                 throw std::runtime_error("prepare bound particle contact geometry");
-            const bool courantPrimitives=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
-                &&!b.movingWindow&&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
-                &&b.gasSpecies.mode!=ugkwp::GasMode::MixtureChemistry;
             if(transport::advancePreparedGasTransport<transport::CoupledTrialPolicy>(&b,Real(1),Real(0),false,courantPrimitives)
                 ||transport::CoupledTrialPolicy::validate(&b))throw std::runtime_error(b.error.empty()?transport::lastError:b.error);
             if(b.particles.active()&&count){const auto surface=b.particles.surface();

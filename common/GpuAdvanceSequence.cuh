@@ -69,7 +69,9 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
         cudaGraph_t cfl=nullptr;
         selectionInputs.push_back(addIf(body,refresh,{prepared},cfl));
         appendRecorded(cfl,{},owner.stream,[&]{
-            if(computeGasCurrentCourantField(state,1.0,0.0,state->fixedCellBlockThreads,state->fixedFaceBlockThreads,owner.stream))
+            const bool reuse=owner.pureGas&&!ugkwp::gasBoundaryLayerEnabled(*state);
+            if(computeGasCurrentCourantField(state,1.0,0.0,state->fixedCellBlockThreads,
+                state->fixedFaceBlockThreads,owner.stream,0,0,reuse))
                 throw std::runtime_error(lastError);
             advanceMaximum(state->gasFluxPositivityScale,state->nCells,state->reductionBlockThreads,owner);
             if(state->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy&&SharedGasTrialPolicy::validate(state))

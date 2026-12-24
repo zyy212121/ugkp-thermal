@@ -75,7 +75,16 @@ __global__ void exercise(Output<N>* results){
         const R bound=inventoryOutflowScale(donor,R(.125),R(.25),std::fabs(v.flux[k]),6);
         v.scale=std::min(v.scale,bound);
     }
-    v.valid=ok;results[i]=v;
+    const int carrier=i%N;
+    PureSpeciesStencil support{carrier};
+    const bool trace=i%7==0;
+    support.observeOther(trace?std::numeric_limits<R>::min():R(0));
+    const int corner[]={carrier,support.carrier,(carrier+1)%N};
+    v.valid=ok&&PureSpeciesStencil::matches(corner,0,1)==!trace
+        &&PureSpeciesStencil::matches(corner,0,2)==(N==1)
+        &&!PureSpeciesStencil::matches(nullptr,0,1)
+        &&!PureSpeciesStencil::matches(corner,0,-1);
+    results[i]=v;
 }
 
 template<int N>

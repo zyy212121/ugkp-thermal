@@ -3,12 +3,14 @@
 #include "gasWall/WallFamily.H"
 #include "gasStencilDiagnostics.cuh"
 #include "gasTransport/GasGeometryValidation.H"
+#include "gasTransport/SpeciesBalance.H"
 
 template<class GasState>
 __global__ void computeGasPrimitiveGradientsKernel
 (
     GasState* sp,
-    const bool nativeRefinement=false
+    const bool nativeRefinement=false,
+    int* pureSpecies=nullptr
 )
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -18,6 +20,7 @@ __global__ void computeGasPrimitiveGradientsKernel
     {
         return;
     }
+    if(pureSpecies)pureSpecies[c]=-1;
 
     GPU_OPERATOR_REAL grx = GPU_OPERATOR_R(0.0), gry = GPU_OPERATOR_R(0.0), grz = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL guxx = GPU_OPERATOR_R(0.0), guxy = GPU_OPERATOR_R(0.0), guxz = GPU_OPERATOR_R(0.0);
@@ -85,6 +88,8 @@ __global__ void computeGasPrimitiveGradientsKernel
             int dependent=0;
             for(int k=1;k<N;++k)
                 if(s.gasSpecies.rho[k*s.nCells+c]>s.gasSpecies.rho[dependent*s.nCells+c])dependent=k;
+            ugkwp::PureSpeciesStencil support{
+                pureSpecies&&s.gasSpecies.rho[dependent*s.nCells+c]==s.rho[c]?dependent:-1};
             // The dependent gradient is fixed by sum(grad Y)=0. Visit
             // only the independent rows, preserving their summation order.
             GPU_OPERATOR_REAL sumX=0,sumY=0,sumZ=0;
@@ -92,7 +97,9 @@ __global__ void computeGasPrimitiveGradientsKernel
             {
                 const int k=row<dependent?row:row+1;
                 GPU_OPERATOR_REAL gx=GPU_OPERATOR_R(0.0),gy=GPU_OPERATOR_R(0.0),gz=GPU_OPERATOR_R(0.0);
-                const GPU_OPERATOR_REAL centre=s.gasSpecies.rho[k*s.nCells+c]/s.rho[c];
+                const GPU_OPERATOR_REAL partial=s.gasSpecies.rho[k*s.nCells+c];
+                support.observeOther(partial);
+                const GPU_OPERATOR_REAL centre=partial/s.rho[c];
                 for(int i=0;i<count;++i)
                 {
                     const int f=s.cellFaceId[start+i];
@@ -102,11 +109,16 @@ __global__ void computeGasPrimitiveGradientsKernel
                     if(nei>=0)
                     {
                         const GPU_OPERATOR_REAL w=clampRange(s.faceWeight[f],GPU_OPERATOR_R(0.0),GPU_OPERATOR_R(1.0));
-                        value=w*s.gasSpecies.rho[k*s.nCells+own]/s.rho[own]
-                            +(GPU_OPERATOR_R(1.0)-w)*s.gasSpecies.rho[k*s.nCells+nei]/s.rho[nei];
+                        const auto a=s.gasSpecies.rho[k*s.nCells+own];
+                        const auto b=s.gasSpecies.rho[k*s.nCells+nei];
+                        support.observeOther(own==c?b:a);
+                        value=w*a/s.rho[own]+(GPU_OPERATOR_R(1.0)-w)*b/s.rho[nei];
                     }
                     else if(s.riemannBoundaryKind[f]==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0)
+                    {
                         value=s.gasSpecies.boundaryMassFraction[k*s.nFaces+f];
+                        support.observeOther(value);
+                    }
                     gx+=sign*s.Sfx[f]*value;gy+=sign*s.Sfy[f]*value;gz+=sign*s.Sfz[f]*value;
                 }
                 s.gasSpecies.gradX[k*s.nCells+c]=gx*invV;
@@ -119,6 +131,7 @@ __global__ void computeGasPrimitiveGradientsKernel
             s.gasSpecies.gradX[dependent*s.nCells+c]=-sumX;
             s.gasSpecies.gradY[dependent*s.nCells+c]=-sumY;
             s.gasSpecies.gradZ[dependent*s.nCells+c]=-sumZ;
+            if(pureSpecies)pureSpecies[c]=support.carrier;
         }
     }
 }
