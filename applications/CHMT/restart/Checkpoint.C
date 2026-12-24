@@ -2,9 +2,9 @@
 #include "Checkpoint.H"
 #include "CheckpointFields.H"
 #include "core/InitialParticleEddies.H"
+#include "../../../common/GpuParticleRestartConversion.H"
 #include "../../../common/PrecisionRestart.H"
 #include "../../../common/ParticleRestartIO.H"
-#include "../../../common/GpuParticleRestartConversion.H"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -18,12 +18,12 @@ namespace chmt { namespace {
 using Bytes=std::vector<unsigned char>;
 std::uint64_t checksum(const unsigned char* p,std::size_t n,std::uint64_t h=14695981039346656037ULL){for(std::size_t i=0;i<n;++i){h^=p[i];h*=1099511628211ULL;}return h;}
 struct Encoder;struct Decoder;
-template<class Archive> void visit(Archive&, Vec3&);
-template<class Archive> void visit(Archive&, const Vec3&);
+template<class Archive,class Scalar> void visit(Archive&, Vector3<Scalar>&);
+template<class Archive,class Scalar> void visit(Archive&, const Vector3<Scalar>&);
 template<class Archive> void visit(Archive&, GasQ&);
 template<class Archive> void visit(Archive&, const GasQ&);
-template<class Archive> void visit(Archive&, ugkwp::ChemistryAudit<Real,Ns>&);
-template<class Archive> void visit(Archive&, const ugkwp::ChemistryAudit<Real,Ns>&);
+template<class Archive> void visit(Archive&, ugkwp::ChemistryAudit<PhysicalReal,Ns>&);
+template<class Archive> void visit(Archive&, const ugkwp::ChemistryAudit<PhysicalReal,Ns>&);
 template<class Archive> void visit(Archive&, GasPrimitive&);
 template<class Archive> void visit(Archive&, const GasPrimitive&);
 template<class Archive> void visit(Archive&, SolidQ&);
@@ -56,12 +56,12 @@ template<class Archive> void visit(Archive&, ParticlePolicyConfig&);
 template<class Archive> void visit(Archive&, const ParticlePolicyConfig&);
 template<class Archive> void visit(Archive&, MeshMotionConfig&);
 template<class Archive> void visit(Archive&, const MeshMotionConfig&);
-template<class Archive> void visit(Archive&, ugkwp::ThermoInversionControls<Real>&);
-template<class Archive> void visit(Archive&, const ugkwp::ThermoInversionControls<Real>&);
-template<class Archive> void visit(Archive&, ugkwp::ChemistryControls<Real>&);
-template<class Archive> void visit(Archive&, const ugkwp::ChemistryControls<Real>&);
-template<class Archive> void visit(Archive&, ugkwp::gaswall::WallModelConfig<Real>&);
-template<class Archive> void visit(Archive&, const ugkwp::gaswall::WallModelConfig<Real>&);
+template<class Archive> void visit(Archive&, ugkwp::ThermoInversionControls<PhysicalReal>&);
+template<class Archive> void visit(Archive&, const ugkwp::ThermoInversionControls<PhysicalReal>&);
+template<class Archive> void visit(Archive&, ugkwp::ChemistryControls<PhysicalReal>&);
+template<class Archive> void visit(Archive&, const ugkwp::ChemistryControls<PhysicalReal>&);
+template<class Archive> void visit(Archive&, ugkwp::gaswall::WallModelConfig<PhysicalReal>&);
+template<class Archive> void visit(Archive&, const ugkwp::gaswall::WallModelConfig<PhysicalReal>&);
 template<class Archive> void visit(Archive&, PhysicsConfig&);
 template<class Archive> void visit(Archive&, const PhysicsConfig&);
 template<class Archive> void visit(Archive&, ModelConfig&);
@@ -78,7 +78,13 @@ struct Encoder {
     Bytes data;
     void integer(std::uint64_t x,int bytes){for(int i=0;i<bytes;++i){data.push_back(static_cast<unsigned char>(x&255));x>>=8;}}
     void operator()(const Real& x){static_assert(sizeof(Real)==8&&std::numeric_limits<Real>::is_iec559,"checkpoint requires IEEE binary64");std::uint64_t bits;std::memcpy(&bits,&x,8);integer(bits,8);}
-    void operator()(const float& x){static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"checkpoint requires IEEE binary32 profiles");std::uint32_t bits;std::memcpy(&bits,&x,4);integer(bits,4);}
+    void operator()(const float& x){
+        if constexpr(std::is_same_v<PhysicalReal,float>){const Real wire=x;(*this)(wire);}
+        else {
+            static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"checkpoint requires IEEE binary32 profiles");
+            std::uint32_t bits;std::memcpy(&bits,&x,4);integer(bits,4);
+        }
+    }
     void operator()(const int& x){integer(static_cast<std::uint32_t>(x),4);}
     void operator()(const unsigned& x){integer(x,4);}
     void operator()(const std::uint64_t& x){integer(x,8);}
@@ -108,7 +114,13 @@ struct StreamingEncoder {
     void byte(unsigned char x){if(data.size()==65536)flush();data.push_back(x);}
     void integer(std::uint64_t x,int bytes){for(int i=0;i<bytes;++i){byte(static_cast<unsigned char>(x&255));x>>=8;}}
     void operator()(const Real& x){static_assert(sizeof(Real)==8&&std::numeric_limits<Real>::is_iec559,"checkpoint requires IEEE binary64");std::uint64_t bits;std::memcpy(&bits,&x,8);integer(bits,8);}
-    void operator()(const float& x){static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"checkpoint requires IEEE binary32 profiles");std::uint32_t bits;std::memcpy(&bits,&x,4);integer(bits,4);}
+    void operator()(const float& x){
+        if constexpr(std::is_same_v<PhysicalReal,float>){const Real wire=x;(*this)(wire);}
+        else {
+            static_assert(sizeof(float)==4&&std::numeric_limits<float>::is_iec559,"checkpoint requires IEEE binary32 profiles");
+            std::uint32_t bits;std::memcpy(&bits,&x,4);integer(bits,4);
+        }
+    }
     void operator()(const int& x){integer(static_cast<std::uint32_t>(x),4);}
     void operator()(const unsigned& x){integer(x,4);}
     void operator()(const std::uint64_t& x){integer(x,8);}
@@ -126,7 +138,10 @@ struct Decoder {
     explicit Decoder(const Bytes& input):data(input),limit(input.size()){}
     std::uint64_t integer(int bytes){if(std::size_t(bytes)>limit-offset)throw std::runtime_error("truncated checkpoint");std::uint64_t x=0;for(int i=0;i<bytes;++i)x|=std::uint64_t(data[offset++])<<(8*i);return x;}
     void operator()(Real& x){const std::uint64_t bits=integer(8);std::memcpy(&x,&bits,8);}
-    void operator()(float& x){const std::uint32_t bits=static_cast<std::uint32_t>(integer(4));std::memcpy(&x,&bits,4);}
+    void operator()(float& x){
+        if constexpr(std::is_same_v<PhysicalReal,float>){Real wire;(*this)(wire);x=static_cast<float>(wire);}
+        else {const std::uint32_t bits=static_cast<std::uint32_t>(integer(4));std::memcpy(&x,&bits,4);}
+    }
     void operator()(int& x){const auto bits=static_cast<std::uint32_t>(integer(4));std::int32_t value;std::memcpy(&value,&bits,4);x=value;}
     void operator()(unsigned& x){x=static_cast<unsigned>(integer(4));}
     void operator()(std::uint64_t& x){x=integer(8);}
@@ -144,14 +159,8 @@ template<class Archive,class Value> void visitVec3Fields(Archive& a,Value& x){
     a(x.y);
     a(x.z);
 }
-template<class Archive> void visit(Archive& a,Vec3& x){visitVec3Fields(a,x);}
-template<class Archive> void visit(Archive& a,const Vec3& x){visitVec3Fields(a,x);}
-template<class Archive,class Value> void visitChemistryAuditFields(Archive& a,Value& x){
-    a(x.speciesMassChange);a(x.massResidual);a(x.maximumElementResidual);a(x.energyResidual);
-    a(x.maximumLocalError);a(x.integratedTime);a(x.acceptedSteps);a(x.rejectedSteps);a(x.nonlinearIterations);
-}
-template<class Archive> void visit(Archive& a,ugkwp::ChemistryAudit<Real,Ns>& x){visitChemistryAuditFields(a,x);}
-template<class Archive> void visit(Archive& a,const ugkwp::ChemistryAudit<Real,Ns>& x){visitChemistryAuditFields(a,x);}
+template<class Archive,class Scalar> void visit(Archive& a,Vector3<Scalar>& x){visitVec3Fields(a,x);}
+template<class Archive,class Scalar> void visit(Archive& a,const Vector3<Scalar>& x){visitVec3Fields(a,x);}
 template<class Archive,class Value> void visitGasQFields(Archive& a,Value& x){
     a(x.mass);
     a(x.momentum);
@@ -363,22 +372,22 @@ template<class Archive,class Value> void visitThermoInversionControlsFields(Arch
     a(x.relativeEnergyTolerance);a(x.absoluteTemperatureTolerance);
     a(x.relativeTemperatureTolerance);a(x.maximumIterations);
 }
-template<class Archive> void visit(Archive& a,ugkwp::ThermoInversionControls<Real>& x){visitThermoInversionControlsFields(a,x);}
-template<class Archive> void visit(Archive& a,const ugkwp::ThermoInversionControls<Real>& x){visitThermoInversionControlsFields(a,x);}
+template<class Archive> void visit(Archive& a,ugkwp::ThermoInversionControls<PhysicalReal>& x){visitThermoInversionControlsFields(a,x);}
+template<class Archive> void visit(Archive& a,const ugkwp::ThermoInversionControls<PhysicalReal>& x){visitThermoInversionControlsFields(a,x);}
 template<class Archive,class Value> void visitChemistryControlsFields(Archive& a,Value& x){
     a(x.relativeTolerance);a(x.absoluteMassFractionTolerance);a(x.absoluteTemperatureTolerance);
     a(x.initialStep);a(x.minimumStep);a(x.maximumStep);a(x.newtonTolerance);
     a(x.maximumSteps);a(x.maximumRejectedSteps);a(x.maximumNewtonIterations);a(x.maximumLineSearchIterations);
     a(x.absoluteMassTolerance);a(x.relativeConservationTolerance);a(x.absoluteElementTolerance);a(x.thermo);
 }
-template<class Archive> void visit(Archive& a,ugkwp::ChemistryControls<Real>& x){visitChemistryControlsFields(a,x);}
-template<class Archive> void visit(Archive& a,const ugkwp::ChemistryControls<Real>& x){visitChemistryControlsFields(a,x);}
+template<class Archive> void visit(Archive& a,ugkwp::ChemistryControls<PhysicalReal>& x){visitChemistryControlsFields(a,x);}
+template<class Archive> void visit(Archive& a,const ugkwp::ChemistryControls<PhysicalReal>& x){visitChemistryControlsFields(a,x);}
 template<class Archive,class Value> void visitWallModelConfigFields(Archive& a,Value& x){
     a(x.family);a(x.model);a(x.nodes);a(x.maxIterations);a(x.relativeTolerance);a(x.absoluteTolerance);
     a(x.stretch);a(x.turbulentPrandtl);a(x.turbulentSchmidt);a(x.enableSst);
 }
-template<class Archive> void visit(Archive& a,ugkwp::gaswall::WallModelConfig<Real>& x){visitWallModelConfigFields(a,x);}
-template<class Archive> void visit(Archive& a,const ugkwp::gaswall::WallModelConfig<Real>& x){visitWallModelConfigFields(a,x);}
+template<class Archive> void visit(Archive& a,ugkwp::gaswall::WallModelConfig<PhysicalReal>& x){visitWallModelConfigFields(a,x);}
+template<class Archive> void visit(Archive& a,const ugkwp::gaswall::WallModelConfig<PhysicalReal>& x){visitWallModelConfigFields(a,x);}
 template<class Archive,class Value> void visitPhysicsConfigFields(Archive& a,Value& x){
     a(x.wallModel);a(x.wallWorkspaceSlots);
     a(x.enableGas);
@@ -529,6 +538,31 @@ template<class Archive,class Value> void visitGasSstIntegralAuditFields(Archive&
 }
 template<class Archive> void visit(Archive& a,GasSstIntegralAudit& x){visitGasSstIntegralAuditFields(a,x);}
 template<class Archive> void visit(Archive& a,const GasSstIntegralAudit& x){visitGasSstIntegralAuditFields(a,x);}
+template<class Archive,class Value> void visitMaterialInventory(Archive& a,Value& state){
+    constexpr bool reading=std::is_same_v<Archive,Decoder>;
+    if constexpr(reading){
+        const auto n=a.integer(8);
+        if(n>(a.limit-a.offset)/(8*(Nc+Nr+Ns+2)))throw std::runtime_error("invalid checkpoint material count");
+        state.solid.resize(n);state.checkpointCarry.resize(n);
+    }else{
+        if(state.checkpointCarry.empty()){a(state.solid);return;}
+        if(state.checkpointCarry.size()!=state.solid.size())throw std::runtime_error("invalid checkpoint inventory carry count");
+        a.integer(state.solid.size(),8);
+    }
+    const auto field=[&](auto& high,auto& low){
+        if constexpr(reading){
+            Real wire;a(wire);
+            high=static_cast<std::decay_t<decltype(high)>>(wire);
+            if(!std::isfinite(high))throw std::runtime_error("material inventory is not representable at this precision");
+            low=static_cast<std::decay_t<decltype(low)>>(wire-Real(high));
+        }else a(Real(high)+Real(low));
+    };
+    for(std::size_t i=0;i<state.solid.size();++i){
+        auto& q=state.solid[i];auto& carry=state.checkpointCarry[i];
+        for(int k=0;k<Nc;++k)field(q.condensed[k],carry.low[k]);
+        a(q.progress);a(q.pore);field(q.energy,carry.energy);a(q.porosity);
+    }
+}
 template<class Archive,class Value> void visitHostStateFields(Archive& a,Value& x){
     {a(x.particleSourceFaces);a(x.particleSourceResidualMass);}
     a(x.gasStages);
@@ -542,7 +576,8 @@ template<class Archive,class Value> void visitHostStateFields(Archive& a,Value& 
     a(x.surface);
     a(x.gas);
     a(x.gasChemistryAudit);
-    a(x.solid);
+    if constexpr(std::is_same_v<PhysicalReal,Real>)a(x.solid);
+    else visitMaterialInventory(a,x);
     a(x.surfaceFront);
     a(x.particles);
     a(x.sst);
@@ -572,6 +607,7 @@ std::string parentDirectory(std::string path){
     while(path.size()>1&&path.back()=='/')path.pop_back();
     const auto slash=path.find_last_of('/');return slash==std::string::npos?".":(slash==0?"/":path.substr(0,slash));
 }
+
 #include "restart/CheckpointParticleHistory.inl"
 #include "restart/CheckpointParticleDynamics.inl"
 #include "restart/CheckpointMotion.inl"
@@ -619,8 +655,6 @@ bool writeCheckpoint(const std::string& directory,const ModelConfig& config,cons
         const int directoryResult=::mkdir(directory.c_str(),0700);
         if(directoryResult!=0&&errno!=EEXIST){error=systemError("create checkpoint directory");return false;}
 
-
-
         if(!syncDirectory(parentDirectory(directory),"sync checkpoint parent directory entry",error))return false;
         struct stat st;if(::stat(directory.c_str(),&st)!=0||!S_ISDIR(st.st_mode)){error="checkpoint destination is not a directory";return false;}
         temp=directory+"/.state.chmt.XXXXXX";std::vector<char> name(temp.begin(),temp.end());name.push_back(0);fd=::mkstemp(name.data());temp=name.data();
@@ -653,7 +687,6 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
         Bytes bytes(static_cast<std::size_t>(size));input.seekg(0);if(!bytes.empty())input.read(reinterpret_cast<char*>(bytes.data()),size);if(!input){error="truncated checkpoint read";return false;}
         Decoder decoder(bytes);
 
-
         const std::uint64_t dimensions[]={0x01020304,sizeof(Real),Ns,Nc,Nr,Ne};
         for(auto value:dimensions)if(decoder.integer(4)!=value)throw std::runtime_error("checkpoint scalar/species dimensions mismatch");
         const auto configSize=decoder.integer(8),stateSize=decoder.integer(8),bodyChecksum=decoder.integer(8);
@@ -663,8 +696,8 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             throw std::runtime_error("checkpoint checksum mismatch");
         const auto configEnd=decoder.offset+configSize,stateEnd=configEnd+stateSize;
         ModelConfig saved;decoder.limit=configEnd;
-        {
 
+        {
 
             decoder(saved);
             {
@@ -686,8 +719,6 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             }
             if(decoder.offset<configEnd)decodeParticleDynamics(decoder,saved.particlePhase.dynamics);
             if(decoder.offset!=configEnd)throw std::runtime_error("checkpoint configuration length mismatch");
-
-
 
         }
         decoder.limit=stateEnd;

@@ -47,7 +47,7 @@ __global__ void publishGasFaceGeometryKernel(State* state,GpuReal* movingCarrier
         movingCarrier[f]=ugkp::exchange::movingCarrierNormal(s,f,owner,neighbour);
     s.Sfx[f]=face.area.x;s.Sfy[f]=face.area.y;s.Sfz[f]=face.area.z;
     s.magSf[f]=metric.area;
-    if constexpr(HasTrackingFaceMetrics<State>::value){
+    if constexpr(HasTrackingFaceMetrics<State>::value)if(s.trackingSfx){
         s.trackingSfx[f]=face.area.x;s.trackingSfy[f]=face.area.y;s.trackingSfz[f]=face.area.z;
         s.trackingMagSf[f]=magnitude(face.area);
     }

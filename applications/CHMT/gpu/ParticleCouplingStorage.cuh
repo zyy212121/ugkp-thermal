@@ -10,7 +10,6 @@
 #include "../../../common/thermal/GpuBackendApi.H"
 namespace chmt {
 
-
 class ParticleCouplingStorage {
     void* owner_=nullptr;
     CudaFault fault_;
@@ -21,7 +20,7 @@ class ParticleCouplingStorage {
     Buffer<ugkp::thermal::ShearDetachmentStep> stripping_;
     ugkp::thermal::ParticleErosionLaw erosion_{};
     double shearTimeScale_=0;
-    Buffer<double> surfaceTemperature_,surfaceUx_,surfaceUy_,surfaceUz_,surfaceEffusivity_;
+    Buffer<GpuReal> surfaceTemperature_,surfaceUx_,surfaceUy_,surfaceUz_,surfaceEffusivity_;
     Buffer<GpuReal> movingCarrier_;
     ugkp::thermal::ParticleGasBinding gasBinding(const SharedGasDeviceStorage& gas)const{
         auto binding=ugkp::thermal::particleGasBinding(gas.hostView());
@@ -39,7 +38,7 @@ public:
     ~ParticleCouplingStorage(){if(owner_)ugkwpGpuResidentStrictRelease(owner_);}
     void* owner()const{return owner_;}
     bool active()const{return owner_!=nullptr;}
-    const double* gasFraction()const{return ugkp::thermal::particleGasVolumeFraction(owner_);}
+    const GpuReal* gasFraction()const{return ugkp::thermal::particleGasVolumeFraction(owner_);}
     ugkp::thermal::ParticleWallExchangeView wallExchange()const{return ugkp::thermal::particleWallExchange(owner_);}
     ugkp::thermal::ParticleSurfaceState surface()const{return {surfaceTemperature_.data(),surfaceUx_.data(),surfaceUy_.data(),surfaceUz_.data(),surfaceEffusivity_.data(),
         erosion_,impactMass_.data(),stripping_.data(),shearTimeScale_};}
@@ -102,8 +101,7 @@ public:
             if(!result(ugkwpGpuResidentStrictUploadBoundarySources(owner_,inlet.faces.size(),cells.data(),inlet.faces.data(),
                 px.data(),py.data(),pz.data(),u.data(),u.data(),u.data(),temperature.data(),theta.data(),u.data()),error)
                 ||!result(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity(owner_,inlet.velocitySpecified,
-                    inlet.velocity[0],inlet.velocity[1],inlet.velocity[2]),error)
-)return false;
+                    inlet.velocity[0],inlet.velocity[1],inlet.velocity[2]),error))return false;
 
             std::vector<int> offsets{0},vertices;
             for(int f:inlet.faces){
@@ -129,8 +127,6 @@ public:
         return refreshTrackingGeometry(gas,stream,error);
     }
 
-
-
     bool refreshTrackingGeometry(const SharedGasDeviceStorage& gas,cudaStream_t stream,std::string& error){
         if(!owner_)return true;
         return result(ugkp::thermal::refreshParticleTrackingGeometry(owner_,
@@ -155,15 +151,18 @@ public:
             particles.push_back(p);
         }
 
-
         if(!result(ugkp::thermal::uploadParticleState(owner_,particles.size(),particles.data(),state.particleEddies),error))return false;
-        if(!state.gasVoidFraction.empty()&&!result(ugkwpGpuResidentStrictUploadEpsGPrev(owner_,state.gasVoidFraction.data()),error))return false;
+        if(!state.gasVoidFraction.empty()){
+            const std::vector<double> wireFraction(state.gasVoidFraction.begin(),state.gasVoidFraction.end());
+            if(!result(ugkwpGpuResidentStrictUploadEpsGPrev(owner_,wireFraction.data()),error))return false;
+        }
         if(!model.particleInlet.faces.empty()){
             if(state.particleSourceFaces!=model.particleInlet.faces||state.particleSourceResidualMass.size()!=state.particleSourceFaces.size()){
                 error="particle source residual layout mismatch";return false;
             }
+            const std::vector<double> wireMass(state.particleSourceResidualMass.begin(),state.particleSourceResidualMass.end());
             if(!result(ugkwpGpuResidentStrictUploadSourceResidualMass(owner_,state.particleSourceFaces.size(),
-                state.particleSourceFaces.data(),state.particleSourceResidualMass.data()),error))return false;
+                state.particleSourceFaces.data(),wireMass.data()),error))return false;
         }
         return true;
     }
@@ -202,8 +201,10 @@ public:
         int sources=0;
         if(!result(ugkwpGpuResidentStrictDownloadSourceResidualMass(owner_,&sources,0,nullptr,nullptr),error))return false;
         state.particleSourceFaces.resize(sources);state.particleSourceResidualMass.resize(sources);
+        std::vector<double> wireMass(sources);
         if(sources&&!result(ugkwpGpuResidentStrictDownloadSourceResidualMass(owner_,&sources,sources,
-            state.particleSourceFaces.data(),state.particleSourceResidualMass.data()),error))return false;
+            state.particleSourceFaces.data(),wireMass.data()),error))return false;
+        state.particleSourceResidualMass.assign(wireMass.begin(),wireMass.end());
         state.particles.clear();state.particles.reserve(particles.size());
         for(const auto& p:particles)state.particles.push_back(adaptSnapshot(p));
         return true;
