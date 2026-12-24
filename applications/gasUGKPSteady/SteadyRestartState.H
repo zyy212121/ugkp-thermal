@@ -4,8 +4,6 @@
 #include <iomanip>
 #include <string>
 
-
-
 struct SteadyRestartState
 {
     double boundaryTime=0;
@@ -19,7 +17,7 @@ inline bool readSteadyRestartState(const std::string& path,SteadyRestartState& s
     while(input>>key)
     {
         if(key=="boundaryTime")input>>candidate.boundaryTime;
-        else if(key=="iterations" || key=="sampleCount")input>>candidate.iterations;
+        else if(key=="iterations")input>>candidate.iterations;
         else {std::string rest;std::getline(input,rest);}
         if(!input)return false;
     }
