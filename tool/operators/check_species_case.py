@@ -40,7 +40,8 @@ def audit(root):
     eps = np.finfo(np.float32 if bits == 32 else np.float64).eps
     names = ["g"+str(i) for i in range(n)]
     index = np.arange(n, dtype=float)[:, None]
-    gas_constant = 8.31446261815324/(0.028+0.002*index)
+    reacting = "mixtureChemistry" in (root/"constant/gasModelProperties").read_text()
+    gas_constant = 8.31446261815324/(0.028+(0. if reacting else 0.002)*index)
     def mixture(path, group):
         return np.stack([field(path/(group+name), cells) for name in names])
     y0, y, spec = mixture(root/"0", "Y_"), mixture(output, "Y_"), mixture(output, "rhoY_")
@@ -62,16 +63,41 @@ def audit(root):
                   idealGas=np.abs((spec*gas_constant).sum(axis=0)*t/p-1).max(),
                   energy=np.abs(expected/energy-1).max(), yChange=np.abs(y-y0).max())
     if closed:
-        result["speciesDrift"] = ((spec.sum(axis=1)-budget)/budget).tolist()
+        end_mass = spec.sum(axis=1)
+        if reacting:
+            # g0 -> g1, k=1000/s. The sum of the reacting pair and every
+            # passive inventory are invariants. Check the solution as well.
+            rate = 1000.
+            duration = float(output.name)
+            dt = float(re.search(r"\bdeltaT\s+([^;]+)", control)[1])
+            result["rateError"] = abs(end_mass[0]/budget[0]-np.exp(-rate*duration))
+            budget = np.r_[budget[:2].sum(), budget[2:]]
+            end_mass = np.r_[end_mass[:2].sum(), end_mass[2:]]
+        result["speciesDrift"] = ((end_mass-budget)/budget).tolist()
         result["massDrift"] = rho.sum()/rho0.sum()-1
         if "type wall" not in mesh:
             result["energyDrift"] = energy.sum()/energy0.sum()-1
     limits = {"sumY": 16*n*eps, "sumRhoY": 16*n*eps, "consistency": 4*eps,
               "idealGas": 128*n*eps, "energy": 256*n*eps,
               "speciesDrift": 128*n*eps, "massDrift": 128*n*eps, "energyDrift": 128*n*eps}
+    if "rateError" in result:
+        # Cover second-order splitting/integration and one storage round per stage.
+        limits["rateError"] = (rate*duration)*(rate*dt)**2 + 8*(1+duration/dt)*eps
     result["failed"] = [k for k, tol in limits.items() if k in result and not np.all(np.abs(result[k]) <= tol)]
     if result["yMin"] < 0 or result["rhoYMin"] < 0 or result["yMax"] > 1+4*eps:
         result["failed"].append("positivity")
+    if reacting and not closed:
+        with (output/"gpuResidentStrictParticles.dat").open("rb") as f:
+            result["parcels"] = int(f.readline().split()[1])
+        void = field(output/"epsilonS", cells)
+        tp = field(output/"Tp", cells)
+        active = void > 0
+        if (not result["parcels"] or not active.any() or not np.isfinite(void).all()
+                or void.min() < 0 or void.max() >= 1 or not np.isfinite(tp[active]).all()
+                or not (tp[active] < 900).any() or not (tp[active] > 600).any()):
+            result["failed"].append("missing parcel heat exchange")
+        if not (y[0].mean() < y0[0].mean() and y[1].mean() > y0[1].mean()):
+            result["failed"].append("missing coupled chemistry")
     return result
 
 

@@ -20,7 +20,11 @@ def create(root, n, *, bits=32, steady=False, shape=(48, 4, 2), variant="smooth"
     nx, ny, nz = shape
     root.mkdir(exist_ok=False, parents=True)
     fields, constant, system = (root/i for i in ("0", "constant", "system"))
-    opened = variant == "inlet"
+    parcels = variant == "parcels"
+    chemistry = variant == "reactor" or parcels
+    if chemistry and (n < 2 or steady):
+        raise ValueError("the split-chemistry time test requires transient gas with at least two species")
+    opened = variant == "inlet" or parcels
     solid = wall != "slip"
     turbulent = wall in ("wallFunction", "lowRe", "finiteRate")
     side = "wall" if solid else "symmetryPlane"
@@ -91,17 +95,19 @@ gasTimeStep {{ maxCo 0.4; minDeltaT 1e-14; maxDeltaT 1e-6; }}
     foam(constant, "schedulingProperties", """
 schemaVersion 2;
 workDistribution { gasCell L2; boundaryFace B2; }
-""" + ("" if steady else "gpuResidentPureGasOnly true;\n"))
+""" + ("" if steady else "gpuResidentPureGasOnly false;\ngpuResidentParticleCapacity 50000;\n"
+       if parcels else "gpuResidentPureGasOnly true;\n"))
     if not steady:
-        foam(constant, "particleProperties", """
+        foam(constant, "particleProperties", f"""
 schemaVersion 1;
 rhoS 1000;
 dS 1e-5;
-parcelMass 1e-9;
-injectionParcelMass 1e-9;
-particleTemperatureTransport false;
-particleGasHeatTransferModel none;
-particleWallCoeffs { default 1; }
+parcelMass {"1e-11" if parcels else "1e-9"};
+injectionParcelMass {"1e-11" if parcels else "1e-9"};
+particleTemperatureTransport {"true" if parcels else "false"};
+particleGasHeatTransferModel {"RanzMarshall" if parcels else "none"};
+particleWallCoeffs {{ default 1; }}
+{"gpuResidentInjectionTp 900;" if parcels else ""}
 """)
     foam(constant, "g", "dimensions [0 1 -2 0 0 0 0];\nvalue (0 0 0);", "uniformDimensionedVectorField")
     closure = f"wallTreatment {wall};" if turbulent else ""
@@ -126,15 +132,31 @@ turbulence { """+turbulence+" }")
     data = []
     for i, name in enumerate(names):
         data.append(f"""{name} {{
-    model linearCp; molarMass {0.028+0.002*i:.12g};
+    model linearCp; molarMass {0.028 if chemistry else 0.028+0.002*i:.12g}; {"atoms (1);" if chemistry else ""}
     minTemperature 1; maxTemperature 8000;
     coefficients ({1100+80*i} {i*0.01:.10g} {20000*i});
 }}""")
     d = " ".join(f"{diffusion*(i+1)*2e-5:.12g}" for i in range(n))
+    if chemistry:
+        # Deliberately different mechanism and storage order. Equal molecular
+        # weights with distinct caloric data conserve mass and change T.
+        basis = ["1"] + ["0"]*(n-2) + ["-1"]
+        (constant/"kinetics").write_text(f"""
+phase gas;
+species ({" ".join(names[1:]+names[:1])});
+referencePressure 101325;
+independentRank 1;
+stoichiometricBasis ({" ".join(basis)});
+reactions {{ conversion {{
+    type elementary; reversible false;
+    highRate (1000 0 0); reactants ({n-1} 1); products (0 1);
+}} }}
+""")
     foam(constant, "gasModelProperties", f"""
-gasMode mixtureFrozen;
+gasMode {"mixtureChemistry" if chemistry else "mixtureFrozen"};
+{'phase gas; mechanism "kinetics";' if chemistry else ""}
 species ({" ".join(names)});
-elements ();
+elements ({"X" if chemistry else ""});
 speciesThermo {{
 {os.linesep.join(data)}
 }}
@@ -176,10 +198,10 @@ boundaryField
                               ("nut", "0 2 -1 0", 2e-4)):
             field(name, dims, v, inlet=v)
     if not steady:
-        field("epsilonS", "0 0 0 0", 0, inlet=0)
-        field("Us", "0 1 -1 0", "(0 0 0)", vector=True, inlet="(0 0 0)")
+        field("epsilonS", "0 0 0 0", 0, inlet=.001 if parcels else 0)
+        field("Us", "0 1 -1 0", "(0 0 0)", vector=True, inlet=vel if parcels else "(0 0 0)")
         field("theta", "0 2 -2 0", 0, inlet=0)
-        field("Tp", "0 0 0 1", 300, inlet=300)
+        field("Tp", "0 0 0 1", 300, inlet=900 if parcels else 300)
     for i, name in enumerate(names):
         if variant == "step":
             profile = [float(int(x*n)==i) for x in coords]
@@ -187,7 +209,7 @@ boundaryField
             profile = [(1+0.96*math.cos(2*math.pi*(x+i/n)))/n for x in coords]
         else:
             profile = [1/n]*nx
-        field("Y_"+name, "0 0 0 0", profile, inlet=1 if i==0 else 0)
+        field("Y_"+name, "0 0 0 0", profile, inlet=1/n if parcels else int(i==0))
     env = dict(os.environ, TMPDIR=str(root), TMP=str(root), TEMP=str(root))
     with (root/"log.blockMesh").open("w") as log:
         subprocess.run(["blockMesh"], cwd=root, env=env, stdout=log,
@@ -201,7 +223,7 @@ if __name__ == "__main__":
     p.add_argument("--bits", type=int, choices=(32,64), default=32)
     p.add_argument("--steady", action="store_true")
     p.add_argument("--shape", nargs=3, type=int, default=(48,4,2))
-    p.add_argument("--variant", choices=("smooth", "step", "inlet", "uniform"), default="smooth")
+    p.add_argument("--variant", choices=("smooth", "step", "inlet", "uniform", "reactor", "parcels"), default="smooth")
     p.add_argument("--wall", choices=("slip", "wallFunction", "lowRe", "equilibriumOde",
                                       "constantTransport", "finiteRate"), default="slip")
     args = p.parse_args()

@@ -14,6 +14,8 @@ from check_species_case import audit
 
 PROFILES = {
     "smooth": {},
+    "reactor": {"variant": "reactor"},
+    "parcels": {"variant": "parcels"},
     "step": {"variant": "step"},
     "inlet": {"variant": "inlet", "flux": "SLAU2"},
     "high": {"wall": "wallFunction"},
@@ -46,7 +48,8 @@ def run(root, binary, n, bits, steady, profile):
         subprocess.run([str(binary)], cwd=directory, env=env, stdout=output,
                        stderr=subprocess.STDOUT, check=True)
     text = log.read_text()
-    if f"Ns={n} mode=1" not in text or not re.search(r"UGKP_REPRO step=40\b", text):
+    mode = 2 if profile in ("reactor", "parcels") else 1
+    if f"Ns={n} mode={mode}" not in text or not re.search(r"UGKP_REPRO step=40\b", text):
         raise ValueError("missing mixture execution or last step")
     check = audit(directory)
     check["sites"] = sorted(set(map(int, re.findall(r"\bsite=(\d+)", text))))
@@ -70,6 +73,8 @@ def main():
     failures = 0
     with (root/"audit.jsonl").open("w") as out:
         for profile in args.profiles or PROFILES:
+            if not args.profiles and profile in ("reactor", "parcels") and (args.steady or args.n < 2):
+                continue
             try:
                 record = run(root, binary, args.n, args.bits, args.steady, profile)
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
