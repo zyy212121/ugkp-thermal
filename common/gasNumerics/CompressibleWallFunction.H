@@ -52,7 +52,7 @@ private:
         Real innerSpeedPlus;
         Real distancePlus;
         Real conductiveDistancePlus;
-        Real outerResistancePerSpeed;
+        Real outerResistance;
         Real thermalResistancePlus;
         Real recoveryRise;
         Real wallTemperature;
@@ -112,18 +112,17 @@ private:
         return speed;
     }
 
-    UGKP_COMPRESSIBLE_WALL_HD static Real positiveQuadraticRoot(const Real a, const Real b, const Real c)
-    {
-        const Real scaled = c/b;
-        return Real(2)*scaled/(Real(1) + sqrt(Real(1) + Real(4)*a*(scaled/b)));
-    }
-
     struct Trial
     {
         Real speedPlus{};
         Profile layer{};
         Real residual{};
-        Real densityResidual{};
+        Real innerResidual{};
+
+        UGKP_COMPRESSIBLE_WALL_HD Real largestResidual() const
+        {
+            return fabs(residual) >= fabs(innerResidual) ? residual : innerResidual;
+        }
     };
 
     struct RootBracket
@@ -139,43 +138,26 @@ private:
                 ? candidate : lower + Real(0.5)*(upper-lower);
         }
 
+        // Pegasus interpolation reweights the retained endpoint only
+        // after consecutive trials on the same side of the bracket.
         UGKP_COMPRESSIBLE_WALL_HD void update(const Real value, const Real residual)
         {
             const int side = residual > Real(0) ? 1 : -1;
             if (side > 0)
             {
                 upper = value;
+                if (side == previousSide) lowerResidual *= upperResidual/(upperResidual+residual);
                 upperResidual = residual;
-                if (side == previousSide) lowerResidual *= Real(0.5);
             }
             else
             {
                 lower = value;
+                if (side == previousSide) upperResidual *= lowerResidual/(lowerResidual+residual);
                 lowerResidual = residual;
-                if (side == previousSide) upperResidual *= Real(0.5);
             }
             previousSide = side;
         }
     };
-
-    UGKP_COMPRESSIBLE_WALL_HD static Profile molecularProfile(const Input& in,
-        const Real pr, const Real speedPlus, const Real referenceReynolds)
-    {
-        const auto inner = moments(speedPlus, in);
-        const Real uTau = in.slipSpeed/speedPlus;
-        const Real recoveryPerDistance = (uTau/in.cp)*uTau*pr*(inner.velocityMoment/inner.distance);
-        const Real referenceDistance = referenceReynolds/speedPlus;
-        const Real temperature = in.prescribedWallTemperature ? in.wallTemperature
-            : in.cellTemperature + positiveQuadraticRoot(Real(1), in.cellTemperature,
-                recoveryPerDistance*referenceDistance*in.cellTemperature);
-        const Real distance = in.prescribedWallTemperature ? referenceDistance
-            : referenceDistance*(in.cellTemperature/temperature);
-        const Real recovery = recoveryPerDistance*distance;
-        const Real drive = in.prescribedWallTemperature
-            ? (in.cellTemperature - in.wallTemperature) + recovery : Real(0);
-        return {speedPlus, distance, distance, Real(0), pr*distance, recovery, temperature,
-            drive, in.cellTemperature/temperature};
-    }
 
     UGKP_COMPRESSIBLE_WALL_HD static Profile outerProfile(const Input& in, const Real pr,
         const Real speedPlus, const Real transformed, const Real distance,
@@ -208,7 +190,7 @@ private:
             ? (in.cellTemperature-in.wallTemperature)+recovery : Real(0);
         const Real innerTemperature = (in.cellTemperature+outerRecovery
             - drive*(outerResistance/resistance))/temperature;
-        return {thermalSpeed, distance, conductiveDistance, outerResistance/outerSpeed,
+        return {thermalSpeed, distance, conductiveDistance, outerResistance,
             resistance, recovery, temperature, drive, innerTemperature};
     }
 
@@ -223,22 +205,17 @@ private:
         const Real rightRoot = sqrt(edgeTheta);
         const Real rootSum = leftRoot + rightRoot;
         const Real uTau = in.slipSpeed/edgeSpeedPlus;
-        const Real curvature = Real(0.5)*layer.outerResistancePerSpeed
+        const Real curvatureTimesInterval = Real(0.5)*layer.outerResistance
             *(uTau/in.cp)*(uTau/layer.wallTemperature);
-        if (curvature*interval*interval
-            <= Real(8)*GPU_REAL_EPSILON*ugkpwall::minimum(layer.innerTemperatureRatio, edgeTheta))
-            return layer.innerSpeedPlus + Real(2)*interval/rootSum;
-
-        const Real scale = sqrt(curvature);
-        const Real linear = layer.outerResistancePerSpeed*layer.energyDrive
-            /(layer.wallTemperature*layer.thermalResistancePlus);
-        const Real startNumerator = Real(2)*curvature*layer.innerSpeedPlus - linear;
-        const Real endNumerator = startNumerator + Real(2)*curvature*interval;
-        const Real temperatureRootDifference = (edgeTheta-layer.innerTemperatureRatio)/rootSum;
-        const Real cross = Real(2)*scale
-            *(Real(2)*curvature*interval*leftRoot - startNumerator*temperatureRootDifference);
-        const Real dot = Real(4)*curvature*leftRoot*rightRoot + startNumerator*endNumerator;
-        return layer.innerSpeedPlus + atan2(cross, dot)/scale;
+        // Integral of inverse sqrt of a quadratic temperature. Use the
+        // half angle so no nearly equal endpoint products are subtracted.
+        const Real height = interval/rootSum;
+        const Real r2 = curvatureTimesInterval*(height/rootSum);
+        // atan(r)/r = 1 - r^2/3 + O(r^4/5). Truncate only below roundoff.
+        if (r2*r2 <= Real(4)*GPU_REAL_EPSILON)
+            return layer.innerSpeedPlus + Real(2)*height*(Real(1)-r2/Real(3));
+        const Real r = sqrt(r2);
+        return layer.innerSpeedPlus + Real(2)*height*(atan(r)/r);
     }
 
     UGKP_COMPRESSIBLE_WALL_HD static Real wallDensity(const Input& in, const Profile& layer)
@@ -248,13 +225,17 @@ private:
     }
 
     UGKP_COMPRESSIBLE_WALL_HD static Trial molecularTrial(const Input& in, const Real pr,
-        const Real speed, const Real referenceReynolds)
+        const Real speed, const Real referenceReynolds, const SpaldingMoments& state)
     {
-        const auto layer = molecularProfile(in,pr,speed,referenceReynolds);
-        const Real reynolds = layer.distancePlus*speed;
-        const Real residual = ugkpwall::spaldingReynoldsRatio
-            (speed,reynolds,log(reynolds),in.kappa,in.E)-Real(1);
-        return {speed,layer,residual,Real(0)};
+        const Real uTau = in.slipSpeed/speed;
+        const Real recovery = (uTau/in.cp)*uTau*pr*state.velocityMoment;
+        const Real wall = in.prescribedWallTemperature ? in.wallTemperature : in.cellTemperature + recovery;
+        const Real drive = in.prescribedWallTemperature
+            ? (in.cellTemperature - in.wallTemperature) + recovery : Real(0);
+        const Real y = (referenceReynolds/speed)
+            *(in.prescribedWallTemperature ? Real(1) : in.cellTemperature/wall);
+        const Real residual = state.distance/y - Real(1);
+        return {speed,{speed,y,y,Real(0),pr*y,recovery,wall,drive,in.cellTemperature/wall},residual,Real(0)};
     }
 
     UGKP_COMPRESSIBLE_WALL_HD static Trial outerTrial(const Input& in, const Real pr,
@@ -264,37 +245,44 @@ private:
     {
         const Real remainder = moments(transformed,in).distance-transformed
             + (in.thermalYPlus-transition.distance);
-        const Real rootReynolds = sqrt(referenceReynolds);
-        const Real scaledRemainder = (Real(0.5)*remainder)/rootReynolds;
-        const Real speedAtReference = rootReynolds/(hypot(Real(1),scaledRemainder)+scaledRemainder);
-        const Real outside = (transformed-thermalSpeed)/transformed;
-        if (speedAtReference <= thermalSpeed)
-            return {Real(0),{},outside,Real(0)};
-
-        Real speed = speedAtReference;
-        auto layer = outerProfile(in,pr,speed,transformed,speed+remainder,thermalSpeed,transition);
-        Real densityResidual = Real(0);
-        if (!in.prescribedWallTemperature)
+        if (in.prescribedWallTemperature)
         {
-            const Real threshold = ((thermalSpeed/referenceReynolds)*(thermalSpeed+remainder))
-                *(Real(1)+transitionRecovery/in.cellTemperature)-Real(1);
-            if (threshold >= Real(0))
-                return {Real(0),{},outside,Real(0)};
-            densityResidual = layer.recoveryRise/in.cellTemperature;
-            RootBracket bounds{thermalSpeed,speedAtReference,threshold,densityResidual};
-            for (int i = 0; i < maximumIterations && fabs(densityResidual) > tolerance; ++i)
-            {
-                const Real next = bounds.next();
-                if (next == bounds.lower || next == bounds.upper) break;
-                speed = next;
-                layer = outerProfile(in,pr,speed,transformed,speed+remainder,thermalSpeed,transition);
-                densityResidual = ((speed/referenceReynolds)*layer.distancePlus)
-                    *(layer.wallTemperature/in.cellTemperature)-Real(1);
-                bounds.update(speed,densityResidual);
-            }
+            const Real rootReynolds = sqrt(referenceReynolds);
+            const Real scaledRemainder = (Real(0.5)*remainder)/rootReynolds;
+            const Real speed = rootReynolds/(hypot(Real(1),scaledRemainder)+scaledRemainder);
+            if (speed <= thermalSpeed)
+                return {Real(0),{},(transformed-thermalSpeed)/transformed,Real(0)};
+            const auto layer = outerProfile(in,pr,speed,transformed,speed+remainder,thermalSpeed,transition);
+            const Real residual = (transformed-transformedSpeed(in,layer,speed))/transformed;
+            return {speed,layer,residual,Real(0)};
         }
-        const Real residual = (transformed-transformedSpeed(in,layer,speed))/transformed;
-        return {speed,layer,residual,densityResidual};
+
+        // At fixed transformed coordinate the density equation can have
+        // two roots. The transition value cannot rule out an interior
+        // root. Instead solve the velocity transformation first. Adiabatic
+        // recovery gives T <= Tw, hence thermalSpeed <= u+ <= transformed.
+        const Real span = transformed - thermalSpeed;
+        const Real nominal = sqrt(in.cellTemperature/(in.cellTemperature+transitionRecovery));
+        RootBracket vel{thermalSpeed, transformed, -span, span*(Real(1)/nominal-Real(1))};
+        Real speed = thermalSpeed + nominal*span;
+        Profile layer{};
+        Real velocityResidual = Real(0);
+        for (int j = 0; j < maximumIterations; ++j)
+        {
+            if (speed <= thermalSpeed) speed = transformed;
+            layer = outerProfile(in,pr,speed,transformed,speed+remainder,thermalSpeed,transition);
+            velocityResidual = transformedSpeed(in,layer,speed)-transformed;
+            // Reserve part of the existing error budget for this inner solve.
+            if (fabs(velocityResidual) <= tolerance*transformed*Real(0.125)
+                || j+1 == maximumIterations) break;
+            vel.update(speed,velocityResidual);
+            const Real next = vel.next();
+            if (next == vel.lower || next == vel.upper) break;
+            speed = next;
+        }
+        const Real densityResidual = ((speed/referenceReynolds)*layer.distancePlus)
+            *(layer.wallTemperature/in.cellTemperature)-Real(1);
+        return {speed,layer,densityResidual,-velocityResidual/transformed};
     }
 
     UGKP_COMPRESSIBLE_WALL_HD static Trial solve(const Input& in, const Real pr,
@@ -302,21 +290,34 @@ private:
     {
         const Real thermalSpeed = thermalTransitionSpeed(in,maximumIterations,tolerance);
         const auto transition = moments(thermalSpeed,in);
-        const Real transitionUTau = in.slipSpeed/thermalSpeed;
-        const Real transitionRecovery = (transitionUTau/in.cp)*transitionUTau*pr*transition.velocityMoment;
-        const auto interfaceTrial = molecularTrial(in,pr,thermalSpeed,referenceReynolds);
+        const auto interfaceTrial = molecularTrial(in,pr,thermalSpeed,referenceReynolds,transition);
+        const Real transitionRecovery = interfaceTrial.layer.recoveryRise;
         if (fabs(interfaceTrial.residual) <= tolerance)
             return interfaceTrial;
         if (interfaceTrial.residual > Real(0))
         {
-            Real lower = Real(0), upper = sqrt(referenceReynolds);
-            auto terminal = molecularTrial(in,pr,upper,referenceReynolds);
-            for (int i = 0; i < maximumIterations && fabs(terminal.residual) > tolerance; ++i)
+            // The molecular branch solves D(u)[u + b M(u)/u] = Re,
+            // where M' = u D'. D >= u and M >= u^2/2 bound the root.
+            const Real b = in.prescribedWallTemperature ? Real(0)
+                : ((in.slipSpeed/in.cp)*(in.slipSpeed/in.cellTemperature))*pr;
+            Real lower = Real(0), upper = thermalSpeed;
+            Real speed = ugkpwall::minimum(upper,sqrt(referenceReynolds/(Real(1)+Real(0.5)*b)));
+            auto terminal = interfaceTrial;
+            for (int i = 0; i < maximumIterations; ++i)
             {
-                const Real speed = lower+Real(0.5)*(upper-lower);
-                if (speed == lower || speed == upper) break;
-                terminal = molecularTrial(in,pr,speed,referenceReynolds);
-                if (terminal.residual > Real(0)) upper = speed; else lower = speed;
+                const auto state = moments(speed,in);
+                const auto candidate = molecularTrial(in,pr,speed,referenceReynolds,state);
+                if (fabs(candidate.residual) < fabs(terminal.residual)) terminal = candidate;
+                if (fabs(terminal.residual) <= tolerance) break;
+                if (candidate.residual > Real(0)) upper = speed; else lower = speed;
+                const Real m = state.velocityMoment/speed;
+                const Real slope = state.slope*(speed + b*m)
+                    + state.distance*(Real(1)+b*(state.slope-m/speed));
+                const Real next = speed - candidate.residual*(referenceReynolds/slope);
+                const Real safe = next > lower && next < upper
+                    ? next : lower+Real(0.5)*(upper-lower);
+                if (speed == safe) break;
+                speed = safe;
             }
             return terminal;
         }
@@ -324,17 +325,27 @@ private:
         const Real upper = ugkpwall::maximum(Real(4),
             log(referenceReynolds/thermalSpeed)+log(Real(2)*in.E))/in.kappa;
         auto terminal = interfaceTrial;
-        RootBracket bounds{thermalSpeed,upper,interfaceTrial.residual,(upper-thermalSpeed)/upper};
-        for (int i = 0; i < maximumIterations && fabs(terminal.residual) > tolerance; ++i)
+        // Interpolate the adiabatic density closure in log coordinates
+        // to compensate for exponential growth of Spalding distance.
+        // The stopping test always uses both original relative residuals.
+        const Real lo = in.prescribedWallTemperature ? interfaceTrial.residual
+            : log(transition.distance/interfaceTrial.layer.distancePlus);
+        const Real hi = in.prescribedWallTemperature ? (upper-thermalSpeed)/upper
+            : log((Real(2)*upper/thermalSpeed)*(Real(1)+transitionRecovery/in.cellTemperature));
+        RootBracket bounds{thermalSpeed,upper,lo,hi};
+        for (int i = 0; i < maximumIterations && fabs(terminal.largestResidual()) > tolerance; ++i)
         {
             const Real transformed = bounds.next();
             if (transformed == bounds.lower || transformed == bounds.upper) break;
             const auto candidate = outerTrial(in,pr,transformed,thermalSpeed,transition,
                 referenceReynolds,transitionRecovery,maximumIterations,tolerance);
-            if (!std::isfinite(candidate.residual)) return {};
-            if (candidate.speedPlus > Real(0) && fabs(candidate.residual) < fabs(terminal.residual))
+            if (!std::isfinite(candidate.residual) || !std::isfinite(candidate.innerResidual)) return {};
+            if (candidate.speedPlus > Real(0)
+                && fabs(candidate.largestResidual()) < fabs(terminal.largestResidual()))
                 terminal = candidate;
-            bounds.update(transformed,candidate.residual);
+            bounds.update(transformed,in.prescribedWallTemperature ? candidate.residual
+                : log(((candidate.speedPlus/referenceReynolds)*candidate.layer.distancePlus)
+                    *(candidate.layer.wallTemperature/in.cellTemperature)));
         }
         return terminal;
     }
@@ -371,8 +382,7 @@ public:
         const auto terminal = solve(in,pr,referenceReynolds,maximumIterations,tolerance);
         const Real speedPlus = terminal.speedPlus;
         const Profile& accepted = terminal.layer;
-        const Real residual = fabs(terminal.residual) >= fabs(terminal.densityResidual)
-            ? terminal.residual : terminal.densityResidual;
+        const Real residual = terminal.largestResidual();
         if (speedPlus <= Real(0) || !std::isfinite(residual)) return {};
         const Real uTau = in.slipSpeed/speedPlus;
         const Real density = wallDensity(in, accepted);

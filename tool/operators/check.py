@@ -22,15 +22,16 @@ def main():
     env = {**os.environ, "TMPDIR": str(output), "TEMP": str(output), "TMP": str(output)}
     for bits in (32, 64):
         source = materialize(ROOT, bits, output)
-        host = output / f"contracts-{bits}"
-        subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-O2",
-                        "-I", source / "common", ROOT / "tool/operators/Contracts.cpp", "-o", host],
-                       env=env, check=True)
-        subprocess.run([host], env=env, check=True)
+        for name in ("Contracts", "WallContracts"):
+            host = output / f"{name.lower()}-{bits}"
+            subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-O2",
+                            "-I", source / "common", ROOT / "tool/operators" / (name + ".cpp"), "-o", host],
+                           env=env, check=True)
+            subprocess.run([host], env=env, check=True)
         if args.cuda:
             device = output / f"device-contracts-{bits}"
             subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
-                            "--expt-relaxed-constexpr", "-arch=native", "-I", source / "common",
+                            "--expt-relaxed-constexpr", "--fmad=false", "-arch=native", "-I", source / "common",
                             ROOT / "tool/operators/DeviceContracts.cu", "-o", device],
                            env=env, check=True)
             subprocess.run([device], env=env, check=True)

@@ -6,6 +6,7 @@
 #include "Diagnostics.H"
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
+#include "gasNumerics/CompressibleWallFunction.H"
 #include "GpuPairedParticleHeat.H"
 #include "GpuParticleCaloric.H"
 #include "GpuParticleThermalConsumers.H"
@@ -117,6 +118,34 @@ static void deviceBoundaries(cudaStream_t stream) {
     checked(cudaFree(result));
 }
 
+__global__ void wallGrid(int* failures,int n) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=n)return;
+    const R speed=R(1+i%101)*R(49);
+    const R distanceCoeff=R(100)*(1+(i/101)%103);
+    const R gas=R(170)+R((i/103)%61)*R(35);
+    const bool fixed=bool(i&1);
+    const R pr=R(1.23), pt=R(.714), mu=R(1.17e-4), cp=R(1113);
+    const auto law=CompressibleWallFunction::evaluate({
+        speed,distanceCoeff,R(8.43),mu,mu*cp/pr,cp,pt,R(.41),R(9.8),
+        R(298),gas,ugkpwall::jayatillekeThermalYPlus(pr/pt),fixed},
+        64,R(32)*GPU_REAL_EPSILON);
+    if(!law.thermal.valid || !(fabs(law.residual)<=R(32)*GPU_REAL_EPSILON)
+        || !(law.momentum.uTau>0) || (fixed?law.wallTemperature!=R(298):law.thermal.heatFlux!=0))
+        atomicAdd(failures,1);
+}
+
+static void deviceWall(int n) {
+    int* ptr=nullptr; int failures=0;
+    checked(cudaMalloc(&ptr,sizeof(int)));
+    checked(cudaMemset(ptr,0,sizeof(int)));
+    wallGrid<<<(n+127)/128,128>>>(ptr,n);
+    checked(cudaGetLastError());
+    checked(cudaMemcpy(&failures,ptr,sizeof(int),cudaMemcpyDeviceToHost));
+    checked(cudaFree(ptr));
+    if(failures)throw std::runtime_error("wall root failure count "+std::to_string(failures));
+}
+
 __global__ void manyWarnings(ugkp::diagnostics::DeviceContext* d,int size) {
     using namespace ugkp::diagnostics;
     const unsigned i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -154,6 +183,7 @@ int main() {
     checked(cudaMalloc(&ptr,n*sizeof(Result)));
     checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
     deviceBoundaries(stream);deviceWarnings(n);
+    deviceWall(n);
     checked(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
     runCases<<<(n+127)/128,128,0,stream>>>(ptr,n);
     checked(cudaGetLastError());
