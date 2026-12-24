@@ -74,7 +74,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
         for(int d=0;d<2;++d)w.state[i][d]=shape*ctx.edgeU[d];
         const R wallOffset=in.adiabatic?R(0):in.prescribedTemperatureLow;
         w.state[i][2]=std::fma(R(1)-fraction,wallOffset,fraction*edgeDeparture);
-        for(int j=0;j<N-1;++j)w.state[i][3+j]=in.matching.massFraction[ctx.independent[j]];
+        for(int j=0;j<N-1;++j)w.state[i][3+j]=ctx.coordinate(j,in.matching.massFraction[ctx.independent[j]]);
         w.state[i][N+2]=0;w.state[i][N+3]=1;
     };
     for(int i=team.rank();i<c.nodes;i+=team.size()){
@@ -128,6 +128,30 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
         }
     }
 
+    // Store deviations from the current wall trace. The public profile
+    // and warm-start history are restored to physical mass fractions.
+    const auto recenter=[&](){
+        if constexpr(N>1){
+            R shift[N-1];
+            for(int j=0;j<N-1;++j)shift[j]=w.state[0][3+j];
+            team.sync();
+            for(int j=0;j<N-1;++j)ctx.fractionOrigin[j]+=shift[j];
+            for(int i=team.rank();i<c.nodes;i+=team.size())
+                for(int j=0;j<N-1;++j)w.state[i][3+j]-=shift[j];
+            team.sync();
+        }
+    };
+    const auto publishProfile=[&](bool published){
+        if(!publishTemperatureOffsets(ctx.temperatureCoordinate,c.nodes,w,team,published))return false;
+        if constexpr(N>1){
+            for(int i=team.rank();i<c.nodes;i+=team.size())
+                for(int j=0;j<N-1;++j)w.state[i][3+j]=ctx.fraction(j,w.state[i][3+j]);
+            team.sync();
+        }
+        return true;
+    };
+    recenter();
+    bool shifted=false;
     for(int outer=0;outer<c.maxIterations;++outer){
         for(int d=0;d<2;++d)ctx.scale[d]=max(molecularMomentumScale[d],ctx.equilibriumWallStress);
         if(!allResidual(in,c,ctx,w.state,w.y,w.residual,norm,team,
@@ -183,7 +207,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
                 published=publishLayer(in,c,ctx,w,updates,norm,output,false,shareIntervals);
                 if(!published)fail(status,WallCode::InadmissibleState);
             }
-            return publishTemperatureOffsets(ctx.temperatureCoordinate,c.nodes,w,team,published);
+            return publishProfile(published);
         }
         if(reserved&&!warmBlowing&&norm<=requested){
             searchesRemaining+=reserved;reserved=0;
@@ -202,6 +226,9 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
             continue;
         }
         if(ended||searchesRemaining==0)break;
+        if(stalled&&!shifted&&N>1){
+            recenter();shifted=true;continue;
+        }
         if(shearResidual<=tolerance){
             if(stalled&&(ctx.mass!=0||in.adiabatic||!recenterTemperatureDeparture(
                 ctx.temperatureCoordinate,c.nodes,w,edgeTemperatureOffset,requested,team)))break;
@@ -250,7 +277,7 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
             if(!published)fail(status,WallCode::InadmissibleState);
         }
     }
-    return publishTemperatureOffsets(ctx.temperatureCoordinate,c.nodes,w,team,published);
+    return publishProfile(published);
 }
 
 template<class R,int N,int M,class TableReal=R>

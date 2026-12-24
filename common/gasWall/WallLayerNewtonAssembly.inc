@@ -27,9 +27,12 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
         derivativeInput.suctionCapacity=nullptr;
         derivativeInput.suctionDiffusiveLoss=ctx.mass-slope;
     }
-    R sum=0;for(int k=3;k<N+2;++k)sum+=perturbed.row[k];
+    R sum=0;for(int k=3;k<N+2;++k)sum+=ctx.fraction(k-3,perturbed.row[k]);
     R donorMass=R(1)-sum;int donor=-1;
-    for(int k=3;k<N+2;++k)if(perturbed.row[k]>donorMass){donorMass=perturbed.row[k];donor=k;}
+    for(int k=3;k<N+2;++k){
+        const R y=ctx.fraction(k-3,perturbed.row[k]);
+        if(y>donorMass){donorMass=y;donor=k;}
+    }
     const bool algebraicSst=c.model==BoundaryLayerModel::EquilibriumOde&&!ctx.useSst(c);
     if(algebraicSst&&firstPass==0){w.diagonal[j][N+2][N+2]=R(1);w.diagonal[j][N+3][N+3]=R(1);}
     const int columns=algebraicSst?N+2:B;
@@ -137,5 +140,5 @@ UGKWP_GAS_HD inline bool newtonStep(const WallInput<R,N,TableReal>& in,
             if(!team.all(valid))return false;
         }
     }
-    return solveLayerNewtonSystem(c,w,team);
+    return solveLayerNewtonSystem(c,ctx,w,team);
 }

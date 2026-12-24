@@ -76,7 +76,7 @@ template<int N> void run(){
 // Y = F/m + (Y_edge - F/m) exp(m (x-L)/(rho D)). With zero throughflow
 // and irreversible A -> B the nodal difference equation for A
 // has a cosh solution, including the half-volume next to the wall.
-template<int N> void permeation(){
+template<int N> void permeation(double damkohler=.35){
     static_assert(N>=2);
     auto work=std::make_unique<WallWorkspace<R,N,M>>();
     SpeciesThermoData<R> species[N]{};
@@ -85,7 +85,7 @@ template<int N> void permeation(){
     WallModelConfig<R> cfg;
     cfg.equilibriumKappa=0;cfg.maxIterations=70;
     cfg.model=BoundaryLayerModel::EquilibriumOde;
-    cfg.nodes=12;cfg.stretch=1;
+    cfg.nodes=12;cfg.stretch=damkohler>1?R(2):R(1);
     cfg.relativeTolerance=R(8)*std::numeric_limits<R>::epsilon();
     cfg.absoluteTolerance=R(2)*std::numeric_limits<R>::epsilon();
     in.pressure=R(2e5);in.temperature=in.matching.temperature=R(600);
@@ -103,11 +103,12 @@ template<int N> void permeation(){
     const double rho=double(in.pressure)*molarMass/(universalGasConstant<double>()*in.temperature);
     const double L=in.matchingDistance,ds=L/(cfg.nodes-1),scale=rho*D/L;
     GasReactionData<R> reaction{};
-    GasStoichTerm<R> reactant{0,R(1)},product{N-1,R(1)};
+    GasStoichTerm<R> reactant{0,R(1)},product{1,R(1)};
     reaction.reactantCount=reaction.productCount=1;
-    reaction.highRate.preExponential=R(.35*D/(L*L));
+    reaction.highRate.preExponential=R(damkohler*D/(L*L));
     const double theta=std::acosh(1.+reaction.highRate.preExponential*ds*ds/(2*D));
     for(int mode=-1;mode<=1;++mode){
+        if(damkohler>1&&mode)continue;
         const double mass=R(mode*.2*scale);
         for(int k=0;k<N;++k)in.massFlux[k]=R(mass*(in.matching.massFraction[k]+
             (k==0?.0625:(k==N-1?-.0625:0))));
@@ -123,10 +124,20 @@ template<int N> void permeation(){
             std::cerr<<"N="<<N<<" mode="<<mode<<" status="<<int(status.code)<<" residual="<<status.residual<<'\n';
             throw std::runtime_error("species wall solve");
         }
+        // Independent recurrence for a stretched grid. Unit wall
+        // value is rescaled once at the prescribed matching state.
+        double shape[M]{1.},q=0;
+        for(int i=0;i<cfg.nodes-1;++i){
+            const double dx=double(work->y[i+1])-work->y[i];
+            const double volume=(double(work->y[i+1])-(i?work->y[i-1]:0))*.5;
+            q+=volume*reaction.highRate.preExponential*shape[i];
+            shape[i+1]=shape[i]+dx*q/D;
+        }
         for(int i=0;i<cfg.nodes;++i){
             const double x=work->y[i],a=in.matching.massFraction[0];
             const double y=mode? a+(in.massFlux[0]/mass-a)*(-std::expm1(mass*(x-L)/(rho*D)))
-                :a*std::cosh(i*theta)/std::cosh((cfg.nodes-1)*theta);
+                :cfg.stretch==1?a*std::cosh(i*theta)/std::cosh((cfg.nodes-1)*theta)
+                :a*shape[i]/shape[cfg.nodes-1];
             near(work->state[i][3],y,1,"profile");
             if(i==0)near(out.traceMassFraction[0],y,1,"trace");
         }
@@ -135,13 +146,14 @@ template<int N> void permeation(){
             near(out.speciesBalanceResidual[k],0,scale,"source balance");
             if(mode)near(out.matchingSpeciesFlux[k],in.massFlux[k],scale,"permeation flux");
         }
-        if(!mode&&!(out.reactionIntegral[0]<0&&out.reactionIntegral[N-1]>0))
+        if(!mode&&!(out.reactionIntegral[0]<0&&out.reactionIntegral[1]>0))
             throw std::runtime_error("missing wall chemistry");
     }
-    std::cout<<"permeable/reactive fp="<<8*sizeof(R)<<" N="<<N<<" PASS\n";
+    std::cout<<"permeable/reactive fp="<<8*sizeof(R)<<" N="<<N<<" Da="<<damkohler<<" PASS\n";
 }
 }
 int main(){
     run<1>();run<2>();run<3>();run<5>();
     permeation<2>();permeation<3>();permeation<5>();
+    permeation<2>(32);permeation<3>(32);permeation<5>(32);
 }

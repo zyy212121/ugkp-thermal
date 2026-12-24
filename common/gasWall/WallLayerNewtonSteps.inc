@@ -24,7 +24,7 @@ UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool applyLayerNewtonUpdate(const WallInput<
                 }
                 w.trial[i][j]=value;
             }
-            feasible=feasibleLayerComposition<R,N>(w.trial[i])&&feasible;
+            feasible=feasibleTrialComposition(ctx,w.trial[i])&&feasible;
         }
         // An improving trial would already have returned. Identical coordinates
         // give the same feasibility and residual and consume one search attempt.
@@ -203,9 +203,9 @@ template<class R,int B,class Team> UGKWP_GAS_HD inline bool eliminateBlockTeam(
     return true;
 }
 
-template<class R,int N,int M,class Team> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
- const WallModelConfig<R>& c,WallWorkspace<R,N,M>& w,const Team& team){
-    if constexpr(std::is_same<Team,SerialWallTeam>::value)return solveLayerNewtonSystem(c,w);
+template<class R,int N,int M,class Team,bool AllowSst> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,const Team& team){
+    if constexpr(std::is_same<Team,SerialWallTeam>::value)return solveLayerNewtonSystem(c,ctx,w);
     else{
         constexpr int B=N+4;
         const int active=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst?N+2:B;
@@ -249,13 +249,7 @@ template<class R,int N,int M,class Team> UGKWP_GAS_HD inline bool solveLayerNewt
                 team.sync();
             }
         }
-        for(int i=team.rank();i<c.nodes;i+=team.size()){
-            R scale=1;
-            for(int j=3;j<N+2;++j)scale=max(scale,abs(w.delta[i][j]));
-            const R roundoff=R(16*N)*std::numeric_limits<R>::epsilon()*scale;
-            for(int j=3;j<N+2;++j)
-                if(w.state[i][j]==0&&w.delta[i][j]<0&&-w.delta[i][j]<=roundoff)w.delta[i][j]=0;
-        }
+        for(int i=team.rank();i<c.nodes;i+=team.size())removeEmptyDonorRoundoff(ctx,w,i);
         team.sync();return true;
     }
 }
