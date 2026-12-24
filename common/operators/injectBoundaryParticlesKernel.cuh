@@ -2,7 +2,7 @@
 #include "ParticleInjectionVelocity.H"
 #pragma once
 #include "../wall/GpuColdWall1DHandles.cuh"
-#include "BoundaryInjectionSequence.H"
+#include "BoundaryInjectionSampling.H"
 #include "ParticleResidentInterval.H"
 #include "GpuParticleThermalCarryStorage.cuh"
 template<class State,class Real,class Time>
@@ -32,9 +32,7 @@ __global__ void injectBoundaryParticlesKernel
 (
     DeviceState* sp,
     const GPU_OPERATOR_TIME requestedDt,
-    const GPU_OPERATOR_TIME requestedSimulationTime,
-    const unsigned long long positionSequence=0,
-    const bool positionSequenceEnabled=false
+    const GPU_OPERATOR_TIME requestedSimulationTime
 )
 {
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
@@ -132,8 +130,8 @@ __global__ void injectBoundaryParticlesKernel
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
         unsigned long long identity = (static_cast<unsigned long long>(j) << 40)
-            | (ugkwp::particleInjectionPositionSeed(s,s.rngSeed^0xa54ff53a5f1d36f1ULL,sourceFace,
-                double(simulationTime),k,positionSequence,positionSequenceEnabled) >> 33);
+            | (ugkwp::injectionPositionSeed(s.rngSeed^0xa54ff53a5f1d36f1ULL,sourceFace,
+                double(simulationTime),k) >> 33);
         unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
             + static_cast<unsigned long long>(slot);
         if constexpr (Dispersion)
@@ -153,8 +151,8 @@ __global__ void injectBoundaryParticlesKernel
             const int begin = geometry.offsets[j];
             ugkwp::sampleBoundaryInjection(geometry.triangles,
                 begin, begin + geometry.counts[j],
-                ugkwp::particleInjectionPositionSeed(s,s.rngSeed,sourceFace,
-                    double(simulationTime),k,positionSequence,positionSequenceEnabled),x,y,z);
+                ugkwp::injectionPositionSeed(s.rngSeed,sourceFace,
+                    double(simulationTime),k),x,y,z);
             s.px[slot] = x; s.py[slot] = y; s.pz[slot] = z;
         }
         s.pux[slot] = sourceUx;
@@ -209,7 +207,7 @@ __global__ void injectBoundaryParticlesKernel
 }
 
 inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPERATOR_TIME time,
-    cudaStream_t stream,unsigned long long sequence=0,bool useSequence=false)
+    cudaStream_t stream)
 {
     const int block=independentParticleThreads(s,s->nBoundarySources,s->particleBlockThreads);
     const int grid=(s->nBoundarySources+block-1)/block;
@@ -217,9 +215,9 @@ inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPER
     {
         constexpr bool eddy=decltype(dispersion)::value;
         if(s->sourceThetaFunction)
-            injectBoundaryParticlesKernel<true,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+            injectBoundaryParticlesKernel<true,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time);
         else
-            injectBoundaryParticlesKernel<false,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time,sequence,useSequence);
+            injectBoundaryParticlesKernel<false,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time);
     };
     if(s->particleDynamics.dispersion) launch(std::true_type{});
     else launch(std::false_type{});

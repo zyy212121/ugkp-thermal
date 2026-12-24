@@ -35,7 +35,7 @@ struct AdvanceState {
     double time=0,dt=0,previousDt=0,previousTime=0,intervalEnd=0,lastCourant=0,boundaryTime=0;
     double clockDt=1,previousClockDt=1;
     double nextHeat=0,nextRadiation=0,outputBoundary=0,endTime=0;
-    std::uint64_t steps=0,submissionSteps=0,acceptedSequence=0,positionSequence=0;
+    std::uint64_t steps=0,submissionSteps=0,acceptedSequence=0;
     std::uint64_t geometryVersion=0,thermalSequence=0,windowSequence=0;
     std::uint64_t nextProgressStep=0;
     unsigned progressCount=0;

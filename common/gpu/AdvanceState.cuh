@@ -219,7 +219,9 @@ __device__ inline void prepareAdvanceStep(State* physics,AdvanceState* state,con
         auto& particles=physics->particleResidentInterval;
         particles.dt=physicsDt;particles.end=state->intervalEnd;
         particles.active=true;
-        particles.positionSequence=state->positionSequence+1;
+        // Preserve the physical graph's packing tie-break salt. Injection
+        // itself is keyed by the physical boundary time.
+        particles.packingSalt=1;
     }
     if(physics->diagnostics)diagnostics::beginOperation(*physics->diagnostics,
         state->acceptedSequence+1,state->steps+1,state->intervalEnd);

@@ -216,7 +216,6 @@ extern "C" int ugkwpGpuResidentStrictCollectAdvanceProgress(void* handle,ugkp::g
         if(!owner.pureGas) {
             if(receipt.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
             state->preBaseDirectoryReady=receipt.baseReady;collectAdvanceDirectoryMirror(*state,owner);
-            state->particlePhaseGraphs.positionSequence=result->positionSequence;
             state->particlePhaseGraphs.submitted=false;
         }
         state->gasGraphIntervalSubmitted=false;

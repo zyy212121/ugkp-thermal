@@ -122,8 +122,7 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     {
         err=preparePackingReception<false>(s,dt,stream);
         if (err!=cudaSuccess) {setLastError("packing inlet inventory",err); return 1;}
-        launchBoundaryInjection(s,dt,simulationTime,stream,
-            s->particlePhaseGraphs.positionSequence+1,s->particlePhaseGraphs.positionSequenceEnabled);
+        launchBoundaryInjection(s,dt,simulationTime,stream);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
@@ -310,10 +309,5 @@ extern "C" int ugkwpGpuResidentStrictAdvance
 
     if(pairedMixture&&SharedGasTrialPolicy::complete(s))return 1;
 
-    if(s->particlePhaseGraphs.positionSequenceEnabled
-#ifndef UGKP_DEVELOPMENT_PROBES
-        &&skipParticlePath
-#endif
-    )++s->particlePhaseGraphs.positionSequence;
     return 0;
 }

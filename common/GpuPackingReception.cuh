@@ -1226,7 +1226,7 @@ __device__ __forceinline__ unsigned long long packingPriorityEpoch(const DeviceS
 {
     const double end=ugkwp::particleResidentEndTime(s,0.0);
     return mixSeed(s.rngSeed^0x6a09e667f3bcc909ULL^static_cast<unsigned long long>(__double_as_longlong(end)))
-        ^mixSeed(s.particleResidentInterval.positionSequence+0xbb67ae8584caa73bULL);
+        ^mixSeed(s.particleResidentInterval.packingSalt+0xbb67ae8584caa73bULL);
 }
 
 __device__ __forceinline__ unsigned long long packingArrivalPriority(const DeviceState& s,int i,unsigned long long epoch)
