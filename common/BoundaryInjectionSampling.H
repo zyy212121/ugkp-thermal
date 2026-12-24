@@ -101,6 +101,46 @@ UGKP_INJECTION_HD inline int buildBoundaryInjectionTriangles(
     return count;
 }
 
+constexpr int exactFloatParcelCount=1<<24;
+
+template<class R>
+struct InjectionBatch
+{
+    int count;
+    R remaining;
+};
+
+template<class R>
+UGKP_INJECTION_HD inline R injectionRemainder(R available,R parcel,int count)
+{
+    if constexpr(sizeof(R)==sizeof(float))
+        if(count<=exactFloatParcelCount)return ::fmaf(-float(count),parcel,available);
+    return R(::fma(-double(count),double(parcel),double(available)));
+}
+
+template<class R>
+UGKP_INJECTION_HD inline InjectionBatch<R> injectionBatch(R available,R parcel,int capacity)
+{
+    if(available<parcel || capacity<=0)return {0,available};
+    const R single=available-parcel;
+    if(single<parcel || capacity==1)return {1,single};
+    const R quotient=available/parcel;
+    int n;
+    if constexpr(sizeof(R)==sizeof(float))
+    {
+        if(quotient>=R(exactFloatParcelCount))
+        {
+            const double precise=double(available)/double(parcel);
+            n=precise>=capacity ? capacity : int(precise);
+        }
+        else n=int(quotient)<capacity ? int(quotient) : capacity;
+    }
+    else n=quotient>=capacity ? capacity : int(quotient);
+    R left=injectionRemainder(available,parcel,n);
+    if(left<0)left=injectionRemainder(available,parcel,--n);
+    return {n,left};
+}
+
 struct BoundaryInjectionEvent
 {
     unsigned long long position;

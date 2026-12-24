@@ -13,7 +13,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"restart"))
-from gas_particle_restart import collect_restart
+from gas_particle_restart import collect_restart, read_eddy_history
 from species_case import create
 
 
@@ -60,6 +60,14 @@ def solve(case, binary, level, bits):
     ids = q["orig_id"]
     if not ids.size or len(np.unique(ids)) != ids.size:
         raise ValueError(f"non-unique or absent parcel IDs in {case}")
+    clocks, serials = read_eddy_history(frames[-1]/"gpuResidentStrictParticles.dat")
+    if clocks is not None or serials is None or len(serials) != 16:
+        raise ValueError(f"expected per-face serials and no dispersion clocks in {case}")
+    ordered = np.sort(ids)
+    expected = np.concatenate([np.arange(int(size), dtype=np.uint64) + np.uint64((face << 40) + 2**31)
+                               for face, size in enumerate(serials)])
+    if not np.array_equal(expected, ordered):
+        raise ValueError(f"missing or repeated inlet sequence in {case}")
     residual = np.loadtxt(frames[-1]/"gpuResidentStrictSourceResidual.dat", skiprows=1, ndmin=2)
     if residual.shape != (16, 2) or np.any(residual[:, 1] < 0) or np.any(residual[8:, 1] != 0):
         raise ValueError(f"invalid residuals on the eight inlet and eight outlet faces in {case}")
@@ -112,6 +120,14 @@ def main():
                     raise ValueError(f"mismatched {name} for {tag}")
             if not np.array_equal(residual, budget):
                 raise ValueError(f"mismatched face residuals for {tag}")
+
+    dense = root/"dense"
+    shutil.copytree(template, dense)
+    replace(dense/"constant/particleProperties", "5e-13;", "4e-15;", 2)
+    replace(dense/"constant/schedulingProperties", "50000;", "650000;")
+    _, packets, _ = solve(dense, binary, "L2", args.bits)
+    if packets["pm"].size < 450000:
+        raise ValueError("dense injection lost particles")
 
 
 if __name__ == "__main__":

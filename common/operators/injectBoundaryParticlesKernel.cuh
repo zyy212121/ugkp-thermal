@@ -90,16 +90,16 @@ __global__ void injectBoundaryParticlesKernel
     }
 
     const GPU_OPERATOR_REAL injectionParcelMass = s.injectionParcelMass;
-    GPU_OPERATOR_REAL available =
+    const GPU_OPERATOR_REAL available =
         clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*GPU_OPERATOR_REAL(dt);
-    if (available < injectionParcelMass)
+    const auto batch=ugkwp::injectionBatch(available,injectionParcelMass,s.particleCapacity);
+    if (!batch.count)
     {
         s.sourceResidualMass[j] = available;
         return;
     }
 
-    const int nNew = static_cast<int>(floor(available/injectionParcelMass));
-    GPU_OPERATOR_REAL consumed = GPU_OPERATOR_R(0.0);
+    const int nNew=batch.count;
     int created = 0;
 
 #if GPU_OPERATOR_THERMAL
@@ -185,12 +185,12 @@ __global__ void injectBoundaryParticlesKernel
         s.pOrigId[slot] = identity;
         s.particleDynamics.invalidateEddySample(slot);
 
-        consumed += GPU_OPERATOR_REAL(s.pm[slot]);
         ++created;
     }
 
     if(created)s.particleDynamics.injectionSerial[j]=serial;
-    s.sourceResidualMass[j] = available - consumed;
+    s.sourceResidualMass[j]=created==nNew ? batch.remaining
+        : ugkwp::injectionRemainder(available,injectionParcelMass,created);
 #if defined(UGKP_DEVELOPMENT_PROBES) && !GPU_OPERATOR_THERMAL
     if (s.sourceInjectedCount != nullptr)
     {

@@ -1,4 +1,6 @@
 #include "GpuPrecisionTypes.H"
+#include "BoundaryInjectionSampling.H"
+#include "ParticleSamplingHistory.H"
 #include "../applications/CHMT/ablation/DrySurfaceComposition.H"
 #include "../applications/CHMT/materials/dry/PoreTransport.H"
 #include "../applications/CHMT/materials/CondensedPacking.H"
@@ -575,7 +577,44 @@ template<int N> static void surfaceComposition(){
     }
 }
 
+void injectionInventory()
+{
+    using namespace ugkp::exchange;
+    CHECK(injectedParticleId(0,0)==firstInjectedIdentity);
+    CHECK(injectedParticleId(injectionSourceLimit-1,injectionSerialLimit-1)==~0ULL);
+    struct Parcel {unsigned long long id;};
+    const std::vector<Parcel> packets{{0},{injectedParticleId(2,18)},{injectedParticleId(1,5)},
+        {injectedParticleId(2,7)}};
+    for(bool dispersion:{false,true}){
+        ParticleSamplingHistory history;
+        history.initialize(packets,3,dispersion);
+        CHECK(history.matches(dispersion?packets.size():0,3));
+        CHECK((history.serials==std::vector<unsigned long long>{0,6,19}));
+    }
+    for(R mass:{R(4e-15),R(2e-7),R(.21),R(1)}){
+        for(int n:{1,2,9,31,1499,59125,1000000,16777217,16777221,2147483619}){
+            const R exact=R(n)*mass;
+            for(R available:{std::nextafter(exact,R(0)),exact,std::nextafter(exact,2*exact)}){
+                for(int cap:{0,1,7,2000000,2147483647}){
+                    const auto batch=ugkwp::injectionBatch(available,mass,cap);
+                    CHECK(batch.count>=0 && batch.count<=cap && batch.remaining>=0);
+                    const long double accepted=static_cast<long double>(batch.count)*mass;
+                    const long double delta=static_cast<long double>(available)-accepted;
+                    const long double tol=std::numeric_limits<long double>::epsilon()*available;
+                    CHECK(delta>=-tol && (batch.count==cap || delta<=mass+tol));
+                    CHECK(std::abs(batch.remaining-delta)<=std::numeric_limits<R>::epsilon()*std::abs(delta)+tol);
+                    if(batch.count>1){
+                        const R deferred=ugkwp::injectionRemainder(available,mass,batch.count/2);
+                        CHECK(deferred>=batch.remaining && deferred<=available);
+                    }
+                }
+            }
+        }
+    }
+}
+
 int main() {
+    injectionInventory();
     surfaceComposition<1>();surfaceComposition<2>();surfaceComposition<3>();surfaceComposition<5>();
     packing();pores<1>();pores<2>();pores<3>();pores<5>();
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
