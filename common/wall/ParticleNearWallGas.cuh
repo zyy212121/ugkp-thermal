@@ -140,6 +140,29 @@ __device__ __forceinline__ ParticleLayerCoordinate particleLayerCoordinate
     return {k, y1 > y0 ? clampRange((height - y0)/(y1 - y0), GpuReal(0), GpuReal(1)) : GpuReal(0)};
 }
 
+__device__ __forceinline__ int particleWallLayerSlot(const DeviceState& s, int face)
+{
+    const auto& layer=s.particleDynamics.flow;
+    if (!layer.faceSlot || !layer.history || !layer.frame) return -1;
+    const int slot=layer.faceSlot[face];
+    if (slot<0 || slot>=layer.layers) return -1;
+    const auto& frame=layer.frame[slot];
+    return frame.valid && frame.nodes>=2 && GpuReal(frame.distance)>GpuReal(0)
+        && GpuReal(frame.stretch)>GpuReal(0) ? slot : -1;
+}
+
+__device__ __forceinline__ bool particleUsesWallDragProfile(const DeviceState& s, int i, int c)
+{
+    const auto& dynamics=s.particleDynamics;
+    if (!dynamics.mode || !dynamics.drag || dynamics.wallPlanes[c].x==noParticleWallPlane)
+        return false;
+    const auto hit=nearestParticleGasWall(s,i,c);
+    if (hit.face<0) return false;
+    const int slot=particleWallLayerSlot(s,hit.face);
+    if (slot>=0) return hit.height<GpuReal(dynamics.flow.frame[slot].distance);
+    return particleNearWallMomentumFraction(s,hit)<GpuReal(1);
+}
+
 struct ParticleWallLayerProfileGas
 {
     template<bool Drag>
@@ -151,14 +174,12 @@ struct ParticleWallLayerProfileGas
         if (hit.face < 0) return gas;
         const GpuReal* fallback = particleNearWallFaceProfile(s, hit);
         const auto& layer = s.particleDynamics.flow;
-        const int slot = layer.faceSlot ? layer.faceSlot[hit.face] : -1;
-        if (slot < 0 || slot >= layer.layers) return particleSublayerGas<Drag>(fallback, hit.height, gas);
+        const int slot = particleWallLayerSlot(s,hit.face);
+        if (slot < 0) return particleSublayerGas<Drag>(fallback, hit.height, gas);
         const auto& frame = layer.frame[slot];
         const int nodes = frame.nodes;
         const GpuReal distance = GpuReal(frame.distance);
         const GpuReal stretch = GpuReal(frame.stretch);
-        if (!frame.valid || nodes < 2 || !(distance > GpuReal(0)) || !(stretch > GpuReal(0)))
-            return particleSublayerGas<Drag>(fallback, hit.height, gas);
         if (hit.height >= distance) return gas;
         constexpr int B = ugkwp::compiledGasSpecies + 4;
         const auto pos = particleLayerCoordinate(hit.height, distance, stretch, nodes);
