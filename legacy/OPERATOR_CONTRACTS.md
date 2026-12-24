@@ -29,6 +29,12 @@
 
 先留出与固体成对发布的质量和热量，再按每个供体的流出通量限制剩余面。相邻单元读取同一个受限通量。指定的界面交换若已超过可用量，会报告异常。热力学恢复中的有限越界保护保留诊断，不作为库存更新方法。
 
+### 初值和组分边界
+
+气相热力学和壁面参数先读当前区域的 `constant/<region>/gasModelProperties`、`gasWallProperties`，缺失时取 `constant` 下的同名字典。按整个文件选择。冷启动从同一组原始场生成能量和各部分密度，初值目录中单独残留的部分密度不参与。进入气相守恒场续算时才读取已保存的部分密度。
+
+同一边界的组分采用共同的给定或外推条件。给定组成可混用静态 `fixedValue` 和含时间函数的 `uniformFixedValue`。入口总压或总温换算前，公共边界程序按本阶段物理时间计算组分并核对非负、有限和归一性。稳态在启动时刻取值，伪时间不推进外部时间函数。压力和温度决定密度时避免再给一个与变化后物性矛盾的固定密度。
+
 ### 时间步与湍流
 
 `common/FoamGasTimeStepControls.H` 根据模型、壁面处理、时间积分和刷新周期解析一次控制。`common/operators/GasCourant.inc` 同时采集声学速度和扩散导通量，稳态 LTS 使用同一套面导通量并计入湍流源项。
@@ -127,6 +133,10 @@ python3 tool/operators/check.py --build-root "$CHECK_ROOT" --cuda
 python3 tool/operators/verify_species.py "$TEST_ROOT/transient" "$GAS_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/verify_species.py "$TEST_ROOT/resolved" "$GAS_BINARY" "$N" --bits "$BITS" --shape 192 24 12 --profiles step muscl
 python3 tool/operators/verify_species.py "$TEST_ROOT/steady" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
+if [ "$N" -ge 2 ]; then
+    python3 tool/operators/verify_species_boundary.py "$TEST_ROOT/timed" "$GAS_BINARY" "$N" --bits "$BITS"
+    python3 tool/operators/verify_species_boundary.py "$TEST_ROOT/frozen" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
+fi
 python3 tool/operators/verify_injection.py "$TEST_ROOT/injection" "$GAS_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/verify_steady_inputs.py "$INPUT_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/check_coupled_species.py "$COUPLED_CASE" --species "$N" --bits "$BITS" --reports
