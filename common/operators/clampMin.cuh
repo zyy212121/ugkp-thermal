@@ -1,21 +1,25 @@
 #pragma once
 
-__device__ GPU_OPERATOR_REAL clampMin(const GPU_OPERATOR_REAL x, const GPU_OPERATOR_REAL lo)
+template<class Value, class Bound>
+__device__ Value clampMin(const Value x, const Bound lo)
 {
-    return x < lo ? lo : x;
+    return x < lo ? Value(lo) : x;
 }
 
-__device__ bool finiteDevice(const GPU_OPERATOR_REAL x)
+template<class Value>
+__device__ bool finiteDevice(const Value x)
 {
     return (x == x) && (fabs(x) < 1.0e300);
 }
 
-__device__ bool nonFiniteDevice(const GPU_OPERATOR_REAL x)
+template<class Value>
+__device__ bool nonFiniteDevice(const Value x)
 {
     return !finiteDevice(x);
 }
 
-__device__ GPU_OPERATOR_REAL finiteOr(const GPU_OPERATOR_REAL x, const GPU_OPERATOR_REAL fallback)
+template<class Value, class Fallback>
+__device__ Value finiteOr(const Value x, const Fallback fallback)
 {
-    return finiteDevice(x) ? x : fallback;
+    return finiteDevice(x) ? x : Value(fallback);
 }

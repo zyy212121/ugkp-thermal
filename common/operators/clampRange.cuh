@@ -1,6 +1,7 @@
 #pragma once
 
-__device__ GPU_OPERATOR_REAL clampRange(const GPU_OPERATOR_REAL x, const GPU_OPERATOR_REAL lo, const GPU_OPERATOR_REAL hi)
+template<class Value, class Low, class High>
+__device__ Value clampRange(const Value x, const Low lo, const High hi)
 {
-    return x < lo ? lo : (x > hi ? hi : x);
+    return x < lo ? Value(lo) : (x > hi ? Value(hi) : x);
 }

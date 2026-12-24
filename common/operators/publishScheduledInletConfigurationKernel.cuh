@@ -35,7 +35,8 @@ __global__ void publishScheduledInletConfigurationKernel
     }
 }
 
-__device__ GPU_OPERATOR_REAL sqr3(const GPU_OPERATOR_REAL x, const GPU_OPERATOR_REAL y, const GPU_OPERATOR_REAL z)
+template<class Real>
+__device__ Real sqr3(const Real x, const Real y, const Real z)
 {
     return x*x + y*y + z*z;
 }

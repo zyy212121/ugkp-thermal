@@ -12,6 +12,26 @@ sys.dont_write_bytecode = True
 from materialize_sources import materialize
 
 
+def check_shared(sources):
+    """Keep numerical operators in the same source across materialized field precisions."""
+    families = ("chemistry", "gasBoundary", "gasNumerics", "gasTransport", "gasWall", "operators", "wall")
+    files = ("GpuAdvanceSequence.cuh", "GpuGasAdvance.cuh", "GpuCollisionPoolCell.cuh",
+             "GpuPoolSelection.cuh", "GpuPairedParticleHeat.H", "GpuParticleCaloric.H",
+             "gpu/MaximumReduction.cuh", "thermal/SolidEnergyBalance.H", "FoamGasTimeStepControls.H")
+    fp32, fp64 = (source / "common" for source in sources)
+    paths = set(map(Path, files))
+    for family in families:
+        for tree in (fp32, fp64):
+            if not (tree / family).is_dir():
+                raise SystemExit(f"Missing operator directory {tree / family}")
+            paths.update(path.relative_to(tree) for path in (tree / family).rglob("*") if path.is_file())
+    changed = sorted(str(name) for name in paths if not (fp32/name).is_file()
+                     or not (fp64/name).is_file() or (fp32/name).read_bytes() != (fp64/name).read_bytes())
+    if changed:
+        raise SystemExit("Divergent common operators in FP32 and FP64\n" + "\n".join(changed))
+    print(f"Verified {len(paths)} shared operator files", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", required=True, type=Path)
@@ -20,8 +40,11 @@ def main():
     output = args.build_root.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "TMPDIR": str(output), "TEMP": str(output), "TMP": str(output)}
-    for bits in (32, 64):
-        source = materialize(ROOT, bits, output)
+    sources = {bits: materialize(ROOT, bits, output) for bits in (32, 64)}
+    check_shared(sources.values())
+    for bits, source in sources.items():
+        subprocess.run([sys.executable, ROOT / "tool/particle_field_contract.py", "--root", source],
+                       env=env, check=True)
         for name in ("Contracts", "WallContracts", "WallSpecies", "SpeciesInput"):
             host = output / f"{name.lower()}-{bits}"
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-O2",

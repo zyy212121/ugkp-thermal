@@ -1,4 +1,5 @@
 #pragma once
+#include "../GpuPrecisionTypes.H"
 #include "../gpu/PolyhedralGeometryMath.H"
 #ifdef __CUDACC__
 #define UGKP_GAS_MESH_HD __host__ __device__
@@ -8,10 +9,8 @@
 namespace ugkwp {
 struct GasFaceGeometry {
     ugkp::gpu::geometry::Point periodicShift{};
-    double area=0,delta=0,weight=.5;
+    GpuReal area=0,delta=0,weight=GpuReal(.5);
 };
-
-
 
 
 UGKP_GAS_MESH_HD inline GasFaceGeometry gasFaceGeometry(
@@ -21,22 +20,28 @@ UGKP_GAS_MESH_HD inline GasFaceGeometry gasFaceGeometry(
     ugkp::gpu::geometry::Point pairedFaceCentre)
 {
     using namespace ugkp::gpu::geometry;
-    GasFaceGeometry result;result.area=magnitude(areaVector);
+    GasFaceGeometry result;
+    const GpuReal sx=GpuReal(areaVector.x),sy=GpuReal(areaVector.y),sz=GpuReal(areaVector.z);
+    result.area=std::sqrt(sx*sx+sy*sy+sz*sz);
     Point chord=faceCentre-ownerCentre;
     if(neighbour)chord=neighbourCentre-ownerCentre;
     if(periodic){result.periodicShift=faceCentre-pairedFaceCentre;
         chord=neighbourCentre+result.periodicShift-ownerCentre;}
-    const Point normal=areaVector/result.area;
-    const double projection=dot(chord,normal);
-    const double axial=projection<0?-projection:projection,skew=.05*magnitude(chord);
-    result.delta=1/(axial>skew?axial:skew);
+    const GpuReal dx=GpuReal(chord.x),dy=GpuReal(chord.y),dz=GpuReal(chord.z);
+    const GpuReal nx=sx/result.area,ny=sy/result.area,nz=sz/result.area;
+    const GpuReal projection=dx*nx+dy*ny+dz*nz;
+    const GpuReal axial=projection<0?-projection:projection;
+    const GpuReal skew=GpuReal(.05)*std::sqrt(dx*dx+dy*dy+dz*dz);
+    result.delta=GpuReal(1)/(axial>skew?axial:skew);
     if(neighbour||periodic){
-        const double a=dot(faceCentre-ownerCentre,normal);
-        const double own=a<0?-a:a;
+        const Point ownerOffset=faceCentre-ownerCentre;
+        const GpuReal a=GpuReal(ownerOffset.x)*nx+GpuReal(ownerOffset.y)*ny+GpuReal(ownerOffset.z)*nz;
+        const GpuReal own=a<0?-a:a;
         const Point mappedNeighbour=ownerCentre+chord;
-        const double b=dot(mappedNeighbour-faceCentre,normal);
-        const double other=b<0?-b:b;
-        result.weight=(own+other)>0?other/(own+other):.5;
+        const Point neighbourOffset=mappedNeighbour-faceCentre;
+        const GpuReal b=GpuReal(neighbourOffset.x)*nx+GpuReal(neighbourOffset.y)*ny+GpuReal(neighbourOffset.z)*nz;
+        const GpuReal other=b<0?-b:b;
+        result.weight=(own+other)>0?other/(own+other):GpuReal(.5);
     }
     return result;
 }

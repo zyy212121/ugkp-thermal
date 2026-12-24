@@ -72,8 +72,8 @@ FP32 评估整步耗时和单位物理时间成本。FP64 检查同一公式、�
 
 ```bash
 python3 tool/operators/check.py --build-root "$CHECK_ROOT" --cuda
-python3 tool/operators/verify_species.py "$TEST_ROOT" "$GAS_BINARY" "$N" --bits "$BITS"
-python3 tool/operators/verify_species.py "$TEST_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
+python3 tool/operators/verify_species.py "$TEST_ROOT/transient" "$GAS_BINARY" "$N" --bits "$BITS"
+python3 tool/operators/verify_species.py "$TEST_ROOT/steady" "$STEADY_BINARY" "$N" --bits "$BITS" --steady
 python3 tool/operators/verify_steady_inputs.py "$INPUT_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/check_coupled_species.py "$COUPLED_CASE" --species "$N" --bits "$BITS" --reports
 python3 tool/check_source_comments.py --base "$BASE"
