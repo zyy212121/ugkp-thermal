@@ -6,6 +6,7 @@
 #include "ParticleResidentInterval.H"
 #include "particleGasReservoir.cuh"
 #include "wall/ParticleNearWallGas.cuh"
+#include "ParticleExchangeCache.cuh"
 
 __host__ __device__ inline bool gasDragModelActive(const int modelId)
 {
@@ -31,11 +32,6 @@ __device__ __forceinline__ bool exchangeParticleHeatActive(const DeviceState& s,
 #endif
 }
 
-struct ExchangeResponse
-{
-    GpuReal drag, lambda, dx, dy, dz, ex, ey, ez, decay, heat, temperature, seenT;
-};
-
 template<class DragModel, class Seen>
 __device__ __forceinline__ ExchangeResponse particleExchangeResponse
 (
@@ -53,8 +49,9 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
         {
             hit=Seen::wall(s,i,c);
             gas=Seen::sample(s,i,c,cell,hit);
+            p.wallDrag=gas.wallDrag;
             if constexpr (Seen::sublayerDrag)
-                response=particleNearWallMomentumFraction(s,hit);
+                response=gas.sublayerWeight;
         }
     }
     const GpuReal rho=s.couplingTransport[c].density;
@@ -101,56 +98,6 @@ __device__ __forceinline__ ExchangeResponse particleExchangeResponse
             ugkwp::ParticleMaterial{s.rhoSolid}.caloric);
     }
     return p;
-}
-
-struct MobileExchangeView
-{
-    enum Field { lambda, drag, heat, seenT, fields };
-    static_assert(int(fields)==ParticleGasDynamicsState::exchangeFields);
-    GpuReal* dx;
-    GpuReal* dy;
-    GpuReal* dz;
-    GpuReal* slot;
-    std::size_t stride;
-
-    __device__ void store(const ExchangeResponse& p, const DeviceState& s, int c) const
-    {
-        slot[lambda*stride]=p.lambda;
-        *dx=p.dx;
-        *dy=p.dy;
-        *dz=p.dz;
-        slot[heat*stride]=p.heat;
-        if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
-        {
-            slot[drag*stride]=p.drag;
-            slot[seenT*stride]=p.seenT;
-        }
-    }
-
-    __device__ void load(ExchangeResponse& p, const DeviceState& s, int c) const
-    {
-        p.lambda=__ldcs(slot+lambda*stride);
-        p.dx=__ldcs(dx);
-        p.dy=__ldcs(dy);
-        p.dz=__ldcs(dz);
-        p.heat=__ldcs(slot+heat*stride);
-        if (s.particleDynamics.wallPlanes[c].x!=noParticleWallPlane)
-        {
-            p.drag=__ldcs(slot+drag*stride);
-            p.seenT=__ldcs(slot+seenT*stride);
-        }
-        else
-        {
-            p.drag=p.lambda;
-            p.seenT=particleCouplingGas(s,c).T;
-        }
-        p.decay=p.drag*(GpuReal(2)-p.drag);
-    }
-};
-
-__device__ __forceinline__ MobileExchangeView mobileExchangeView(const DeviceState& s,int i)
-{
-    return {s.puxOld+i,s.puyOld+i,s.puzOld+i,s.particleDynamics.exchangeScratch+i,std::size_t(s.particleCapacity)};
 }
 
 template<class Combine>
@@ -308,7 +255,7 @@ __device__ __forceinline__ ParticleFlightVector mobileFlightShift
     GpuReal vx,GpuReal vy,GpuReal vz, double3 from
 )
 {
-    if (!(p.lambda>0 && p.drag>0 && scale>0)) return {};
+    if (!p.useFluxDrift(scale)) return {};
     const GpuReal d=clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12));
     const GpuReal tau=s.rhoSolid*d*d/(GpuReal(18)*fmax(s.couplingTransport[c].viscosity,GPU_R(1e-30)));
     const GpuReal x=GpuReal(from.x-s.Cx[c]),y=GpuReal(from.y-s.Cy[c]),z=GpuReal(from.z-s.Cz[c]);
@@ -424,9 +371,8 @@ __device__ __forceinline__ ParticleFlightVector advanceMobileExchange
     ParticleFlightVector shift{};
     if (particleFluxFlight(s))
     {
-        if (!Cached || !particleUsesWallDragProfile(s,i,c))
-            shift=mobileFlightShift(s,i,c,p,scale,
-                GpuReal(0.5)*(ux+vx),GpuReal(0.5)*(uy+vy),GpuReal(0.5)*(uz+vz),from);
+        shift=mobileFlightShift(s,i,c,p,scale,
+            GpuReal(0.5)*(ux+vx),GpuReal(0.5)*(uy+vy),GpuReal(0.5)*(uz+vz),from);
         saveFlightShift(s,i,shift);
     }
     return {

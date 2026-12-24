@@ -3,6 +3,8 @@
 struct ParticleSeenGas
 {
     GpuReal T, ux, uy, uz;
+    GpuReal sublayerWeight=1;
+    bool wallDrag=false;
 };
 
 struct ParticleCellMeanGas
