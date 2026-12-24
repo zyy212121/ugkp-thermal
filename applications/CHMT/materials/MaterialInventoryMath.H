@@ -7,7 +7,7 @@ enum class MaterialInventoryCode : int {Success=0,DonorInventory,NonfiniteInvent
 
 template<class Scalar> struct NativeMaterialSum {
     Scalar total{};
-    CHMT_HD NativeMaterialSum()=default;
+    NativeMaterialSum()=default;
     CHMT_HD explicit NativeMaterialSum(Scalar value):total(value){}
     CHMT_HD void add(Scalar x){total+=x;}
     CHMT_HD Scalar value()const{return total;}

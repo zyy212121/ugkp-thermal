@@ -15,7 +15,7 @@ from materialize_sources import materialize
 def check_shared(sources):
     """Keep numerical operators in the same source across materialized field precisions."""
     families = ("chemistry", "gasBoundary", "gasNumerics", "gasTransport", "gasWall", "operators", "wall")
-    applications = ("gasUGKP", "gasUGKPSteady", "gasShared", "CHMT")
+    applications = ("gasUGKP", "gasUGKPSteady", "gasShared", "CHT", "CHMT")
     files = ("GpuAdvanceSequence.cuh", "GpuGasAdvance.cuh", "GpuCollisionPoolCell.cuh",
              "GpuPoolSelection.cuh", "GpuPairedParticleHeat.H", "GpuParticleCaloric.H",
              "gpu/ThermalFieldOperators.H", "gpu/ThermalFieldOperators.cu", "gpu/FoamThermalFieldOperators.H",
