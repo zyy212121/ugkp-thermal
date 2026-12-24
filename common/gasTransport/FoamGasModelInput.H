@@ -196,7 +196,7 @@ public:
     {
         if(!active()) return;
         ensureRestartPrecision();
-        massFractions_.setSize(ugkwp::compiledGasSpecies);
+        massFractions_.setSize(N);
         forAll(massFractions_,species)
         {
             const word name("Y_"+model_.speciesNames[species]);
@@ -208,8 +208,8 @@ public:
         const auto thermo=model_.thermoView<N>();
         if(!restart_)forAll(rho,cell)
         {
-            GasReal y[ugkwp::compiledGasSpecies];
-            forAll(massFractions_,species) y[species]=static_cast<GasReal>(massFractions_[species][cell]);
+            GasReal y[N];
+            for(int species=0;species<N;++species) y[species]=static_cast<GasReal>(massFractions_[species][cell]);
             validateFractions(y,-1,cell);
             scalar density=0,energy=0;pointState(thermo,p[cell],temperature[cell],U[cell],y,density,energy);
             rho[cell]=density;rhoU[cell]=physicalMomentum(density,U[cell]);rhoE[cell]=energy;
@@ -218,8 +218,8 @@ public:
         {
             forAll(rho.boundaryField()[patch],face)
             {
-                GasReal y[ugkwp::compiledGasSpecies];
-                forAll(massFractions_,species) y[species]=static_cast<GasReal>(massFractions_[species].boundaryField()[patch][face]);
+                GasReal y[N];
+                for(int species=0;species<N;++species) y[species]=static_cast<GasReal>(massFractions_[species].boundaryField()[patch][face]);
                 scalar density=0,energy=0;
                 validateFractions(y,patch,face);
                 pointState(thermo,p.boundaryField()[patch][face],temperature.boundaryField()[patch][face],

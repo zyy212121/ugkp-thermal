@@ -207,7 +207,7 @@ volScalarField omega
     zeroGradientFvPatchScalarField::typeName
 );
 
-#include "initialiseConservativeGas.H"
+#include "../gasShared/initialiseConservativeGas.H"
 
 const volScalarField* sstWallDistancePtr = nullptr;
 if (gasTurbulenceModel == 3)
