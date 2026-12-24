@@ -29,12 +29,14 @@ def main():
                            env=env, check=True)
             subprocess.run([host], env=env, check=True)
         if args.cuda:
-            device = output / f"device-contracts-{bits}"
-            subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
-                            "--expt-relaxed-constexpr", "--fmad=false", "-arch=native", "-I", source / "common",
-                            ROOT / "tool/operators/DeviceContracts.cu", "-o", device],
-                           env=env, check=True)
-            subprocess.run([device], env=env, check=True)
+            for name in ("DeviceContracts", "DefectGraph"):
+                device = output / f"{name.lower()}-{bits}"
+                subprocess.run([os.environ.get("NVCC", "nvcc"), "-std=c++17", "-O2",
+                                "--expt-relaxed-constexpr", "--fmad=false", "-arch=native",
+                                "-I", source / "common",
+                                ROOT / "tool/operators" / (name + ".cu"), "-o", device],
+                               env=env, check=True)
+                subprocess.run([device], env=env, check=True)
 
 
 if __name__ == "__main__":
