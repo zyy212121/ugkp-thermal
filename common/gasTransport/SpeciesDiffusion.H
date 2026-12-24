@@ -37,39 +37,44 @@ UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
         gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,(!gasFinite(density)||!gasFinite(eddyViscosity)||!gasFinite(schmidt))?Code::NonFinite:Code::ZeroDenominator,-1,!gasFinite(density)?density:(!gasFinite(eddyViscosity)?eddyViscosity:schmidt),!gasFinite(density)?Quantity::Density:(!gasFinite(eddyViscosity)?Quantity::Unspecified:Quantity::Denominator));
         return false;
     }
-    Real raw[Ns],corrected[Ns],Y[Ns],sumRaw=0,sumY=0;
+    const Real turbulentD=eddyViscosity/schmidt;
+    Real raw[Ns],sumRaw=0,sumY=0;
     for(int k=0;k<Ns;++k) {
         const Real D=molecularD?molecularD[k]:Real(0);
         if(!gasFinite(D)||!gasFinite(massFraction[k])||!gasFinite(gradNormalArea[k])) {
             gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,!gasFinite(massFraction[k])?massFraction[k]:(!gasFinite(D)?D:gradNormalArea[k]));
             return false;
         }
-        Y[k]=gasThermoDetail::maxValue(Real(0),gasThermoDetail::minValue(Real(1),massFraction[k]));
-        if(Y[k]!=massFraction[k])recordWarning(thermo.diagnostics,makeRecord(Code::FiniteYClip,2305,0,0,EntityKind::Species,k,k,massFraction[k],0,Y[k],Quantity::MassFraction));
-        sumY+=Y[k];raw[k]=-density*(D+eddyViscosity/schmidt)*gradNormalArea[k];sumRaw+=raw[k];
+        if(massFraction[k]<Real(0)||D<Real(0)||turbulentD<Real(0)||density<=Real(0)){
+            if(thermo.diagnostics)recordFatal(thermo.diagnostics,makeRecord(Code::InvalidPhysicalState,2305,0,0,
+                EntityKind::Species,k,k,massFraction[k]<Real(0)?massFraction[k]:(D<Real(0)?D:(density<=0?density:turbulentD))));
+            return false;
+        }
+        sumY+=massFraction[k];
+        raw[k]=-density*(D+turbulentD)*gradNormalArea[k];
+        sumRaw+=raw[k];
     }
     const Real tolerance=Real(64*Ns)*std::numeric_limits<Real>::epsilon();
-    if(gasThermoDetail::absValue(sumY-Real(1))>tolerance)
-        recordWarning(thermo.diagnostics,makeRecord(Code::ConservationResidual,10005,0,0,EntityKind::None,-1,-1,sumY,1,sumY,Quantity::Conservation));
-
-
-
-
-    int dependent=0;
-    for(int k=1;k<Ns;++k)if(Y[k]>Y[dependent])dependent=k;
-    Real sumCorrected=0,energy=0;
-    for(int k=0;k<Ns;++k){corrected[k]=raw[k]-Y[k]*sumRaw;if(k!=dependent)sumCorrected+=corrected[k];}
-
-    corrected[dependent]=-sumCorrected;
+    if(!gasFinite(sumY)||std::fabs(sumY-Real(1))>tolerance){
+        if(thermo.diagnostics)recordFatal(thermo.diagnostics,makeRecord(Code::InvalidPhysicalState,10005,0,0,
+            EntityKind::None,-1,-1,sumY,1,sumY,Quantity::Conservation));
+        return false;
+    }
+    // Mixture-averaged correction velocity. Compute the dependent diffusive
+    // flux by closure. Subtracting a common h avoids a large cancelling sum.
+    const int dependent=largestSpecies(massFraction);
+    for(int k=0;k<Ns;++k)flux[k]=std::fma(-massFraction[k],sumRaw,raw[k]);
+    closeSpeciesTotal(flux,dependent,Real(0));
+    Real energy=0,reference=0;
     for(int k=0;k<Ns;++k) {
         gasThermoDetail::SpeciesValues<Real> values;
         const auto status=gasThermoDetail::evaluateSpecies<Real,Ns,TableReal,false,true>(k,temperature,thermo,values);
         if(status!=ThermoStatus::Success)return false;
-        if(!gasFinite(corrected[k])){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,corrected[k]);return false;}
-        energy+=values.h*corrected[k];
+        if(!gasFinite(flux[k])){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,flux[k]);return false;}
+        if(k==0)reference=values.h;
+        else energy=std::fma(values.h-reference,flux[k],energy);
     }
     if(!gasFinite(energy)){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,-1,energy);return false;}
-    for(int k=0;k<Ns;++k)flux[k]=corrected[k];
     enthalpyFlux=energy;if(evaluated)*evaluated=true;return true;
 }
 }

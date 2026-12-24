@@ -50,19 +50,7 @@ template<bool Single=false,class State,class R,int N> UGKWP_GAS_HD inline bool r
             for(int a=0;a<N;++a)q[a]=s.gasSpecies.rho[a*s.nCells+cell];
             E fraction[N];
             if(!mixtureMassFractionsFromDensities<E,N>(q,density,E(s.gasSpecies.densityClosureTolerance),fraction,s.diagnostics))return false;
-            if(equilibrium){
-                const E closure=s.gasSpecies.densityClosureTolerance;
-                E total=0;
-                for(int a=0;a<N;++a){
-                    if(q[a]<-closure*density)return false;
-                    total+=q[a];
-                }
-                if(!(::fabs(total-density)<=closure*density))return false;
-            }
-            E sum=0;int carrier=0;for(int a=0;a<N;++a){q[a]=density*fraction[a];sum+=q[a];if(q[a]>q[carrier])carrier=a;}
-            if(!(sum>0))return false;
-            if(q[carrier]+density-sum>=0)q[carrier]+=density-sum;
-            else for(int a=0;a<N;++a)q[a]*=density/sum;
+            for(int a=0;a<N;++a)q[a]=density*fraction[a];
         }
         q[N]=s.rhoUx[cell];q[N+1]=s.rhoUy[cell];q[N+2]=s.rhoUz[cell];q[N+3]=s.rhoE[cell];
         if(sst){q[N+4]=s.rhoK[cell];q[N+5]=s.rhoOmega[cell];

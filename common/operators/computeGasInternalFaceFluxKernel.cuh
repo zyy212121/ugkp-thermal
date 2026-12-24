@@ -25,12 +25,6 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
     s.gasPhiRhoUz[f] = GPU_OPERATOR_R(0.0);
     s.gasPhiRhoE[f] = GPU_OPERATOR_R(0.0);
 
-    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
-    {
-        if (ugkwp::mixtureGasActive(s))
-            for (int k=0; k<ugkwp::GasStateTraits<GasState>::speciesCount; ++k)
-                s.gasSpecies.flux[k*s.nFaces+f] = GPU_OPERATOR_R(0.0);
-    }
 #ifdef UGKP_BOUNDARY_FLUX_TRACE
 
 
@@ -62,7 +56,13 @@ __global__ void computeGasInternalFaceFluxKernel(GasState* sp, const GPU_OPERATO
         s.gasPhiRhoUy[f],
         s.gasPhiRhoUz[f],
         s.gasPhiRhoE[f], nativeRefinement, false, wallHeat
-    )) return;
+    )){
+        if constexpr(ugkwp::GasStateTraits<GasState>::speciesCount>0)
+            if(ugkwp::mixtureGasActive(s)&&s.gasSpecies.flux)
+                for(int k=0;k<ugkwp::GasStateTraits<GasState>::speciesCount;++k)
+                    s.gasSpecies.flux[k*s.nFaces+f]=GPU_OPERATOR_R(0);
+        return;
+    }
     if constexpr (HasBoundaryHeatPower<GasState>::value && ugkwp::GasStateTraits<GasState>::speciesCount==1)
     {
         if (!wallHeat) return;
