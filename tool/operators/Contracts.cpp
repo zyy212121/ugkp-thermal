@@ -1,5 +1,7 @@
 // Deterministic property checks of the production headers. No solver I/O.
 #include "GpuPrecisionTypes.H"
+#include "gasBoundary/Wire.H"
+#include <array>
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
 #include "gasNumerics/GasWindowStep.H"
@@ -208,8 +210,111 @@ static void wallResistance() {
     CHECK(contactConductanceIntegral(1,1,0,1,2,0,1,false)==R(.5));
     std::cout<<" resistance_rel="<<worst;
 }
+template<class F> static void rejects(const F& f) {
+    bool bad=false;
+    try{f();}catch(const std::runtime_error&){bad=true;}
+    CHECK(bad);
+}
+static void boundaries() {
+    using namespace ugkp::boundary;
+    using V=std::array<L,3>;
+    const auto dot=[](const V& a,const V& b) {
+        return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    };
+    const auto normal=[&](V a) {
+        const L mag=std::sqrt(dot(a,a));for(auto& x:a)x/=mag;return a;
+    };
+    const auto cross=[](const V& a,const V& b) {
+        return V{{a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]}};
+    };
+    std::mt19937 gen(76243);
+    std::uniform_real_distribution<double> d(-1,1);
+    L worst=0;
+    Definition def;
+    def.faces.resize(7);
+    for(int f=1;f<5;++f)def.faces[f].geometry=1;
+    def.noSwirl=true;
+    def.wedges.resize(2);
+    for(int it=0;it<100000;++it) {
+        V a=normal({d(gen),d(gen),d(gen)}), n=normal(cross(a,{d(gen),d(gen),d(gen)}));
+        V radial=cross(n,a), u={d(gen),d(gen),d(gen)};
+        const L angle=.01L+.13L*std::abs(d(gen)),c=std::cos(angle),s=std::sin(angle);
+        for(int side=0;side<2;++side) {
+            auto& w=def.wedges[side];w.begin=1+2*side;w.count=2;
+            const int sign=side?-1:1;
+            for(int i=0;i<3;++i) {
+                w.axis[i]=R(sign*a[i]);w.centreNormal[i]=R(sign*n[i]);
+                for(int j=0;j<3;++j)
+                    w.faceTransform[3*i+j]=R(a[i]*a[j]+c*(n[i]*n[j]+radial[i]*radial[j])
+                        +sign*s*(n[i]*radial[j]-radial[i]*n[j]));
+            }
+            std::array<R,3> q{{R(u[0]),R(u[1]),R(u[2])}}, m=q, swirl{{R(n[0]),R(n[1]),R(n[2])}};
+            w.rotate(q[0],q[1],q[2]);w.mirrorMean(m[0],m[1],m[2]);
+            w.rotate(swirl[0],swirl[1],swirl[2]);
+            L projected=0,shear=0,energy=0;
+            for(int i=0;i<3;++i) {
+                const L reference=c*u[i]+(1-c)*dot(a,u)*a[i]+sign*s*cross(a,u)[i];
+                worst=std::max(worst,std::abs(reference-q[i]));
+                const L mirror=u[i]-2*n[i]*dot(n,u);
+                CHECK(std::abs(m[i]-(u[i]+mirror)/2)<5*eps);
+                projected+=m[i]*n[i];
+                shear+=swirl[i]*radial[i];
+                energy+=L(q[i])*q[i];
+            }
+            CHECK(std::abs(projected)<5*eps);
+            CHECK(std::abs(energy-dot(u,u))<16*eps);
+            // In rigid rotation the angular derivative cancels the radial
+            // derivative, also when the position of the axis is translated.
+            CHECK(std::abs(shear+sign*s)<4*eps);
+        }
+        validate(def);
+    }
+    CHECK(worst<6*eps);
+    std::cout<<" rotation_abs="<<worst;
+    const std::array<int,7> owners{{0,0,1,0,1,0,1}};
+    validateSingleLayer(def.wedges,2,owners);
+    rejects([&]{validateSingleLayer(def.wedges,3,owners);});
+    auto duplicate=owners;duplicate[1]=1;
+    rejects([&]{validateSingleLayer(def.wedges,2,duplicate);});
+    const auto view=[&](const Definition& a) {
+        return View{a.faces.data(),a.functions.data(),a.terms.data(),int(a.faces.size()),
+            a.wedges.data(),int(a.wedges.size()),a.noSwirl};
+    };
+    CHECK(needsCheckpoint(def));
+    CHECK(!wedgeForFace(view(def),0)&&!wedgeForFace(view(def),5));
+    CHECK(wedgeForFace(view(def),2)==def.wedges.data());
+    CHECK(wedgeForFace(view(def),3)==def.wedges.data()+1);
+    def.functions={{FunctionKind::Table,Bounds::Repeat,0,2,0},
+                   {FunctionKind::Polynomial,Bounds::Clamp,2,2,0}};
+    def.terms={Term::table(100000000,1),Term::table(100000000.25,4),
+               Term::polynomial(3,2),Term::polynomial(-2,1)};
+    std::vector<int> iv;std::vector<double> rv;
+    encode(def,iv,rv);
+    auto r=decode(iv,rv);
+    CHECK(r.noSwirl&&r.wedges.size()==2);
+    CHECK(evaluate(view(r),0,100000001.125,0)==R(2.5));
+    CHECK(evaluate(view(r),1,3,0)==R(21));
+    std::vector<int> i2;std::vector<double> r2;encode(r,i2,r2);CHECK(iv==i2&&rv==r2);
+    i2.pop_back();rejects([&]{decode(i2,rv);});
+    r2.pop_back();rejects([&]{decode(iv,r2);});
+    i2=iv;i2.back()=std::numeric_limits<int>::max();rejects([&]{decode(i2,rv);});
+    r2=rv;r2.back()=std::numeric_limits<double>::quiet_NaN();rejects([&]{decode(iv,r2);});
+    r.wedges[1].begin=2;rejects([&]{validate(r);});
+    r=def;r.wedges[1].faceTransform[2]+=R(.1);rejects([&]{validate(r);});
+    r=def;r.wedges.pop_back();rejects([&]{validate(r);});
+    r=def;r.wedges.clear();rejects([&]{validate(r);});
+    r.noSwirl=false;encode(r,iv,rv);
+    CHECK(iv.size()==3+r.faces.size()*FaceInts+r.functions.size()*FunctionInts);
+    CHECK(!decode(iv,rv).noSwirl);
+    iv.assign(3+LegacyFaceInts,0);iv[0]=1;
+    for(int i=0;i<LegacyComponents;++i)iv[9+i]=-1;
+    rv.assign(LegacyFaceReals,0);
+    const auto old=decode(iv,rv);
+    CHECK(old.faces.size()==1&&old.faces.front().solidMode==-1&&!needsCheckpoint(old));
+}
+
 int main() {
     std::cout<<std::setprecision(9)<<"contracts fp="<<8*sizeof(R);
-    policy();transport();wall();wallResistance();
+    policy();transport();wall();wallResistance();boundaries();
     std::cout<<" checks="<<checks<<" PASS\n";
 }

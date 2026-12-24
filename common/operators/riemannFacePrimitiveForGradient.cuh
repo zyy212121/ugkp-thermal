@@ -87,17 +87,25 @@ __device__ GasPrimDevice riemannFacePrimitiveForGradient
         const GPU_OPERATOR_REAL nx = s.Sfx[f]/area;
         const GPU_OPERATOR_REAL ny = s.Sfy[f]/area;
         const GPU_OPERATOR_REAL nz = s.Sfz[f]/area;
-        GPU_OPERATOR_REAL un = centre.ux*nx + centre.uy*ny + centre.uz*nz;
-        if(ugkwp::gasMovingGeometry(s))
-        {
-            GPU_OPERATOR_REAL meshNormal;
-            if(!gasBoundaryMeshNormalSpeed(s,f,meshNormal,nativeRefinement))return centre;
-            un-=meshNormal;
-        }
+        GPU_OPERATOR_REAL meshNormal=GPU_OPERATOR_R(0.0);
+        if(ugkwp::gasMovingGeometry(s)
+            && !gasBoundaryMeshNormalSpeed(s,f,meshNormal,nativeRefinement))return centre;
+
         GasPrimDevice face = centre;
-        face.ux -= un*nx;
-        face.uy -= un*ny;
-        face.uz -= un*nz;
+        const ugkp::boundary::WedgePatch* wedge=nullptr;
+        if constexpr(ugkp::boundary::Capability<GasState>::value)
+            wedge=ugkp::boundary::wedgeForFace(s.gasBoundaryProgram,f);
+        if(wedge) {
+            // Transform vector components in the cylindrical basis. Removing
+            // normal velocity here would reverse a rigid swirl's cross term.
+            wedge->rotate(face.ux,face.uy,face.uz);
+            if(ugkwp::gasMovingGeometry(s)) {
+                face.ux+=meshNormal*nx;face.uy+=meshNormal*ny;face.uz+=meshNormal*nz;
+            }
+        } else {
+            const GPU_OPERATOR_REAL un=centre.ux*nx+centre.uy*ny+centre.uz*nz-meshNormal;
+            face.ux-=un*nx;face.uy-=un*ny;face.uz-=un*nz;
+        }
 
         if (s.riemannBoundaryTFix[f] != 0)
         {

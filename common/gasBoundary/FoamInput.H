@@ -1,5 +1,6 @@
 #pragma once
 #include "Definition.H"
+#include "../FoamSolverScheme.H"
 #include "fvCFD.H"
 #include "emptyPolyPatch.H"
 #include "wedgePolyPatch.H"
@@ -62,9 +63,9 @@ template<class Type> int appendFunction(Definition& out,const dictionary& dict,c
         fn.count=powers.size();
     } else throw std::runtime_error("unsupported resident function: "+std::string(kind));
     for(int c=0;c<pTraits<Type>::nComponents;++c) {
-        fn.begin=int(out.terms.size());fn.constant=Foam::component(constant,c);
-        for(const auto& row:rows)out.terms.push_back({row.first(),Foam::component(row.second(),c)});
-        for(const auto& term:powers)out.terms.push_back({term.first(),term.second()});
+        fn.begin=int(out.terms.size());fn.constant=GpuReal(Foam::component(constant,c));
+        for(const auto& row:rows)out.terms.push_back(Term::table(row.first(),GpuReal(Foam::component(row.second(),c))));
+        for(const auto& term:powers)out.terms.push_back(Term::polynomial(GpuReal(term.first()),GpuReal(term.second())));
         out.functions.push_back(fn);
     }
     return first;
@@ -99,12 +100,13 @@ inline bool residentEpsilonFunctionSupported(const dictionary& dict,const word& 
     return true;
 }
 inline scalar epsilonTermAmplitude(FunctionKind kind,const Term& term) {
-    return kind==FunctionKind::Polynomial ? term.x : term.y;
+    return kind==FunctionKind::Polynomial ? term.coefficient() : term.value;
 }
 inline scalar epsilonStartupSnapshot(const scalar value,const int mode) {
 
 
-    return mode!=0&&std::isfinite(value)?value:scalar(0);
+    const GpuReal stored=GpuReal(value);
+    return mode!=0&&std::isfinite(stored)?scalar(stored):scalar(0);
 }
 
 
@@ -117,7 +119,7 @@ inline bool retainFiniteEpsilonProgram(Definition& out,std::size_t functions,
         finite=finite&&std::isfinite(f.constant);
         for(int j=0;j<f.count;++j) {
             const auto& t=out.terms[f.begin+j];
-            if(!std::isfinite(t.x)||!std::isfinite(t.y))finite=false;
+            if((f.kind==FunctionKind::Polynomial?!std::isfinite(t.coefficient()):!std::isfinite(t.time))||!std::isfinite(t.value))finite=false;
         }
     }
     if(!finite) {
@@ -156,6 +158,18 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
         else if(pp.coupled())throw std::runtime_error("resident boundary requires serial or translational cyclic geometry: "+std::string(pp.name()));
         else if(isA<wedgePolyPatch>(pp)||isA<symmetryPolyPatch>(pp)||isA<symmetryPlanePolyPatch>(pp))geometry=1;
         else if(isA<wallPolyPatch>(pp))geometry=2;
+        const bool isWedge=isA<wedgePolyPatch>(pp);
+        if(isWedge && size>0) {
+            const auto& wedge=refCast<const wedgePolyPatch>(pp);
+            WedgePatch w;w.begin=start;w.count=size;
+            const auto& transform=wedge.faceT();
+            for(int i=0;i<3;++i) {
+                w.axis[i]=GpuReal(wedge.axis()[i]);
+                w.centreNormal[i]=GpuReal(wedge.centreNormal()[i]);
+                for(int j=0;j<3;++j)w.faceTransform[3*i+j]=GpuReal(transform(i,j));
+            }
+            out.wedges.push_back(w);
+        }
         if(geometry==4) {for(int i=0;i<size;++i)out.faces[start+i].geometry=4;continue;}
         const auto& rp=rho.boundaryField()[patch];const auto& up=U.boundaryField()[patch];
         const auto& ppv=p.boundaryField()[patch];const auto& tp=T.boundaryField()[patch];
@@ -192,7 +206,7 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
                 const auto& w=refCast<const waveTransmissiveFvPatchField<scalar>>(ppv);
                 f.wave=1;f.waveGamma=w.gamma();f.waveFieldInf=w.fieldInf();f.waveLInf=w.lInf();
             }
-            if(prescribedKinds&&pm!=2&&tm!=2&&um!=4
+            if(prescribedKinds&&!isWedge&&pm!=2&&tm!=2&&um!=4
                 &&rp.type()!="uniformFixedValue"&&up.type()!="uniformFixedValue"
                 &&ppv.type()!="uniformFixedValue"&&tp.type()!="uniformFixedValue") {
                 const Kind kind=prescribedKinds->at(start+i);
@@ -247,7 +261,17 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
             }
         }
     }
-    validate(out);return out;
+    const auto& scheme=ugkp::solverControls::startupScheme(mesh.time());
+    if(!out.wedges.empty() || scheme.section("particle",mesh.name()).found("wedgeMean")) {
+        const word mean=scheme.value("particle","wedgeMean",word("full"),"full",mesh.name());
+        if(mean!="noSwirl" && mean!="full")
+            throw std::runtime_error("particle.wedgeMean must be full or noSwirl");
+        out.noSwirl=mean=="noSwirl";
+    }
+    validate(out);
+    if(out.noSwirl)
+        validateSingleLayer(out.wedges,mesh.nCells(),mesh.faceOwner());
+    return out;
 }
 }}
 }

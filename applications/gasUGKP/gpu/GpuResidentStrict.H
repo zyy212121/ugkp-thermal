@@ -2316,9 +2316,7 @@ protected:
         auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
             strictOpenFoamGasBoundaries);
         thetaProgram_.configure(boundary,theta);
-        check(ugkwpGpuResidentStrictConfigureBoundary(handle_,int(boundary.faces.size()),
-            boundary.faces.data(),int(boundary.functions.size()),boundary.functions.data(),
-            int(boundary.terms.size()),boundary.terms.data()),
+        check(ugkwpGpuResidentStrictConfigureBoundaryProgram(handle_,&boundary),
             "configure shared resident gas boundary library");
     }
 

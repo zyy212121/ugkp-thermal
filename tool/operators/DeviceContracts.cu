@@ -2,6 +2,7 @@
 // owns both adjacent cells' copies of each paired face. No performance gate.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
+#include "gasBoundary/Resident.cuh"
 #include "gasNumerics/TransportStability.H"
 #include "gasNumerics/GpuSstAlgebra.cuh"
 #include "GpuPairedParticleHeat.H"
@@ -64,6 +65,57 @@ static bool closeEnough(R x,R y) {
     return std::isfinite(x) && std::isfinite(y) &&
         std::abs(x-y)<=128*GPU_REAL_EPSILON*std::max(std::abs(x),std::abs(y));
 }
+__global__ void testBoundary(ugkp::boundary::View v,int* result) {
+    const auto* w=ugkp::boundary::wedgeForFace(v,threadIdx.x);
+    int mask=0;
+    if(w) {
+        R x=0,y=1,z=0;
+        w->rotate(x,y,z);
+        const R sign=threadIdx.x<=2?1:-1;
+        if(x==0 && y==R(.8) && z==sign*R(.6))mask|=1;
+        if(v.noSwirl) {
+            w->mirrorMean(x,y,z);
+            if(x==0 && y==R(.8) && z==0)mask|=2;
+        }
+    }
+    if(v.faces && ugkp::boundary::evaluate(v,0,4,0)==R(32))mask|=4;
+    result[threadIdx.x]=mask;
+}
+
+static void deviceBoundaries(cudaStream_t stream) {
+    using namespace ugkp::boundary;
+    Definition def;
+    def.faces.resize(6);def.noSwirl=true;
+    def.terms={Term::polynomial(2,2)};
+    def.functions={{FunctionKind::Polynomial,Bounds::Clamp,0,1,0}};
+    for(int side:{1,-1}) {
+        WedgePatch w;
+        w.begin=side>0?1:3;w.count=2;
+        for(int f=w.begin;f<w.begin+w.count;++f)def.faces[f].geometry=1;
+        w.axis[0]=side;w.centreNormal[2]=side;
+        w.faceTransform[0]=1;
+        w.faceTransform[4]=w.faceTransform[8]=R(.8);
+        w.faceTransform[5]=-side*R(.6);w.faceTransform[7]=side*R(.6);
+        def.wedges.push_back(w);
+    }
+    Resident holder;std::string error;
+    int* result=nullptr;checked(cudaMalloc(&result,6*sizeof(int)));
+    for(int stage=0;stage<3;++stage) {
+        if((stage==1)==holder.configure(def,stream,error))
+            throw std::runtime_error("unexpected boundary configuration status: "+error);
+        testBoundary<<<1,6,0,stream>>>(holder.view(),result);
+        checked(cudaGetLastError());
+        checked(cudaStreamSynchronize(stream));
+        int host[6];checked(cudaMemcpy(host,result,sizeof(host),cudaMemcpyDeviceToHost));
+        for(int i=0;i<6;++i)
+            if(host[i]!=(stage<2 && i>=1 && i<=4?7:4))
+                throw std::runtime_error("wedge device view or reconfiguration failed");
+        if(stage==0)def.wedges[1].count=-1; // rejection retains the live program
+        else {def.wedges.clear();def.noSwirl=false;}
+    }
+    checked(cudaFree(result));
+}
+
 int main() {
     constexpr int n=65539;
     std::vector<Result> host(n);
@@ -73,6 +125,7 @@ int main() {
     cudaGraphExec_t executable{};
     checked(cudaMalloc(&ptr,n*sizeof(Result)));
     checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
+    deviceBoundaries(stream);
     checked(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
     runCases<<<(n+127)/128,128,0,stream>>>(ptr,n);
     checked(cudaGetLastError());

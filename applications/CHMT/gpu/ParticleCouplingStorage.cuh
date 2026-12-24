@@ -88,9 +88,7 @@ public:
         if(!result(ugkp::thermal::bindParticleSurface(owner_,faces,surface()),error))return false;
         if(state.gasMesh.gasBoundary) {
             const auto& boundary=*state.gasMesh.gasBoundary;
-            if(!result(ugkwpGpuResidentStrictConfigureBoundary(owner_,int(boundary.faces.size()),
-                boundary.faces.data(),int(boundary.functions.size()),boundary.functions.data(),
-                int(boundary.terms.size()),boundary.terms.data()),error))return false;
+            if(!result(ugkwpGpuResidentStrictConfigureBoundaryProgram(owner_,&boundary),error))return false;
         }
         const auto& inlet=model.particleInlet;
         if(!inlet.faces.empty()){
