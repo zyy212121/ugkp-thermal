@@ -5,6 +5,8 @@
 #include "materials/Thermodynamics.H"
 #include <cmath>
 #include <limits>
+#include <sstream>
+#include <iomanip>
 #include <string>
 #include <type_traits>
 namespace chmt {
@@ -39,12 +41,21 @@ inline bool validateReaction(const Reaction& r,const PhysicsConfig& p,const std:
     }
     for(int s=0;s<Ns;++s)if(!addCoefficient(double(r.gasNu[s]),p.species[s].element)){error=prefix+"gas coefficient or element composition is invalid";return false;}
     if(!consumes||!produces||!(scale>0)||!std::isfinite(scale)){error=prefix+"stoichiometry must consume and produce mass";return false;}
+    const auto imbalance=[&](const std::string& quantity,double value,double limit) {
+        std::ostringstream message;
+        message<<prefix<<quantity<<" imbalance "<<std::scientific
+               <<std::setprecision(std::numeric_limits<double>::max_digits10-1)
+               <<value<<" exceeds "<<limit;
+        error=message.str();
+        return false;
+    };
     const double epsilon=64*double(std::numeric_limits<Coefficient>::epsilon());
     const double massTolerance=epsilon+double(p.tolerances.relativeMass);
-    if(std::fabs(sum)/scale>massTolerance){error=prefix+"stoichiometric mass imbalance "+std::to_string(sum/scale)+" exceeds "+std::to_string(massTolerance);return false;}
+    if(std::fabs(sum)/scale>massTolerance)return imbalance("stoichiometric mass",sum/scale,massTolerance);
     for(int e=0;e<Ne;++e){
         const double threshold=epsilon*std::fmax(1,elementScale[e]);
-        if(!std::isfinite(element[e])||std::fabs(element[e])>threshold){error=prefix+"element "+std::to_string(e)+" imbalance "+std::to_string(element[e])+" exceeds "+std::to_string(threshold);return false;}
+        if(!std::isfinite(element[e])||std::fabs(element[e])>threshold)
+            return imbalance("element "+std::to_string(e),element[e],threshold);
     }
     error.clear();return true;
 }
