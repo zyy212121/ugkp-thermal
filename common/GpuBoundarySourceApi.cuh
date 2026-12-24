@@ -68,7 +68,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
         if(err!=cudaSuccess){setLastError(name,err);return 1;}
         return 0;
     };
-    if(zero(s->sourceResidualMass,"initialize source residual mass"))return 1;
+    if(zero(s->sourceResidualMass,"initialize source residual mass")
+        || zero(s->particleDynamics.injectionSerial,"initialize particle injection sequence"))return 1;
 #if defined(UGKP_DEVELOPMENT_PROBES) && !GPU_OPERATOR_THERMAL
     if(zero(s->sourceInjectedCount,"initialize diagnostic injection count"))return 1;
 #endif

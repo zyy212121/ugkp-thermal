@@ -17,25 +17,25 @@ void decodeParticleDynamics(Decoder& a,ugkp::exchange::Dynamics& d){
         throw std::runtime_error("invalid CHMT particle eddy time scale");
 }
 template<class Archive>
-void encodeParticleEddies(Archive& a,const HostState& state){
-    const auto& h=state.particleEddies;
-    if(!h.matches(state.particles.size(),state.particleSourceFaces.size()))
-        throw std::runtime_error("CHMT particle eddy history extent mismatch");
-    a.integer(ugkp::exchange::eddyHistoryTag,8);
+void encodeParticleSampling(Archive& a,const HostState& state,bool dispersion){
+    const auto& h=state.particleSampling;
+    if(!h.matches(dispersion ? state.particles.size() : 0,state.particleSourceFaces.size()))
+        throw std::runtime_error("CHMT particle sampling history extent mismatch");
+    a.integer(ugkp::exchange::samplingHistoryTag,8);
     a.integer(h.clocks.size(),8);a.integer(h.serials.size(),8);
     for(const auto& clock:h.clocks)a(clock);
     for(const auto serial:h.serials)a.integer(serial,8);
 }
-void decodeParticleEddies(Decoder& a,HostState& state){
-    const auto count=state.particles.size(),sources=state.particleSourceFaces.size();
-    if(a.integer(8)!=ugkp::exchange::eddyHistoryTag||a.integer(8)!=count||a.integer(8)!=sources||
-       sources>ugkp::exchange::eddySourceLimit||count+sources>(a.limit-a.offset)/8)
-        throw std::runtime_error("invalid CHMT particle eddy history header");
-    auto& h=state.particleEddies;
+void decodeParticleSampling(Decoder& a,HostState& state,bool dispersion){
+    const auto count=dispersion ? state.particles.size() : 0,sources=state.particleSourceFaces.size();
+    if(a.integer(8)!=ugkp::exchange::samplingHistoryTag||a.integer(8)!=count||a.integer(8)!=sources||
+       sources>ugkp::exchange::injectionSourceLimit||count+sources>(a.limit-a.offset)/8)
+        throw std::runtime_error("invalid CHMT particle sampling history header");
+    auto& h=state.particleSampling;
     h.clocks.resize(count);h.serials.resize(sources);
     for(auto& clock:h.clocks)a(clock);
     for(auto& serial:h.serials)serial=a.integer(8);
-    ugkp::particleRestart::validateEddyHistory(count,h.clocks.data(),sources,h.serials.data());
+    ugkp::particleRestart::validateSamplingHistory(count,h.clocks.data(),sources,h.serials.data());
     for(const auto& p:state.particles){
         const auto source=p.id>>40;
         const auto serial=p.id&((1ULL<<40)-1);

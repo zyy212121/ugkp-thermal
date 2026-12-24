@@ -73,22 +73,13 @@ inline int resolveParticleNearWallGasKernels(DeviceState* s)
     rc |= allocateMobileExchangeScratch(s);
     if (k.dispersion && !k.eddyClock && s->particleCapacity > 0)
     {
-        if (s->nBoundarySources > ugkp::exchange::eddySourceLimit)
-        {
-            setLastErrorText("too many boundary sources for particle eddy identities");
-            return 1;
-        }
         const auto n = std::size_t(s->particleCapacity);
-        const auto sources = std::size_t(s->nBoundarySources);
         rc |= allocate(k.eddyClock,n,"cudaMalloc particle eddy clocks");
         if (!s->csrCellLocalPathEnabled)
             rc |= allocate(k.compactEddyClock,n,"cudaMalloc compact particle eddy clocks");
-        if (sources)
-            rc |= allocate(k.eddySerial,sources,"cudaMalloc injection sequence");
-        if (!rc && (cudaMemset(k.eddyClock,0,n*sizeof(double)) != cudaSuccess ||
-            (sources && cudaMemset(k.eddySerial,0,sources*sizeof(unsigned long long)) != cudaSuccess)))
+        if (!rc && cudaMemset(k.eddyClock,0,n*sizeof(double)) != cudaSuccess)
         {
-            setLastErrorText("clear particle eddy history");
+            setLastErrorText("clear particle sampling history");
             return 1;
         }
     }

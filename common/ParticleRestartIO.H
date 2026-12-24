@@ -1,5 +1,5 @@
 #pragma once
-#include "ParticleEddyHistory.H"
+#include "ParticleSamplingHistory.H"
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -35,10 +35,10 @@ template<class T> inline void readArray(std::istream& is,T* p,std::size_t begin,
     if (!is.good()) throw std::runtime_error("truncated restart field");
 }
 
-inline void writeEddyHistory(std::ostream& os,std::size_t count,const double* clocks,
+inline void writeSamplingHistory(std::ostream& os,std::size_t count,const double* clocks,
     std::size_t sources,const unsigned long long* serials)
 {
-    const std::uint64_t header[]={ugkp::exchange::eddyHistoryTag,count,sources};
+    const std::uint64_t header[]={ugkp::exchange::samplingHistoryTag,count,sources};
     writeArray(os,header,0,3);
     writeArray(os,clocks,0,count);
     writeArray(os,serials,0,sources);
@@ -51,28 +51,28 @@ inline bool finiteBinary64(double value)
     constexpr std::uint64_t exponent=0x7ff0000000000000ULL;
     return (bits & exponent)!=exponent;
 }
-inline void validateEddyHistory(std::size_t count,const double* clocks,
+inline void validateSamplingHistory(std::size_t count,const double* clocks,
     std::size_t sources,const unsigned long long* serials)
 {
     for (std::size_t i=0;i<count;++i)
         if (!finiteBinary64(clocks[i]) || !ugkp::exchange::validEddyClock(clocks[i]))
             throw std::runtime_error("invalid particle eddy clock");
     for (std::size_t j=0;j<sources;++j)
-        if (serials[j]>ugkp::exchange::eddySerialLimit)
+        if (serials[j]>ugkp::exchange::injectionSerialLimit)
             throw std::runtime_error("invalid particle injection sequence");
 }
-inline void readEddyHistory(std::istream& is,std::size_t count,double* clocks,
+inline void readSamplingHistory(std::istream& is,std::size_t count,double* clocks,
     std::size_t sources,unsigned long long* serials)
 {
     std::uint64_t header[3]{};
     readArray(is,header,0,3);
-    if (header[0]!=ugkp::exchange::eddyHistoryTag || header[1]!=count || header[2]!=sources)
-        throw std::runtime_error("invalid particle eddy history header");
+    if (header[0]!=ugkp::exchange::samplingHistoryTag || header[1]!=count || header[2]!=sources)
+        throw std::runtime_error("invalid particle sampling history header");
     readArray(is,clocks,0,count);
     readArray(is,serials,0,sources);
     if (is.peek()!=std::char_traits<char>::eof())
-        throw std::runtime_error("unexpected data after particle eddy history");
-    validateEddyHistory(count,clocks,sources,serials);
+        throw std::runtime_error("unexpected data after particle sampling history");
+    validateSamplingHistory(count,clocks,sources,serials);
 }
 
 }

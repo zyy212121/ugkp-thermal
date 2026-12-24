@@ -109,13 +109,14 @@ __global__ void injectBoundaryParticlesKernel
         diameters=ugkwp::inletDiameterAt<GPU_OPERATOR_REAL>
             (s.diameterTable,s.diameterRows,simulationTime);
 #endif
+    auto serial=s.particleDynamics.injectionSerial[j];
     for (int k = 0; k < nNew; ++k)
     {
-        if (Dispersion && s.particleDynamics.eddySerial[j] >= ugkp::exchange::eddySerialLimit)
+        if (serial >= ugkp::exchange::injectionSerialLimit)
         {
             using namespace ugkp::diagnostics;
             recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,39615,39,0,
-                EntityKind::Face,sourceFace,-1,double(s.particleDynamics.eddySerial[j])));
+                EntityKind::Face,sourceFace,-1,double(serial)));
             return;
         }
         if (!reservePackingInlet(s,sourceCell,double(injectionParcelMass))) break;
@@ -130,15 +131,9 @@ __global__ void injectBoundaryParticlesKernel
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
         const auto event=ugkwp::injectionEvent(s.rngSeed,sourceFace,double(simulationTime),k);
-        unsigned long long identity=(static_cast<unsigned long long>(j)<<40) | (event.properties>>33);
-        unsigned long long sampleKey=event.properties;
-        if constexpr (Dispersion)
-        {
-            const auto serial = ugkp::exchange::firstInjectedIdentity + s.particleDynamics.eddySerial[j]++;
-            identity = (static_cast<unsigned long long>(j) << 40) | serial;
-            sampleKey = identity;
-            s.particleDynamics.eddyClock[slot] = 0.0;
-        }
+        const auto identity=ugkp::exchange::injectedParticleId(j,serial++);
+        const auto sampleKey=Dispersion ? identity : event.properties;
+        if constexpr (Dispersion) s.particleDynamics.eddyClock[slot] = 0.0;
         unsigned long long rng = mixSeed(s.rngSeed ^ (0xd1b54a32d192ed03ULL + sampleKey));
         s.px[slot] = finiteOr(s.sourcePx[j], s.Cx[sourceCell]);
         s.py[slot] = finiteOr(s.sourcePy[j], s.Cy[sourceCell]);
@@ -194,6 +189,7 @@ __global__ void injectBoundaryParticlesKernel
         ++created;
     }
 
+    if(created)s.particleDynamics.injectionSerial[j]=serial;
     s.sourceResidualMass[j] = available - consumed;
 #if defined(UGKP_DEVELOPMENT_PROBES) && !GPU_OPERATOR_THERMAL
     if (s.sourceInjectedCount != nullptr)

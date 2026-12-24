@@ -1,3 +1,5 @@
+#pragma once
+#include "ParticleSamplingHistory.H"
 
 void releaseBoundaryInjection(ugkwp::BoundaryInjectionStorage& g) {
     release(g.offsets); release(g.vertices); release(g.scratch);
@@ -25,10 +27,12 @@ void releaseBoundarySources(DeviceState* s) {
 #endif
     release(s->sourceMassRate);
     release(s->sourceResidualMass);
+    release(s->particleDynamics.injectionSerial);
     s->nBoundarySources=0;
 }
 
 bool validBoundarySourceAddressing(const DeviceState& s,int n,const int* cells,const int* faces){
+    if(n>ugkp::exchange::injectionSourceLimit){setLastErrorText("too many inlet faces for particle source identities");return false;}
     if(n<0||(n&&(!cells||!faces))){setLastErrorText("invalid boundary source addresses");return false;}
     for(int j=0;j<n;++j)if(cells[j]<0||cells[j]>=s.nCells||faces[j]<0||faces[j]>=s.nFaces){
         setLastErrorText("boundary source outside the mesh");return false;

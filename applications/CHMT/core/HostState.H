@@ -1,7 +1,7 @@
 #ifndef CHMT_CORE_HOSTSTATE_H
 #define CHMT_CORE_HOSTSTATE_H
 #include "Configuration.H"
-#include "ParticleEddyHistory.H"
+#include "ParticleSamplingHistory.H"
 #include "../../../common/SharedSnapshotVector.H"
 #include <vector>
 #include <array>
@@ -74,7 +74,7 @@ struct HostFieldState {
     Real time=0;std::uint64_t acceptedSteps=0,rejectedSteps=0,commitSequence=0;Budget budget{};
 };
 struct HostDynamicState : HostFieldState {
-    ugkp::exchange::ParticleEddyHistory particleEddies;
+    ugkp::exchange::ParticleSamplingHistory particleSampling;
     std::vector<ParticleQ> particles{};
 };
 struct HostState : HostDynamicState {

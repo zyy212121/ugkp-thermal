@@ -7,7 +7,7 @@ struct AcceptedStateSnapshot::Storage {
     ugkp::gpu::SnapshotRange<GpuReal> temperature, fraction, pressure, residualMass;
     ugkp::gpu::SnapshotRange<int> sourceFaces;
     ugkp::gpu::SnapshotRange<double> eddyClocks;
-    ugkp::gpu::SnapshotRange<unsigned long long> eddySerials;
+    ugkp::gpu::SnapshotRange<unsigned long long> injectionSerials;
     ugkp::gpu::SnapshotRange<ugkp::thermal::ParticleState<>> particles;
     bool resident=false, sst=false, particleOwner=false;
     std::uint64_t sequence=0, gasVersion=0, solidVersion=0;
@@ -64,7 +64,7 @@ void AcceptedStateSnapshot::freeze(Backend& backend,const HostState& state,bool 
     s.sourceFaces=layout.allocate<int>(shape.sources);
     s.residualMass=layout.allocate<GpuReal>(shape.sources);
     s.eddyClocks=layout.allocate<double>(shape.eddyClocks?shape.count:0);
-    s.eddySerials=layout.allocate<unsigned long long>(shape.eddySerials?shape.sources:0);
+    s.injectionSerials=layout.allocate<unsigned long long>(shape.injectionSerials?shape.sources:0);
     s.transfer.freeze(layout.bytes,stream,[&](unsigned char* bytes) {
         s.radiation.copy(bytes,backend.windowRadiation.data(),stream);
         s.wallHeat.copy(bytes,backend.windowWallHeat.data(),stream);
@@ -80,7 +80,7 @@ void AcceptedStateSnapshot::freeze(Backend& backend,const HostState& state,bool 
         s.sourceFaces.copy(bytes,shape.sourceFaces,stream);
         s.residualMass.copy(bytes,shape.sourceResidualMass,stream);
         s.eddyClocks.copy(bytes,shape.eddyClocks,stream);
-        s.eddySerials.copy(bytes,shape.eddySerials,stream);
+        s.injectionSerials.copy(bytes,shape.injectionSerials,stream);
         if (shape.count)
             ugkp::thermal::packParticleSnapshot(owner,shape.count,s.particles.at(bytes),stream);
     });
@@ -127,11 +127,11 @@ void AcceptedStateSnapshot::collect(HostState& state,std::vector<double>& radiat
         const auto* raw=s.particles.at(bytes);
         for (std::size_t i=0;i<s.particles.count;++i)
             state.particles[i]=ParticleCouplingStorage::adaptSnapshot(raw[i]);
-        auto& eddies=state.particleEddies;
+        auto& eddies=state.particleSampling;
         eddies.clocks.resize(s.eddyClocks.count);
-        eddies.serials.resize(s.eddySerials.count);
+        eddies.serials.resize(s.injectionSerials.count);
         if(s.eddyClocks.count)std::copy_n(s.eddyClocks.at(bytes),s.eddyClocks.count,eddies.clocks.begin());
-        if(s.eddySerials.count)std::copy_n(s.eddySerials.at(bytes),s.eddySerials.count,eddies.serials.begin());
+        if(s.injectionSerials.count)std::copy_n(s.injectionSerials.at(bytes),s.injectionSerials.count,eddies.serials.begin());
         state.particleSourceFaces.resize(s.sourceFaces.count);
         state.particleSourceResidualMass.resize(s.sourceFaces.count);
         for (std::size_t i=0;i<s.sourceFaces.count;++i) {

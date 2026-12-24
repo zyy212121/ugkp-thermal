@@ -17,27 +17,27 @@ __global__ void initialiseLegacyParticleEddyIdentity(unsigned long long* ids, in
     if (i < n) ids[i] = (ids[i] & 0xffffff0000000000ULL) | static_cast<unsigned long long>(i);
 }
 
-extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
+extern "C" int ugkwpGpuResidentStrictParticleSamplingHistory
 (
     void* handle, int count, int sources, double* clocks, unsigned long long* serials,
-    ugkp::exchange::EddyTransfer transfer
+    ugkp::exchange::SamplingTransfer transfer
 )
 {
     auto* s=asState(handle);
-    if (!s || !s->particleDynamics.eddyClock || count<0 || count>s->particleCapacity ||
-        sources!=s->nBoundarySources || (sources && !s->particleDynamics.eddySerial))
+    if (!s || (count && !s->particleDynamics.eddyClock) || count<0 || count>s->particleCapacity ||
+        sources!=s->nBoundarySources || (sources && !s->particleDynamics.injectionSerial))
     {
-        setLastErrorText("invalid particle eddy history extent");
+        setLastErrorText("invalid particle sampling history extent");
         return 1;
     }
-    if (transfer!=ugkp::exchange::EddyTransfer::initialize && ((count && !clocks) || (sources && !serials)))
+    if (transfer!=ugkp::exchange::SamplingTransfer::initialize && ((count && !clocks) || (sources && !serials)))
     {
-        setLastErrorText("missing particle eddy history storage");
+        setLastErrorText("missing particle sampling history storage");
         return 1;
     }
-    if ((transfer==ugkp::exchange::EddyTransfer::initialize || transfer==ugkp::exchange::EddyTransfer::restore)
+    if ((transfer==ugkp::exchange::SamplingTransfer::initialize || transfer==ugkp::exchange::SamplingTransfer::restore)
         && clearParticleEddySamples(s,count)) return 1;
-    if (transfer==ugkp::exchange::EddyTransfer::initialize)
+    if (transfer==ugkp::exchange::SamplingTransfer::initialize)
     {
         if (!count) return 0;
         initialiseLegacyParticleEddyIdentity<<<(count+255)/256,256>>>(s->pOrigId,count);
@@ -45,16 +45,16 @@ extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
         if (err!=cudaSuccess) { setLastError("initialise legacy eddy identities",err); return 1; }
         return 0;
     }
-    if (transfer==ugkp::exchange::EddyTransfer::restore)
-        return copyToDevice(s->particleDynamics.eddyClock,clocks,count,"restore particle eddy clocks")
-            || copyToDevice(s->particleDynamics.eddySerial,serials,sources,"restore injection sequences");
-    return copyToHost(clocks,s->particleDynamics.eddyClock,count,"download particle eddy clocks")
-        || copyToHost(serials,s->particleDynamics.eddySerial,sources,"download injection sequences");
+    if (transfer==ugkp::exchange::SamplingTransfer::restore)
+        return (count && copyToDevice(s->particleDynamics.eddyClock,clocks,count,"restore particle eddy clocks"))
+            || copyToDevice(s->particleDynamics.injectionSerial,serials,sources,"restore injection sequences");
+    return (count && copyToHost(clocks,s->particleDynamics.eddyClock,count,"download particle eddy clocks"))
+        || copyToHost(serials,s->particleDynamics.injectionSerial,sources,"download injection sequences");
 }
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleGasDynamics
 (
-    void* handle, const ugkp::exchange::Dynamics* controls, int* source, int* eddySources
+    void* handle, const ugkp::exchange::Dynamics* controls, int* source, int* historySources
 )
 {
     auto* s=asState(handle);
@@ -72,7 +72,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleGasDynamics
     k.lift=controls->lift;
     if (resolveParticleNearWallGasKernels(s)) return 1;
     if (source) *source=k.source;
-    if (eddySources) *eddySources=k.dispersion && k.eddyClock ? s->nBoundarySources : -1;
+    if (historySources) *historySources=s->nBoundarySources || (k.dispersion && k.eddyClock) ? s->nBoundarySources : -1;
     ++s->particleGraphEpoch;
     return copyToDevice(&s->deviceState->particleDynamics,&k,1,"configure particle gas dynamics");
 }

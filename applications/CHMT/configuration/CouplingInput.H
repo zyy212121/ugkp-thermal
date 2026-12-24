@@ -3,7 +3,7 @@
 #ifndef CHMT_CONFIGURATION_COUPLINGINPUT_H
 #define CHMT_CONFIGURATION_COUPLINGINPUT_H
 #include "configuration/MultirateIO.H"
-#include "core/InitialParticleEddies.H"
+#include "core/InitialParticleSampling.H"
 #include "configuration/SharedPhasePhysics.H"
 #include "configuration/SharedInputLayout.H"
 #include "configuration/SolverControls.H"
@@ -183,8 +183,8 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         state.particleSourceFaces=config.faces;state.particleSourceResidualMass.assign(config.faces.size(),0);
     }
     importParticles(particlePhysics,candidate.model,state);
-    if(particlePlan.dynamics.dispersion)
-        initializeParticleEddies(state,ParticleIdentitySource::input);
+    if(candidate.model.physics.enableParticles)
+        initializeParticleSampling(state,particlePlan.dynamics.dispersion);
     std::string error;
     require(validateCoupledInput(candidate.model,state,error),error);
     require(validateRuntimeState(candidate.model,state,error),error);

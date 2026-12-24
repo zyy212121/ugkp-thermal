@@ -916,7 +916,7 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
         candidate.gasTemperature=std::move(endpoint.gasTemperature);candidate.gasVoidFraction=std::move(endpoint.gasVoidFraction);
         candidate.particles=std::move(endpoint.particles);candidate.particleSourceFaces=std::move(endpoint.particleSourceFaces);
         candidate.particleSourceResidualMass=std::move(endpoint.particleSourceResidualMass);
-        candidate.particleEddies=std::move(endpoint.particleEddies);
+        candidate.particleSampling=std::move(endpoint.particleSampling);
         candidate.gasMesh.boundaryPrimitive=std::move(endpoint.gasMesh.boundaryPrimitive);b.hostEndpointCurrent=true;
     }
     if(b.residentAcceptedEndpoint&&corrected){

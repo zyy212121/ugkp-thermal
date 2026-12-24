@@ -32,6 +32,6 @@ struct ParticleGasDynamicsState
     CellSpin* spin = nullptr;
     double2* cellEddy = nullptr;
     double* compactEddyClock = nullptr;
-    unsigned long long* eddySerial = nullptr;
+    unsigned long long* injectionSerial = nullptr;
     int2* wallPlanes = nullptr;
 };

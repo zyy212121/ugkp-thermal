@@ -167,7 +167,7 @@ public:
             particles.push_back(p);
         }
 
-        if(!result(ugkp::thermal::uploadParticleState(owner_,particles.size(),particles.data(),state.particleEddies),error))return false;
+        if(!result(ugkp::thermal::uploadParticleState(owner_,particles.size(),particles.data(),state.particleSampling),error))return false;
         if(!state.gasVoidFraction.empty()){
             const std::vector<double> wireFraction(state.gasVoidFraction.begin(),state.gasVoidFraction.end());
             if(!result(ugkwpGpuResidentStrictUploadEpsGPrev(owner_,wireFraction.data()),error))return false;
@@ -208,7 +208,7 @@ public:
     bool download(HostState& state,std::string& error){
         if(!owner_)return true;
         std::vector<ugkp::thermal::ParticleState<>> particles;
-        if(!result(ugkp::thermal::downloadParticleState(owner_,particles,state.particleEddies),error))return false;
+        if(!result(ugkp::thermal::downloadParticleState(owner_,particles,state.particleSampling),error))return false;
         int sources=0;
         if(!result(ugkwpGpuResidentStrictDownloadSourceResidualMass(owner_,&sources,0,nullptr,nullptr),error))return false;
         state.particleSourceFaces.resize(sources);state.particleSourceResidualMass.resize(sources);

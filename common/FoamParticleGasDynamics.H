@@ -48,21 +48,22 @@ inline ugkp::exchange::Dynamics readParticleGasDynamics(const dictionary& ugkwpP
     return {name=="wallProfile",drag,dispersion,liftName=="saffmanMei",timeScale};
 }
 
-struct ParticleEddySnapshot : ugkp::exchange::ParticleEddyHistory
+struct ParticleSamplingSnapshot : ugkp::exchange::ParticleSamplingHistory
 {
     bool enabled=false;
 
     void write(std::ostream& os) const
     {
-        if (enabled) ugkp::particleRestart::writeEddyHistory
+        if (enabled) ugkp::particleRestart::writeSamplingHistory
             (os,clocks.size(),clocks.data(),serials.size(),serials.data());
     }
 };
 
 class ResidentParticleGasDynamics
 {
-    using EddyTransfer=ugkp::exchange::EddyTransfer;
+    using SamplingTransfer=ugkp::exchange::SamplingTransfer;
     int count_=0, sources_=-1;
+    bool dispersion_=false;
     std::streamoff offset_=-1;
 
 public:
@@ -77,9 +78,9 @@ public:
     {
         const auto controls=readParticleGasDynamics(properties);
         int source=0;
-        if (controls.active())
-            check(ugkwpGpuResidentStrictConfigureParticleGasDynamics(handle,&controls,&source,&sources_),
-                "configure GPU resident particle gas dynamics");
+        dispersion_=controls.dispersion;
+        check(ugkwpGpuResidentStrictConfigureParticleGasDynamics(handle,&controls,&source,&sources_),
+            "configure GPU resident particle gas dynamics");
         static const char* sources[] =
             {"cellMean","molecularSublayer","wallFunctionSublayer","boundaryLayerProfile"};
         Info<< "Particle near-wall gas: model=" << controls.wallName()
@@ -89,39 +90,41 @@ public:
             << " lift=" << controls.liftName()
             << " nearWallSource=" << sources[source] << endl;
         if (sources_<0) return;
+        const int clocksToLoad=dispersion_ ? count_ : 0;
         if (offset_<0)
         {
-            if (count_) check(ugkwpGpuResidentStrictParticleEddyHistory
-                (handle,count_,sources_,nullptr,nullptr,EddyTransfer::initialize),"initialise legacy particle eddy history");
+            if (clocksToLoad) check(ugkwpGpuResidentStrictParticleSamplingHistory
+                (handle,count_,sources_,nullptr,nullptr,SamplingTransfer::initialize),"initialise legacy particle sampling history");
             return;
         }
         std::ifstream is(path.c_str(),std::ios::binary);
         is.seekg(offset_,std::ios::beg);
-        std::vector<double> clocks(count_);
+        std::vector<double> clocks(clocksToLoad);
         std::vector<unsigned long long> serials(sources_);
         try
         {
-            ugkp::particleRestart::readEddyHistory(is,count_,clocks.data(),sources_,serials.data());
+            ugkp::particleRestart::readSamplingHistory(is,clocksToLoad,clocks.data(),sources_,serials.data());
         }
         catch(const std::exception& e)
         {
-            FatalErrorInFunction << "Invalid particle eddy history in " << path
+            FatalErrorInFunction << "Invalid particle sampling history in " << path
                 << ": " << e.what() << exit(FatalError);
         }
-        check(ugkwpGpuResidentStrictParticleEddyHistory(handle,count_,sources_,
-            clocks.data(),serials.data(),EddyTransfer::restore),"restore particle eddy history");
+        check(ugkwpGpuResidentStrictParticleSamplingHistory(handle,clocksToLoad,sources_,
+            clocks.data(),serials.data(),SamplingTransfer::restore),"restore particle sampling history");
     }
 
     template<class Check>
-    ParticleEddySnapshot snapshot(void* handle,int count,Check check) const
+    ParticleSamplingSnapshot snapshot(void* handle,int count,Check check) const
     {
-        ParticleEddySnapshot out;
+        ParticleSamplingSnapshot out;
         if (sources_<0) return out;
         out.enabled=true;
-        out.clocks.resize(count);
+        const int clocksToWrite=dispersion_ ? count : 0;
+        out.clocks.resize(clocksToWrite);
         out.serials.resize(sources_);
-        check(ugkwpGpuResidentStrictParticleEddyHistory(handle,count,sources_,
-            out.clocks.data(),out.serials.data(),EddyTransfer::download),"download particle eddy history");
+        check(ugkwpGpuResidentStrictParticleSamplingHistory(handle,clocksToWrite,sources_,
+            out.clocks.data(),out.serials.data(),SamplingTransfer::download),"download particle sampling history");
         return out;
     }
 };

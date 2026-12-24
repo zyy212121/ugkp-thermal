@@ -55,5 +55,4 @@ inline void releaseParticleGasExchange(DeviceState* s)
     release(s->particleDynamics.spin);
     release(s->particleDynamics.cellEddy);
     release(s->particleDynamics.compactEddyClock);
-    release(s->particleDynamics.eddySerial);
 }

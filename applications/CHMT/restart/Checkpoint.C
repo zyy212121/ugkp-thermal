@@ -1,7 +1,6 @@
 #include "../../../common/gasBoundary/Wire.H"
 #include "Checkpoint.H"
 #include "CheckpointFields.H"
-#include "core/InitialParticleEddies.H"
 #include "../../../common/GpuParticleRestartConversion.H"
 #include "../../../common/PrecisionRestart.H"
 #include "../../../common/ParticleRestartIO.H"
@@ -631,7 +630,8 @@ template<class Archive> void encodeStatePayload(Archive& payload,const HostState
             payload.integer(state.particles.size(),8);payload.integer(sizeof(GpuReal),1);
             for(const auto& particle:state.particles)encodeParticleHistory(payload,particle.thermal);
         }
-        if(config.particlePhase.dynamics.dispersion)encodeParticleEddies(payload,state);
+        if(config.particlePhase.dynamics.dispersion || !state.particleSourceFaces.empty())
+            encodeParticleSampling(payload,state,config.particlePhase.dynamics.dispersion);
         if(!state.gasTemperature.empty()){
             payload(state.gasTemperature);
             payload.integer(8+8*state.gasTemperature.size(),8);
@@ -748,12 +748,10 @@ bool readCheckpoint(const std::string& directory,const ModelConfig& expected,Hos
             for(auto& particle:candidate.particles)
                 decodeParticleHistory(decoder,particle,saved.particleContact.model,width==4);
         }
-        if(saved.particlePhase.dynamics.dispersion){
-            decodeParticleEddies(decoder,candidate);
-            if(!expected.particlePhase.dynamics.dispersion)candidate.particleEddies={};
-        }else if(expected.particlePhase.dynamics.dispersion){
-            initializeParticleEddies(candidate,ParticleIdentitySource::slotCheckpoint);
-        }
+        if(saved.particlePhase.dynamics.dispersion || !candidate.particleSourceFaces.empty())
+            decodeParticleSampling(decoder,candidate,saved.particlePhase.dynamics.dispersion);
+        if(saved.particlePhase.dynamics.dispersion!=expected.particlePhase.dynamics.dispersion)
+            candidate.particleSampling.clocks.resize(expected.particlePhase.dynamics.dispersion?candidate.particles.size():0);
         if(decoder.offset<stateEnd){
             const auto first=decoder.offset;
             decoder(candidate.gasTemperature);

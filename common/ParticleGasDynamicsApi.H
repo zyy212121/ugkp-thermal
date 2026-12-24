@@ -1,16 +1,16 @@
 #pragma once
 #include "operators/ParticleExchangeModel.H"
-#include "ParticleEddyHistory.H"
+#include "ParticleSamplingHistory.H"
 
-namespace ugkp::exchange { enum class EddyTransfer { download, restore, initialize }; }
+namespace ugkp::exchange { enum class SamplingTransfer { download, restore, initialize }; }
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleGasDynamics
 (
-    void* handle, const ugkp::exchange::Dynamics* controls, int* source, int* eddySources
+    void* handle, const ugkp::exchange::Dynamics* controls, int* source, int* historySources
 );
 
-extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
+extern "C" int ugkwpGpuResidentStrictParticleSamplingHistory
 (
     void* handle, int count, int sources, double* clocks, unsigned long long* serials,
-    ugkp::exchange::EddyTransfer transfer
+    ugkp::exchange::SamplingTransfer transfer
 );
