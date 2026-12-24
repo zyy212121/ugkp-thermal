@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from species_case import create, foam
+from species_case import create_fixed_window, foam
 
 
 def field(directory, name="epsilonS", initial="0", inlet="fixedValue; value uniform 0",
@@ -35,7 +35,7 @@ def probes(root, binary, n, bits):
     template = root/"template"
     shape = (48, 4, 2)
     cells = math.prod(shape)
-    create(template, n, bits=bits, steady=True, shape=shape, variant="inlet")
+    create_fixed_window(template, n, bits=bits, steady=True, shape=shape, variant="inlet")
     patches = {
         "interior": dict(initial="1e-24"),
         "inflow": dict(inlet="fixedValue; value uniform 1e-18"),

@@ -12,7 +12,7 @@ import numpy as np
 
 sys.dont_write_bytecode = True
 from check_species_case import field, audit
-from species_case import create
+from species_case import create_fixed_window
 
 
 def main():
@@ -41,7 +41,7 @@ def main():
 
     def run(name, *, closed=False, residual=None, table=False, invalid=False):
         path = root/name
-        create(path, n, bits=args.bits, shape=shape, steady=args.steady,
+        create_fixed_window(path, n, bits=args.bits, shape=shape, steady=args.steady,
                speed=0. if closed else 50., variant="uniform" if closed else "inlet")
         for i, variable in enumerate(fractions):
             initial = (.75*(i == 0)+.25*(i == n-1)) if closed else int(i == 0)

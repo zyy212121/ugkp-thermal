@@ -126,6 +126,27 @@ CHT 颗粒接触面用气相开度 $a$ 计算穿壁焓与做功，用裸露分�
 
 两种构建使用同一组应用源码。唯一的应用层布局覆盖为 CHMT/core/MaterialStateLayout.inc，保留 SolidQ 和 SurfaceFront 既有成员顺序。检查点按字段写入，气相物种顺序、化学审计字段、固相库存低位和颗粒热史分别校验。跟踪平面使用几何精度。CHMT 仅在颗粒启用且流场精度低于几何精度时申请另一组面度量。
 
+## 构建与选用
+
+在工作树根目录加载环境。只构建 CHMT 可用 `bash applications/CHMT/Allwmake`。默认同时生成 FP32 和 FP64。未设置 `UGKWP_GAS_SPECIES` 时，gasUGKP、gasUGKPSteady 和 CHMT 编译为双组分，CHT 编译为单组分。
+
+多套组分数共存时，给每套指定独立的发布目录。下面以三组分为例。不同组分数按顺序编译，同一个工作树的中间源码目录按精度划分。
+
+```bash
+source ./env.sh
+N=3
+UGKWP_GAS_SPECIES="$N" FOAM_USER_APPBIN="$PWD/bin/species/$N" bash ./Allwmake
+```
+
+只更新其中一个应用时，在相同环境和目录下执行对应构建命令。以稳态程序为例。
+
+```bash
+UGKWP_GAS_SPECIES="$N" FOAM_USER_APPBIN="$PWD/bin/species/$N" \
+    bash tool/precision/build_dual.sh --solver gasUGKPSteady
+```
+
+运行时用目标组分数目录下的启动器，例如 `bin/species/3/gasUGKPSteady`。启动器读取算例 `constant/scheme` 中的 `precision 32;` 或 `precision 64;`，默认 32。分派目标在启动器同级的 `.precision/32` 与 `.precision/64` 下。验证指定构建时可将下方的程序变量设为目标后端绝对路径，`BITS` 和 `N` 与该后端一致。
+
 ## 验证入口
 
 在已配置的 OpenFOAM 与 CUDA 环境中，从工作树根目录运行。输出目录应为独立路径。下列命令以 Linux 环境变量指定。
@@ -141,6 +162,7 @@ if [ "$N" -ge 2 ]; then
 fi
 python3 tool/operators/verify_injection.py "$TEST_ROOT/injection" "$GAS_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/verify_steady_inputs.py "$INPUT_ROOT" "$STEADY_BINARY" "$N" --bits "$BITS"
+python3 tool/operators/verify_steady_cycle.py "$TEST_ROOT/cycle" "$STEADY_BINARY" "$N" --bits "$BITS"
 python3 tool/operators/check_coupled_species.py "$COUPLED_CASE" --species "$N" --bits "$BITS" --reports
 python3 tool/operators/check_coupled_species.py "$RESUMED_OUTPUT" --bits "$BITS" --restart-reference "$CONTINUOUS_OUTPUT"
 python3 tool/check_source_comments.py --base "$BASE"

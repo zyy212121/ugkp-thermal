@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from species_case import create
+from species_case import create_fixed_window
 from check_species_case import audit
 
 PROFILES = {
@@ -42,7 +42,7 @@ def run(root, binary, n, bits, steady, profile, shape=None):
     if shape is not None:
         options["shape"] = shape
     muscl = options.pop("muscl", False)
-    create(directory, n, bits=bits, steady=steady, **options)
+    create_fixed_window(directory, n, bits=bits, steady=steady, **options)
     if muscl:
         for file in (directory/"system/fvSchemes", directory/"constant/scheme"):
             text = file.read_text().replace("Gauss upwind", "Gauss MUSCL")

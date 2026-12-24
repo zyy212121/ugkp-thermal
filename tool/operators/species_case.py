@@ -220,6 +220,13 @@ boundaryField
                        stderr=subprocess.STDOUT, check=True)
 
 
+def create_fixed_window(root, n, *, steady=False, **options):
+    create(root, n, steady=steady, **options)
+    if steady:
+        with (root/"constant/scheme").open("a") as out:
+            out.write("\nsteadyGas { minimumIterations 40; }\n")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
