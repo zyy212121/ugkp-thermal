@@ -30,14 +30,14 @@ struct Regime
 {
     bool sst;
     gaswall::WallFamily wall;
-    bool euler,adaptive;
+    bool adaptive;
     int refresh;
 
     bool volumeClosure() const
     {
         return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall));
     }
-    bool donorSupported() const { return sst && volumeClosure() && euler; }
+    bool donorSupported() const { return sst && volumeClosure(); }
     bool diffusionSupported() const { return volumeClosure() && adaptive && refresh==1; }
     bool correctionSupported() const
     {
@@ -53,7 +53,7 @@ struct Regime
         if (donor != 0 && donor != 1)
             return "gasTimeStep.limitSstOutflow must be 0 or 1";
         if (donor && !donorSupported())
-            return "gasTimeStep.limitSstOutflow needs Euler SST with lowRe or wallFunction";
+            return "gasTimeStep.limitSstOutflow needs SST with lowRe or wallFunction";
         if (!std::isfinite(diffusion) || diffusion < 0)
             return "gasTimeStep.maxDiffusionNumber must be finite and nonnegative";
         if (diffusion > 0 && !diffusionSupported())
@@ -127,6 +127,20 @@ template<class R>
 UGKP_STABILITY_HD inline R excessFlux(R scalarFlux, R massFlux, R b)
 {
     return scalarFlux-b*massFlux;
+}
+
+template<class R>
+UGKP_STABILITY_HD inline void explicitStageSource
+(
+    R stock, R lower, R dt, R& production, R& decay
+)
+{
+    const R net=production-decay*stock;
+    if (stock-lower+dt*net>=R(0))
+    {
+        production=net;
+        decay=R(0);
+    }
 }
 
 template<class R>

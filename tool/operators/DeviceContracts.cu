@@ -52,7 +52,13 @@ __host__ __device__ Result evaluate(int i) {
     const R floor=R(1e-8), floorAfter=floor*R(2);
     const R zero=excessFlux(flux*floor,flux,floor);
     const R atBound=advanceExcess(floor,R(0),R(0),floor,floorAfter,dt,R(.7),R(3),zero);
-    const bool valid=atBound==floorAfter && h.valid && left==-right && scale[0]>=0 && scale[0]<=1
+    R p=R(.5),d=R(2);
+    const bool stiff=i%2;
+    const R hstep=stiff?R(1):R(.25);
+    explicitStageSource(R(1),R(.125),hstep,p,d);
+    const R predicted=advanceExcess(R(1),p,d,R(.125),R(.125),hstep,R(1),hstep,R(0));
+    const bool stage=stiff?(d==R(2)&&predicted==R(.5)):(d==0&&predicted==R(.625));
+    const bool valid=stage && atBound==floorAfter && h.valid && left==-right && scale[0]>=0 && scale[0]<=1
         && h.wallEnergy*(temperature-wall)>=0 && std::isfinite(r) && r>0;
     return {scale[0],left,right,co,h.wallEnergy,particle+h.wallEnergy,r,source.omegaProduction,valid};
 }

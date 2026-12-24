@@ -12,9 +12,9 @@ struct GasTimeStepControls {
     Foam::scalar maximumTimeStepGrowth=Foam::GpuSchedulingConfiguration{}.maxDeltaTGrowth;
 };
 inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region,
-    GasTimeStepControls& controls, bool sst, ugkwp::gaswall::WallFamily wall, int integrator)
+    GasTimeStepControls& controls, bool sst, ugkwp::gaswall::WallFamily wall)
 {
-    const ugkwp::transport::Regime regime{sst,wall,integrator==1,
+    const ugkwp::transport::Regime regime{sst,wall,
         controls.adjustTimeStep,int(controls.courantUpdateInterval)};
     const auto& scheme=startupScheme(time);
     Foam::scalar diffusion=regime.defaultDiffusionNumber();
@@ -55,14 +55,14 @@ inline GasTimeStepControls readGasTimeStepControls(const Foam::Time& time,
     return c;
 }
 inline GasTimeStepControls physicalGasTimeControls(const Foam::Time& time,
-    const Foam::word& region,bool sst,int wallTreatment,int integrator)
+    const Foam::word& region,bool sst,int wallTreatment)
 {
     GasTimeStepControls c;
     const auto wall=ugkwp::gaswall::WallFamily(wallTreatment);
-    const ugkwp::transport::Regime defaults{sst,wall,integrator==1,readAdaptiveSwitch(time.controlDict(),false),1};
+    const ugkwp::transport::Regime defaults{sst,wall,readAdaptiveSwitch(time.controlDict(),false),1};
     if (defaults.defaultDiffusionNumber()>0) c.courantUpdateInterval=1;
     c=readGasTimeStepControls(time,region,c);
-    resolveGasTransport(time,region,c,sst,wall,integrator);
+    resolveGasTransport(time,region,c,sst,wall);
     return c;
 }
 }}

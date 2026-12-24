@@ -16,7 +16,7 @@ int main(int argc, char *argv[])
     #include "initialiseParticles.H"
 
     const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
-        runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment,gasTimeIntegrator);
+        runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment);
     auto advance = [&](auto& resident, bool pureGas, auto snapshot)
     {
         const auto advanceControls=runTime.advanceControls(gasTimeStepControls);

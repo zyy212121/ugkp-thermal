@@ -196,6 +196,11 @@ __global__ void applySstFluxAndSourceKernel
     if constexpr (sweep==SstSweep::Budget)
     {
         const R rho=clampMin(s.rho[c],s.rhoMin);
+        if (!implicitDestruction)
+        {
+            ugkwp::transport::explicitStageSource<R>(s.rhoK[c],rho*s.sstKMin,physicalDt,sourceK,decayK);
+            ugkwp::transport::explicitStageSource<R>(s.rhoOmega[c],rho*s.sstOmegaMin,physicalDt,sourceOmega,decayOmega);
+        }
         const R after=clampMin(s.rho[c]+physicalDt*(massRate/oldVolume),
             s.rhoMin*(newVolume/oldVolume));
         if(!gasProducerScalarValid(s,c,massRate,30053)

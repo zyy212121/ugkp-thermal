@@ -34,7 +34,7 @@ int main(int argc,char** argv) {
         chmt::io::CoupledCaseInput input;chmt::io::readCoupledCase(time,properties,input);
         ugkp::solverControls::resolveGasTransport(time,input.gasMesh->name(),input.gasTime,
             input.model.physics.enableSst,
-            input.model.physics.wallModel.family,input.gasNumerics.gasTimeIntegrator);
+            input.model.physics.wallModel.family);
         std::cout<<"CHMT gas wall treatment="
             <<(input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":"lowRe")
             <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":

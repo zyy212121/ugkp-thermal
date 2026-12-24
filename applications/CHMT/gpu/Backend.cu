@@ -530,8 +530,8 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     b->gasCaptureStream=b->executionStream.get();b->storage.bindStream(b->gasCaptureStream);
     b->transportPolicy=options.transport;
     if(options.transport.limitSstOutflow) {
-        if(!model.physics.enableSst || options.timeIntegrator!=1 || model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe) {
-            error="limitSstOutflow requires Euler and lowRe SST";return nullptr;
+        if(!model.physics.enableSst || model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe) {
+            error="limitSstOutflow requires lowRe SST";return nullptr;
         }
         if(!b->sstOutflowCounts.resize(2,b->executionFault)
             || !b->sstOutflowCounts.zero(b->gasCaptureStream)) {

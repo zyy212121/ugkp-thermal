@@ -276,7 +276,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
         if (s->transportPolicy.limitSstOutflow)
         {
             applySstFluxAndSourceKernel<Cell,SstSweep::Budget><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
-                s->deviceState,dt,nativeRefinement,true,s->transportCounts);
+                s->deviceState,dt,nativeRefinement,s->hostGasTimeIntegrator==1,s->transportCounts);
             err=cudaGetLastError();
             if(err!=cudaSuccess){setLastError("SST donor budget launch",err);return 1;}
         }

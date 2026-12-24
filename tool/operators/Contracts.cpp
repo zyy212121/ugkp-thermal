@@ -113,13 +113,13 @@ static void policy() {
     using ugkwp::gaswall::WallFamily;
     for(auto family:{WallFamily::LowRe,WallFamily::WallFunction,WallFamily::BoundaryLayer,
                      WallFamily::CompressibleWallFunction})
-    for (int mask=0;mask<16;++mask) {
-        const Regime r{bool(mask&1),family,bool(mask&2),bool(mask&4),mask&8?1:37};
+    for (int mask=0;mask<8;++mask) {
+        const Regime r{bool(mask&1),family,bool(mask&2),mask&4?1:37};
         const bool volume=family!=WallFamily::BoundaryLayer;
         Policy p{};
         CHECK(!r.resolve(.45,r.defaultDiffusionNumber(),r.donorSupported(),p));
-        CHECK(p.limitSstOutflow==(volume&&(mask&3)==3));
-        CHECK((p.diffusionWeight>0)==(volume&&(mask&13)==13));
+        CHECK(p.limitSstOutflow==(volume&&r.sst));
+        CHECK((p.diffusionWeight>0)==(volume&&mask==7));
         CHECK(r.correctionSupported()==(volume && r.sst && (!r.adaptive || r.refresh==1)));
         CHECK(!r.resolve(.3,0.,0,p));
         CHECK(!p.limitSstOutflow && p.diffusionWeight==0.);
@@ -202,7 +202,66 @@ static void viscousTransfer()
     }
 }
 
+static void sstStage() {
+    using namespace ugkwp::transport;
+    std::mt19937 gen(68192);
+    std::uniform_real_distribution<R> unit(0,1);
+    int explicitStages=0,splitStages=0,limited=0;
+    for(int i=0;i<60000;++i) {
+        const R dt=std::exp(R(-18)+R(11)*unit(gen));
+        const R floor=std::exp(R(-34)+R(30)*unit(gen));
+        const R stock=floor+std::exp(R(-25)+R(37)*unit(gen));
+        const R p=stock*unit(gen)/dt;
+        const R d=std::exp(R(-7)+R(14)*unit(gen))/dt;
+        const R nextFloor=floor*(R(.05)+R(3)*unit(gen));
+        const R ratio=R(.1)+R(2)*unit(gen);
+        const R volume=std::exp(R(-30)+R(31)*unit(gen));
+        const R out=(stock+dt*p)*(R(.05)+R(2)*unit(gen))*(volume/dt);
+        R source=p,decay=d;
+        explicitStageSource(stock,floor,dt,source,decay);
+        const L linear=L(p)-L(d)*stock;
+        const L error=8*eps*(L(stock)+floor+dt*(p+L(d)*stock));
+        const L margin=L(stock)-floor+dt*linear;
+        if(decay==0) {
+            ++explicitStages;
+            CHECK(margin>=-error);
+            CHECK(std::abs(linear-source)*dt<=error);
+        } else {
+            ++splitStages;
+            CHECK(margin<=error && source==p && decay==d);
+        }
+        const R frac=implicitDonor(stock,source,decay,floor,nextFloor,dt,volume,out);
+        const L available=L(stock)-floor+dt*((decay==0?linear:p)-L(decay)*nextFloor);
+        const L sent=L(frac)*out*dt/volume;
+        const L slack=error+16*eps*(std::abs(available)+sent+L(dt)*decay*nextFloor);
+        CHECK(frac>=0 && frac<=1 && sent<=std::max(available,L(0))+slack);
+        if(frac<1)++limited;
+        const R value=advanceExcess(stock,source,decay,floor,nextFloor*ratio,dt,ratio,dt*ratio/volume,-frac*out);
+        const L exact=(L(stock)-floor+nextFloor+dt*(decay==0?linear:p)-sent)*ratio/(1+L(dt)*decay);
+        const L budget=8*slack*ratio/(1+L(dt)*decay)+16*eps*nextFloor*ratio;
+        CHECK(std::abs(value-exact)<=budget);
+        CHECK(value>=-budget);
+        if(available>=0)CHECK(L(value)+budget>=L(nextFloor)*ratio);
+    }
+    CHECK(explicitStages>20000 && splitStages>20000 && limited>15000);
+    for(R dt:{R(.25),R(.1),R(.01),R(.001)}) {
+        auto advance=[&](R x) {
+            R p=R(.5),d=R(2);
+            explicitStageSource(x,R(.001),dt,p,d);
+            CHECK(d==0);
+            return advanceExcess(x,p,d,R(.001),R(.001),dt,R(1),dt,R(0));
+        };
+        const R x=R(1),b=advance(advance(x));
+        const R rk2=(x+b)/R(2);
+        const R rk3=(x+R(2)*advance((R(3)*x+b)/R(4)))/R(3);
+        const L a=-2*L(dt),s=1+a+a*a/2;
+        CHECK(std::abs(rk2-(.25L+.75L*s))<=8*eps);
+        CHECK(std::abs(rk3-(.25L+.75L*(s+a*a*a/6)))<=8*eps);
+    }
+}
+
 static void transport() {
+    sstStage();
     viscousTransfer();
     using namespace ugkwp::transport;
     std::mt19937 gen(20261224);
