@@ -736,9 +736,13 @@ int finaliseGasTrialSources(GasHostState* s,const GasHostPolicy::Time dt,
                 const auto error=cudaGetLastError();
                 if(error!=cudaSuccess){setLastError("post-transport gas chemistry",error);return 1;}
             }
-            recoverGasPrimitivesKernel<<<grid,block,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
-            const auto error=cudaGetLastError();
-            if(error!=cudaSuccess){setLastError("post-source mixture recovery",error);return 1;}
+            // Euler and the final RK blend already published the primitives.
+            // Re-invert only if a later writer invalidated that result.
+            if(chemistry || TrialPolicy::sourceRecoveryRequired(s)) {
+                recoverGasPrimitivesKernel<<<grid,block,0,s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
+                const auto error=cudaGetLastError();
+                if(error!=cudaSuccess){setLastError("post-source mixture recovery",error);return 1;}
+            }
             if(validateGasTrialState<TrialPolicy>(s,nativeRefinement,0)!=0)return 1;
         }
     }

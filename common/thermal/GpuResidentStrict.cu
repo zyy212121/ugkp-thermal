@@ -3022,6 +3022,7 @@ extern "C" const char* ugkwpGpuResidentStrictLastError
 
 #include "../GpuGasAdvance.cuh"
 #include "GpuLaunchOccupancy.cuh"
+inline bool residentSourceRecoveryRequired(const DeviceState* s){return s->gravityEnabled!=0;}
 inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool)
 {
     if(!s->gravityEnabled)return 0;

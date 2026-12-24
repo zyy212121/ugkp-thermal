@@ -12,6 +12,10 @@ struct SharedGasTrialPolicy
         return s->gasModelPoisoned;
     }
     static int begin(DeviceState* s) { return s->gasModelPoisoned?1:0; }
+    static bool sourceRecoveryRequired(const DeviceState* s)
+    {
+        return residentSourceRecoveryRequired(s);
+    }
     static int applySources(DeviceState* s,double dt,bool nativeRefinement=false)
     {
         return applyResidentGasBodyForce(s,dt,nativeRefinement);

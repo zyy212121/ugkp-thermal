@@ -1839,6 +1839,8 @@ int applyGasGravitySource
     return 0;
 }
 
+// applyGasGravitySource already recovers the gas before returning.
+inline bool residentSourceRecoveryRequired(const DeviceState*){return false;}
 inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinement)
 {
     const int block=s->fixedCellBlockThreads;
