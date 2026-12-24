@@ -1,4 +1,5 @@
 #include <memory>
+#include <bitset>
 #include "../gpu/ParticleSolidContact.H"
 #define UGKP_COUPLED_PARTICLE_SOLID_PORT 1
 #include "../gpu/AdvanceApi.H"
@@ -153,6 +154,12 @@ static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
 #include "GpuPressureProjectionTypes.H"
 
 #include "operators/ParticleGasDynamicsState.cuh"
+enum ParticleGasFieldIndex {
+#define UGKP_PARTICLE_GAS_FIELD(Type,Name) particleGasField_##Name,
+#include "ParticleGasFields.inc"
+#undef UGKP_PARTICLE_GAS_FIELD
+    particleGasFieldCount
+};
 struct DeviceState;
 void releaseAdvanceSequence(DeviceState*);
 template<bool Capture> int launchBoundaryLayer(DeviceState*);
@@ -190,7 +197,7 @@ struct DeviceState
     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
 #include "GpuCsrScheduleFields.inl"
     DeviceState* deviceState = nullptr;
-    std::uint64_t borrowedGasFields=0;
+    std::bitset<particleGasFieldCount> borrowedGasFields{};
     bool particleGeometryDirty=false;
     bool borrowedGasSpecies=false;
     cudaEvent_t particleGasReady=nullptr,particleGasDone=nullptr;
@@ -393,39 +400,11 @@ struct DeviceState
     int coldWallSolidificationEnabled = 0;
     Foam::gpuThermal::ColdWallSolidificationParameters
         coldWallSolidificationParameters{};
-    int* gasBoundaryKind = nullptr;
-    int* gasBoundaryRhoFix = nullptr;
-    int* gasBoundaryUFix = nullptr;
-    int* gasBoundaryPFix = nullptr;
-    int* gasBoundaryTFix = nullptr;
-    int* gasBoundaryPWave = nullptr;
-    GpuReal* gasBoundaryPWaveGamma = nullptr;
-    GpuReal* gasBoundaryPWaveFieldInf = nullptr;
-    GpuReal* gasBoundaryPWaveLInf = nullptr;
-    GpuReal* gasBoundaryRho = nullptr;
-    GpuReal* gasBoundaryUx = nullptr;
-    GpuReal* gasBoundaryUy = nullptr;
-    GpuReal* gasBoundaryUz = nullptr;
-    GpuReal* gasBoundaryP = nullptr;
-    GpuReal* gasBoundaryT = nullptr;
-
-
-
-    int* riemannBoundaryKind = nullptr;
-    int* riemannBoundaryRhoFix = nullptr;
-    int* riemannBoundaryUFix = nullptr;
-    int* riemannBoundaryPFix = nullptr;
-    int* riemannBoundaryTFix = nullptr;
-    int* riemannBoundaryPWave = nullptr;
-    GpuReal* riemannBoundaryPWaveGamma = nullptr;
-    GpuReal* riemannBoundaryPWaveFieldInf = nullptr;
-    GpuReal* riemannBoundaryPWaveLInf = nullptr;
-    GpuReal* riemannBoundaryRho = nullptr;
-    GpuReal* riemannBoundaryUx = nullptr;
-    GpuReal* riemannBoundaryUy = nullptr;
-    GpuReal* riemannBoundaryUz = nullptr;
-    GpuReal* riemannBoundaryP = nullptr;
-    GpuReal* riemannBoundaryT = nullptr;
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    Type* gasBoundary##Member=nullptr; \
+    Type* riemannBoundary##Member=nullptr;
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     GpuReal* gradPx = nullptr;
     GpuReal* gradPy = nullptr;
     GpuReal* gradPz = nullptr;
@@ -1017,14 +996,6 @@ int validateState(DeviceState* s, const char* action)
 #include "gasTransport/ResidentSpeciesStorage.cuh"
 #include "gasTransport/ResidentWallStorage.cuh"
 
-enum ParticleGasFieldIndex {
-#define UGKP_PARTICLE_GAS_FIELD(Type,Name) particleGasField_##Name,
-#include "ParticleGasFields.inc"
-#undef UGKP_PARTICLE_GAS_FIELD
-    particleGasFieldCount
-};
-static_assert(particleGasFieldCount<=64,"particle gas ownership mask capacity");
-
 #include "GpuBoundaryInjectionStorage.cuh"
 
 #include "operators/releaseParticleGasExchange.cuh"
@@ -1041,7 +1012,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
 
     releaseAdvanceSequence(s);
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    if(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name))s->Name=nullptr;
+    if(s->borrowedGasFields.test(particleGasField_##Name))s->Name=nullptr;
 #include "ParticleGasFields.inc"
 #undef UGKP_PARTICLE_GAS_FIELD
     if(s->borrowedGasSpecies)s->gasSpecies={};
@@ -1159,36 +1130,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleWallOccupiedContactArea);
     release(s->particleWallContactAreaScale);
     release(s->particleWallEffusivityByFace);
-    release(s->gasBoundaryKind);
-    release(s->gasBoundaryRhoFix);
-    release(s->gasBoundaryUFix);
-    release(s->gasBoundaryPFix);
-    release(s->gasBoundaryTFix);
-    release(s->gasBoundaryPWave);
-    release(s->gasBoundaryPWaveGamma);
-    release(s->gasBoundaryPWaveFieldInf);
-    release(s->gasBoundaryPWaveLInf);
-    release(s->gasBoundaryRho);
-    release(s->gasBoundaryUx);
-    release(s->gasBoundaryUy);
-    release(s->gasBoundaryUz);
-    release(s->gasBoundaryP);
-    release(s->gasBoundaryT);
-    release(s->riemannBoundaryKind);
-    release(s->riemannBoundaryRhoFix);
-    release(s->riemannBoundaryUFix);
-    release(s->riemannBoundaryPFix);
-    release(s->riemannBoundaryTFix);
-    release(s->riemannBoundaryPWave);
-    release(s->riemannBoundaryPWaveGamma);
-    release(s->riemannBoundaryPWaveFieldInf);
-    release(s->riemannBoundaryPWaveLInf);
-    release(s->riemannBoundaryRho);
-    release(s->riemannBoundaryUx);
-    release(s->riemannBoundaryUy);
-    release(s->riemannBoundaryUz);
-    release(s->riemannBoundaryP);
-    release(s->riemannBoundaryT);
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    release(s->gasBoundary##Member); \
+    release(s->riemannBoundary##Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     release(s->gradPx);
     release(s->gradPy);
     release(s->gradPz);
@@ -1541,36 +1487,11 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->boundaryHeatPower, nf - s->nInternalFaces, "cudaMalloc boundary heat power");
     rc |= allocate(s->gasFluxPositivityScale, nc, "cudaMalloc strict gasFluxPositivityScale");
     rc |= allocate(s->gasHllcAdcSensor, nc, "cudaMalloc strict gasHllcAdcSensor");
-    rc |= allocate(s->gasBoundaryKind, nf, "cudaMalloc strict gasBoundaryKind");
-    rc |= allocate(s->gasBoundaryRhoFix, nf, "cudaMalloc strict gasBoundaryRhoFix");
-    rc |= allocate(s->gasBoundaryUFix, nf, "cudaMalloc strict gasBoundaryUFix");
-    rc |= allocate(s->gasBoundaryPFix, nf, "cudaMalloc strict gasBoundaryPFix");
-    rc |= allocate(s->gasBoundaryTFix, nf, "cudaMalloc strict gasBoundaryTFix");
-    rc |= allocate(s->gasBoundaryPWave, nf, "cudaMalloc strict gasBoundaryPWave");
-    rc |= allocate(s->gasBoundaryPWaveGamma, nf, "cudaMalloc strict gasBoundaryPWaveGamma");
-    rc |= allocate(s->gasBoundaryPWaveFieldInf, nf, "cudaMalloc strict gasBoundaryPWaveFieldInf");
-    rc |= allocate(s->gasBoundaryPWaveLInf, nf, "cudaMalloc strict gasBoundaryPWaveLInf");
-    rc |= allocate(s->gasBoundaryRho, nf, "cudaMalloc strict gasBoundaryRho");
-    rc |= allocate(s->gasBoundaryUx, nf, "cudaMalloc strict gasBoundaryUx");
-    rc |= allocate(s->gasBoundaryUy, nf, "cudaMalloc strict gasBoundaryUy");
-    rc |= allocate(s->gasBoundaryUz, nf, "cudaMalloc strict gasBoundaryUz");
-    rc |= allocate(s->gasBoundaryP, nf, "cudaMalloc strict gasBoundaryP");
-    rc |= allocate(s->gasBoundaryT, nf, "cudaMalloc strict gasBoundaryT");
-    rc |= allocate(s->riemannBoundaryKind, nf, "cudaMalloc strict riemannBoundaryKind");
-    rc |= allocate(s->riemannBoundaryRhoFix, nf, "cudaMalloc strict riemannBoundaryRhoFix");
-    rc |= allocate(s->riemannBoundaryUFix, nf, "cudaMalloc strict riemannBoundaryUFix");
-    rc |= allocate(s->riemannBoundaryPFix, nf, "cudaMalloc strict riemannBoundaryPFix");
-    rc |= allocate(s->riemannBoundaryTFix, nf, "cudaMalloc strict riemannBoundaryTFix");
-    rc |= allocate(s->riemannBoundaryPWave, nf, "cudaMalloc strict riemannBoundaryPWave");
-    rc |= allocate(s->riemannBoundaryPWaveGamma, nf, "cudaMalloc strict riemannBoundaryPWaveGamma");
-    rc |= allocate(s->riemannBoundaryPWaveFieldInf, nf, "cudaMalloc strict riemannBoundaryPWaveFieldInf");
-    rc |= allocate(s->riemannBoundaryPWaveLInf, nf, "cudaMalloc strict riemannBoundaryPWaveLInf");
-    rc |= allocate(s->riemannBoundaryRho, nf, "cudaMalloc strict riemannBoundaryRho");
-    rc |= allocate(s->riemannBoundaryUx, nf, "cudaMalloc strict riemannBoundaryUx");
-    rc |= allocate(s->riemannBoundaryUy, nf, "cudaMalloc strict riemannBoundaryUy");
-    rc |= allocate(s->riemannBoundaryUz, nf, "cudaMalloc strict riemannBoundaryUz");
-    rc |= allocate(s->riemannBoundaryP, nf, "cudaMalloc strict riemannBoundaryP");
-    rc |= allocate(s->riemannBoundaryT, nf, "cudaMalloc strict riemannBoundaryT");
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    rc|=allocate(s->gasBoundary##Member,nf,"allocate boundary mirror " #Member); \
+    rc|=allocate(s->riemannBoundary##Member,nf,"allocate boundary mirror " #Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     rc |= allocate(s->gradPx, nc, "cudaMalloc strict gradPx");
     rc |= allocate(s->gradPy, nc, "cudaMalloc strict gradPy");
     rc |= allocate(s->gradPz, nc, "cudaMalloc strict gradPz");
@@ -3413,7 +3334,7 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     rc |= copyToDevice(s->planeNz, planeNz, nPlanes, "cudaMemcpy strict planeNz");
     rc |= copyToDevice(s->planeD, planeD, nPlanes, "cudaMemcpy strict planeD");
     if(rc) return 1;
-    if(s->borrowedGasFields) return 0;
+    if(s->borrowedGasFields.any()) return 0;
     return publishUploadedDonorBounds(s,{cellPlaneStart,cellPlaneCount,Cx,Cy,Cz,cellLength,planeNx,planeNy,planeNz,planeD});
 }
 
@@ -4507,7 +4428,7 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
     if(bool(gas.flow.movingMesh)!=bool(gas.flow.movingCarrierNormal)) {
         setLastErrorText("incomplete particle moving face binding");return 1;
     }
-    if(!s->borrowedGasFields && gas.rho==s->rho) {
+    if(s->borrowedGasFields.none() && gas.rho==s->rho) {
         setLastErrorText("particle gas binding must be externally owned");return 1;
     }
     if(!s->particleGasReady) {
@@ -4521,10 +4442,17 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
 
 
 
-    bool changed=!s->borrowedGasFields||!s->borrowedGasSpecies||s->reception.donorBounds;
+    const auto& in=gas.boundary;
+    if(in.count!=s->nFaces||(in.count&&!in.faces)){
+        setLastErrorText("particle gas boundary view does not match the bound mesh");return 1;
+    }
+    const auto& old=s->gasBoundaryProgram;
+    bool changed=s->borrowedGasFields.none()||!s->borrowedGasSpecies||s->reception.donorBounds
+        ||old.faces!=in.faces||old.functions!=in.functions||old.terms!=in.terms||old.count!=in.count
+        ||old.wedges!=in.wedges||old.wedgeCount!=in.wedgeCount||old.noSwirl!=in.noSwirl;
     s->reception.donorBounds=nullptr;
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    changed=changed||(s->Name!=gas.Name)||!(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name));
+    changed=changed||(s->Name!=gas.Name)||!s->borrowedGasFields.test(particleGasField_##Name);
 #include "ParticleGasFields.inc"
 #undef UGKP_PARTICLE_GAS_FIELD
     auto& dynamics=s->particleDynamics;
@@ -4551,9 +4479,9 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->gasThermalConductivity,gas.gasThermalConductivity);
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->sstConfigured,gas.sstConfigured);
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    if(!(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name))) { \
+    if(!s->borrowedGasFields.test(particleGasField_##Name)) { \
         if(releaseSharedGasPointer(s->Name))return 1; \
-        s->borrowedGasFields|=std::uint64_t(1)<<particleGasField_##Name; \
+        s->borrowedGasFields.set(particleGasField_##Name); \
     } \
     s->Name=gas.Name;
 #include "ParticleGasFields.inc"
@@ -4562,6 +4490,7 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
         if(releaseSharedGasSpecies(s->gasSpecies))return 1;
         s->borrowedGasSpecies=true;
     }
+    s->gasBoundaryProgram=gas.boundary;
     s->gasSpecies=gas.species;s->gasViscosity=gas.viscosity;s->diagnostics=gas.diagnostics;
     s->gammaGas=gas.gammaGas;s->Rgas=gas.Rgas;s->gasCp=gas.gasCp;s->gasMu=gas.gasMu;
     s->gasPrClamped=gas.gasPrClamped;s->gasPrOneThird=gas.gasPrOneThird;

@@ -27,12 +27,11 @@ UGKP_PARTICLE_GAS_FIELD(GpuReal, Uy)
 UGKP_PARTICLE_GAS_FIELD(GpuReal, Uz)
 UGKP_PARTICLE_GAS_FIELD(GpuReal, p)
 UGKP_PARTICLE_GAS_FIELD(GpuReal, Tgas)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryRho)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryUx)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryUy)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryUz)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryP)
-UGKP_PARTICLE_GAS_FIELD(GpuReal, gasBoundaryT)
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    UGKP_PARTICLE_GAS_FIELD(Type,gasBoundary##Member) \
+    UGKP_PARTICLE_GAS_FIELD(Type,riemannBoundary##Member)
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
 UGKP_PARTICLE_GAS_FIELD(GpuReal, rhoK)
 UGKP_PARTICLE_GAS_FIELD(GpuReal, rhoOmega)
 UGKP_PARTICLE_GAS_FIELD(GpuReal, k)

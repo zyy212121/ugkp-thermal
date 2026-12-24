@@ -6,6 +6,7 @@
 #include "operators/ParticleGasFlow.H"
 #include <cuda_runtime_api.h>
 #include "ParticleResidentInterval.H"
+#include "gasBoundary/Definition.H"
 #include "gasTransport/GasStateView.H"
 #include "gasTransport/GasBuildConfig.H"
 namespace ugkp { namespace thermal {
@@ -21,6 +22,7 @@ struct ParticleGasBinding {
     GpuReal rhoMin=1e-12,TgasMin=1,gasThermalConductivity=-1;
     ugkp::gasNumerics::ScalarSolverControls<GpuReal> gasScalarSolvers;
     int sstConfigured=0;
+    ugkp::boundary::View boundary;
     ugkp::exchange::ParticleGasFlow flow;
     ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> species;
     ugkwp::MolecularViscosityView<GpuReal> viscosity;
@@ -36,6 +38,7 @@ template<class Gas> ParticleGasBinding particleGasBinding(const Gas& gas) {
     out.gasPrClamped=gas.gasPrClamped;out.gasPrOneThird=std::pow(GpuReal(gas.gasPrClamped),GpuReal(1)/GpuReal(3));
     out.rhoMin=gas.rhoMin;out.TgasMin=gas.TgasMin;out.gasThermalConductivity=gas.gasThermalConductivity;
     out.gasScalarSolvers=gas.gasScalarSolvers;
+    out.boundary=gas.gasBoundaryProgram;
     out.flow=ugkp::exchange::particleGasFlow(gas);
     out.sstConfigured=gas.sstConfigured;out.species=gas.gasSpecies;
     out.viscosity=gas.gasViscosity;out.diagnostics=gas.diagnostics;

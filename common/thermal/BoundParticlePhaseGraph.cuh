@@ -29,7 +29,7 @@ __global__ void publishMirror(const DeviceState* state,BoundParticleMirror* mirr
 cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGraphNode_t dependency,
     const ugkwp::ParticleResidentInterval* interval,cudaStream_t stream){
     auto* state=asState(handle);
-    if(!state||!interval||!state->borrowedGasFields)
+    if(!state||!interval||!state->borrowedGasFields.all())
         throw std::invalid_argument("bound particle graph requires its owner, gas fields and device clock");
     state->restartHistory.finishRestore();
     using namespace gpu;using namespace executionGraphDetail;

@@ -5,6 +5,11 @@ extern "C" int ugkwpGpuResidentStrictConfigureBoundaryProgram
 {
     DeviceState* s=asState(handle);
     if(validateState(s,"shared boundary configuration"))return 1;
+#if GPU_OPERATOR_THERMAL
+    if(s->borrowedGasFields.any()){
+        setLastErrorText("cannot overwrite boundary history through a bound particle phase");return 1;
+    }
+#endif
     if(!definition || definition->faces.size()!=std::size_t(s->nFaces)) {
         setLastErrorText("invalid shared boundary program");return 1;
     }
