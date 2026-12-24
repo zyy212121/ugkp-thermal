@@ -5,6 +5,7 @@ import csv
 import json
 from pathlib import Path
 import re
+import struct
 
 import numpy as np
 
@@ -36,6 +37,82 @@ def count_cells(path):
     raise ValueError(f"cannot infer cell count in {path}")
 
 
+def radiation(path, cells, audit):
+    """Read the actual angular checkpoint. A Krylov trial is not the accepted intensity."""
+    if not path.exists():
+        return
+    with path.open("rb") as handle:
+        magic, version, width, saved, directions, _, ready = struct.unpack("<7Q", handle.read(56))
+        require(magic == 0x55474B50444F4D31 and version in (2, 3) and width in (4, 8),
+                f"invalid radiation metadata in {path}")
+        require(cells == saved and directions and ready in (0, 1), f"bad angular layout in {path}")
+        count = cells*directions*ready
+        require(path.stat().st_size == 56 + width*count*(version-1), f"bad intensity size in {path}")
+        audit["directions"] = directions
+        if not ready:
+            return
+        intensity = np.fromfile(handle, dtype="<f"+str(width), count=count).astype(np.float64)
+        if version == 3:
+            intensity += np.fromfile(handle, dtype="<f"+str(width), count=count)
+        require(np.isfinite(intensity).all() and intensity.min() >= 0, f"bad accepted intensity in {path}")
+        audit["intensity"] = [float(intensity.min()), float(intensity.max())]
+
+
+def reports(path, audit):
+    # Check every reported window, including the steps preceding the last write.
+    worst = {}
+    n_dom = n_window = 0
+    sites = set()
+
+    def bound(name, value):
+        require(0 <= value <= 1, f"{name} residual ratio {value} in {path}")
+        worst[name] = max(value, worst.get(name, 0.))
+
+    with path.open(errors="replace") as stream:
+        for line in stream:
+            if "site=" in line:
+                sites.update(int(s) for s in re.findall(r"\bsite=(\d+)", line))
+            if "DOM_REPORT " in line:
+                n_dom += 1
+                fields = dict(re.findall(r"(\w+)=([-+.eE\d]+)", line.replace("\\", "").replace('"', "")))
+                require(fields["sourceConverged"] == "1" and fields["lastLinearConverged"] == "1",
+                        f"unconverged angular solve in {path}")
+                for key in ("source", "material", "transport"):
+                    residual, target = float(fields[key+"Residual"]), float(fields[key+"Target"])
+                    require(np.isfinite(target) and target >= 0, f"invalid {key} target")
+                    bound(key, 0. if residual == target == 0 else residual/target)
+            elif "CHMT_IMPLICIT_WINDOW " in line:
+                n_window += 1
+                fields = dict(re.findall(r"(\w+)=([-+.eE\d]+)", line))
+                require(fields["converged"] == "1", f"unconverged material window in {path}")
+                for key in ("mass", "cellEnergy", "temperature", "energy"):
+                    bound(key, float(fields[key+"ResidualRatio"]))
+    if path.name == "log.CHMT":
+        require(n_window, "no material windows found")
+    if "intensity" in audit:
+        require(n_dom, "no radiation report found")
+    audit.update(angularSolves=n_dom, windows=n_window, worstResidualRatios=worst, sites=sorted(sites))
+
+
+def check_faces(path, count, expected, audit):
+    with path.open() as stream:
+        header = next(csv.reader(stream))
+        data = np.loadtxt(stream, delimiter=",", ndmin=2)
+    require(len(set(header)) == len(header) and data.shape == (count, len(header))
+            and np.isfinite(data).all(), f"bad exchange records in {path}")
+    values = dict(zip(header, data.T))
+    require(np.all(values["interval_s"] > 0), f"invalid interval in {path}")
+    faces = np.column_stack([values["gas_face"], values["face"]])
+    require((faces >= 0).all() and np.equal(faces, np.floor(faces)).all()
+            and len(np.unique(faces, axis=0)) == count, f"invalid face pairs in {path}")
+    pairs = set(map(tuple, faces))
+    require(expected is None or pairs == expected, f"inconsistent interface faces in {path}")
+    for key, column in values.items():
+        if key.endswith("_J"):
+            audit[key] = float(column.sum())
+    return pairs
+
+
 def check_cht(root, region, eps):
     out = max((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"[0-9e+.\-]+", p.name)),
               key=lambda p: float(p.name))
@@ -52,6 +129,7 @@ def check_cht(root, region, eps):
     error = float(np.max(np.abs(y.sum(axis=0)-1)))
     mismatch = float(np.max(np.abs(partial/rho-y)))
     require(error <= 16*eps*len(names) and mismatch <= 4*eps, f"fraction closure {error}, mismatch {mismatch}")
+    radiation(out/"domWarmStart.bin", cells, audit)
     audit.update(time=float(out.name), sumY=error, fractionMismatch=mismatch, minY=float(y.min()))
     for name in ("T", "p"):
         values = field(gas/name, cells)
@@ -96,6 +174,13 @@ def check_chmt(root, eps):
     for name, data in mat.items():
         if name.startswith("mass_") or name in ("permeability", "conductivity", "pore_pressure"):
             require(np.all(data >= 0), f"negative {name}")
+    radiation(base/("checkpoint"+accepted.stem[len("accepted"):])/"domWarmStart.bin",
+              len(gas["mass"]), audit)
+    pairs = None
+    for prefix in ("wall-heat", "wall-radiation"):
+        path = base/(prefix+suffix)
+        if path.exists() and int(record["interface_faces"]):
+            pairs = check_faces(path, int(record["interface_faces"]), pairs, audit)
     mechanics = base/("mechanics"+suffix)
     if mechanics.exists():
         stress = table(mechanics)["vonMises"]
@@ -118,6 +203,8 @@ if __name__ == "__main__":
     parser.add_argument("--bits", type=int, choices=[32, 64], required=True)
     parser.add_argument("--region", default="fluid")
     parser.add_argument("--species", type=int)
+    parser.add_argument("--reports", action="store_true",
+                        help="check solver convergence in log.CHT or log.CHMT beside the case")
     args = parser.parse_args()
     epsilon = np.finfo(np.float32 if args.bits == 32 else np.float64).eps
     for case in args.root:
@@ -125,6 +212,10 @@ if __name__ == "__main__":
             result = check_chmt(case, epsilon)
         else:
             result = check_cht(case, args.region, epsilon)
+        if args.reports:
+            log = "log.CHMT" if "materialCells" in result else "log.CHT"
+            source = case.parent if case.name == "finished" and not (case/log).is_file() else case
+            reports(source/log, result)
         if args.species:
             require(len(result["species"]) == args.species, f"unexpected species count in {case}")
         print(json.dumps(dict(case=str(case), bits=args.bits, **result), allow_nan=False))
