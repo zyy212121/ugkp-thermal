@@ -21,7 +21,7 @@ struct CudaWallTeam {
     __device__ bool broadcast(bool value)const{
         sync();return __shfl_sync(mask,int(value),0)!=0;
     }
-    __device__ GpuReal sum(GpuReal value)const{
+    template<class T> __device__ T sum(T value)const{
         return ugkp::gpu::fullWarpSum(value);
     }
     __device__ GpuReal maximum(GpuReal value)const{

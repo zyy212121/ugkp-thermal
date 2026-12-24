@@ -1087,7 +1087,8 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
 }
 
 template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool publishLayer(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,int iterations,R norm,WallOutput<R,N>& output,const bool terminalProfile=false,const bool reuseIntervals=false){
+ const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,int iterations,R norm,WallOutput<R,N>& output,const bool terminalProfile=false,const bool reuseIntervals=false,
+ const bool hasReactionPrefix=false){
     WallOutput<R,N> out;LayerPoint<R,N> wall;if(!pointState(in,c,ctx,w.state[0],wall,terminalProfile))return false;
     auto traceInput=in;if(in.adiabatic)traceInput.temperature=wall.T;
     if(in.suctionReference){
@@ -1137,9 +1138,13 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
 
 
     WallPair<R> reaction[N]{};
+    // The integrated column includes the wall half-cell and the interior.
+    // Only the last half-cell is left for the matching flux and total source.
+    const bool fromScan=hasReactionPrefix&&!in.integrateOwnerKSource&&in.model.mode==GasMode::MixtureChemistry;
+    if(fromScan)for(int j=0;j<N;++j)reaction[j]={w.residual[0][j],w.residual[1][j]};
     if(!in.integrateOwnerKSource&&in.model.mode!=GasMode::MixtureChemistry){
         for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=last.species[j]+R(0);
-    }else for(int i=0;i<c.nodes;++i){LayerPoint<R,N> p;
+    }else for(int i=fromScan?c.nodes-1:0;i<c.nodes;++i){LayerPoint<R,N> p;
         if(in.integrateOwnerKSource){
             if(!evaluatePoint(in,c,ctx,w.state,w.y,i,p,terminalProfile))return false;
         }else if(!pointState(in,c,ctx,w.state[i],p,terminalProfile,w.y[i])||!pointReaction(in,p,terminalProfile))return false;

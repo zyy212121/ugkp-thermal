@@ -77,6 +77,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
     for(int it=0;it<=c.maxIterations;++it){
         ctx.equilibriumWallStress=stress;ctx.equilibriumWallTraction[0]=cx*stress;ctx.equilibriumWallTraction[1]=cy*stress;
         bool valid=true;
+        double dependentIntegral=0;
         for(int i=start;i<end;++i){
             auto& p=a[i];
             const double u=a.template left<&Row::u>(team,i),t=a.template left<&Row::t>(team,i);
@@ -101,6 +102,7 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
             const double m=ds/mobility.momentum,h=ds/p.k,d=ds/mobility.species;
             p.r.m=m;p.r.h=h;p.r.y=d;p.r.dm=m*(p.tx*cx+p.ty*cy);p.r.dh=h*p.energy;
             const double volume=(yb-(i>1?w.y[i-2]:0))*.5;
+            if(reacting)dependentIntegral+=volume*lo.source[ctx.dependent];
             for(int s=0;s<N;++s){
                 p.flux[s]=f.species[s];
                 valid=valid&&gasFinite(f.species[s]);
@@ -176,6 +178,21 @@ UGKWP_GAS_HD inline bool solveSpeciesOde(const WallInput<R,N,T>& src,const WallM
                 if(i>0)for(int s=0;s<N;++s)valid=valid&&gasFinite(R(p.flux[s]));
             }
             if(!team.all(valid&&gasFinite(R(local))&&gasFinite(R(stress))))return false;
+            // Reuse the source integral evaluated at the actual converged
+            // state. Re-evaluating reaction rates serially after rounding Y
+            // and T can move the published balance outside its tolerance.
+            // The two residual rows are free after accepting the profile.
+            if(reacting){
+                const double dependent=team.sum(dependentIntegral);
+                if(team.leader()){
+                    const auto save=[&](int s,double value){
+                        w.residual[0][s]=R(value);
+                        w.residual[1][s]=R(value-double(R(value)));
+                    };
+                    save(ctx.dependent,dependent);
+                    for(int j=0;j<K;++j)save(ctx.independent[j],sum.source[j]);
+                }
+            }
             norm=R(error);updates=it;
             original.equilibriumWallStress=R(stress);
             original.equilibriumWallTraction[0]=R(cx*stress);

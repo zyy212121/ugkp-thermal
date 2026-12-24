@@ -146,6 +146,17 @@ template<int N> void permeation(double damkohler=.35){
             near(out.speciesBalanceResidual[k],0,scale,"source balance");
             if(mode)near(out.matchingSpeciesFlux[k],in.massFlux[k],scale,"permeation flux");
         }
+        if(!mode){
+            double total=0;
+            for(int i=0;i<cfg.nodes;++i){
+                const double width=.5*((i+1<cfg.nodes?double(work->y[i+1]):L)
+                    -(i>0?double(work->y[i-1]):0.));
+                total+=rho*width*reaction.highRate.preExponential*double(work->state[i][3]);
+            }
+            near(out.reactionIntegral[0],-total,scale,"integrated consumption");
+            near(out.reactionIntegral[1],total,scale,"integrated production");
+            for(int k=2;k<N;++k)near(out.reactionIntegral[k],0,scale,"integrated inert");
+        }
         if(!mode&&!(out.reactionIntegral[0]<0&&out.reactionIntegral[1]>0))
             throw std::runtime_error("missing wall chemistry");
     }

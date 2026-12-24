@@ -116,7 +116,8 @@ UGKWP_GAS_HD inline bool evaluateEquilibriumOdeWallLayerImpl(
                 status.code=converged?WallCode::Success:WallCode::NonConvergence;
                 status.iteration=updates;status.residual=norm;
                 if(!converged)wallWarning(in,ugkp::diagnostics::Code::AccuracyResidual,2433,norm,tolerance);
-                published=publishLayer(in,c,ctx,w,updates,norm,output,false,true);
+                published=publishLayer(in,c,ctx,w,updates,norm,output,false,true,
+                    in.model.mode==GasMode::MixtureChemistry);
                 if(!published)fail(status,WallCode::InadmissibleState);
             }
             return team.broadcast(published);
