@@ -59,6 +59,8 @@ struct Backend {
     ModelConfig model;GasExecutionOptions options;GasWindowHostStates host;
     bool residentAcceptedEndpoint=false,gasEndpointPublished=false,hostEndpointCurrent=true;
     Buffer<int> hostGasCells;
+    Buffer<GpuReal> sstOutflowScale;
+    Buffer<unsigned long long> sstOutflowCounts;
     Buffer<HostGasPublication> hostGasValues;
     std::vector<int> hostGasCellAddressing;
     std::vector<HostGasPublication> hostGasStaging;
@@ -221,7 +223,9 @@ namespace chmt { namespace transport {
 thread_local std::string lastError;
 inline void setLastError(const char* text,cudaError_t code){lastError=std::string(text)+": "+cudaGetErrorString(code);}
 inline void setLastErrorText(const char* text){lastError=text;}
+#include "gpu/SstOutflowLimit.cuh"
 struct GasHostPolicy:GasHostWithWallEnergy<Real,Real,&accountCoupledFaces> {
+    static int applySstFaceSources(Backend* b,Real dt){return limitSstFaceOutflow(*b,dt);}
     static int prepareBoundaryLayer(Backend* s,Real dt,Real time){return prepareCoupledBoundaryLayer(s,dt,time);}
     static int applyFaceSources(Backend* s,Real dt,Real time){return applyCoupledFaces(s,dt,time);}
     static void prepareGraphCapture(Backend* b,Real dt,Real time,bool prepared){
@@ -243,6 +247,7 @@ struct GasHostPolicy:GasHostWithWallEnergy<Real,Real,&accountCoupledFaces> {
 };
 #include "../../../common/GpuGasAdvance.cuh"
 #include "../../../common/GpuGasCourant.cuh"
+#include "gpu/DiffusionCourant.cuh"
 struct CoupledTrialPolicy {
     static int begin(Backend* b){
         b->preparedWallReady=false;ugkwp::invalidateGasBoundaryLayerPreparation(*b);
@@ -497,6 +502,14 @@ bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error)
     if(!b.particles.load(b.model,snapshot,b.storage,b.gasCaptureStream,error))return false;
     b.host.startFrom(snapshot);error.clear();return true;
 }
+bool readSstOutflowCounts(Backend& b,unsigned long long (&counts)[2],std::string& error) {
+    counts[0]=counts[1]=0;
+    if(!b.options.limitSstOutflow)return true;
+    const auto done=cudaStreamSynchronize(b.gasCaptureStream);
+    const auto code=done!=cudaSuccess?done:cudaMemcpy(counts,b.sstOutflowCounts.data(),sizeof(counts),cudaMemcpyDeviceToHost);
+    if(code==cudaSuccess)return true;
+    error=std::string("read SST limiter counts: ")+cudaGetErrorString(code);return false;
+}
 Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
  const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
     if(options.courantUpdateInterval<1||!std::isfinite(options.maximumTimeStepGrowth)||options.maximumTimeStepGrowth<1){
@@ -531,6 +544,16 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     std::unique_ptr<Backend> b(new Backend);b->model=model;b->options=options;b->host.accepted=state;
     if(!b->executionStream.create(b->executionFault)){error=b->executionFault.message;return nullptr;}
     b->gasCaptureStream=b->executionStream.get();b->storage.bindStream(b->gasCaptureStream);
+    if(options.limitSstOutflow) {
+        if(!model.physics.enableSst || options.timeIntegrator!=1 || model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe) {
+            error="limitSstOutflow requires Euler and lowRe SST";return nullptr;
+        }
+        if(!b->sstOutflowScale.resize(2*state.gas.size(),b->executionFault)
+            || !b->sstOutflowCounts.resize(2,b->executionFault)
+            || !b->sstOutflowCounts.zero(b->gasCaptureStream)) {
+            error=b->executionFault.message;return nullptr;
+        }
+    }
     const auto diagnosticInit=b->diagnostics.initialise(b->gasCaptureStream);
     if(diagnosticInit!=cudaSuccess){error=std::string("allocate gas diagnostics: ")+cudaGetErrorString(diagnosticInit);return nullptr;}
     ugkp::diagnostics::reset(b->hostDiagnostics,state.commitSequence,b->diagnostics.instanceId(),state.acceptedSteps,state.time);
@@ -673,6 +696,7 @@ static bool currentGasCourant(Backend& b,Real referenceDt,transport::GasCourantM
     view.deviceState=b.deviceState;view.hostTurbulenceModel=b.hostTurbulenceModel;
     view.hostGasFluxScheme=b.hostGasFluxScheme;
     const auto maximum=[&](const PhysicalReal* field,int count,cudaStream_t stream,double& value){
+        if(transport::addDiffusionCourant(b,referenceDt,stream))return 1;
         CoupledCourantValue reduced{};
         try {
             const auto first=thrust::make_counting_iterator(0);

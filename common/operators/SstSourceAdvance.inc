@@ -179,6 +179,7 @@ __global__ void applySstFluxAndSourceKernel
     GPU_OPERATOR_REAL sourceK, sourceOmega;
     GPU_OPERATOR_REAL decayK = GPU_OPERATOR_R(0), decayOmega = GPU_OPERATOR_R(0);
     if(!sstSourceTermsForCell(s, c, divU, sourceK, sourceOmega, decayK, decayOmega))return;
+    const GPU_OPERATOR_REAL productionK = sourceK;
     const GPU_OPERATOR_REAL physicalDt = GPU_OPERATOR_R(dt);
     const bool damped = implicitDestruction &&
         (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment));
@@ -238,8 +239,15 @@ __global__ void applySstFluxAndSourceKernel
         s.rhoOmega[c]=clampMin(nextOmega,rhoOmegaFloor*oldVolume/newVolume);
         return;
     }
-    const GPU_OPERATOR_REAL nextK = damped ? (s.rhoK[c]+deltaRhoK)/diagonalK : s.rhoK[c]+deltaRhoK;
+    GPU_OPERATOR_REAL nextK = damped ? (s.rhoK[c]+deltaRhoK)/diagonalK : s.rhoK[c]+deltaRhoK;
     if(!gasProducerScalarValid(s,c,nextK,30024))return;
+    if(!damped && nextK<GPU_OPERATOR_R(0) && decayK>GPU_OPERATOR_R(0))
+    {
+        const GPU_OPERATOR_REAL availableK=s.rhoK[c]+physicalDt*(fluxK*invV+productionK);
+        if(!gasProducerScalarValid(s,c,availableK,30024)
+            || !gasProducerScalarValid(s,c,diagonalK,30024))return;
+        if(availableK>=GPU_OPERATOR_R(0))nextK=availableK/diagonalK;
+    }
     gasInventoryFloorWarning(s,c,nextK,rhoKFloor,0,2623,27);
     s.rhoK[c] = clampMin(nextK, rhoKFloor);
     if (!constrainedOmega)

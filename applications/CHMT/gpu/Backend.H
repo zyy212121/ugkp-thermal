@@ -19,7 +19,10 @@ struct MaterialBackend;
 class CoupledHistoryArchive;
 struct GasExecutionOptions {int fluxScheme=1,reconstruction=0,limiter=0,timeIntegrator=1,turbulenceModel=0;
     int courantUpdateInterval=1;double maximumTimeStepGrowth=1.05;
-    bool adjustTimeStep=true;double fixedDeltaT=0;};
+    bool adjustTimeStep=true;double fixedDeltaT=0;
+    double maxDiffusionNumber=0;
+    bool limitSstOutflow=false;};
+bool readSstOutflowCounts(Backend&,unsigned long long (&)[2],std::string&);
 Backend* createBackend(const ModelConfig&,const ugkwp::GasModelConfiguration&,
     const ugkwp::GasMechanismConfiguration&,const GasExecutionOptions&,const HostState&,std::string&);
 void destroyBackend(Backend*) noexcept;
