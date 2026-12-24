@@ -210,9 +210,6 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
             setLastError("computeSstGradientsKernel launch", err);
             return 1;
         }
-    }
-    if (s->hostTurbulenceModel == 3)
-    {
         computeSstFaceFluxKernel<<<faceGrid, faceBlock, 0, s->gasCaptureStream>>>(s->deviceState);
         err = cudaGetLastError();
         if (err != cudaSuccess)
@@ -234,10 +231,19 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt, const
                 return 1;
             }
         }
-        applySstFluxAndSourceKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>
-        (
-            s->deviceState,
-            dt,nativeRefinement,s->hostGasTimeIntegrator==1);
+        using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
+        if (s->transportPolicy.limitSstOutflow)
+        {
+            applySstFluxAndSourceKernel<Cell,SstSweep::Budget><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
+                s->deviceState,dt,nativeRefinement,true,s->transportCounts);
+            err=cudaGetLastError();
+            if(err!=cudaSuccess){setLastError("SST donor budget launch",err);return 1;}
+            applySstFluxAndSourceKernel<Cell,SstSweep::Gather><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
+                s->deviceState,dt,nativeRefinement,true);
+        }
+        else
+            applySstFluxAndSourceKernel<Cell><<<cellGrid,cellBlock,0,s->gasCaptureStream>>>(
+                s->deviceState,dt,nativeRefinement,s->hostGasTimeIntegrator==1);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {

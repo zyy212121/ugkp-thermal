@@ -37,6 +37,7 @@ void buildAdvanceSequence(DeviceState* state,bool withCourant){
     auto& owner=*state->advanceGraph;
     struct Restore {DeviceState* target;DeviceState saved;~Restore(){*target=saved;}} restore{state,*state};
     state->advanceRecording=true;state->gasCaptureStream=owner.stream;
+    state->transportCounts=owner.state->sstOutflowCounts;
     owner.clearGraph();checked(cudaGraphCreate(&owner.graph,0));
     const bool split=state->particlesMayBePresent && state->csrCellLocalPathEnabled && !owner.pureGas;
     cudaGraphConditionalHandle loop,initial,retained{};
@@ -154,8 +155,12 @@ extern "C" int ugkwpGpuResidentStrictEnqueueAdvance(void* handle,const ugkp::gpu
         if(!(request->boundary==request->boundary)||!request->maximumSteps||request->courantInterval<1)
             throw std::invalid_argument("invalid device advance boundary or step budget");
         state->restartHistory.finishRestore();
-        if(!owner.executable||owner.epoch!=state->particleGraphEpoch||(request->adjustTimeStep&&!owner.includesCourant))
+        const bool transportChanged=state->transportPolicy!=request->transport;
+        if(!owner.executable||owner.epoch!=state->particleGraphEpoch||transportChanged
+            ||(request->adjustTimeStep&&!owner.includesCourant)) {
+            state->transportPolicy=request->transport;
             buildAdvanceSequence(state,request->adjustTimeStep||owner.includesCourant);
+        }
         auto bounded=*request;
         if(bounded.progressInterval)
             bounded.maximumSteps=std::min(bounded.maximumSteps,std::uint64_t(advanceProgressCapacity)*bounded.progressInterval);

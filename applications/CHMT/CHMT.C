@@ -32,23 +32,10 @@ int main(int argc,char** argv) {
         Foam::IOdictionary properties(Foam::IOobject("chmtProperties",time.constant(),time,
             Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE));
         chmt::io::CoupledCaseInput input;chmt::io::readCoupledCase(time,properties,input);
-        Foam::label limitSstOutflow=0;
-        ugkp::solverControls::startupScheme(time).read("gasTimeStep","limitSstOutflow",
-            limitSstOutflow,"disabled",input.gasMesh->name());
-        chmt::io::require(limitSstOutflow==0 || (limitSstOutflow==1 && input.model.physics.enableSst
-            && input.gasNumerics.gasTimeIntegrator==1 && input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::LowRe),
-            "gasTimeStep.limitSstOutflow must be 0 or 1 and needs Euler and lowRe SST when enabled");
-        Foam::scalar maxDiffusionNumber=0;
-        ugkp::solverControls::startupScheme(time).read("gasTimeStep","maxDiffusionNumber",
-            maxDiffusionNumber,"disabled",input.gasMesh->name());
-        chmt::io::require(std::isfinite(maxDiffusionNumber)&&maxDiffusionNumber>=0,
-            "gasTimeStep.maxDiffusionNumber must be finite and nonnegative");
-        if(maxDiffusionNumber>0){
-            chmt::io::require(input.gasTime.adjustTimeStep&&input.gasTime.courantUpdateInterval==1,
-                "diffusion time-step control needs adjustTimeStep yes and courantUpdateInterval 1");
-            chmt::io::require(input.model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::BoundaryLayer,
-                "diffusion time-step control requires resolved lowRe walls");
-        }
+        ugkp::solverControls::resolveGasTransport(time,input.gasMesh->name(),input.gasTime,
+            input.model.physics.enableSst,
+            input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::LowRe,
+            input.gasNumerics.gasTimeIntegrator);
         std::cout<<"CHMT gas wall treatment="
             <<(input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":"lowRe")
             <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
@@ -75,8 +62,7 @@ int main(int argc,char** argv) {
         }
         chmt::GasExecutionOptions options;
         options.adjustTimeStep=input.gasTime.adjustTimeStep;
-        options.maxDiffusionNumber=maxDiffusionNumber;
-        options.limitSstOutflow=limitSstOutflow!=0;
+        options.transport=input.gasTime.transport;
         options.fixedDeltaT=time.controlDict().lookup<Foam::scalar>("deltaT");
         options.fluxScheme=input.gasNumerics.gasFluxScheme;options.reconstruction=input.gasNumerics.gasReconstruction;
         options.limiter=input.gasNumerics.gasLimiter;options.timeIntegrator=input.gasNumerics.gasTimeIntegrator;
@@ -210,7 +196,7 @@ int main(int argc,char** argv) {
             throw;
         }
         output.finish();
-        if(options.limitSstOutflow) {
+        if(options.transport.limitSstOutflow) {
             unsigned long long counts[2]{};
             chmt::io::require(chmt::readSstOutflowCounts(*backend,counts,error),error);
             std::cout<<"CHMT_SST_OUTFLOW_LIMIT kCellUpdates="<<counts[0]

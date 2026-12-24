@@ -57,8 +57,6 @@ __device__ bool sstSourceTermsForCell
             const auto& closure=s.gasBoundaryLayer.sst[slot];
             if(closure.kFluxCount>0){
 
-
-
                 sourceK=closure.nonDestructiveKSource
                     -s.rho[c]*s.k[c]*closure.kDestructionRate;
             }
@@ -90,13 +88,21 @@ __device__ bool sstSourcesForCell(const GasState& s,int c,GPU_OPERATOR_REAL divU
     return true;
 }
 
-template<class GasState>
+// Gradients are live up to the common face flux and the local source read.
+// The low-Re Euler budget then reuses these six cell arrays for the two donor
+// fractions and four split sources. It never writes a neighbour's storage.
+// A separate launch provides the grid-wide barrier before the read-only gather.
+// The other paths keep their original single sweep and gradient lifetime.
+enum class SstSweep { Direct, Budget, Gather };
+
+template<class GasState, SstSweep sweep=SstSweep::Direct>
 __global__ void applySstFluxAndSourceKernel
 (
     GasState* sp,
     const GPU_OPERATOR_TIME stepDt,
     const bool nativeRefinement=false,
-    const bool implicitDestruction=true
+    const bool implicitDestruction=true,
+    unsigned long long* counts=nullptr
 )
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -110,6 +116,17 @@ __global__ void applySstFluxAndSourceKernel
     }
 
     const GPU_OPERATOR_TIME dt = ugkwp::gasCellTimeStep(s, c, stepDt);
+    using R=GPU_OPERATOR_REAL;
+    if constexpr (sweep==SstSweep::Budget)
+    {
+        // Read the live gradients before reusing their slots below.
+        if(!s.gradKX || !s.gradKY || !s.gradKZ ||
+           !s.gradOmegaX || !s.gradOmegaY || !s.gradOmegaZ)
+        {
+            if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
+            return;
+        }
+    }
 
     GPU_OPERATOR_REAL oldVolume=s.V[c],newVolume=s.V[c];
     const bool moving=ugkwp::gasMovingGeometry(s);
@@ -136,8 +153,6 @@ __global__ void applySstFluxAndSourceKernel
         const int f = s.cellFaceId[start + i];
         if(!gasStencilFaceValid(s,c,f))return;
 
-
-
         if(!ugkwp::gasFinite(s.sstPhiRhoK[f]) || !ugkwp::gasFinite(s.sstPhiRhoOmega[f]))
         {
             gasCellPhysicalDiagnostic(s,c,27,ugkp::diagnostics::Code::NonFinite,
@@ -150,23 +165,38 @@ __global__ void applySstFluxAndSourceKernel
         {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
         const GPU_OPERATOR_REAL sign = s.faceOwner[f] == c ? -GPU_OPERATOR_R(1.0) : GPU_OPERATOR_R(1.0);
         const GPU_OPERATOR_REAL apertureSign=sign*ugkwp::gasFaceAperture(s,f)/ugkwp::gasCellAperture(s,c);
-        fluxK += apertureSign*s.sstPhiRhoK[f];
-        fluxOmega += apertureSign*s.sstPhiRhoOmega[f];
-
-
-        GPU_OPERATOR_REAL absoluteVolumeFlux=s.gasPhiRho[f]/sstFaceDensity(s, f);
-        if(moving)
+        const R kFlux=s.sstPhiRhoK[f], omegaFlux=s.sstPhiRhoOmega[f];
+        if constexpr (sweep==SstSweep::Budget)
         {
-            ugkwp::GasFaceFrame<GPU_OPERATOR_REAL> frame;
-            bool evaluated=false;
-            if(!ugkwp::gasGeometryFaceFrame(s,f,dt,frame,&evaluated))
-            {
-                const bool recorded=ugkwp::gasRecordCellFailure(s,c,evaluated?ugkwp::GasTransportCode::InvalidGeometry:ugkwp::GasTransportCode::InvalidStorage);
-                if(nativeRefinement || !evaluated){if(!recorded)asm("trap;");return;}
-            }
-            absoluteVolumeFlux+=frame.meshVolumeRate;
+            fluxK+=fmax(-apertureSign*kFlux,R(0));
+            fluxOmega+=fmax(-apertureSign*omegaFlux,R(0));
         }
-        volumeFlux -= sign*absoluteVolumeFlux;
+        else if constexpr (sweep==SstSweep::Gather)
+        {
+            fluxK+=apertureSign*ugkwp::transport::directedFlux(kFlux,own,nei,s.gradKX);
+            fluxOmega+=apertureSign*ugkwp::transport::directedFlux(omegaFlux,own,nei,s.gradOmegaX);
+        }
+        else
+        {
+            fluxK+=apertureSign*kFlux;
+            fluxOmega+=apertureSign*omegaFlux;
+        }
+        if constexpr (sweep!=SstSweep::Gather)
+        {
+            R absoluteVolumeFlux=s.gasPhiRho[f]/sstFaceDensity(s,f);
+            if(moving)
+            {
+                ugkwp::GasFaceFrame<R> frame;
+                bool evaluated=false;
+                if(!ugkwp::gasGeometryFaceFrame(s,f,dt,frame,&evaluated))
+                {
+                    const bool recorded=ugkwp::gasRecordCellFailure(s,c,evaluated?ugkwp::GasTransportCode::InvalidGeometry:ugkwp::GasTransportCode::InvalidStorage);
+                    if(nativeRefinement || !evaluated){if(!recorded)asm("trap;");return;}
+                }
+                absoluteVolumeFlux+=frame.meshVolumeRate;
+            }
+            volumeFlux-=sign*absoluteVolumeFlux;
+        }
         constrainedOmega = constrainedOmega ||
         (
             (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment) || s.sstWallTreatment == 2)
@@ -175,12 +205,38 @@ __global__ void applySstFluxAndSourceKernel
         );
     }
 
-    const GPU_OPERATOR_REAL divU = volumeFlux/clampMin(oldVolume, OfSmall);
-    GPU_OPERATOR_REAL sourceK, sourceOmega;
-    GPU_OPERATOR_REAL decayK = GPU_OPERATOR_R(0), decayOmega = GPU_OPERATOR_R(0);
-    if(!sstSourceTermsForCell(s, c, divU, sourceK, sourceOmega, decayK, decayOmega))return;
-    const GPU_OPERATOR_REAL productionK = sourceK;
-    const GPU_OPERATOR_REAL physicalDt = GPU_OPERATOR_R(dt);
+    const R physicalDt=R(dt);
+    R sourceK, sourceOmega, decayK=0, decayOmega=0;
+    if constexpr (sweep==SstSweep::Gather)
+    {
+        sourceK=s.gradKY[c]; decayK=s.gradKZ[c];
+        sourceOmega=s.gradOmegaY[c]; decayOmega=s.gradOmegaZ[c];
+    }
+    else
+    {
+        const R divU=volumeFlux/clampMin(oldVolume,OfSmall);
+        if(!sstSourceTermsForCell(s,c,divU,sourceK,sourceOmega,decayK,decayOmega))return;
+    }
+    if constexpr (sweep==SstSweep::Budget)
+    {
+        // Apply the same old/new volume convention as the ALE inventory floor.
+        const R rho=clampMin(s.rho[c],s.rhoMin);
+        const R kScale=ugkwp::transport::implicitDonor<R>(s.rhoK[c],sourceK,decayK,
+            rho*s.sstKMin,physicalDt,oldVolume,fluxK);
+        const R omegaScale=constrainedOmega ? R(1) :
+            ugkwp::transport::implicitDonor<R>(s.rhoOmega[c],sourceOmega,decayOmega,
+                rho*s.sstOmegaMin,physicalDt,oldVolume,fluxOmega);
+        if(!gasProducerScalarValid(s,c,kScale,30024)
+            || !gasProducerScalarValid(s,c,omegaScale,30100)
+            || !gasProducerScalarValid(s,c,fluxK,30024)
+            || !gasProducerScalarValid(s,c,fluxOmega,30100))return;
+        s.gradKX[c]=kScale; s.gradKY[c]=sourceK; s.gradKZ[c]=decayK;
+        s.gradOmegaX[c]=omegaScale; s.gradOmegaY[c]=sourceOmega; s.gradOmegaZ[c]=decayOmega;
+        if(counts && kScale<R(1))atomicAdd(counts,1ULL);
+        if(counts && omegaScale<R(1))atomicAdd(counts+1,1ULL);
+        return;
+    }
+    const R productionK=sourceK;
     const bool damped = implicitDestruction &&
         (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment));
     if (!damped)
@@ -200,7 +256,6 @@ __global__ void applySstFluxAndSourceKernel
             if(!ugkwp::gasBoundaryLayerSlotReady(s,slot))
             {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
 
-
         }
     }
     const GPU_OPERATOR_REAL invV = GPU_OPERATOR_R(1.0)/clampMin(s.V[c], OfSmall);
@@ -215,7 +270,6 @@ __global__ void applySstFluxAndSourceKernel
     const GPU_OPERATOR_REAL rhoSafe = clampMin(s.rho[c], s.rhoMin);
     const GPU_OPERATOR_REAL rhoKFloor = rhoSafe*s.sstKMin;
     const GPU_OPERATOR_REAL rhoOmegaFloor = rhoSafe*s.sstOmegaMin;
-
 
     if(moving)
     {

@@ -8,6 +8,8 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
     auto& faces=work.faceBlockThreads;
     fitWorkBlock("gpuCellBlockThreads",cells,recoverGasPrimitivesKernel<Cell>);
     fitWorkBlock("gpuCellBlockThreads",cells,computeGasPrimitiveGradientsKernel<Cell>);
+    fitWorkBlock("gpuCellBlockThreads",cells,computeGasConvectiveCourantByCellKernel<Cell,true>);
+    fitWorkBlock("gpuFaceBlockThreads",faces,computeGasCourantFieldKernel<Cell,true>);
     if(turbulenceModel==0)
     {
         fitWorkBlock("gpuCellBlockThreads",cells,computeGasGradientLimiterKernel<Cell,true>);
@@ -22,6 +24,8 @@ inline void fitGasAdvanceBlocks(ugkp::gpu::WorkPlan& work,int turbulenceModel)
             fitWorkBlock("gpuCellBlockThreads",cells,recoverSstPrimitivesKernel<Cell>);
             fitWorkBlock("gpuCellBlockThreads",cells,applySstWallFunctionStateKernel<Cell>);
             fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell>);
+            fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell,SstSweep::Budget>);
+            fitWorkBlock("gpuCellBlockThreads",cells,applySstFluxAndSourceKernel<Cell,SstSweep::Gather>);
             fitWorkBlock("gpuFaceBlockThreads",faces,computeSstFaceFluxKernel<Cell>);
         }
     }

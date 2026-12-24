@@ -35,22 +35,30 @@ int computeGasCurrentCourantField
         }
     }
 
+    using Cell=std::remove_pointer_t<decltype(s->deviceState)>;
+    const auto weight=GPU_OPERATOR_R(s->transportPolicy.diffusionWeight);
+    if (weight>0 && s->hostTurbulenceModel==3)
+    {
+        recoverSstPrimitivesKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
+        computeGasPrimitiveGradientsKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
+        computeGasEddyViscosityKernel<<<cellGrid,cellBlock,0,stream>>>(s->deviceState);
+        err=cudaGetLastError();
+        if(err!=cudaSuccess) {setLastError("current SST transport for gas Courant",err);return 1;}
+    }
     if (faceGrid > 0)
     {
-        computeGasCourantFieldKernel<<<faceGrid, faceBlock, 0, stream>>>(s->deviceState, dt);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("computeGasCourantFieldKernel launch", err);
-            return 1;
-        }
+        if(weight>0)
+            computeGasCourantFieldKernel<Cell,true><<<faceGrid,faceBlock,0,stream>>>(s->deviceState,dt);
+        else
+            computeGasCourantFieldKernel<Cell><<<faceGrid,faceBlock,0,stream>>>(s->deviceState,dt);
+        err=cudaGetLastError();
+        if(err!=cudaSuccess) {setLastError("computeGasCourantFieldKernel launch",err);return 1;}
     }
-
-    computeGasConvectiveCourantByCellKernel<<<cellGrid, cellBlock, 0, stream>>>
-    (
-        s->deviceState,
-        dt
-    );
+    if(weight>0)
+        computeGasConvectiveCourantByCellKernel<Cell,true><<<cellGrid,cellBlock,0,stream>>>(
+            s->deviceState,dt,false,weight);
+    else
+        computeGasConvectiveCourantByCellKernel<Cell><<<cellGrid,cellBlock,0,stream>>>(s->deviceState,dt);
     err = cudaGetLastError();
     if (err != cudaSuccess)
     {

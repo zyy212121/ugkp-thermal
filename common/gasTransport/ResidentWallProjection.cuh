@@ -229,62 +229,7 @@ __global__ void assembleConservativeWallFlux(State *state) {
     if (f >= s.nInternalFaces)
       s.boundaryHeatPower[f - s.nInternalFaces] = 0;
 }
-template <class State>
-__global__ void conservativeKFluxBudget(State *state, double stepDt) {
-  if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-  auto &s = *state;
-  int c = blockIdx.x * blockDim.x + threadIdx.x;
-  if (c >= s.nCells)
-    return;
-  const double dt = ugkwp::gasCellTimeStep(s, c, stepDt);
-
-  auto &d = s.gasBoundaryLayerModel.conservative;
-  double oldVolume = s.V[c], newVolume = s.V[c];
-  const bool moving = ugkwp::gasMovingGeometry(s);
-  if (moving) {
-    bool available = false;
-    if (!ugkwp::gasGeometryCellVolumes(s, c, dt, oldVolume, newVolume,
-                                       &available))
-      return;
-  }
-  double outgoing = 0, div = 0;
-  for (int j = 0; j < s.cellPlaneCount[c]; ++j) {
-    int f = s.cellFaceId[s.cellPlaneStart[c] + j];
-    double sign = s.faceOwner[f] == c ? 1 : -1;
-    outgoing += fmax(0., sign * s.sstPhiRhoK[f]);
-    double volumeFlux = s.gasPhiRho[f] / sstFaceDensity(s, f);
-    if (moving) {
-      ugkwp::GasFaceFrame<double> frame;
-      bool available = false;
-      if (!ugkwp::gasGeometryFaceFrame(s, f, dt, frame, &available))
-        return;
-      volumeFlux += frame.meshVolumeRate;
-    }
-    div += sign * volumeFlux / oldVolume;
-  }
-  double source = 0, omegaSource = 0;
-  if (!sstSourcesForCell(s, c, div, source, omegaSource))
-    return;
-  d.sourceK[c] = source;
-  d.sourceOmega[c] = omegaSource;
-  double available =
-      (s.rhoK[c] - s.rho[c] * s.sstKMin + dt * source) * oldVolume;
-  d.kFluxScale[c] = dt > 0 && outgoing > 0 && dt * outgoing > available
-                        ? fmax(0., .999 * available / (dt * outgoing))
-                        : 1;
-}
-template <class State>
-__global__ void applyConservativeKFluxBudget(State *state) {
-  if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-  auto &s = *state;
-  int f = blockIdx.x * blockDim.x + threadIdx.x;
-  if (f >= s.nFaces)
-    return;
-  int donor =
-      s.sstPhiRhoK[f] >= 0 ? s.faceOwner[f] : coupledFaceNeighbour(s, f);
-  if (donor >= 0)
-    s.sstPhiRhoK[f] *= s.gasBoundaryLayerModel.conservative.kFluxScale[donor];
-}
+#include "ConservativeSstBudget.inc"
 inline int prepareConservativeProjection(DeviceState *s) {
   auto &d = s->gasBoundaryLayerModel.conservative;
   if (!d.enabled)

@@ -201,6 +201,8 @@ struct DeviceState
     int hostGasFluxScheme = 2;
     int hostGasReconstruction = 0;
     int hostGasLimiter = 0;
+    ugkwp::transport::Policy transportPolicy;
+    unsigned long long* transportCounts = nullptr;
     int hostGasTimeIntegrator = 1;
     int hostTurbulenceModel = 0;
     bool hostGravityActive = false;

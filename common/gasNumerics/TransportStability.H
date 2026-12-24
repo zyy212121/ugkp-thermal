@@ -1,0 +1,128 @@
+#pragma once
+
+#include <cmath>
+#include <limits>
+
+#if defined(__CUDACC__)
+# define UGKP_TRANSPORT_HD __host__ __device__
+#else
+# define UGKP_TRANSPORT_HD
+#endif
+
+// Shared by both precisions and by the physical and pseudo-time drivers.
+// No OpenFOAM, allocation or stream dependencies belong in this file.
+namespace ugkwp { namespace transport {
+
+struct Policy
+{
+    double diffusionWeight = 0; // Co_target / D_target, zero = acoustic only
+    bool limitSstOutflow = false;
+
+    bool operator!=(const Policy& other) const
+    {
+        return diffusionWeight != other.diffusionWeight
+            || limitSstOutflow != other.limitSstOutflow;
+    }
+};
+
+struct Regime
+{
+    bool sst, lowRe, euler, adaptive;
+    int refresh;
+
+    bool donorSupported() const { return sst && lowRe && euler; }
+    bool diffusionSupported() const { return lowRe && adaptive && refresh == 1; }
+    double defaultDiffusionNumber() const
+    {
+        return sst && diffusionSupported() ? 0.8 : 0.;
+    }
+
+    // Resolve once before graph capture. An explicit zero is the compatibility
+    // opt-out. Neither the SST production coefficient nor a fixed dt is tuned.
+    const char* resolve(double co, double diffusion, int donor, Policy& out) const
+    {
+        if (donor != 0 && donor != 1)
+            return "gasTimeStep.limitSstOutflow must be 0 or 1";
+        if (donor && !donorSupported())
+            return "gasTimeStep.limitSstOutflow needs Euler and lowRe SST";
+        if (!std::isfinite(diffusion) || diffusion < 0)
+            return "gasTimeStep.maxDiffusionNumber must be finite and nonnegative";
+        if (diffusion > 0 && !diffusionSupported())
+            return "diffusion control needs lowRe walls, adjustTimeStep yes and courantUpdateInterval 1";
+        const double weight = diffusion > 0 ? co / diffusion : 0.;
+        if (diffusion > 0 && (!(weight > 0) || !std::isfinite(weight)))
+            return "invalid ratio of maxCo to maxDiffusionNumber";
+        out = Policy{weight, donor != 0};
+        return nullptr;
+    }
+};
+
+template<class R> struct EddyTransport { R viscosity, conductivity; };
+
+template<class R>
+UGKP_TRANSPORT_HD inline EddyTransport<R> interpolateEddy
+(
+    R w, R muOwner, R muNeighbour, R cpOwner, R cpNeighbour, R prandtl
+)
+{
+    return {w*muOwner + (R(1)-w)*muNeighbour,
+        (w*cpOwner*muOwner + (R(1)-w)*cpNeighbour*muNeighbour)/prandtl};
+}
+
+// The largest *mass* conductance bounds normal momentum, internal energy
+// and both SST equations. A face is counted once for each incident cell.
+template<class R>
+UGKP_TRANSPORT_HD inline R conductance
+(
+    R mu, R lambda, EddyTransport<R> turbulent, R cv, R sstSigma,
+    R area, R inverseDistance
+)
+{
+    const R momentum = (R(4)/R(3))*(mu+turbulent.viscosity);
+    const R thermal = (lambda+turbulent.conductivity)/cv;
+    const R scalar = mu + sstSigma*turbulent.viscosity;
+    const R gas = momentum > thermal ? momentum : thermal;
+    return (gas > scalar ? gas : scalar)*area*inverseDistance;
+}
+
+template<class R>
+UGKP_TRANSPORT_HD inline R combinedCourant
+(
+    R acoustic, R weight, R dt, R sumConductance, R mass
+)
+{
+    return acoustic + weight*dt*sumConductance/mass;
+}
+
+// Donor-only budget. A receiving cell may not finance another outgoing
+// transfer. Reserve stock only for rounding, never as a material coefficient.
+template<class R>
+UGKP_TRANSPORT_HD inline R fraction(R available, R demand, R reserve, bool reserveAtThreshold)
+{
+    if (!(demand > R(0))) return R(1);
+    if (available <= R(0)) return R(0);
+    if (demand <= (reserveAtThreshold ? available*reserve : available)) return R(1);
+    return reserve*(available/demand);
+}
+
+template<class R>
+UGKP_TRANSPORT_HD inline R implicitDonor
+(
+    R stock, R production, R decay, R floor, R dt, R volume, R outflow
+)
+{
+    const R available = (stock - (R(1)+dt*decay)*floor) + dt*production;
+    const R demand = dt*(outflow/volume);
+    return fraction(available, demand, R(1)-R(32)*std::numeric_limits<R>::epsilon(), true);
+}
+
+template<class R>
+UGKP_TRANSPORT_HD inline R directedFlux(R flux, int owner, int neighbour, const R* scale)
+{
+    const int donor = flux > R(0) ? owner : neighbour;
+    return donor < 0 ? flux : flux*scale[donor];
+}
+
+}} // namespace ugkwp::transport
+
+#undef UGKP_TRANSPORT_HD

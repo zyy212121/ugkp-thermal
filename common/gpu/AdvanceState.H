@@ -2,6 +2,7 @@
 #define UGKP_GPU_ADVANCE_STATE_H
 #include <cstdint>
 #include <limits>
+#include "../gasNumerics/TransportStability.H"
 namespace ugkp { namespace gpu {
 
 
@@ -17,6 +18,7 @@ struct AdvanceProgress {
 };
 
 struct AdvanceRequest {
+    ugkwp::transport::Policy transport;
     bool watchControlFiles=false;
     double boundary=0,maximumDt=0,targetCourant=0,growthLimit=1,small=1e-15;
     double stopOffset=0,nextWrite=0,endTime=0;
@@ -29,6 +31,7 @@ struct AdvanceRequest {
     double scheduleOrigin=0,nextHeat=std::numeric_limits<double>::infinity();
 };
 struct AdvanceState {
+    unsigned long long sstOutflowCounts[2]{};
     double time=0,dt=0,previousDt=0,previousTime=0,intervalEnd=0,lastCourant=0,boundaryTime=0,samplingTime=0;
     double clockDt=1,previousClockDt=1;
     double nextHeat=0,nextRadiation=0,outputBoundary=0,endTime=0;

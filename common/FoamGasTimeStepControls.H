@@ -1,14 +1,32 @@
 #pragma once
 #include "FoamSolverScheme.H"
 #include "Switch.H"
+#include "gasNumerics/TransportStability.H"
 #include "GpuSchedulingConfiguration.H"
 namespace ugkp { namespace solverControls {
 struct GasTimeStepControls {
+    ugkwp::transport::Policy transport;
     bool adjustTimeStep=false;
     Foam::scalar maxCo=.5,maxDeltaT=Foam::GREAT;
     Foam::label courantUpdateInterval=Foam::GpuSchedulingConfiguration{}.courantUpdateInterval;
     Foam::scalar maximumTimeStepGrowth=Foam::GpuSchedulingConfiguration{}.maxDeltaTGrowth;
 };
+// Read compatibility overrides only after the actual model, clock and wall
+// family are known. The scheme reports the resolved values, including opt-outs.
+inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region,
+    GasTimeStepControls& controls, bool sst, bool lowRe, int integrator)
+{
+    const ugkwp::transport::Regime regime{sst,lowRe,integrator==1,
+        controls.adjustTimeStep,int(controls.courantUpdateInterval)};
+    const auto& scheme=startupScheme(time);
+    Foam::scalar diffusion=regime.defaultDiffusionNumber();
+    Foam::label donor=regime.donorSupported() ? 1 : 0;
+    scheme.read("gasTimeStep","maxDiffusionNumber",diffusion,"transportPolicy",region);
+    scheme.read("gasTimeStep","limitSstOutflow",donor,"transportPolicy",region);
+    if (const char* error=regime.resolve(controls.maxCo,diffusion,donor,controls.transport))
+        FatalErrorInFunction << error << Foam::exit(Foam::FatalError);
+}
+
 inline bool readAdaptiveSwitch(const Foam::dictionary& control, bool defaultValue)
 {
     return control.lookupOrDefault<Foam::Switch>("adjustTimeStep",defaultValue);

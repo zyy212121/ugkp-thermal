@@ -73,9 +73,9 @@ __device__ void gasFaceSubgridTransportProperties
 
         const GPU_OPERATOR_REAL muOwner=clampMin(s.rho[own],s.rhoMin)*fmax(s.nut[own],GPU_OPERATOR_R(0.0));
         const GPU_OPERATOR_REAL muNeighbour=clampMin(s.rho[nei],s.rhoMin)*fmax(s.nut[nei],GPU_OPERATOR_R(0.0));
-        publishTransport(w*muOwner+(GPU_OPERATOR_R(1)-w)*muNeighbour,
-            (w*cpOwner*muOwner+(GPU_OPERATOR_R(1)-w)*cpNeighbour*muNeighbour)
-            /clampMin(s.turbulentPrandtl,OfSmall));
+        const auto eddy=ugkwp::transport::interpolateEddy(w,muOwner,muNeighbour,
+            cpOwner,cpNeighbour,clampMin(s.turbulentPrandtl,OfSmall));
+        publishTransport(eddy.viscosity,eddy.conductivity);
         return;
     }
     GPU_OPERATOR_REAL turbulentCp=s.gasCp;

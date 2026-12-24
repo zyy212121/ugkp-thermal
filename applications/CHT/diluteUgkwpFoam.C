@@ -181,7 +181,9 @@ int main(int argc, char *argv[])
 
         const label gpuResidentMaxFaceWalkHops =
             gpuScheduling.maxFaceWalkHops;
-        const auto gasTimeStepControls=ugkp::solverControls::readGasTimeStepControls(runTime,mesh.name());
+        auto gasTimeStepControls=ugkp::solverControls::readGasTimeStepControls(runTime,mesh.name());
+        ugkp::solverControls::resolveGasTransport(runTime,mesh.name(),gasTimeStepControls,
+            gasTurbulenceModel==3,sstWallTreatment==0,gasTimeIntegrator);
 
         const scalar epsSMinStrict =
             ugkwpProps.lookupOrDefault<scalar>("epsSMin", 1.0e-12);

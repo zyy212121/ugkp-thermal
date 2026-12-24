@@ -239,8 +239,6 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
     appendRecorded(cfl,{},stream,[&]{
         if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,b.fixedFaceBlockThreads,stream))
             throw std::runtime_error(transport::lastError);
-        if(transport::addDiffusionCourant(b,Real(1),stream))
-            throw std::runtime_error(transport::lastError);
         gas_window_detail::courantParts<<<parts,reductionBlock,reductionBlock*sizeof(GasWindowCourant),stream>>>(
             b.storage.hostView().gasFluxPositivityScale,b.gasSpecies.cellStatus,b.nCells,b.windowCourant.data()+(parts==1?parts:0));
         if(parts>1)gas_window_detail::courantFinish<<<1,1,0,stream>>>(b.windowCourant.data(),parts,b.windowCourant.data()+parts);

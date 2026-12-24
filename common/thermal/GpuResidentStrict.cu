@@ -236,6 +236,8 @@ struct DeviceState
 
 
     int hostGasFluxScheme = 2;
+    ugkwp::transport::Policy transportPolicy;
+    unsigned long long* transportCounts = nullptr;
     int hostGasTimeIntegrator = 1;
     int hostTurbulenceModel = 0;
     GpuReal lesDeltaCoeff = GPU_R(1.0);

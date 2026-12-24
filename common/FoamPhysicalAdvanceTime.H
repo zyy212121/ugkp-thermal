@@ -30,6 +30,7 @@ public:
     {
         AdvanceRequest request;
         request.adjustTimeStep=gas.adjustTimeStep;
+        request.transport=gas.transport;
         request.targetCourant=gas.maxCo;
         request.maximumDt=gas.maxDeltaT;
         request.growthLimit=gas.maximumTimeStepGrowth;
