@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <vector>
+#include <type_traits>
 
 namespace
 {
@@ -52,23 +53,36 @@ int allocate(GpuWallEnergyState* s, T*& pointer, size_t count, const char* name)
     return 1;
 }
 
-template<class T>
-int copyToDevice(GpuWallEnergyState* s, T* destination, const T* source, size_t count, const char* name)
+template<class To,class From>
+int copyToDevice(GpuWallEnergyState* s,To* destination,const From* source,size_t count,const char* name)
 {
-    if (count == 0) return 0;
-    const cudaError_t error = cudaMemcpy(destination, source, count*sizeof(T), cudaMemcpyHostToDevice);
-    if (error == cudaSuccess) return 0;
-    setLastError(s, name, error);
+    if(count==0)return 0;
+    cudaError_t error;
+    if constexpr(std::is_same_v<To,From>) {
+        error=cudaMemcpy(destination,source,count*sizeof(To),cudaMemcpyHostToDevice);
+    } else {
+        std::vector<To> converted(source,source+count);
+        error=cudaMemcpy(destination,converted.data(),count*sizeof(To),cudaMemcpyHostToDevice);
+    }
+    if(error==cudaSuccess)return 0;
+    setLastError(s,name,error);
     return 1;
 }
 
-template<class T>
-int copyToHost(GpuWallEnergyState* s, T* destination, const T* source, size_t count, const char* name)
+template<class To,class From>
+int copyToHost(GpuWallEnergyState* s,To* destination,const From* source,size_t count,const char* name)
 {
-    if (count == 0) return 0;
-    const cudaError_t error = cudaMemcpy(destination, source, count*sizeof(T), cudaMemcpyDeviceToHost);
-    if (error == cudaSuccess) return 0;
-    setLastError(s, name, error);
+    if(count==0)return 0;
+    cudaError_t error;
+    if constexpr(std::is_same_v<To,From>) {
+        error=cudaMemcpy(destination,source,count*sizeof(From),cudaMemcpyDeviceToHost);
+    } else {
+        std::vector<From> converted(count);
+        error=cudaMemcpy(converted.data(),source,count*sizeof(From),cudaMemcpyDeviceToHost);
+        if(error==cudaSuccess)std::copy(converted.begin(),converted.end(),destination);
+    }
+    if(error==cudaSuccess)return 0;
+    setLastError(s,name,error);
     return 1;
 }
 
@@ -100,15 +114,15 @@ void releaseInterfaceExchange(GpuWallEnergyState* s)
 
 __global__ void accumulateGasWallEnergy64Kernel
 (
-    double* energy,
-    const double* flux,
+    GpuWallEnergy* energy,
+    const GpuWallEnergy* flux,
     const int first,
     const int count,
-    const double weight,
+    const GpuTime weight,
     const ugkwp::GasResidentInterval* interval
 )
 {
-    const double dt=interval&&interval->active?weight*interval->dt:weight;
+    const GpuWallEnergy dt=GpuWallEnergy(interval&&interval->active?weight*interval->dt:weight);
     const int index = blockIdx.x*blockDim.x + threadIdx.x;
     if (index < count)
     {
@@ -230,11 +244,11 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
         return 0;
     }
 
-    double* newEnergy = nullptr;
-    double* newFlux = nullptr;
+    GpuWallEnergy* newEnergy = nullptr;
+    GpuWallEnergy* newFlux = nullptr;
     int* newFaces = nullptr;
-    double* newAreas = nullptr;
-    double* newBoundaryFlux = nullptr;
+    GpuReal* newAreas = nullptr;
+    GpuWallEnergy* newBoundaryFlux = nullptr;
     const auto releaseNew = [&]()
     {
         release(newEnergy);
@@ -258,11 +272,11 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasWallEnergyLedger
         return 1;
     }
 
-    cudaError_t err = cudaMemset(newEnergy, 0, static_cast<size_t>(s->nFaces)*sizeof(double));
+    cudaError_t err = cudaMemset(newEnergy, 0, static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy));
     if (err == cudaSuccess)
-        err = cudaMemset(newFlux, 0, static_cast<size_t>(s->nFaces)*sizeof(double));
+        err = cudaMemset(newFlux, 0, static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy));
     if (err == cudaSuccess && boundaryCount > 0)
-        err = cudaMemset(newBoundaryFlux, 0, boundaryCount*sizeof(double));
+        err = cudaMemset(newBoundaryFlux, 0, boundaryCount*sizeof(GpuWallEnergy));
     if (err != cudaSuccess)
     {
         setLastError(s, "cudaMemset gas-wall energy ledger", err);
@@ -517,7 +531,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadAndResetGasWallEnergy
     (
         s->gasWallEnergy,
         0,
-        static_cast<size_t>(nFaces)*sizeof(double), nullptr
+        static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), nullptr
     );
     if (err != cudaSuccess)
     {
@@ -644,7 +658,7 @@ extern "C" int ugkwpGpuResidentStrictResetGasWallEnergy(void* handle)
     (
         s->gasWallEnergy,
         0,
-        static_cast<size_t>(s->nFaces)*sizeof(double), nullptr
+        static_cast<size_t>(s->nFaces)*sizeof(GpuWallEnergy), nullptr
     );
     if (err != cudaSuccess)
     {

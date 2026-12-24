@@ -1,14 +1,16 @@
 #pragma once
 #include <vector>
+#include "../GpuPrecisionTypes.H"
 namespace ugkp { namespace thermal {
 
 
 struct ParticleInletConfiguration {
     std::vector<int> faces;
-    std::vector<double> times,volumeFraction;
-    double temperature=300,theta=0;
+    std::vector<GpuTime> times;
+    std::vector<GpuReal> volumeFraction;
+    GpuReal temperature=300,theta=0;
     bool velocitySpecified=false;
-    double velocity[3]{};
+    GpuReal velocity[3]{};
 };
 template<class Archive,class Config>
 void visitParticleInletConfiguration(Archive& a,Config& c){
