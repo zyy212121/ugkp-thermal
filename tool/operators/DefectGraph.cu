@@ -1,6 +1,6 @@
 // Small mesh adapter around the actual graph node sequence. Only the
 // supplied face conductance and ring topology are synthetic. Compare with
-// a separate dense, double precision finite-volume assembly on the host.
+// a separate extended-precision finite-volume assembly on the host.
 #include <cuda_runtime.h>
 #include "GpuPrecisionTypes.H"
 #include "gpu/ParabolicStorage.cuh"
@@ -20,7 +20,9 @@ using Scalar=GpuReal;
 using namespace ugkwp::transport;
 using Diag=ugkp::diagnostics::DeviceContext;
 constexpr int capacity=4099;
-using Row=std::array<double,6>;
+using Wide=long double;
+using Row=std::array<Wide,6>;
+static Wide worstFlux=0;
 struct Cells {
     int nCells,nFaces,nInternalFaces;
     Diag* diagnostics;
@@ -68,10 +70,10 @@ static void check(cudaError_t rc) {
 }
 static void require(bool ok,const char* msg) { if(!ok)throw std::runtime_error(msg); }
 
-static double opening(const Cells& s,int f) {
+static Wide opening(const Cells& s,int f) {
     const auto a=s.gasVolumeFraction[s.faceOwner[f]];
     if(f>=s.nInternalFaces)return a;
-    const double w=s.faceWeight[f];
+    const Wide w=s.faceWeight[f];
     return w*a+(1-w)*s.gasVolumeFraction[s.faceNeighbour[f]];
 }
 
@@ -93,7 +95,7 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
         s.faceWeight[c]=S(.24+c%7*.08);s.faceWeight[c+n]=S(1);
         s.Ux[c]=S(.7+.02*(c%6));s.Uy[c]=S(-.15-.08*(c%8));s.Uz[c]=S(c%9*.05);
         s.k[c]=S(.35);s.omega[c]=S(1.21);s.rhoE[c]=S(4.5)*s.rho[c];
-        s.g[c]=mode==2?S(5):mode==3?S(100):(mode==1 && c%29==1?S(7):S(.08));
+        s.g[c]=mode==2?S(1.5*parabolic::Scheme::bound()):mode==3?S(10*parabolic::Scheme::bound()):(mode==1 && c%29==1?S(7):S(.08));
     }
     auto flux=s.fluxes();
     for(int f=0;f<2*n;++f) {
@@ -110,33 +112,34 @@ static void initialize(Cells& s,int n,int mode,DefectView<Scalar> w) {
 }
 
 // Advance all cells, including those outside the compacted support, with
-// explicit assembly of each conservative face pair. Use independently
-// computed Chebyshev weights in a different order.
+// explicit assembly of each conservative face pair. Evaluate the same
+// polynomial by a three-term recurrence independent of the flux kernel's
+// ordered roots. A product in sorted root order can amplify roundoff.
 static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
-    constexpr double dt=.1875;
+    constexpr Wide dt=.1875;
     const int n=s.nCells;
     auto flux=s.fluxes();
     std::vector<Row> rhs(n),x(n),action(n),result(2*n);
-    std::vector<double> diagonal(n),weight(n),scale(n),dm(n);
+    std::vector<Wide> diagonal(n),weight(n),scale(n),dm(n);
     for(int f=0;f<2*n;++f) {
         const int i=s.faceOwner[f],j=s.faceNeighbour[f];
-        const double a=opening(s,f);
+        const Wide a=opening(s,f);
         if(j>=0) {diagonal[i]+=a*s.g[f];diagonal[j]+=a*s.g[f];}
-        const double mass=a*s.gasPhiRho[f];
+        const Wide mass=a*s.gasPhiRho[f];
         dm[i]-=mass;if(j>=0)dm[j]+=mass;
         for(int k=0;k<6;++k) {
             result[f][k]=flux[k][f];
-            const double value=a*result[f][k];
+            const Wide value=a*result[f][k];
             rhs[i][k]-=value;if(j>=0)rhs[j][k]+=value;
         }
     }
     for(int i=0;i<n;++i) {
-        scale[i]=dt/(double(s.rho[i])*s.gasVolumeFraction[i]*s.V[i]);
-        const double available=1-(adaptive?1.37*scale[i]:.5);
-        weight[i]=std::max(0.,1-available/(scale[i]*diagonal[i]));
+        scale[i]=dt/(Wide(s.rho[i])*s.gasVolumeFraction[i]*s.V[i]);
+        const Wide available=1-(adaptive?1.37*scale[i]:.5);
+        weight[i]=std::max(Wide(0),1-available/(scale[i]*diagonal[i]));
         auto& b=rhs[i];
         b[0]-=dm[i]*s.Ux[i];b[1]-=dm[i]*s.Uy[i];b[2]-=dm[i]*s.Uz[i];
-        b[3]-=dm[i]*double(s.rhoE[i])/s.rho[i]+b[0]*s.Ux[i]+b[1]*s.Uy[i]+b[2]*s.Uz[i];
+        b[3]-=dm[i]*Wide(s.rhoE[i])/s.rho[i]+b[0]*s.Ux[i]+b[1]*s.Uy[i]+b[2]*s.Uz[i];
         b[4]-=dm[i]*s.k[i];b[5]-=dm[i]*s.omega[i];
         for(auto& value:b)value*=scale[i];
     }
@@ -145,24 +148,37 @@ static std::vector<Row> oracle(Cells& s,bool adaptive,int& count) {
     };
     count=0;
     for(int c=0;c<n;++c)count+=weight[c]>0||weight[(c+1)%n]>0||weight[(c+n-1)%n]>0;
-    for(int m=0;m<5;++m) {
+    const int degree=parabolic::Scheme::stages;
+    const Wide bound=parabolic::Scheme::bound();
+    // F=I-A/D, z=1+1/D. Form x_n=(T_n(z)I-T_n(F))/(I+A) b
+    // without an inverse. The final solution is x_n/T_n(z).
+    const Wide z=1+1/bound;
+    Wide d0=1,d1=z;
+    std::vector<Row> previous(n);
+    for(int c=0;c<n;++c)for(int k=0;k<6;++k)x[c][k]=rhs[c][k]/bound;
+    for(int m=1;m<degree;++m) {
         std::fill(action.begin(),action.end(),Row{});
         for(int f=0;f<n;++f) {
             const int i=s.faceOwner[f],j=s.faceNeighbour[f];
             for(int k=0;k<6;++k) {
-                const double a=opening(s,f)*g(f)*(x[i][k]-x[j][k]);
+                const Wide a=opening(s,f)*g(f)*(x[i][k]-x[j][k]);
                 action[i][k]+=a;action[j][k]-=a;
             }
         }
-        const double factor=1/(5+4*std::cos((2*m+1)*std::acos(-1.)/10));
-        for(int c=0;c<n;++c)for(int k=0;k<6;++k)
-            x[c][k]+=factor*(rhs[c][k]-x[c][k]-scale[c]*action[c][k]);
+        for(int c=0;c<n;++c)for(int k=0;k<6;++k) {
+            const Wide next=2*(x[c][k]+(d1*rhs[c][k]-scale[c]*action[c][k])/bound)-previous[c][k];
+            previous[c][k]=x[c][k];
+            x[c][k]=next;
+        }
+        const Wide d2=2*z*d1-d0;
+        d0=d1;d1=d2;
     }
+    for(auto& row:x)for(auto& component:row)component/=d1;
     for(int f=0;f<n;++f) {
         const int i=s.faceOwner[f],j=s.faceNeighbour[f];
-        const double sum[]={double(s.Ux[i])+s.Ux[j],double(s.Uy[i])+s.Uy[j],double(s.Uz[i])+s.Uz[j]};
+        const Wide sum[]={Wide(s.Ux[i])+s.Ux[j],Wide(s.Uy[i])+s.Uy[j],Wide(s.Uz[i])+s.Uz[j]};
         for(int k=0;k<6;++k) {
-            const double a=g(f)*(x[i][k]-x[j][k]);
+            const Wide a=g(f)*(x[i][k]-x[j][k]);
             result[f][k]+=a;
             if(k<3)result[f][3]+=.5*a*sum[k];
         }
@@ -203,7 +219,14 @@ static void exercise(Host h,bool fresh) {
             for(int k=0;k<6;++k) {
                 const auto value=flux[k][f];
                 if(f>=s.nInternalFaces||!actual)require(value==answer[f][k],"untouched flux changed");
-                else require(std::abs(value-answer[f][k])<=128*GPU_REAL_EPSILON,"face correction");
+                else {
+                    const Wide error=std::abs(value-answer[f][k]);
+                    if(error>128*GPU_REAL_EPSILON)
+                        std::cerr<<"mode="<<mode<<" face="<<f<<" component="<<k
+                            <<" absolute error="<<error<<" eps="<<error/GPU_REAL_EPSILON<<"\n";
+                    require(error<=128*GPU_REAL_EPSILON,"face correction");
+                    worstFlux=std::max(worstFlux,error);
+                }
             }
         }
     }
@@ -224,5 +247,5 @@ int main() {
         exercise({w,{0,true,true},cells,stream,n,n},false);
     }
     check(cudaStreamDestroy(stream));check(cudaFree(diag));check(cudaFree(cells));
-    std::cout<<"defect fp="<<8*sizeof(Scalar)<<" graph replays=54 PASS\n";
+    std::cout<<"defect fp="<<8*sizeof(Scalar)<<" max_flux_error="<<worstFlux<<" graph replays=54 PASS\n";
 }

@@ -83,7 +83,7 @@ __global__ void activate(Cell* sp,Work w,GPU_OPERATOR_TIME stepDt,bool adaptive)
 }
 
 template<class Cell>
-__global__ void prepare(Cell* sp,Work w) {
+__global__ void prepare(Cell* sp,Work w,R coefficient) {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     auto& s=*sp;
     const int total=*w.count;
@@ -106,7 +106,7 @@ __global__ void prepare(Cell* sp,Work w) {
             s.rhoE[c]/s.rho[c],s.k[c],s.omega[c],w.weight[c].dtOverMass);
         w.rhs[c]=b;
         #pragma unroll
-        for(int j=0;j<6;++j)b.q[j]*=Scheme::coefficient(0);
+        for(int j=0;j<6;++j)b.q[j]*=coefficient;
         w.a[c]=b;
     }
 }
@@ -186,7 +186,7 @@ cudaError_t correct(Host* s,GPU_OPERATOR_TIME dt,bool fresh) {
         activate<std::remove_pointer_t<decltype(s->deviceState)>,false><<<cells,block,0,stream>>>(
             s->deviceState,w,dt,adaptive);
     }
-    prepare<<<active,block,0,stream>>>(s->deviceState,w);
+    prepare<<<active,block,0,stream>>>(s->deviceState,w,Scheme::coefficient(0));
     auto* previous=w.a;auto* next=w.b;
     for(int j=1;j<Scheme::stages;++j) {
         sweep<<<active,block,0,stream>>>(s->deviceState,w,previous,next,Scheme::coefficient(j));

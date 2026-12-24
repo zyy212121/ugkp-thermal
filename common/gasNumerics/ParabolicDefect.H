@@ -32,19 +32,18 @@ template<class R> struct DefectView {
 };
 
 template<class R> struct DefectScheme {
-    // With dt sum G / mass <= 4, A = dt M^-1 L has spectrum in [0,8].
-    // Five Chebyshev factors for I + A, roots on [1,9], give
-    // |r5| <= 1/T5(5/4) < 1/16. Pairing the final flux multiplies the
-    // explicit increment by (1 + A r5)/(1 + A), positive on this interval.
-    static constexpr int stages=5;
-    UGKP_DEFECT_HD static constexpr R bound() { return R(4); }
-    UGKP_DEFECT_HD static constexpr R coefficient(int n) {
-        // 1/(5 + 4 cos((2j+1) pi / 10)), ordered to avoid large intermediates.
-        return n==0?R(1./(5.+4.*0.95105651629515357212))
-             : n==1?R(1./(5.-4.*0.58778525229247312917))
-             : n==2?R(1./(5.+4.*0.58778525229247312917))
-             : n==3?R(1./(5.-4.*0.95105651629515357212))
-             : R(.2);
+    // On the frozen internal graph, A = dt M^-1 L has spectrum in [0,2D]
+    // for D = max(dt sum G / mass). With D <= 16 the residual polynomial
+    // of I+A obeys |r16| <= sech(16 acosh(17/16)) < 1/64. The conservative
+    // increment therefore has positive multiplier (1+lambda*r)/(1+lambda).
+    static constexpr int stages=16;
+    UGKP_DEFECT_HD static constexpr R bound() { return R(16); }
+    static R coefficient(int n) {
+        // Pair roots mirrored about the centre of each successive
+        // half-interval. Construct the sequence once at graph capture.
+        constexpr int order[stages]={0,15,7,8,3,12,4,11,1,14,6,9,2,13,5,10};
+        const double phase=(2*order[n]+1)*std::acos(-1.)/(2*stages);
+        return R(1./(1.+double(bound())*(1.+std::cos(phase))));
     }
     // Acoustic and exterior terms stay explicit. Only internal faces may
     // borrow the larger parabolic interval. No change in the user's maxCo.

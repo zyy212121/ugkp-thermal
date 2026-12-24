@@ -377,13 +377,13 @@ static void parabolic() {
     using Scheme=DefectScheme<R>;
     L worst=0;
     for(int i=0;i<=65536;++i) {
-        const R lambda=R(i)/R(8192); // every eigenvalue in the certified interval
+        const R lambda=Scheme::bound()*R(i)/R(32768); // endpoints included
         R x=0;
         for(int j=0;j<Scheme::stages;++j)
             x=Scheme::sweep(x,R(1),lambda*x,Scheme::coefficient(j));
         const L residual=1-(1+L(lambda))*x;
         worst=std::max(worst,std::abs(residual));
-        CHECK(std::abs(residual)<=1.L/16);
+        CHECK(4*L(Scheme::bound())*std::abs(residual)<=1);
         const L p=1-L(lambda)*x;
         CHECK(p>0 && (L(lambda)+2)*p<=2+8*eps);
     }
