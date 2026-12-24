@@ -22,7 +22,10 @@ UGKWP_GAS_HD inline bool allResidual(const WallInput<R,N,TableReal>& in,
     const auto* cached=reuseFlux?intervals:nullptr;
     auto rowInput=in;
     auto speciesBalanceNorm=[&](R value){
-        if(!in.suctionCapacity)return value;
+        // The sum of the N-1 finite-volume rows telescopes to the
+        // matching flux minus wall flux and integrated chemical source.
+        // Enforce this published balance in addition to each scaled row.
+        if(!in.suctionCapacity&&in.model.mode!=GasMode::MixtureChemistry)return value;
         R dependent=0;
         for(int j=0;j<N-1;++j){
             R sum=0;

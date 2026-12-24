@@ -1136,6 +1136,7 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
     out.heatBalanceResidual=out.heatConduction+out.heatViscous+out.heatTransport-out.conductiveHeatFlux;
 
 
+    WallPair<R> reaction[N]{};
     if(!in.integrateOwnerKSource&&in.model.mode!=GasMode::MixtureChemistry){
         for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=last.species[j]+R(0);
     }else for(int i=0;i<c.nodes;++i){LayerPoint<R,N> p;
@@ -1146,9 +1147,12 @@ template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_W
             w.seed[i][1]=i>0?p.rho*in.model.sstCoefficients.betaStar*p.k*p.omega:R(0);
             w.seed[i][2]=p.rho*p.k;}
         const R width=i==0?w.y[1]/R(2):(i==c.nodes-1?(w.y[i]-w.y[i-1])/R(2):(w.y[i+1]-w.y[i-1])/R(2));
-        for(int j=0;j<N;++j)out.reactionIntegral[j]+=width*p.source[j];
-        if(i==c.nodes-1)for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=last.species[j]+width*p.source[j];}
-    for(int j=0;j<N;++j){out.speciesBalanceResidual[j]=out.matchingSpeciesFlux[j]-out.wallSpeciesFlux[j]-out.reactionIntegral[j];
+        if(in.model.mode==GasMode::MixtureChemistry)
+            for(int j=0;j<N;++j)reaction[j].addProduct(width,p.source[j]);
+        if(i==c.nodes-1)for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=std::fma(width,p.source[j],last.species[j]);}
+    for(int j=0;j<N;++j){
+        out.reactionIntegral[j]=reaction[j].high;
+        out.speciesBalanceResidual[j]=out.matchingSpeciesFlux[j]-out.wallSpeciesFlux[j]-out.reactionIntegral[j];
         out.chemistryMismatch[j]=in.coarseReactionIntegral?out.reactionIntegral[j]-in.coarseReactionIntegral[j]:std::numeric_limits<R>::quiet_NaN();}
     out.chemistryMismatchAvailable=in.coarseReactionIntegral!=nullptr;
     out.wallKFlux=first.k;
