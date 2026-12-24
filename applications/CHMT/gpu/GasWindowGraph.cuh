@@ -235,13 +235,17 @@ static cudaGraphNode_t appendGasWindowBatchImpl(Backend& b,cudaGraph_t graph,cud
             b.wallClock.data(),b.interfaceKnotTime.data(),int(b.interfaceKnotTime.size()),refresh);
     });
     const auto referenceGeometry=appendGasWindowGeometry(b,body,requested,false);
-    const bool courantPrimitives=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
-        &&!b.movingWindow&&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
+    // Preparing the selected ALE interval changes face weights, normals,
+    // swept volumes and mirrors, but no cell adjacency or partial density.
+    // Only an exactly constant composition stencil survives this change.
+    const bool currentComposition=b.options.adjustTimeStep&&b.options.courantUpdateInterval==1
+        &&!b.particles.active()&&!ugkwp::gasBoundaryLayerEnabled(b)
         &&b.gasSpecies.mode!=ugkwp::GasMode::MixtureChemistry;
+    const bool courantPrimitives=currentComposition&&!b.movingWindow;
     cudaGraph_t cfl=nullptr;const auto refreshed=addIf(body,refresh,{referenceGeometry},cfl);
     appendRecorded(cfl,{},stream,[&]{
         if(transport::computeGasCurrentCourantField(&b,Real(1),Real(0),b.fixedCellBlockThreads,
-            b.fixedFaceBlockThreads,stream,0,0,courantPrimitives))
+            b.fixedFaceBlockThreads,stream,0,0,currentComposition))
             throw std::runtime_error(transport::lastError);
         gas_window_detail::courantParts<<<parts,reductionBlock,reductionBlock*sizeof(GasWindowCourant),stream>>>(
             b.storage.hostView().gasFluxPositivityScale,b.gasSpecies.cellStatus,b.nCells,b.windowCourant.data()+(parts==1?parts:0));
