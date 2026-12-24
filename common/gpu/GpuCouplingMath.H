@@ -1,5 +1,5 @@
-#include "../GpuPrecisionTypes.H"
-#include "../operators/Relaxation.H"
+#include "GpuPrecisionTypes.H"
+#include "operators/Relaxation.H"
 #ifndef GPU_COUPLING_MATH_H
 #define GPU_COUPLING_MATH_H
 
