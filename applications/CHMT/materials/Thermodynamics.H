@@ -37,9 +37,12 @@ CHMT_HD inline bool validCondensed(const CondensedThermo& s) {
     if(!finite(s.rho)||s.rho<=0||!finite(s.cp0)||!finite(s.cp1)||!finite(s.e0)||!finite(s.Tmin)||!finite(s.Tmax)||s.Tmin<=0||s.Tmax<=s.Tmin)return false;
     return true;
 }
-CHMT_HD inline bool closeEnough(PhysicalReal a,PhysicalReal b,PhysicalReal absolute,PhysicalReal relative) {
+CHMT_HD inline bool closeEnough(PhysicalReal a,PhysicalReal b,PhysicalReal absolute,PhysicalReal relative,
+    PhysicalReal* measured=nullptr,PhysicalReal* limit=nullptr) {
     if(!finite(a)||!finite(b)||!finite(absolute)||!finite(relative)||absolute<0||relative<0)return false;
     const PhysicalReal residual=energyArithmetic::difference(a,b),tolerance=energyArithmetic::tolerance(absolute,relative,maxValue(absValue(a),absValue(b)));
+    if(measured)*measured=residual;
+    if(limit)*limit=tolerance;
     return finite(residual)&&finite(tolerance)&&absValue(residual)<=tolerance;
 }
 CHMT_HD inline EnergyReal caloricIntegral(EnergyReal a0,EnergyReal a1,EnergyReal a2,EnergyReal T) { return a0+T*(a1+EnergyReal(.5)*a2*T); }

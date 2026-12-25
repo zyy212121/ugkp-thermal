@@ -86,7 +86,7 @@ template<class T> struct VcRowArray {
  void bind(VcStorage* storage,VcRowSlot slot){ptr=VcPointer<T>(nullptr,reinterpret_cast<void* const*>(reinterpret_cast<char*>(storage)+offsetof(VcStorage,row))+slot);}
 };
 struct VcPoolBlock{unsigned char* data=nullptr;std::size_t capacity=0,used=0;VcPoolBlock* next=nullptr;};
-struct VcPool{VcPoolBlock* first=nullptr;VcStorage scratch{};};
+struct VcPool{VcPoolBlock initial[2]{};VcStorage scratch{};};
 struct VcCursor{
  unsigned char* base;std::size_t used=0;
  __host__ __device__ void* take(std::size_t bytes){used=(used+255)&~std::size_t(255);void* result=base?base+used:nullptr;used+=bytes;return result;}
@@ -156,7 +156,7 @@ template<class R> __global__ void vcRequestStorage(const int* rows,VcPointer<con
  bool reset=needed>storage->entries||rowCount>storage->rows;
  VcStorage next=*storage,scratch=pool->scratch;VcCursor measure{nullptr};vcStoragePlan<R>(next,scratch,rowCount,needed,inverse,hash,fineStorage,measure);
  if(measure.used){
-  VcPoolBlock* block=pool->first;std::size_t at=0;for(;block;block=block->next){at=(block->used+255)&~std::size_t(255);if(at<=block->capacity&&measure.used<=block->capacity-at)break;}
+  VcPoolBlock* block=pool->initial;std::size_t at=0;for(;block;block=block->next){at=(block->used+255)&~std::size_t(255);if(at<=block->capacity&&measure.used<=block->capacity-at)break;}
   if(!block){request->poolBytes=measure.used;request->error=0;request->state=1;__threadfence_system();*pending=1;return;}
   next=*storage;scratch=pool->scratch;VcCursor fill{block->data+at};vcStoragePlan<R>(next,scratch,rowCount,needed,inverse,hash,fineStorage,fill);block->used=at+fill.used;
  }
@@ -547,6 +547,9 @@ template<class R> struct VCycle{
   GridSelectionGuard(VCycle& o,const int* v,const int* a,const int* m):owner(o),valid(o.applyGridValid),active(o.applyGridActive),mode(o.applyGridMode){o.applyGridValid=v;o.applyGridActive=a;o.applyGridMode=m;}
   ~GridSelectionGuard(){owner.applyGridValid=valid;owner.applyGridActive=active;owner.applyGridMode=mode;}
  };
+ // The two startup chunks live as long as the hierarchy, including every graph replay.
+ // Only growth requested from a continuation needs stream-ordered allocation.
+ DeviceArray<unsigned char> initialData;
  DeviceArray<VcPool> pool;
  struct PoolAllocation{void* data;VcPoolBlock* descriptor;};
  std::vector<PoolAllocation> poolBlocks;cudaStream_t poolUploadStream=nullptr;std::size_t poolChunkBytes=1u<<20;cudaMemPool_t backingPool=nullptr;long long maximumHashTasks=1;
@@ -579,7 +582,8 @@ template<class R> struct VCycle{
   error=cudaMemcpyAsync(descriptor,&node,sizeof(node),cudaMemcpyHostToDevice,poolUploadStream);
   if(error==cudaSuccess)error=cudaStreamSynchronize(poolUploadStream);
   if(error!=cudaSuccess){cudaFreeAsync(descriptor,poolUploadStream);cudaFreeAsync(data,poolUploadStream);cudaStreamSynchronize(poolUploadStream);return error;}
-  auto link=poolBlocks.empty()?reinterpret_cast<VcPoolBlock**>(reinterpret_cast<char*>(pool.ptr)+offsetof(VcPool,first)):reinterpret_cast<VcPoolBlock**>(reinterpret_cast<char*>(poolBlocks.back().descriptor)+offsetof(VcPoolBlock,next));
+  auto tail=poolBlocks.empty()?&pool.ptr->initial[1]:poolBlocks.back().descriptor;
+  auto link=&tail->next;
   error=cudaMemcpyAsync(link,&descriptor,sizeof(descriptor),cudaMemcpyHostToDevice,poolUploadStream);
   if(error==cudaSuccess)error=cudaStreamSynchronize(poolUploadStream);
   if(error!=cudaSuccess){cudaFreeAsync(descriptor,poolUploadStream);cudaFreeAsync(data,poolUploadStream);cudaStreamSynchronize(poolUploadStream);return error;}
@@ -595,14 +599,20 @@ template<class R> struct VCycle{
   release();checked(cudaStreamCreateWithFlags(&captureStream,cudaStreamNonBlocking));
   pending.reserve(1);progressing.reserve(1);checked(cudaMemset(pending.ptr,0,sizeof(int)));checked(cudaMemset(progressing.ptr,0,sizeof(int)));
   int n=int(off.size())-1;
-  pool.reserve(1);checked(cudaMemset(pool.ptr,0,sizeof(VcPool)));checked(cudaStreamCreateWithFlags(&poolUploadStream,cudaStreamNonBlocking));
+  pool.reserve(1);checked(cudaStreamCreateWithFlags(&poolUploadStream,cudaStreamNonBlocking));
   cudaMemPoolProps properties{};properties.allocType=cudaMemAllocationTypePinned;properties.location.type=cudaMemLocationTypeDevice;checked(cudaGetDevice(&properties.location.id));checked(cudaMemPoolCreate(&backingPool,&properties));int reuse=0;
   checked(cudaMemPoolSetAttribute(backingPool,cudaMemPoolReuseAllowInternalDependencies,&reuse));checked(cudaMemPoolSetAttribute(backingPool,cudaMemPoolReuseFollowEventDependencies,&reuse));checked(cudaMemPoolSetAttribute(backingPool,cudaMemPoolReuseAllowOpportunistic,&reuse));
   maximumHashTasks=1;while(maximumHashTasks<2LL*col.size())maximumHashTasks*=2;
 
   VcStorage initial{},scratch{};VcCursor estimate{nullptr};vcStoragePlan<R>(initial,scratch,n,col.size(),std::size_t(n)*8,std::size_t(col.size())*2,true,estimate);
   poolChunkBytes=std::max(std::size_t(1u<<20),(estimate.used+255)&~std::size_t(255));
-  checked(appendPoolBlock(poolChunkBytes));checked(appendPoolBlock(poolChunkBytes/2));
+  if(poolChunkBytes>std::size_t(-1)/2)throw std::overflow_error("V-cycle startup storage overflow");
+  initialData.reserve(2*poolChunkBytes);
+  VcPool startup{};
+  startup.initial[0]={initialData.ptr,poolChunkBytes,0,&pool.ptr->initial[1]};
+  startup.initial[1]={initialData.ptr+poolChunkBytes,poolChunkBytes,0,nullptr};
+  checked(cudaMemcpyAsync(pool.ptr,&startup,sizeof(startup),cudaMemcpyHostToDevice,poolUploadStream));
+  checked(cudaStreamSynchronize(poolUploadStream));
 
   savedValid.reserve(1);checked(cudaMemset(savedValid.ptr,0,sizeof(int)));activeDepth.reserve(1);
   for(;;){

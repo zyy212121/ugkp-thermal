@@ -1,5 +1,6 @@
 // Compile against the materialized CHMT tree for each precision.
 #include "materials/ImplicitMaterialBalance.H"
+#include "materials/Thermodynamics.H"
 #include "materials/MaterialFaceTransport.H"
 #include "materials/GasShearErosion.H"
 #include "gpu/Buffer.H"
@@ -10,6 +11,18 @@
 using namespace chmt;
 using namespace chmt::implicitMaterial;
 namespace {
+bool checkGeometryTolerance(){
+    using P=PhysicalReal;
+    const P eps=std::numeric_limits<P>::epsilon();
+    const P floor=sizeof(P)<sizeof(Real)?32*eps:0;
+    P residual=0,limit=0;
+    if(closeEnough(P(1),P(1)-64*eps,0,0,&residual,&limit))return false;
+    if(residual!=64*eps||limit!=floor)return false;
+    if(!closeEnough(P(1)-floor,P(1),0,0,&residual,&limit))return false;
+    if(residual!=-floor||limit!=floor)return false;
+    if(!closeEnough(P(2),P(2.25),P(.125),P(.125),&residual,&limit))return false;
+    return residual==P(-.25)&&limit==P(.40625);
+}
 bool checkDenseSweep(){
     PhysicsConfig p{};
     p.meshMotion.policy=MeshMotionPolicy::CoupledRecessionThermalExpansion;
@@ -67,6 +80,7 @@ __global__ void advance(const PhysicsConfig* configs,Sample* samples){
 }
 }
 int main(){
+    if(!checkGeometryTolerance()){std::cerr<<"geometry tolerance failure\n";return 1;}
     if(!checkDenseSweep()){std::cerr<<"dense donor-volume failure\n";return 1;}
     std::vector<PhysicsConfig> host(6);
     for(int i=0;i<6;++i){

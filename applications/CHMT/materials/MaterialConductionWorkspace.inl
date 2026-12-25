@@ -47,8 +47,24 @@ bool prepareConductionWorkspace(Foam::fvMesh& acceptedMesh,const HostState& next
         workspace.boundaryDefinition=MaterialConductionWorkspace::boundaryPolicy(acceptedMesh);
     }
     auto& mesh=*workspace.mesh;
-    for(std::size_t c=0;c<n;++c)if(!closeEnough(mesh.V()[c],next.solidMesh.volumes[c],p.tolerances.absoluteGeometry,p.tolerances.relativeGeometry)){
-        materialWarning(next,ugkp::diagnostics::Code::ConservationResidual,"OpenFOAM / conservative material volume discrepancy",mesh.V()[c]-next.solidMesh.volumes[c],p.tolerances.absoluteGeometry+p.tolerances.relativeGeometry*absValue(next.solidMesh.volumes[c]));}
+    // One sample per geometry check. Keep the largest absolute failure and its own
+    // effective tolerance. Invalid comparisons take precedence over finite errors.
+    std::uint32_t failures=0;
+    std::size_t worst=0;
+    PhysicalReal peak=0,threshold=0;
+    bool invalid=false;
+    for(std::size_t c=0;c<n;++c){
+        PhysicalReal residual=undefinedValue(),limit=undefinedValue();
+        if(closeEnough(mesh.V()[c],next.solidMesh.volumes[c],p.tolerances.absoluteGeometry,
+            p.tolerances.relativeGeometry,&residual,&limit))continue;
+        const bool bad=!finite(residual)||!finite(limit);
+        if(!failures||(!invalid&&(bad||absValue(residual)>absValue(peak)))){
+            worst=c;peak=residual;threshold=limit;invalid=bad;
+        }
+        ++failures;
+    }
+    if(failures)materialWarning(next,ugkp::diagnostics::Code::ConservationResidual,
+        "OpenFOAM / conservative material volume discrepancy",peak,threshold,worst,failures);
     Foam::wordList patchTypes(mesh.boundary().size(),Foam::zeroGradientFvPatchScalarField::typeName);
     forAll(mesh.boundary(),patch){if(mesh.boundary()[patch].coupled()||mesh.boundary()[patch].type()=="empty")patchTypes[patch]=mesh.boundary()[patch].type();
         else{bool hasFixed=false,hasFree=false;forAll(mesh.boundary()[patch],f){const int face=mesh.boundary()[patch].start()+f;

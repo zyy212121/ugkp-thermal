@@ -57,12 +57,13 @@ EnergyTotal energyGlobalSum(EnergyTotal value,Foam::label comm){
     return local;
 }
 
-void materialWarning(const HostState& state,ugkp::diagnostics::Code code,const char* message,Real observed,Real reference=0) {
+void materialWarning(const HostState& state,ugkp::diagnostics::Code code,const char* message,Real observed,Real reference=0,
+    std::int64_t cell=-1,std::uint32_t occurrences=1) {
     using namespace ugkp::diagnostics;
-    auto record=makeRecord(code,4101,4,0,EntityKind::None,-1,-1,observed,reference,observed,
+    auto record=makeRecord(code,4101,4,0,cell<0?EntityKind::None:EntityKind::Cell,cell,-1,observed,reference,observed,
         code==Code::ConservationResidual?Quantity::Conservation:Quantity::Accuracy);
     record.step=state.acceptedSteps;record.simulationTime=state.time;record.operationSequence=state.commitSequence+1;
-    Snapshot snapshot;snapshot.warnings.push_back({record,1,false});
+    Snapshot snapshot;snapshot.warnings.push_back({record,occurrences,false});
     snapshot.sources.push_back({4101,"applications/CHMT/materials/CpuMaterialDriver.C","materialWarning",__LINE__,message});
     dispatch(snapshot,makeFoamSink());
 }
