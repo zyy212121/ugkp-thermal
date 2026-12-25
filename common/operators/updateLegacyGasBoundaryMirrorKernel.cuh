@@ -66,7 +66,7 @@ __global__ void updateBothGasBoundaryMirrorsKernel(GasState* sp,GPU_OPERATOR_TIM
 #include "reconstructGasMixtureFace.cuh"
 
 template<ugkwp::FaceThermo Mode,bool Upwind,class GasState>
-__device__ GasPrimDevice reconstructGasCellToFace
+__device__ __forceinline__ GasPrimDevice reconstructGasCellToFace
 (
     const GasState& s,
     const int c,

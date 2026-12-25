@@ -9,7 +9,7 @@
 #define GPU_GAS_WALL_EXPOSURE(s, f, neighbour, kind) GPU_OPERATOR_R(1.0)
 #endif
 template<bool IncludeTurbulence,ugkwp::FaceThermo Mode=ugkwp::FaceThermo::Resident,bool UpwindInterior=false,class GasState>
-__device__ bool computeRiemannGasFaceFluxDevice
+__device__ __forceinline__ bool computeRiemannGasFaceFluxDevice
 (
     const GasState& s,
     const int f,

@@ -10,16 +10,16 @@
 
 
 template<bool Upwind=false,class GasState>
-__device__ bool reconstructGasMixtureFace
+__device__ __forceinline__ bool reconstructGasMixtureFace
 (
     const GasState& s, const int c, const int f,
-    GasPrimDevice& output, GPU_OPERATOR_REAL* massFractions, const bool nativeRefinement=false, bool* evaluated=nullptr,
+    GasPrimDevice& centreToFace, GPU_OPERATOR_REAL* massFractions, const bool nativeRefinement=false, bool* evaluated=nullptr,
     GPU_OPERATOR_REAL* reconstructedGasConstant=nullptr
 )
 {
     if(evaluated)*evaluated=false;
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-    if(!gasReconstructionStorageAvailable<Upwind>(s,c,f) || !massFractions || !s.gasSpecies.rho
+    if(!massFractions || !s.gasSpecies.rho
         || (!Upwind && s.gasReconstruction==1 && (!s.gasSpecies.thermo.species
             || (Ns>1 && (!s.gasSpecies.limiter || !s.gasSpecies.gradX || !s.gasSpecies.gradY || !s.gasSpecies.gradZ)))))
     {
@@ -27,7 +27,7 @@ __device__ bool reconstructGasMixtureFace
         return false;
     }
     using namespace ugkp::diagnostics;
-    const GasPrimDevice centre=gasCellPrimitive(s,c);
+    const GasPrimDevice centre=centreToFace;
     GPU_OPERATOR_REAL yc[Ns],dy[Ns];
     if(!ugkwp::mixtureMassFractionsFromDensities<GPU_OPERATOR_REAL,Ns>(
         s.gasSpecies.rho+c,centre.rho,s.gasSpecies.densityClosureTolerance,yc,s.diagnostics,s.nCells))
@@ -35,7 +35,7 @@ __device__ bool reconstructGasMixtureFace
     const int dependent=ugkwp::largestSpecies(yc);
     (void)nativeRefinement;
     if(Upwind||s.gasReconstruction!=1)
-    {output=centre;for(int k=0;k<Ns;++k)massFractions[k]=yc[k];if(evaluated)*evaluated=true;return true;}
+    {for(int k=0;k<Ns;++k)massFractions[k]=yc[k];if(evaluated)*evaluated=true;return true;}
     if(!gasCoupledFaceStorageAvailable(s,f))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
@@ -142,7 +142,7 @@ __device__ bool reconstructGasMixtureFace
         recordFatal(s.diagnostics,makeRecord(Code::NegativeTemperature,2104,21,0,EntityKind::Face,f,-1,candidate.T,0,0,Quantity::Temperature));
         return false;
     }
-    output=candidate;for(int k=0;k<Ns;++k)massFractions[k]=y[k];
+    centreToFace=candidate;for(int k=0;k<Ns;++k)massFractions[k]=y[k];
 
     if(reconstructedGasConstant)*reconstructedGasConstant=gasConstant;
     if(evaluated)*evaluated=true;
