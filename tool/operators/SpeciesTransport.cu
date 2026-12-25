@@ -53,6 +53,18 @@ __global__ void exercise(Output<N>* results){
     bool ok=mixtureMassFractionsFromDensities<R,N>(partial,v.rho,R(64)*eps,v.y,nullptr,2);
     const int selected=largestSpecies(v.y);
     limitSpeciesSlope(v.y,selected,slope,v.face);
+    if constexpr(N>1) {
+        const int major=i%N,minor=(i+1)%N;
+        R centre[N]{},change[N]{},face[N]{};
+        centre[major]=R(1);
+        centre[minor]=eps/R(8);
+        change[minor]=-eps/R(16);
+        const R full=limitSpeciesSlope(centre,major,change,face);
+        ok=ok&&full==R(1)&&face[minor]==eps/R(16);
+        change[minor]=-eps/R(4);
+        const R cut=limitSpeciesSlope(centre,major,change,face);
+        ok=ok&&cut==std::nextafter(R(.5),R(0))&&face[minor]>=0&&face[minor]<eps*eps;
+    }
     closeSpeciesTotal(v.gradient,selected,R(0));
     R mobility[N];
     ok=ok&&correctedSpeciesDiffusion(v.y,v.gradient,v.rho,v.d,v.nut,R(.75),v.t,table,v.j,v.h,mobility);

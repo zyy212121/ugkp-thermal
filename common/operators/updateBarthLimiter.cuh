@@ -9,16 +9,11 @@ __device__ void updateBarthLimiter
     GPU_OPERATOR_REAL& limiter
 )
 {
-    const GPU_OPERATOR_REAL delta = predicted - centre;
-
-
-    if (delta > GPU_OPERATOR_R(0.0))
+    const GPU_OPERATOR_REAL delta=predicted-centre;
+    if((predicted>maximum||predicted<minimum)&&delta!=GPU_OPERATOR_R(0))
     {
-        limiter = fmin(limiter, (maximum - centre)/delta);
-    }
-    else if (delta < GPU_OPERATOR_R(0.0))
-    {
-        limiter = fmin(limiter, (minimum - centre)/delta);
+        const GPU_OPERATOR_REAL bound=delta>GPU_OPERATOR_R(0)?maximum:minimum;
+        limiter=fmin(limiter,(bound-centre)/delta);
     }
 }
 

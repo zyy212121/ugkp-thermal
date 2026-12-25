@@ -95,11 +95,16 @@ UGKWP_GAS_HD inline bool projectedDiffusionStep(
 }
 
 template<class R>
+UGKWP_GAS_HD inline R limitSpeciesDepletion(R y,R change,R alpha) noexcept
+{
+    return change < -y ? std::min(alpha,-y/change) : alpha;
+}
+
+template<class R>
 UGKWP_GAS_HD inline R limitSpeciesChange(R y,R change,R alpha) noexcept
 {
-    if(change < -y)return std::min(alpha,-y/change);
     if(change > R(1)-y)return std::min(alpha,(R(1)-y)/change);
-    return alpha;
+    return limitSpeciesDepletion(y,change,alpha);
 }
 
 template<class R,int N>
@@ -108,7 +113,7 @@ UGKWP_GAS_HD inline R limitSpeciesSlope(const R (&centre)[N],int carrier,
 {
     closeSpeciesTotal(slope,carrier,R(0));
     R alpha=1;
-    for(int k=0;k<N;++k)alpha=limitSpeciesChange(centre[k],slope[k],alpha);
+    for(int k=0;k<N;++k)alpha=limitSpeciesDepletion(centre[k],slope[k],alpha);
     if(alpha<R(1))alpha=std::nextafter(alpha,R(0));
     for(int k=0;k<N;++k)face[k]=std::fma(alpha,slope[k],centre[k]);
     closeSpeciesTotal(face,largestSpecies(face),R(1));

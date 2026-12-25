@@ -15,7 +15,7 @@ def foam(folder, name, body, kind="dictionary"):
 
 def create(root, n, *, bits=32, steady=False, shape=(48, 4, 2), variant="smooth",
            wall="slip", flux="HLLC", integrator="Euler", diffusion=1., speed=50., adaptive=False,
-           steps=40, dt=1e-7):
+           steps=40, dt=1e-7, species_order=None):
     if steps < 1 or not math.isfinite(dt) or dt <= 0:
         raise ValueError("positive count and physical time step required")
     if n < 1 or min(shape) < 1:
@@ -143,7 +143,10 @@ turbulence { """+turbulence+" }")
     minTemperature 1; maxTemperature 8000;
     coefficients ({1100+80*i} {i*0.01:.10g} {20000*i});
 }}""")
-    d = " ".join(f"{diffusion*(i+1)*2e-5:.12g}" for i in range(n))
+    order = list(range(n)) if species_order is None else list(species_order)
+    if sorted(order) != list(range(n)):
+        raise ValueError("expected a permutation of all species indices")
+    d = " ".join(f"{diffusion*(i+1)*2e-5:.12g}" for i in order)
     if chemistry:
         # Deliberately different mechanism and storage order. Equal molecular
         # weights with distinct caloric data conserve mass and change T.
@@ -162,7 +165,7 @@ reactions {{ conversion {{
     foam(constant, "gasModelProperties", f"""
 gasMode {"mixtureChemistry" if chemistry else "mixtureFrozen"};
 {'phase gas; mechanism "kinetics";' if chemistry else ""}
-species ({" ".join(names)});
+species ({" ".join(names[i] for i in order)});
 elements ({"X" if chemistry else ""});
 speciesThermo {{
 {os.linesep.join(data)}

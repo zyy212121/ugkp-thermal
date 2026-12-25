@@ -11,10 +11,12 @@ import sys
 
 sys.dont_write_bytecode = True
 from species_case import create_fixed_window
-from check_species_case import audit
+from check_species_case import audit, field
 
 PROFILES = {
     "smooth": {},
+    "traceOrder": {"variant": "step", "diffusion": 1000., "wall": "lowRe",
+                   "integrator": "SSPRK3", "muscl": True},
     "reactor": {"variant": "reactor"},
     "parcels": {"variant": "parcels"},
     "step": {"variant": "step"},
@@ -38,13 +40,13 @@ PROFILES = {
 }
 
 
-def run(root, binary, n, bits, steady, profile, shape=None):
-    directory = root/profile
+def run(root, binary, n, bits, steady, profile, shape=None, *, order=None):
+    directory = root/profile if order is None else root/(profile+"Reordered")
     options = PROFILES[profile].copy()
     if shape is not None:
         options["shape"] = shape
     muscl = options.pop("muscl", False)
-    create_fixed_window(directory, n, bits=bits, steady=steady, **options)
+    create_fixed_window(directory, n, bits=bits, steady=steady, species_order=order, **options)
     if muscl:
         for file in (directory/"system/fvSchemes", directory/"constant/scheme"):
             text = file.read_text().replace("Gauss upwind", "Gauss MUSCL")
@@ -71,6 +73,26 @@ def run(root, binary, n, bits, steady, profile, shape=None):
     return check
 
 
+def trace_order(root, binary, n, bits, steady, shape):
+    if n < 2 or steady:
+        raise ValueError("traceOrder requires a transient mixture")
+    indices = list(range(n))
+    order = indices[1::2]+indices[::2][::-1]
+    first = run(root, binary, n, bits, False, "traceOrder", shape)
+    second = run(root, binary, n, bits, False, "traceOrder", shape, order=order)
+    if first["cells"] != second["cells"] or first["time"] != second["time"]:
+        raise ValueError("unequal endpoints after species permutation")
+    delta = {}
+    names = [f"{p}_g{i}" for p in ("Y", "rhoY") for i in indices]
+    for name in ["rho", "p", "T", "U", "rhoE", *names]:
+        a, b = (field(root/row["case"]/row["time"]/name, row["cells"]) for row in (first, second))
+        delta[name] = float(abs(a-b).max())
+    first["permutation"] = dict(order=order, audit=second, maxAbs=delta)
+    first["sites"] = sorted(set(first["sites"]) | set(second["sites"]))
+    first["failed"].extend("reordered "+s for s in second["failed"])
+    return first
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
@@ -90,12 +112,15 @@ def main():
     with (root/"audit.jsonl").open("w") as out:
         for profile in args.profiles or PROFILES:
             if not args.profiles:
-                if args.steady and (PROFILES[profile].get("adaptive") or profile in ("reactor", "parcels", "rk3Mass")):
+                if args.steady and (PROFILES[profile].get("adaptive") or profile in ("reactor", "parcels", "rk3Mass", "traceOrder")):
                     continue
-                if args.n < 2 and profile == "reactor":
+                if args.n < 2 and profile in ("reactor", "traceOrder"):
                     continue
             try:
-                record = run(root, binary, args.n, args.bits, args.steady, profile, args.shape)
+                if profile == "traceOrder":
+                    record = trace_order(root, binary, args.n, args.bits, args.steady, args.shape)
+                else:
+                    record = run(root, binary, args.n, args.bits, args.steady, profile, args.shape)
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                 record = dict(case=profile, failed=[str(error)])
             print(json.dumps(record, allow_nan=False), file=out, flush=True)
