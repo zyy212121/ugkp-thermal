@@ -39,7 +39,7 @@ def main():
             'openfoam_directory': os.environ.get('WM_PROJECT_DIR', 'UNKNOWN'),
             'source_fingerprint': provenance['selectedTreeSHA256'], 'upstream_base': provenance['sourceCommit'] or 'UNKNOWN',
             'solver_commit': provenance['sourceCommit'] or 'UNKNOWN',
-            'cuda_fast_compile': os.environ.get('UGKWP_CUDA_FAST_COMPILE') or 'min',
+            'cuda_fast_compile': os.environ.get('UGKWP_CUDA_FAST_COMPILE', 'unspecified'),
             'nvcc_prepend_flags': os.environ.get('NVCC_PREPEND_FLAGS', ''),
             'nvcc_append_flags': os.environ.get('NVCC_APPEND_FLAGS', '')}
 

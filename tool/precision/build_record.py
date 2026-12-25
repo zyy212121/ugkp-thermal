@@ -80,7 +80,7 @@ def main() -> None:
         record['cudaCommands'] = entries[1:]
     record.update(solver=args.binary.name, binarySHA256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
                   cudaArch=args.arch, speciesCount=args.species, cudaCompiler=version(args.nvcc),
-                  cudaFastCompile=os.environ.get('UGKWP_CUDA_FAST_COMPILE') or 'min',
+                  cudaFastCompile=os.environ.get('UGKWP_CUDA_FAST_COMPILE', 'unspecified'),
                   buildEnvironment={name: os.environ[name] for name in (
                       'WM_OPTIONS', 'WM_PROJECT_VERSION', 'WM_CXX', 'CXX', 'CUDA_HOME',
                       'NVCC_PREPEND_FLAGS', 'NVCC_APPEND_FLAGS', 'GAS_UGKP_FMAD',
