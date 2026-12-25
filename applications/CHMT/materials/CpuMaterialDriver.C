@@ -36,12 +36,34 @@
 #include <algorithm>
 #include <stdexcept>
 namespace chmt { namespace {
-void materialWarning(const HostState& state,ugkp::diagnostics::Code code,const char* message,Real observed,Real reference=0) {
+using EnergyTotal=std::conditional_t<std::is_same_v<EnergyReal,double>,long double,EnergyReal>;
+
+EnergyTotal energyAdd(EnergyTotal a,EnergyTotal b){
+    if constexpr(std::is_same_v<EnergyTotal,long double>)return hostAuditAdd(a,b);
+    return a+b;
+}
+EnergyReal energyNarrow(EnergyTotal a){
+    if constexpr(std::is_same_v<EnergyTotal,long double>)return hostAuditNarrow(a);
+    return EnergyReal(a);
+}
+EnergyTotal energySumValue(const ugkp::gpu::ScaledThermalSum& sum){
+    if constexpr(std::is_same_v<EnergyTotal,long double>)return sum.extended();
+    return sum.native();
+}
+EnergyTotal energyGlobalSum(EnergyTotal value,Foam::label comm){
+    if constexpr(std::is_same_v<EnergyTotal,long double>)return hostAuditGlobalSum(value,comm);
+    EnergyReal local=EnergyReal(value);
+    Foam::reduce(local,Foam::sumOp<EnergyReal>(),Foam::Pstream::msgType(),comm);
+    return local;
+}
+
+void materialWarning(const HostState& state,ugkp::diagnostics::Code code,const char* message,Real observed,Real reference=0,
+    std::int64_t cell=-1,std::uint32_t occurrences=1) {
     using namespace ugkp::diagnostics;
-    auto record=makeRecord(code,4101,4,0,EntityKind::None,-1,-1,observed,reference,observed,
+    auto record=makeRecord(code,4101,4,0,cell<0?EntityKind::None:EntityKind::Cell,cell,-1,observed,reference,observed,
         code==Code::ConservationResidual?Quantity::Conservation:Quantity::Accuracy);
     record.step=state.acceptedSteps;record.simulationTime=state.time;record.operationSequence=state.commitSequence+1;
-    Snapshot snapshot;snapshot.warnings.push_back({record,1,false});
+    Snapshot snapshot;snapshot.warnings.push_back({record,occurrences,false});
     snapshot.sources.push_back({4101,"applications/CHMT/materials/CpuMaterialDriver.C","materialWarning",__LINE__,message});
     dispatch(snapshot,makeFoamSink());
 }
@@ -79,7 +101,7 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
         report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;
     }
     auto& mesh=*workspace.mesh;auto& temperature=*workspace.temperature;
-    std::vector<MaterialCaloric> caloric(n);std::vector<Real> anchor(n),target(n);
+    std::vector<MaterialCaloric> caloric(n);std::vector<EnergyReal> anchor(n),target(n);
     std::vector<MaterialThermalInput> thermalInput;bool numerical=false;
     const std::vector<Real> nativeVolumes(mesh.V().begin(),mesh.V().end());
     Foam::dictionary solver;solver.add("solver",Foam::word("PCG"));solver.add("preconditioner",Foam::word("jacobi"));solver.add("tolerance",Foam::scalar(1e-12));solver.add("relTol",Foam::scalar(0));solver.add("maxIter",Foam::label(controls.linearMaxIterations));
@@ -99,7 +121,6 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
     bool startupDiagnosticsEmitted=false;
     for(int iteration=0;iteration<(controls.nonlinearMaxIterations);++iteration){Foam::scalarField previous(temperature.primitiveField());
 
-
         capacity.primitiveFieldRef()=Foam::scalar(0);conductivity.primitiveFieldRef()=Foam::scalar(0);source.primitiveFieldRef()=Foam::scalar(0);
         forAll(mesh.boundary(),patch){
             capacity.boundaryFieldRef()[patch]==Foam::scalar(0);
@@ -118,8 +139,7 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
             if(value.error){error=value.error==1?"nonpositive implicit caloric secant":"material mass/geometry incompatible during implicit solve";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;}
             capacity[c]=value.capacity;source[c]=value.source;conductivity[c]=value.conductivity;
 
-
-            if(!(startupDiagnosticsEmitted&&iteration==0)&&value.rawPorosity!=value.porosity){Real phi=value.rawPorosity;clipPhysicsMassFraction(p,phi,3824,static_cast<int>(c));}
+            if(!(startupDiagnosticsEmitted&&iteration==0)&&value.rawPorosity!=value.porosity){PhysicalReal phi=value.rawPorosity;clipPhysicsMassFraction(p,phi,3824,static_cast<int>(c));}
             next.solid[c].porosity=value.porosity;
         }
         if(!residentConvergence&&!deviceStartup){capacity.correctBoundaryConditions();conductivity.correctBoundaryConditions();temperature.correctBoundaryConditions();}
@@ -129,8 +149,6 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
             deviceFields.capacity,deviceFields.source,deviceFields.readyStream,deviceFields.conductivity,true,&conductivity,&faceK);
         residentConvergence=residentDiffusion.residentIteration();
         if(residentConvergence&&equation.configureResidentLocalSolve(solver)){
-
-
 
             equation.residentBoundaryFlux();
             if(preparedParent){
@@ -152,90 +170,84 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
         if(preparedParent){error.clear();return true;}
         if(deviceStartup){
 
-
-
             if(!publishResidentMaterialConductionInput(thermal,thermalInput,error))return false;
             for(std::size_t c=0;c<n;++c){const auto& input=thermalInput[c];
                 caloric[c]=input.caloric;anchor[c]=input.anchor;target[c]=input.target;temperature[c]=input.anchor;}
             deviceStartup=false;residentConvergence=false;--iteration;continue;
         }
 
-
-
-
-        long double initialEnergy=0,inventoryRoundoff=0;
-        const Real epsilonScale=64*std::numeric_limits<Real>::epsilon();
+        EnergyTotal initialEnergy=0,inventoryRoundoff=0;
+        const EnergyReal epsilonScale=64*std::numeric_limits<EnergyReal>::epsilon();
         if(residentConvergence){
             const auto residual=equation.residentResidual();MaterialConductionAudit audit;
             if(!auditResidentMaterialConduction(thermal,residentDiffusion.deviceSolution(),nullptr,residual,nullptr,externalBoundary,dt,
                 residentDiffusion.deviceValues().readyStream,audit,error))return false;
             if(audit.coefficientError){error=audit.coefficientError==1?"nonpositive implicit caloric secant":"material mass/geometry incompatible during implicit solve";
                 report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;}
-            initialEnergy=hostAuditGlobalSum(audit.residualEnergy.extended(),mesh.comm());
-            inventoryRoundoff=hostAuditGlobalSum(static_cast<long double>(epsilonScale)*audit.inventory.extended(),mesh.comm());
+            initialEnergy=energyGlobalSum(energySumValue(audit.residualEnergy),mesh.comm());
+            inventoryRoundoff=energyGlobalSum(static_cast<EnergyTotal>(epsilonScale)*energySumValue(audit.inventory),mesh.comm());
         }else{
-            const Foam::tmp<Foam::scalarField> powerResidual=equation.residual();Real powerScale=0;
-            for(const Real value:powerResidual())powerScale=maxValue(powerScale,absValue(value));
-            Foam::reduce(powerScale,Foam::maxOp<Real>(),Foam::Pstream::msgType(),mesh.comm());Real scaledPower=0;
-            if(powerScale>0)for(const Real value:powerResidual())scaledPower+=absValue(value)/powerScale;
-            Foam::reduce(scaledPower,Foam::sumOp<Real>(),Foam::Pstream::msgType(),mesh.comm());
-            for(std::size_t c=0;c<n;++c)inventoryRoundoff=hostAuditAdd(inventoryRoundoff,
-                static_cast<long double>(epsilonScale)*absValue(target[c])+static_cast<long double>(epsilonScale)*absValue(caloric[c].energy<false>(temperature[c])));
-            inventoryRoundoff=hostAuditGlobalSum(inventoryRoundoff,mesh.comm());initialEnergy=static_cast<long double>(dt)*powerScale*scaledPower;
+            const Foam::tmp<Foam::scalarField> powerResidual=equation.residual();EnergyReal powerScale=0;
+            for(const EnergyReal value:powerResidual())powerScale=std::fmax(powerScale,std::fabs(value));
+            Foam::reduce(powerScale,Foam::maxOp<EnergyReal>(),Foam::Pstream::msgType(),mesh.comm());EnergyReal scaledPower=0;
+            if(powerScale>0)for(const EnergyReal value:powerResidual())scaledPower+=std::fabs(value)/powerScale;
+            Foam::reduce(scaledPower,Foam::sumOp<EnergyReal>(),Foam::Pstream::msgType(),mesh.comm());
+            for(std::size_t c=0;c<n;++c)inventoryRoundoff=energyAdd(inventoryRoundoff,
+                static_cast<EnergyTotal>(epsilonScale)*std::fabs(target[c])+static_cast<EnergyTotal>(epsilonScale)*std::fabs(caloric[c].energy<false>(temperature[c])));
+            inventoryRoundoff=energyGlobalSum(inventoryRoundoff,mesh.comm());initialEnergy=static_cast<EnergyTotal>(dt)*powerScale*scaledPower;
         }
-        const long double linearEnergyTolerance=controls.energyAbsoluteTolerance
-            +controls.energyRelativeTolerance*std::max(1.L,initialEnergy)+inventoryRoundoff;
+        const EnergyTotal linearEnergyTolerance=EnergyReal(controls.energyAbsoluteTolerance)
+            +EnergyReal(controls.energyRelativeTolerance)*std::max(EnergyTotal(1),initialEnergy)+inventoryRoundoff;
 
-
-        const Real relativeLinearTarget=initialEnergy>0
-            ?static_cast<Real>(std::min(1.L,(linearEnergyTolerance/initialEnergy)*controls.linearEnergyBudgetFraction)):1;
-        solver.set("tolerance",std::numeric_limits<Foam::scalar>::min());
+        const EnergyReal relativeLinearTarget=initialEnergy>0
+            ?static_cast<EnergyReal>(std::min(EnergyTotal(1),(linearEnergyTolerance/initialEnergy)*EnergyReal(controls.linearEnergyBudgetFraction))):1;
+        solver.set("tolerance",std::numeric_limits<EnergyReal>::min());
         solver.set("relTol",minValue(1,relativeLinearTarget));
         const Foam::solverPerformance linear=equation.solve(solver,!residentConvergence);
         if(!finite(linear.finalResidual())){error="nonfinite OpenFOAM implicit material sparse residual";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;}
-        if(!linear.converged()||linear.singular())materialWarning(next,ugkp::diagnostics::Code::AccuracyResidual,"implicit material sparse residual",linear.finalResidual(),linear.initialResidual()*minValue(1,relativeLinearTarget));
-        Real change=0;long double boundary=0,stableChange=0,inventoryScale=0;
+        if(!linear.converged()||linear.singular())materialWarning(next,ugkp::diagnostics::Code::AccuracyResidual,"implicit material sparse residual",linear.finalResidual(),PhysicalReal(linear.initialResidual())*minValue(PhysicalReal(1),relativeLinearTarget));
+        EnergyReal change=0;EnergyTotal boundary=0,stableChange=0,inventoryScale=0;
         if(residentConvergence){
             residentDiffusion.refreshBoundaryTemperature();const auto flux=equation.residentBoundaryFlux();MaterialConductionAudit audit;
             if(!auditResidentMaterialConduction(thermal,residentDiffusion.deviceSolution(),residentDiffusion.devicePreviousSolution(),nullptr,flux,
                 externalBoundary,dt,residentDiffusion.deviceValues().readyStream,audit,error))return false;
             if(audit.invalidCell>=0){using namespace ugkp::diagnostics;
-                const Real T=audit.invalidTemperature;recordFatal(p.diagnostics,makeRecord(!finite(T)?Code::NonFinite:Code::NegativeTemperature,
+                const EnergyReal T=audit.invalidTemperature;recordFatal(p.diagnostics,makeRecord(!finite(T)?Code::NonFinite:Code::NegativeTemperature,
                     4103,4,0,EntityKind::Cell,audit.invalidCell,-1,T,0,0,Quantity::Temperature));
                 error="nonfinite or nonpositive implicit material temperature";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;}
-            boundary=audit.boundaryEnergy.extended();stableChange=audit.stableChange.extended();inventoryScale=audit.inventory.extended();change=audit.change;
+            boundary=energySumValue(audit.boundaryEnergy);stableChange=energySumValue(audit.stableChange);inventoryScale=energySumValue(audit.inventory);change=audit.change;
         }else{
             temperature.correctBoundaryConditions();const auto flux=equation.boundaryFlux();
-        forAll(flux,patch)if(!mesh.boundary()[patch].coupled())forAll(flux[patch],f)boundary=hostAuditAdd(boundary,static_cast<long double>(dt)*flux[patch][f]);
-        for(std::size_t c=0;c<n;++c){const Real T=temperature[c];if(!finite(T)||T<=0){
+        forAll(flux,patch)if(!mesh.boundary()[patch].coupled())forAll(flux[patch],f)boundary=energyAdd(boundary,static_cast<EnergyTotal>(dt)*EnergyReal(flux[patch][f]));
+        for(std::size_t c=0;c<n;++c){const EnergyReal T=temperature[c];if(!finite(T)||T<=0){
                 using namespace ugkp::diagnostics;
                 recordFatal(p.diagnostics,makeRecord(!finite(T)?Code::NonFinite:Code::NegativeTemperature,4103,4,0,EntityKind::Cell,c,-1,T,0,0,Quantity::Temperature));
                 error="nonfinite or nonpositive implicit material temperature";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;}
-            stableChange=hostAuditAdd(stableChange,static_cast<long double>(caloric[c].secant<false>(T,anchor[c]))*(T-anchor[c])
-                -(static_cast<long double>(target[c])-caloric[c].energy<false>(anchor[c])));
-            inventoryScale=hostAuditAdd(inventoryScale,static_cast<long double>(absValue(target[c]))+absValue(caloric[c].energy<false>(T)));change=maxValue(change,absValue(T-previous[c])/maxValue(1,maxValue(absValue(T),absValue(previous[c]))));}
+            stableChange=energyAdd(stableChange,static_cast<EnergyTotal>(caloric[c].secant<false>(T,anchor[c]))*(T-anchor[c])
+                -(static_cast<EnergyTotal>(target[c])-caloric[c].energy<false>(anchor[c])));
+            inventoryScale=energyAdd(inventoryScale,static_cast<EnergyTotal>(std::fabs(target[c]))+std::fabs(caloric[c].energy<false>(T)));change=std::fmax(change,std::fabs(T-EnergyReal(previous[c]))/std::fmax(EnergyReal(1),std::fmax(std::fabs(T),std::fabs(previous[c]))));}
         }
 
-        const long double globalChangeEnergy=hostAuditGlobalSum(stableChange,mesh.comm());
-        boundary=hostAuditGlobalSum(boundary,mesh.comm());
-        Foam::reduce(change,Foam::maxOp<Real>(),Foam::Pstream::msgType(),mesh.comm());
-        const Real residual=hostAuditNarrow(hostAuditAdd(globalChangeEnergy,boundary));
-        const long double scale=std::max(1.L,std::max(std::abs(globalChangeEnergy),std::abs(boundary)));
-        const long double roundoff=64*std::numeric_limits<Real>::epsilon()*inventoryScale;
-        const long double globalRoundoff=hostAuditGlobalSum(roundoff,mesh.comm());
+        const EnergyTotal globalChangeEnergy=energyGlobalSum(stableChange,mesh.comm());
+        boundary=energyGlobalSum(boundary,mesh.comm());
+        Foam::reduce(change,Foam::maxOp<EnergyReal>(),Foam::Pstream::msgType(),mesh.comm());
+        const EnergyReal residual=energyNarrow(energyAdd(globalChangeEnergy,boundary));
+        const EnergyTotal scale=std::max(EnergyTotal(1),std::max(std::abs(globalChangeEnergy),std::abs(boundary)));
+        const EnergyTotal roundoff=64*std::numeric_limits<EnergyReal>::epsilon()*inventoryScale;
+        const EnergyTotal globalRoundoff=energyGlobalSum(roundoff,mesh.comm());
         if(!finite(change)){
             using namespace ugkp::diagnostics;
             recordFatal(p.diagnostics,makeRecord(Code::NonFinite,4104,4,0,EntityKind::None,-1,-1,change));
             error="nonfinite implicit material residual";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;
         }
-        const Real energyTolerance=hostAuditNarrow(hostAuditAdd(controls.energyAbsoluteTolerance+controls.energyRelativeTolerance*scale,globalRoundoff));
+        const EnergyReal energyTolerance=energyNarrow(energyAdd(EnergyReal(controls.energyAbsoluteTolerance)+EnergyReal(controls.energyRelativeTolerance)*scale,globalRoundoff));
         const bool energyConverged=finite(residual)&&absValue(residual)<=energyTolerance;
         const bool stalled=change==0&&linear.nIterations()==0;
-        if((change<=controls.nonlinearRelativeTolerance&&energyConverged)
+        if((change<=EnergyReal(controls.nonlinearRelativeTolerance)&&energyConverged)
             ||stalled||iteration+1==controls.nonlinearMaxIterations){
             if(stalled&&!energyConverged)materialWarning(next,ugkp::diagnostics::Code::AccuracyResidual,
                 "implicit material iteration stagnated above energy goal",residual,energyTolerance);
-            if(change>controls.nonlinearRelativeTolerance)materialWarning(next,ugkp::diagnostics::Code::AccuracyResidual,"implicit material nonlinear residual",change,controls.nonlinearRelativeTolerance);
+            if(change>EnergyReal(controls.nonlinearRelativeTolerance))materialWarning(next,ugkp::diagnostics::Code::AccuracyResidual,"implicit material nonlinear residual",change,controls.nonlinearRelativeTolerance);
             if(!finite(residual)||absValue(residual)>energyTolerance)materialWarning(next,ugkp::diagnostics::Code::ConservationResidual,"implicit material energy balance",residual,energyTolerance);
             if(residentConvergence)equation.publishSolution();
             const std::vector<Real> endpoint(temperature.primitiveField().begin(),temperature.primitiveField().end());
@@ -247,12 +259,11 @@ bool nativeConduction(Foam::fvMesh& acceptedMesh,const HostState& old,HostState&
     error="OpenFOAM material caloric nonlinear iteration failed";report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;return false;
 }
 
-
 std::vector<SurfaceFront> dryGeometryAux(const HostState& state){
     auto aux=state.surfaceFront;aux.resize(state.surface.area.size());
     for(std::size_t f=0;f<aux.size();++f){
-        aux[f].area=state.surface.area[f];aux[f].normal=state.surface.normal[f];
-        aux[f].baseVelocity=state.surface.baseVelocity.empty()?Vec3{}:state.surface.baseVelocity[f];
+        aux[f].area=state.surface.area[f];aux[f].normal=toPhysical(state.surface.normal[f]);
+        aux[f].baseVelocity=state.surface.baseVelocity.empty()?PhysicalVec3{}:state.surface.baseVelocity[f];
     }
     return aux;
 }
@@ -308,7 +319,7 @@ struct CpuMaterialDriver::Implementation {
             if(!wall->prepareGeometry(state.gasMesh,state.surface.gasFace,error,config,p.diagnostics))return false;
             std::vector<GasWallMatchingSample> fresh;
             if(!recorded){if(!wall->sample(state,p,fresh,error))return false;recorded=&fresh;}
-            ugkwp::GasMechanismView<Real,Ns> view;
+            ugkwp::GasMechanismView<PhysicalReal,Ns> view;
             if(p.gasMode==ugkwp::GasMode::MixtureChemistry){
                 view=mechanism.mechanismView<Ns>();}
             if(!wall->contexts(*recorded,view,p.wallModel,contexts,error,&surfaceNumericalFailure)){
@@ -394,7 +405,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
     const bool completeResident=residentHistory&&residentHistory->interval&&residentHistory->surface
         &&residentHistory->frames==history.records().size()&&residentHistory->faces==base.surface.area.size();
 
-
     const bool parentComputed=data_->parentPrepared;
     try {
 
@@ -423,8 +433,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         MaterialGeometryInventory geometryInventory(base,history,!localDeviceWindow);
         HostState state=base;state.surfaceFront=dryGeometryAux(base);
 
-
-
         state.solid.clear();
         const bool staticGeometry=p.meshMotion.policy==MeshMotionPolicy::Static;
         HostState trial;
@@ -447,8 +455,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         MaterialSourceAudit sourceAudit(history,controls.driveSourceDiagnosticSamples);
         accumulated.sourceAuditPopulation=sourceAudit.population();
         WindowTime elapsed{};const WindowTime windowEnd=intervalDuration(window);
-
-
 
         bool conductionInParent=false,endpointInParent=false;CpuSurfaceResult deviceEndpoint;
         if(localDeviceWindow){
@@ -482,7 +488,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
             std::vector<MaterialLocalAudit> observations;
             if(!collectResidentMaterialLocalAudit(*data_->gpu,observations,error))return false;
 
-
             if(!data_->appendAuditKnots(state,p,history,observations,program,error)){
                 report=accumulated;report.failureOrigin=MaterialFailureOrigin::SurfaceNumerical;return false;
             }
@@ -502,7 +507,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
             if(accumulated.materialSteps==std::numeric_limits<std::uint64_t>::max()){error="CPU material substep counter overflow";return false;}
             Real dt=std::min(boundedWindowDuration(windowEnd,elapsed),controls.maxSubstep>0?controls.maxSubstep:interval);
 
-
             const GasIntervalRecord* driveRecord=driveCursor.at(elapsed);
             if(!driveRecord){error="CPU material driving history exhausted";return false;}
             WindowTime boundedEnd=elapsed+dt;
@@ -518,13 +522,12 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
             const auto& bulk=state.surface.area.empty()?emptyBulk:driveRecord->gasTrace;
 
             WallKnot beginning;CpuSurfaceResult surface;MaterialTransportResult transport;
-            std::vector<ExchangePacket> packets;std::vector<Real> radiation;IntervalSliceMetadata selectedSlice;
+            std::vector<ExchangePacket> packets;std::vector<EnergyReal> radiation;IntervalSliceMetadata selectedSlice;
             std::vector<SolidQ> cumulativeDonor;
             std::vector<Real> sideVolume;
             std::vector<Real> solidSweep,gasSweep;IntervalCursor trialCursor=cursor;
             bool accepted=false;WindowTime trialElapsed;
             MaterialFailureOrigin lastFailure=MaterialFailureOrigin::None;
-
 
             bool transportNumerical=false;
             if(!evaluateResidentMaterialTransport(*data_->gpu,state.solidMesh,{},dt,controls.transportCfl,transport.dtLimit,error,transportNumerical)) {
@@ -583,14 +586,11 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                 }
                 bool stageSweepsReady=p.meshMotion.policy!=MeshMotionPolicy::CoupledRecession;
 
-
-
                 const HostState& evaluation=state;
                 std::vector<SurfaceFront> aux;std::vector<Real> target;
                 sideVolume.assign(state.surface.area.size(),0);
                 if(!reuse.takeSurface(elapsed,dt,sideVolume,surface)
                     &&!data_->evaluate(evaluation,p,bulk,driveRecord->gasGradient,true,false,dt,window.identity.sequence,surface,error,&sideVolume,&driveRecord->gasWallMatching,&driveRecord->gasAcceptedWall.values())){lastFailure=data_->surfaceNumericalFailure?MaterialFailureOrigin::SurfaceNumerical:MaterialFailureOrigin::None;if(data_->terminalWallFailure){report.recoverable=false;return false;}break;}
-
 
                 target.assign(state.surface.area.size(),0);
                 for(const auto& packet:packets)if(packet.kind==ExchangeKind::GasSolid){
@@ -608,9 +608,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                 for(std::size_t f=0;f<aux.size();++f)if(state.surface.gasFace[f]>=0){const int sf=state.surface.solidFace[f];const Real as=sf>=0?mag(state.solidMesh.areaVectors[sf]):0;
                     aux[f]=materialRecessionFront(state.surfaceFront[f],target[f],as,dt);}
                 if(!error.empty())break;
-
-
-
 
                 if(p.meshMotion.policy==MeshMotionPolicy::CoupledRecession&&!target.empty()
                     &&(!executedProgram||trialElapsed==windowEnd)){SweepConstraintReport motion;
@@ -645,7 +642,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                 std::vector<std::size_t> variationRecords;
                 sourceAudit.samplesInside(elapsed,trialElapsed,variationRecords);
 
-
                 const std::size_t recordsPerBatch=data_->historyBatchSize(state.surface.area.size());
                 for(std::size_t begin=0;begin<variationRecords.size();begin+=recordsPerBatch){
                     const std::size_t end=std::min(variationRecords.size(),begin+recordsPerBatch);
@@ -658,21 +654,19 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
                     }
                     for(const auto& response:responses){
                         ++accumulated.sourceAuditSamples;
-                        Real fraction=0;
+                        PhysicalReal fraction=0;
                         for(std::size_t f=0;f<surface.physics.size();++f){if(state.surface.gasFace[f]<0)continue;
-                            const auto& a=surface.physics[f];const auto& b=response.physics[f];const Real scale=state.surface.area[f]*dt;
-                            const int cell=state.surface.solidCell[f];Real solidDonor=0;
+                            const auto& a=surface.physics[f];const auto& b=response.physics[f];const PhysicalReal scale=PhysicalReal(state.surface.area[f])*PhysicalReal(dt);
+                            const int cell=state.surface.solidCell[f];PhysicalReal solidDonor=0;
                             if(cell>=0)for(int c=0;c<Nc;++c)solidDonor+=geometryInventory.at(cell).condensed[c];
-                            for(int species=0;species<Ns;++species){const Real donor=solidDonor;
+                            for(int species=0;species<Ns;++species){const PhysicalReal donor=solidDonor;
                                 fraction=maxValue(fraction,scale*absValue(a.gasSpecies[species]-b.gasSpecies[species])/maxValue(p.tolerances.absoluteMass,donor));
                                 if(cell>=0)fraction=maxValue(fraction,scale*absValue(a.poreSpecies[species]-b.poreSpecies[species])/maxValue(p.tolerances.absoluteMass,geometryInventory.at(cell).pore[species]));}
                         }
-                        if(fraction>controls.driveSourceFraction)materialWarning(state,ugkp::diagnostics::Code::AccuracyResidual,"material source variation",fraction,controls.driveSourceFraction);
+                        if(fraction>PhysicalReal(controls.driveSourceFraction))materialWarning(state,ugkp::diagnostics::Code::AccuracyResidual,"material source variation",fraction,controls.driveSourceFraction);
                     }
                 }
                 if(!error.empty())break;
-
-
 
                 if(std::any_of(solidSweep.begin(),solidSweep.end(),[](Real swept){return swept!=0;})){
                 bool numerical=false;if(!evaluateResidentMaterialTransport(*data_->gpu,state.solidMesh,solidSweep,dt,controls.transportCfl,transport.dtLimit,error,numerical)){
@@ -735,8 +729,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
             if(!accepted){if(error.empty())error="CPU material single-pass operation failed";report=accumulated;report.failureOrigin=lastFailure;return false;}
         }
 
-
-
         if(!conductionInParent&&!state.solidMesh.volumes.empty()){
             if(p.diagnostics)ugkp::diagnostics::beginOperation(*p.diagnostics,window.identity.sequence,base.acceptedSteps,state.time);
             if(!data_->conduction)data_->conduction.reset(new ugkp::gpu::SparseConjugateGradient);
@@ -747,8 +739,6 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         if(samePoints(state.gasMesh,geometryEndpoint.gasMesh)&&samePoints(state.solidMesh,geometryEndpoint.solidMesh)){
             state.gasMesh=geometryEndpoint.gasMesh;state.solidMesh=geometryEndpoint.solidMesh;state.gasStages=geometryEndpoint.gasStages;state.solidStages=geometryEndpoint.solidStages;
             if(executedProgram&&p.meshMotion.policy==MeshMotionPolicy::CoupledRecession&&!base.surface.solidFace.empty()){
-
-
 
                 if((executedProgram->knots.size()<2||executedProgram->knots.front().time!=window.begin||executedProgram->knots.back().time!=window.end)){report.failureOrigin=MaterialFailureOrigin::OwnerNumerical;error="executed material remainder trajectory interval mismatch";return false;}
                 {
@@ -775,22 +765,20 @@ bool CpuMaterialDriver::advanceCandidateImpl(const HostState& base,const HostSta
         }
         state.particleSourceFaces=geometryEndpoint.particleSourceFaces;
         state.particleSourceResidualMass=geometryEndpoint.particleSourceResidualMass;
+        state.particleSampling=geometryEndpoint.particleSampling;
         state.gas=geometryEndpoint.gas;state.sst=geometryEndpoint.sst;state.particles=geometryEndpoint.particles;state.gasTemperature=geometryEndpoint.gasTemperature;
         state.rejectedSteps=geometryEndpoint.rejectedSteps;state.gasVoidFraction=geometryEndpoint.gasVoidFraction;state.gasStages=geometryEndpoint.gasStages;
         state.gasMesh.boundaryPrimitive=geometryEndpoint.gasMesh.boundaryPrimitive;state.gasMesh.thermalBoundary=geometryEndpoint.gasMesh.thermalBoundary;state.gasMesh.boundarySst=geometryEndpoint.gasMesh.boundarySst;
         state.time=window.end;program.donorPlan=accumulated.donorPlan;
             if(!program.knots.empty()){const auto last=history.readRecord(history.records().size()-1);CpuSurfaceResult endpointSurface;
 
-
             if(endpointInParent)endpointSurface=std::move(deviceEndpoint);
             else if(!data_->evaluate(state,p,last.gasTrace,last.gasGradient,false,false,interval,window.identity.sequence,endpointSurface,error,nullptr,&last.gasWallMatching,&last.gasAcceptedWall.values())){report=accumulated;report.failureOrigin=data_->surfaceNumericalFailure?MaterialFailureOrigin::SurfaceNumerical:MaterialFailureOrigin::None;report.recoverable=false;return false;}
             program.knots.back().faces=endpointSurface.wall;
 
-
             for(std::size_t f=0;f<program.knots.back().faces.size();++f)program.knots.back().faces[f].primaryKind=(streamWallProgram?initialProgramKnot:program.knots.front()).faces[f].primaryKind;
         }
         if(streamWallProgram){
-
 
             if(!accumulateWallProgramSegment(*executedProgram,program,p.tolerances,accumulated.wallComparison,error)){
                 report=accumulated;report.failureOrigin=MaterialFailureOrigin::OwnerNumerical;return false;

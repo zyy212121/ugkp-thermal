@@ -2,6 +2,7 @@
 
 #include "../gasTransport/GasStateView.H"
 #include "../gasTransport/GasPseudoTime.H"
+#include "../gasTransport/GasPoreGeometry.H"
 #include "../gasTransport/GasCapabilities.H"
 #include "../gasTransport/GasGeometryValidation.H"
 #include "../chemistry/LocalStiffIntegrator.H"
@@ -46,7 +47,6 @@ UGKWP_GAS_HD inline ChemistryStatus recordFailure
         const Code linearCode=!gasFinite(linear.value)?Code::NonFinite:
             (zero?Code::ZeroDenominator:Code::InvalidPhysicalState);
 
-
         record=makeRecord(linearCode,2207,22,0,EntityKind::Cell,cell,linear.row,
             linear.value,linear.column,linear.value,Quantity::LinearSystem);
         record.metadata=static_cast<std::uint32_t>(linear.quantity);
@@ -64,17 +64,6 @@ UGKWP_GAS_HD inline ChemistryStatus recordFailure
 
 }
 
-
-
-
-
-
-
-
-
-
-
-
 template<class GasState, class Time>
 UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
 (
@@ -90,7 +79,6 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
     ChemistryStatus status;
     if constexpr (GasStateTraits<GasState>::speciesCount == 0)
     {
-
 
         if(evaluated)*evaluated=true;
         return status;
@@ -125,52 +113,57 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
             return gasChemistryAdapterDetail::recordFailure(state, cell, status);
         }
 
-
         const Time interval = chemicalInterval;
-        if (!gasFinite(interval) || interval < Time(0)
-            || !gasFinite(stageVolume) || stageVolume == StorageReal(0))
+        const bool badInterval=!gasFinite(interval)||interval<Time(0);
+        if (badInterval || !gasFinite(stageVolume) || stageVolume<=StorageReal(0))
         {
-            status.code = ChemistryCode::NonFiniteInput;
-            const bool badInterval=!gasFinite(interval)||interval<Time(0);
-            recordFatal(state.diagnostics,makeRecord(badInterval?(gasFinite(interval)?Code::InvalidPhysicalState:Code::NonFinite):(stageVolume==StorageReal(0)?Code::ZeroDenominator:Code::NonFinite),2203,22,0,EntityKind::Cell,cell,-1,badInterval?interval:stageVolume,0,0,badInterval?Quantity::Unspecified:Quantity::Denominator));
+            const Real v=badInterval ? Real(interval) : Real(stageVolume);
+            status.code = !gasFinite(v)?ChemistryCode::NonFiniteInput:ChemistryCode::InvalidComposition;
+            recordFatal(state.diagnostics,makeRecord(!gasFinite(v)?Code::NonFinite:
+                (v==Real(0)?Code::ZeroDenominator:Code::InvalidPhysicalState),2203,22,0,
+                EntityKind::Cell,cell,-1,v,0,0,badInterval?Quantity::Unspecified:Quantity::Denominator));
             return status;
         }
-        const Real density = state.rho[cell];
-
-        if(!gasFinite(density) || density==Real(0))
+        const Real density=state.rho[cell];
+        if (!gasFinite(density) || density<=Real(0))
         {
-            recordFatal(state.diagnostics,makeRecord(density==Real(0)?Code::ZeroDenominator:Code::NonFinite,10031,22,0,EntityKind::Cell,cell,-1,density,0,0,Quantity::Density));
-            status.code=ChemistryCode::NonFiniteInput;return status;
+            recordFatal(state.diagnostics,makeRecord(!gasFinite(density)?Code::NonFinite:
+                (density==Real(0)?Code::ZeroDenominator:Code::InvalidPhysicalState),10031,22,0,
+                EntityKind::Cell,cell,-1,density,0,0,Quantity::Density));
+            status.code=ChemistryCode::InvalidComposition;
+            return status;
         }
-        ClosedReactorInput<Real, Ns> input;
-        input.totalMass = density*stageVolume;
-        input.volume = stageVolume;
-        Real densitySum = Real(0);
-        for (int s = 0; s < Ns; ++s)
+        ClosedReactorInput<Real,Ns> input;
+        input.totalMass=density*stageVolume;
+        input.volume=stageVolume;
+        Real densitySum=0;
+        for(int k=0;k<Ns;++k)
         {
-            const Real partialDensity = species.rho[s*state.nCells + cell];
-            if (!gasFinite(partialDensity))
+            const Real q=species.rho[k*state.nCells+cell];
+            if (!gasFinite(q) || q<Real(0))
             {
-                recordFatal(state.diagnostics,makeRecord(Code::NonFinite,2205,22,0,EntityKind::Cell,cell,s,partialDensity,0,0,Quantity::MassFraction));
-                status.code = ChemistryCode::InvalidComposition;return status;
+                recordFatal(state.diagnostics,makeRecord(!gasFinite(q)?Code::NonFinite:Code::InvalidPhysicalState,
+                    2205,22,0,EntityKind::Cell,cell,k,q,density,q,Quantity::Density));
+                status.code=ChemistryCode::InvalidComposition;
+                return status;
             }
-            const Real y=partialDensity/density;
-            if(!gasFinite(y)){
-                recordFatal(state.diagnostics,makeRecord(Code::NonFinite,10032,22,0,EntityKind::Cell,cell,s,y,0,0,Quantity::MassFraction));
-                status.code=ChemistryCode::NonFiniteInput;return status;
-            }
-            const Real clipped=gasThermoDetail::maxValue(Real(0),gasThermoDetail::minValue(Real(1),y));
-            if(y!=clipped)recordWarning(state.diagnostics,makeRecord(Code::FiniteYClip,10033,22,0,EntityKind::Cell,cell,s,y,0,clipped,Quantity::MassFraction));
-            densitySum += partialDensity;
-            input.speciesMass[s] = (clipped!=y?clipped*density:partialDensity)*stageVolume;
+            densitySum+=q;
+            input.speciesMass[k]=q*stageVolume;
         }
-        const Real inputDensityDefect = densitySum - density;
+        const Real tolerance=Real(species.densityClosureTolerance)*density;
+        if (!gasFinite(densitySum) || !gasFinite(tolerance) || tolerance<Real(0)
+            || gasThermoDetail::absValue(densitySum-density)>tolerance)
+        {
+            recordFatal(state.diagnostics,makeRecord(Code::InvalidPhysicalState,10038,22,0,
+                EntityKind::Cell,cell,-1,densitySum,density,densitySum,Quantity::Conservation));
+            status.code=ChemistryCode::InvalidComposition;
+            return status;
+        }
         const Real ux = Real(state.rhoUx[cell])/density;
         const Real uy = Real(state.rhoUy[cell])/density;
         const Real uz = Real(state.rhoUz[cell])/density;
         const Real kineticDensity = Real(0.5)*density*(ux*ux + uy*uy + uz*uz);
         input.internalEnergy = (state.rhoE[cell] - kineticDensity)*stageVolume;
-
 
         if (!gasFinite(ux) || !gasFinite(uy) || !gasFinite(uz)
             || !gasFinite(input.internalEnergy))
@@ -183,7 +176,6 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
         }
 
         ClosedReactorResult<Real, Ns> result;
-        const ChemistryStatus inputDiagnostic=status;
         bool reactorAvailable=false;
         status = advanceClosedReactor
         (
@@ -195,49 +187,58 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
             (
                 state, cell, status
             );
-        gasChemistryDetail::retainDiagnostic(status,inputDiagnostic);
-
-
-
-        StorageReal candidateDensity[Ns];
-        densitySum = Real(0);
-        for (int s = 0; s < Ns; ++s)
+        if (interval!=Time(0))
         {
-            candidateDensity[s] = interval == Time(0)
-                ? species.rho[s*state.nCells + cell]
-                : result.speciesMass[s]/stageVolume;
-            if (!gasFinite(candidateDensity[s]))
+            StorageReal candidate[Ns];
+            Real sum=0,activeBefore=0,activeAfter=0,largest=-1;
+            int carrier=-1,changed=0;
+            for(int k=0;k<Ns;++k)
             {
-                recordFatal(state.diagnostics,makeRecord(Code::NonFinite,2206,22,0,EntityKind::Cell,cell,s,candidateDensity[s],0,0,Quantity::MassFraction));
-                status.code=ChemistryCode::NonFiniteInput;return status;
+                const StorageReal old=species.rho[k*state.nCells+cell];
+                const StorageReal q=result.speciesMass[k]==input.speciesMass[k]
+                    ?old:StorageReal(result.speciesMass[k]/stageVolume);
+                if (!gasFinite(q)||q<StorageReal(0))
+                {
+                    recordFatal(state.diagnostics,makeRecord(!gasFinite(q)?Code::NonFinite:Code::InvalidPhysicalState,
+                        2206,22,0,EntityKind::Cell,cell,k,q,density,q,Quantity::Density));
+                    status.code=ChemistryCode::InvalidComposition;
+                    return status;
+                }
+                candidate[k]=q;
+                sum+=q;
+                if (q!=old)
+                {
+                    ++changed;
+                    activeBefore+=old;
+                    activeAfter+=q;
+                    if (q>largest){carrier=k;largest=q;}
+                }
             }
-            const Real y=Real(candidateDensity[s])/density;
-            if(!gasFinite(y)){
-                recordFatal(state.diagnostics,makeRecord(Code::NonFinite,10035,22,0,EntityKind::Cell,cell,s,y,0,0,Quantity::MassFraction));
-                status.code=ChemistryCode::NonFiniteInput;return status;
+            if (!gasFinite(sum) || gasThermoDetail::absValue(sum-density)>tolerance
+                || gasThermoDetail::absValue(activeAfter-activeBefore)>tolerance)
+            {
+                recordFatal(state.diagnostics,makeRecord(Code::InvalidPhysicalState,2204,22,0,
+                    EntityKind::Cell,cell,-1,sum,density,sum,Quantity::Conservation));
+                status.code=ChemistryCode::InvalidComposition;
+                return status;
             }
-            const Real clipped=gasThermoDetail::maxValue(Real(0),gasThermoDetail::minValue(Real(1),y));
-            if(y!=clipped){
-                recordWarning(state.diagnostics,makeRecord(Code::FiniteYClip,10036,22,0,EntityKind::Cell,cell,s,y,0,clipped,Quantity::MassFraction));
-                candidateDensity[s]=StorageReal(clipped*density);
+            if(changed>1 && activeAfter!=activeBefore)
+            {
+                Real others=0;
+                for(int k=0;k<Ns;++k)
+                    if(k!=carrier && candidate[k]!=species.rho[k*state.nCells+cell])others+=candidate[k];
+                const StorageReal replacement=StorageReal(activeBefore-others);
+                if(!gasFinite(replacement)||replacement<StorageReal(0)
+                    ||gasThermoDetail::absValue(Real(replacement)-largest)>tolerance)
+                {
+                    recordFatal(state.diagnostics,makeRecord(Code::InvalidPhysicalState,10037,22,0,
+                        EntityKind::Cell,cell,carrier,replacement,largest,replacement,Quantity::Conservation));
+                    status.code=ChemistryCode::InvalidComposition;
+                    return status;
+                }
+                for(int k=0;k<Ns;++k)if(k==carrier)candidate[k]=replacement;
             }
-            densitySum += candidateDensity[s];
-            if(!gasFinite(densitySum)){
-                recordWarning(state.diagnostics,makeRecord(Code::ConservationResidual,10037,22,0,EntityKind::Cell,cell,s,densitySum,density,0,Quantity::Conservation));
-
-            }
-        }
-        const Real densityResidual=densitySum-density;
-        if(gasFinite(densityResidual) && gasThermoDetail::absValue(densityResidual)>species.densityClosureTolerance*gasThermoDetail::absValue(density))
-            recordWarning(state.diagnostics,makeRecord(Code::ConservationResidual,2204,22,0,EntityKind::Cell,cell,-1,densityResidual,species.densityClosureTolerance*gasThermoDetail::absValue(density),0,Quantity::Conservation));
-        if(!gasFinite(inputDensityDefect) || gasThermoDetail::absValue(inputDensityDefect)>species.densityClosureTolerance*gasThermoDetail::absValue(density))
-            recordWarning(state.diagnostics,makeRecord(Code::ConservationResidual,10038,22,0,EntityKind::Cell,cell,-1,inputDensityDefect,species.densityClosureTolerance*gasThermoDetail::absValue(density),inputDensityDefect,Quantity::Conservation));
-
-
-        if (interval != Time(0))
-        {
-            for (int s = 0; s < Ns; ++s)
-                species.rho[s*state.nCells + cell] = candidateDensity[s];
+            for(int k=0;k<Ns;++k)species.rho[k*state.nCells+cell]=candidate[k];
         }
         if(species.chemistryStatus)species.chemistryStatus[cell] = status;
         if(evaluated)*evaluated=true;
@@ -246,11 +247,9 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCell
     }
 }
 
-
-
-template<class GasState,class Time>
+template<class GasState,class Time,class Volumes>
 UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCellWithVolumes
-(GasState& state,int cell,Time interval,const GasChemistryStateReal<GasState>* volumes,
+(GasState& state,int cell,Time interval,Volumes volumes,
  bool nativeRefinement=false,bool* evaluated=nullptr) noexcept
 {
     if(evaluated)*evaluated=false;
@@ -266,7 +265,15 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCellWithVolumes
         }
         if(!volumes){ChemistryStatus status;status.code=ChemistryCode::InvalidModel;
             return gasChemistryAdapterDetail::recordFailure(state,cell,status);}
-        return advanceGasChemistryCell(state,cell,interval,volumes[cell],nativeRefinement,evaluated);
+        const auto aperture=gasCellAperture(state,cell);
+        if (!(aperture>0 && aperture<=1))
+        {
+            using namespace ugkp::diagnostics;
+            recordFatal(state.diagnostics,makeRecord(gasFinite(aperture)?Code::InvalidPhysicalState:Code::NonFinite,
+                10032,22,0,EntityKind::Cell,cell,-1,aperture,1,aperture,Quantity::Denominator));
+            ChemistryStatus status;status.code=ChemistryCode::InvalidComposition;return status;
+        }
+        return advanceGasChemistryCell(state,cell,interval,volumes[cell]*aperture,nativeRefinement,evaluated);
     }
 }
 
@@ -274,13 +281,12 @@ UGKWP_GAS_HD inline ChemistryStatus advanceGasChemistryCellWithVolumes
 
 #if defined(__CUDACC__)
 
-
-template<class GasState, class Time>
+template<class GasState, class Time,class Volumes>
 __global__ void advanceGasChemistryKernel
 (
     GasState* state,
     const Time chemicalInterval,
-    const ugkwp::GasChemistryStateReal<GasState>* stageVolumes,
+    const Volumes stageVolumes,
     const bool nativeRefinement=false
 )
 {
@@ -288,7 +294,6 @@ __global__ void advanceGasChemistryKernel
     if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
     const int cell = blockIdx.x*blockDim.x + threadIdx.x;
     if (cell >= state->nCells) return;
-
 
     const Time localInterval=ugkwp::gasCellTimeStep(*state,cell,chemicalInterval);
     ugkwp::advanceGasChemistryCellWithVolumes(*state, cell, localInterval, stageVolumes, nativeRefinement);

@@ -1,18 +1,18 @@
 #pragma once
 #include "GpuWallEnergySink.cuh"
+#include "periodicFaceFlux.cuh"
+#include "gasTransport/SpeciesBalance.H"
 #include "CompressibleSstWallFace.cuh"
+#include <limits>
 #include "gasTransport/GasPseudoTime.H"
+#include "../GpuOperatorContract.cuh"
 #include <cfloat>
 #include "gasStencilDiagnostics.cuh"
 #include "gasTransport/GasStateView.H"
-#include "gasTransport/GasConservativeWallAccess.H"
+#include "gasTransport/SpeciesDiffusion.H"
 #include "gasTransport/GasCapabilities.H"
 #include "gasTransport/MixtureThermo.H"
 #include "gasTransport/GasGeometryValidation.H"
-
-
-
-
 
 template<class GasState,class Scalar>
 __device__ void gasCellPhysicalDiagnostic(const GasState& s,int c,unsigned op,
@@ -24,7 +24,6 @@ __device__ void gasCellPhysicalDiagnostic(const GasState& s,int c,unsigned op,
         EntityKind::Cell,c,component,double(value),0,0,quantity);
     if(s.diagnostics)recordFatal(s.diagnostics,record);
     if(isWarning(code))return;
-
 
     const bool recorded=ugkwp::gasRecordCellFailure(s,c,code==Code::NonFinite
         ? ugkwp::GasTransportCode::NonFiniteState
@@ -68,8 +67,10 @@ __device__ void sstInternalRhoDiffusivities
        *(nuNei + ugkwp::sstAlphaOmega(s.sstF1[nei], s.sstCoefficients)*s.nut[nei]);
 }
 
-template<class GasState>
-__global__ void computeSstFaceFluxKernel(GasState* sp)
+#include "GasDiffusiveConductance.cuh"
+
+template<class GasState,bool PublishConductance=false>
+__global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nullptr)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
     GasState& s = *sp;
@@ -79,15 +80,6 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
         return;
     }
 
-    if constexpr(ugkwp::GasConservativeWallCapability<GasState>::value){
-        const auto&d=s.gasBoundaryLayerModel.conservative;
-        if(d.enabled&&d.faceSlot&&d.faceSlot[f]>=0&&d.active[d.faceSlot[f]]&&ugkwp::gasBoundaryLayerSlotReady(s,d.faceSlot[f])){
-            const auto&v=d.face[3*d.faceSlot[f]+d.faceIndex[f]];
-            s.sstPhiRhoK[f]=s.gasPhiRho[f]*v.kUpwind+v.orientation*v.diffusion[5];
-            s.sstPhiRhoOmega[f]=s.gasPhiRho[f]*v.omegaUpwind+v.orientation*v.diffusion[6];
-            return;
-        }
-    }
     if(!gasCoupledFaceStorageAvailable(s,f))
     {ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage);return;}
     if(f>=s.nInternalFaces && !isPeriodicFace(s,f))
@@ -107,9 +99,9 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
     if(!gasStencilFaceValid(s,own,f))return;
     const int nei = coupledFaceNeighbour(s, f);
     const int boundaryKind = nei >= 0 ? 0 : s.riemannBoundaryKind[f];
-    GPU_OPERATOR_REAL sstMappedNeiCx = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL sstMappedNeiCy = GPU_OPERATOR_R(0.0);
-    GPU_OPERATOR_REAL sstMappedNeiCz = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY sstMappedNeiCx = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY sstMappedNeiCy = GPU_OPERATOR_R(0.0);
+    GPU_OPERATOR_GEOMETRY sstMappedNeiCz = GPU_OPERATOR_R(0.0);
     if (nei >= 0)
     {
         periodicMappedCellCentre
@@ -142,6 +134,9 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
       ? ownerWeight*s.sstF1[own] + (GPU_OPERATOR_R(1.0) - ownerWeight)*s.sstF1[nei]
       : s.sstF1[own];
     const GPU_OPERATOR_REAL molecularViscosity = ugkwp::gasFaceMolecularViscosity(s,f,own,nei);
+    if constexpr(PublishConductance)
+        if(f<s.nInternalFaces)
+            edge[f]=gasDiffusiveConductance<false>(s,f,own,nei,molecularViscosity);
     GPU_OPERATOR_REAL nutFace = nei >= 0
       ? ownerWeight*s.nut[own] + (GPU_OPERATOR_R(1.0) - ownerWeight)*s.nut[nei]
       : s.nut[own];
@@ -150,10 +145,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
         nutFace = GPU_OPERATOR_R(0.0);
         if (ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
         {
-            const auto wall = evaluateCompressibleSstWallFace(s, f, own, molecularViscosity);
-            if (!wall.valid) return;
-            rhoFace = wall.density;
-            nutFace = wall.nut;
+            if (!sstWallMomentumFromGasFlux(s,f,own,molecularViscosity,rhoFace,nutFace)) return;
         }
         else
         {
@@ -182,12 +174,12 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
         const ugkptransport::SnGradGeometry geometry =
             ugkptransport::makeInternalSnGradGeometry
             (
-                ugkptransport::Vector3{s.Cx[own], s.Cy[own], s.Cz[own]},
-                ugkptransport::Vector3
+                ugkptransport::Vector3T<GPU_OPERATOR_GEOMETRY>{s.Cx[own], s.Cy[own], s.Cz[own]},
+                ugkptransport::Vector3T<GPU_OPERATOR_GEOMETRY>
                 {
                     sstMappedNeiCx, sstMappedNeiCy, sstMappedNeiCz
                 },
-                ugkptransport::Vector3
+                ugkptransport::Vector3T<GPU_OPERATOR_GEOMETRY>
                 {
                     s.Sfx[f]/area,
                     s.Sfy[f]/area,
@@ -254,8 +246,6 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
     if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
     {
 
-
-
         if(nei>=0&&ugkwp::gasBoundaryLayerEnabled(s)
             &&(ugkwp::gasBoundaryLayerOwnerSlot(s,own)>=0||ugkwp::gasBoundaryLayerOwnerSlot(s,nei)>=0)){
             const GPU_OPERATOR_REAL unit[3]={s.Sfx[f]/area,s.Sfy[f]/area,s.Sfz[f]/area};
@@ -276,9 +266,9 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
                 const auto& closure=s.gasBoundaryLayer.sst[slot];if(closure.kFluxCount<=0)continue;
                 const auto* n=closure.normal;
                 const GPU_OPERATOR_REAL alignment=unit[0]*n[0]+unit[1]*n[1]+unit[2]*n[2];
-                const GPU_OPERATOR_REAL cx=side==0?s.Cx[own]:sstMappedNeiCx,
+                const GPU_OPERATOR_GEOMETRY cx=side==0?s.Cx[own]:sstMappedNeiCx,
                     cy=side==0?s.Cy[own]:sstMappedNeiCy,cz=side==0?s.Cz[own]:sstMappedNeiCz;
-                const GPU_OPERATOR_REAL y=closure.ownerDistance+(s.faceCx[f]-cx)*n[0]+(s.faceCy[f]-cy)*n[1]+(s.faceCz[f]-cz)*n[2];
+                const auto y=closure.ownerDistance+GPU_OPERATOR_R(s.faceCx[f]-cx)*n[0]+GPU_OPERATOR_R(s.faceCy[f]-cy)*n[1]+GPU_OPERATOR_R(s.faceCz[f]-cz)*n[2];
                 const GPU_OPERATOR_REAL normalGrad=grad[0]*n[0]+grad[1]*n[1]+grad[2]*n[2];
                 correction+=(ugkwp::boundaryLayerSstFlux(closure,y)+rhoDk*normalGrad
                     -closure.normalMassFlux*kUpwind)*alignment*area;
@@ -299,34 +289,9 @@ __global__ void computeSstFaceFluxKernel(GasState* sp)
             {if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
             s.sstPhiRhoK[f]=ugkwp::gasBoundaryLayerWallKFlux(s,slot,s.gasPhiRho[f],s.k[own]);
 
-
             s.sstPhiRhoOmega[f]=GPU_OPERATOR_R(0.0);
         }
     }
-}
-
-template<class GasState>
-__global__ void enforcePeriodicSstFluxAntisymmetryKernel(GasState* sp)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    const int f = blockIdx.x*blockDim.x + threadIdx.x;
-    if (!isPeriodicFace(s, f))
-    {
-        return;
-    }
-    const int pair = s.facePeriodicPair[f];
-    if (f > pair)
-    {
-        return;
-    }
-    const GPU_OPERATOR_REAL rhoK = GPU_OPERATOR_R(0.5)*(s.sstPhiRhoK[f] - s.sstPhiRhoK[pair]);
-    const GPU_OPERATOR_REAL rhoOmega =
-        GPU_OPERATOR_R(0.5)*(s.sstPhiRhoOmega[f] - s.sstPhiRhoOmega[pair]);
-    s.sstPhiRhoK[f] = rhoK;
-    s.sstPhiRhoOmega[f] = rhoOmega;
-    s.sstPhiRhoK[pair] = -rhoK;
-    s.sstPhiRhoOmega[pair] = -rhoOmega;
 }
 
 template<class GasState>
@@ -339,21 +304,15 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
 {
     const GPU_OPERATOR_REAL production = s.nut[c]*gByNu;
     const GPU_OPERATOR_REAL productionLimit =
-        s.sstCoefficients.c1*s.sstCoefficients.betaStar*s.k[c]*s.omega[c];
+        ugkwp::sstKProductionLimit(s.k[c],s.omega[c],s.sstCoefficients);
     if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
     {
         const int slot=ugkwp::gasBoundaryLayerOwnerSlot(s,c);
         if(slot>=0 && ugkwp::gasBoundaryLayerSlotReady(s,slot))
         {
 
-
-
             const auto& closure=s.gasBoundaryLayer.sst[slot];
             if(closure.kFluxCount>0)return fmin(production,productionLimit);
-
-
-
-
 
             const GPU_OPERATOR_REAL wallProduction=closure.wallShearStress/s.rho[c]
                 *sqrt(sqrt(s.sstWallCmu))*sqrt(s.k[c])/(s.sstWallKappa*closure.ownerDistance);
@@ -392,7 +351,7 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
         const GPU_OPERATOR_REAL dux = s.Ux[c] - wallUx;
         const GPU_OPERATOR_REAL duy = s.Uy[c] - wallUy;
         const GPU_OPERATOR_REAL duz = s.Uz[c] - wallUz;
-        const GPU_OPERATOR_REAL y = clampMin(s.sstWallDistance[c], OfVSmall);
+        const GPU_OPERATOR_REAL y = clampMin(GPU_OPERATOR_R(s.sstWallDistance[c]), OfVSmall);
         const GPU_OPERATOR_REAL magGradU = sqrt(dux*dux + duy*duy + duz*duz)*s.deltaCoeffs[f];
         wallProductionSum += ugkpwall::omegaWallFunctionState
         (
@@ -422,181 +381,10 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
 
 #include "SstSourceAdvance.inc"
 
-template<class GasState>
-__global__ void computeGasCourantFieldKernel(GasState* sp,const GPU_OPERATOR_TIME dt,const bool nativeRefinement=false)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    (void)dt;
-    const int f = blockIdx.x*blockDim.x + threadIdx.x;
-    if (f >= s.nFaces)
-    {
-        return;
-    }
+#include "GasCourant.inc"
+#include "GasParabolicCorrection.inc"
 
-    ugkwp::GasFaceFrame<GPU_OPERATOR_REAL> meshFrame;
-    if(ugkwp::gasMovingGeometry(s))
-    {
-        bool evaluated=false;
-        if(!ugkwp::gasGeometryFaceFrame(s,f,dt,meshFrame,&evaluated))
-        {
-            const bool recorded=ugkwp::gasRecordFaceFailure(s,f,evaluated?ugkwp::GasTransportCode::InvalidGeometry:ugkwp::GasTransportCode::InvalidStorage);
-            if(nativeRefinement || !evaluated)
-            {
-                s.gasPhiRhoE[f]=ugkwp::gasThermoDetail::invalidValue<GPU_OPERATOR_REAL>();
-                if(!recorded)asm("trap;");return;
-            }
-        }
-    }
-
-
-
-    const int own = s.faceOwner[f];
-    if (own < 0 || own >= s.nCells)
-    {
-        gasStencilIndexFailure(s,own,own,30020);
-        s.gasPhiRhoE[f] = GPU_OPERATOR_R(0.0);
-        return;
-    }
-    if
-    (
-        f >= s.nInternalFaces
-     &&
-        (
-            (s.riemannBoundaryKind[f] == 1 && !ugkwp::gasMovingGeometry(s))
-         || s.riemannBoundaryKind[f] == 3
-         || s.riemannBoundaryKind[f] == 4
-        )
-    )
-    {
-        s.gasPhiRhoE[f] = GPU_OPERATOR_R(0.0);
-        return;
-    }
-
-    const GPU_OPERATOR_REAL area = clampMin(s.magSf[f], OfSmall);
-    const GPU_OPERATOR_REAL nx = s.Sfx[f]/area;
-    const GPU_OPERATOR_REAL ny = s.Sfy[f]/area;
-    const GPU_OPERATOR_REAL nz = s.Sfz[f]/area;
-    const GasPrimDevice left = gasCellPrimitive(s,own);
-    GasPrimDevice right = left;
-    if (f < s.nInternalFaces || isPeriodicFace(s, f))
-    {
-        const int nei = s.faceNeighbour[f];
-        if (nei < 0 || nei >= s.nCells)
-        {
-            gasStencilIndexFailure(s,own,nei,30021);
-            s.gasPhiRhoE[f] = GPU_OPERATOR_R(0.0);
-            return;
-        }
-        right = gasCellPrimitive(s,nei);
-    }
-    else if
-    (
-        s.riemannBoundaryKind[f] != 1
-     && s.riemannBoundaryKind[f] != 2
-    )
-    {
-        right = riemannBoundaryState(s, f, left,nullptr,nativeRefinement);
-    }
-    GPU_OPERATOR_REAL unLeft = left.ux*nx + left.uy*ny + left.uz*nz;
-    GPU_OPERATOR_REAL unRight = right.ux*nx + right.uy*ny + right.uz*nz;
-    if constexpr (ugkwp::GasGeometryCapability<GasState>::value)
-        if(ugkwp::gasMovingGeometry(s))
-        {
-            const GPU_OPERATOR_REAL meshNormal=meshFrame.meshVolumeRate/meshFrame.area;
-            unLeft-=meshNormal;unRight-=meshNormal;
-        }
-    GPU_OPERATOR_REAL aLeft = sqrt(clampMin(s.gammaGas*left.p/left.rho, OfSmall));
-    GPU_OPERATOR_REAL aRight = sqrt(clampMin(s.gammaGas*right.p/right.rho, OfSmall));
-    if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
-        if(ugkwp::mixtureGasActive(s))
-        {
-            aLeft=s.gasSpecies.soundSpeed[own];
-            const int other=coupledFaceNeighbour(s,f);
-            aRight=s.gasSpecies.soundSpeed[other>=0?other:own];
-            if(other<0 && s.riemannBoundaryKind[f]!=1 && s.riemannBoundaryKind[f]!=2)
-            {
-                constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-                GPU_OPERATOR_REAL y[Ns];
-                for(int k=0;k<Ns;++k)y[k]=s.gasSpecies.compositionBoundaryFixed[f]
-                    ?s.gasSpecies.boundaryMassFraction[k*s.nFaces+f]:s.gasSpecies.rho[k*s.nCells+own]/s.rho[own];
-                const GPU_OPERATOR_REAL R=ugkwp::mixtureGasConstant(y,s.gasSpecies.thermo);
-                const GPU_OPERATOR_REAL cv=ugkwp::mixtureHeatCapacity(y,right.T,s.gasSpecies.thermo);
-                aRight=sqrt((cv+R)/cv*R*right.T);
-            }
-        }
-    if(!gasProducerScalarValid(s,own,unLeft,30022)||!gasProducerScalarValid(s,own,unRight,30101)
-        ||!gasProducerScalarValid(s,own,aLeft,30102)||!gasProducerScalarValid(s,own,aRight,30103))
-    {s.gasPhiRhoE[f]=GPU_OPERATOR_R(0.0);return;}
-    const GPU_OPERATOR_REAL spectralRadius = fmax
-    (
-        fabs(unLeft) + aLeft,
-        fabs(unRight) + aRight
-    );
-    const GPU_OPERATOR_REAL amaxSf = spectralRadius*area;
-
-    s.gasPhiRhoE[f] = nativeRefinement && !ugkwp::gasFinite(amaxSf) ? OfGreat : amaxSf;
-    if(!ugkwp::gasFinite(amaxSf))ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::NonFiniteState);
-}
-
-template<class GasState>
-__global__ void computeGasConvectiveCourantByCellKernel
-(
-    GasState* sp,
-    const GPU_OPERATOR_TIME dt,
-    const bool nativeRefinement=false
-)
-{
-    if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
-    GasState& s = *sp;
-    const int c = blockIdx.x*blockDim.x + threadIdx.x;
-    if (c >= s.nCells)
-    {
-        return;
-    }
-
-    GPU_OPERATOR_REAL stabilityVolume=s.V[c];
-    if(ugkwp::gasMovingGeometry(s))
-    {
-        GPU_OPERATOR_REAL oldVolume,newVolume;
-        bool evaluated=false;
-        if(!ugkwp::gasGeometryCellVolumes(s,c,dt,oldVolume,newVolume,&evaluated))
-        {
-            const bool recorded=ugkwp::gasRecordCellFailure(s,c,evaluated?ugkwp::GasTransportCode::InvalidGeometry:ugkwp::GasTransportCode::InvalidStorage);
-            if(nativeRefinement || !evaluated)
-            {s.gasFluxPositivityScale[c]=ugkwp::gasThermoDetail::invalidValue<GPU_OPERATOR_REAL>();if(!recorded)asm("trap;");return;}
-        }
-        stabilityVolume=fmin(oldVolume,newVolume);
-    }
-    GPU_OPERATOR_REAL sumAmaxSf = GPU_OPERATOR_R(0.0);
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-    if(!gasStencilRangeValid(s,c,start,count))return;
-    if (count>0 && (start<0 || !s.cellFaceId)){if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
-    for (int i = 0; i < count; ++i)
-    {
-        const int f = s.cellFaceId[start + i];
-        if(!gasStencilFaceIndexValid(s,c,f))return;
-        if(ugkwp::gasFaceFailure(s,f)==int(ugkwp::GasTransportCode::InvalidStorage))
-            ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);
-        sumAmaxSf += ugkwp::gasFaceAperture(s,f)*s.gasPhiRhoE[f];
-    }
-
-
-
-    const GPU_OPERATOR_REAL aperture=ugkwp::gasCellAperture(s,c);
-    if (!(aperture>GPU_OPERATOR_R(0) && aperture<=GPU_OPERATOR_R(1)))
-    {
-        gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,aperture);
-        return;
-    }
-    const GPU_OPERATOR_REAL co =
-        GPU_OPERATOR_R(0.5)*ugkwp::gasResidentStepDt(s,dt)*sumAmaxSf/(aperture*clampMin(stabilityVolume, OfSmall));
-    s.gasFluxPositivityScale[c] = nativeRefinement && !ugkwp::gasFinite(co) ? OfGreat : co;
-    if(!ugkwp::gasFinite(co))ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);
-}
-
-template<class GasState>
+template<class GasState,bool LimitedSst=false>
 __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERATOR_TIME stepDt, const bool nativeRefinement=false)
 {
     if(!ugkp::diagnostics::blockMayProceed(sp->diagnostics))return;
@@ -625,14 +413,12 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
     Energy dRhoE = Energy(0);
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
 
-
-
-
     GPU_OPERATOR_REAL trial[Ns>0?Ns:1]{};
     GPU_OPERATOR_REAL speciesFluxMagnitude=GPU_OPERATOR_R(0.0);
     bool repairableFlux=true;
+    SstExcessDivergence sst;
 
-    constexpr GPU_OPERATOR_REAL roundoff=GPU_OPERATOR_REAL(0x1p-52);
+    constexpr GPU_OPERATOR_REAL roundoff=std::numeric_limits<GPU_OPERATOR_REAL>::epsilon();
     if constexpr(Ns>0)
         if(ugkwp::mixtureGasActive(s))
         {
@@ -669,7 +455,6 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
         if(ugkwp::mixtureGasActive(s))
         {
 
-
             if(!s.gasSpecies.faceStatus)
             {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);return;}
             if(s.gasSpecies.faceStatus[faceI]!=0)
@@ -685,8 +470,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 trial[k]+=openSign*flux;faceSum+=flux;faceMagnitude+=fabs(flux);
             }
             const GPU_OPERATOR_REAL massFlux=s.gasPhiRho[faceI];
-            const GPU_OPERATOR_REAL faceBound=GPU_OPERATOR_R(8*Ns)*roundoff
-                *fmax(fabs(massFlux),faceMagnitude);
+            const auto faceBound=ugkwp::speciesFluxTolerance<Ns>(massFlux,faceMagnitude);
             if(!ugkwp::gasFinite(massFlux))
             {gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::NonFinite,massFlux);
                 ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
@@ -697,6 +481,8 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 &&fabs(faceSum-massFlux)<=faceBound;
             speciesFluxMagnitude+=faceMagnitude;
         }
+        if constexpr(LimitedSst)
+            if(s.sstConfigured)sst.face(s,faceI,openSign);
         dRho += openSign*s.gasPhiRho[faceI];
         dRhoUx += openSign*s.gasPhiRhoUx[faceI];
         dRhoUy += openSign*s.gasPhiRhoUy[faceI];
@@ -715,9 +501,6 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             dRhoUz+=pressureArea*s.Sfz[faceI];
         }
     }
-
-
-
 
     if constexpr (ugkwp::HasGasSteadyTime<GasState>::value)
     {
@@ -753,7 +536,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             if(ugkwp::gasFaceFailure(s,f)!=0)
             {if(!ugkwp::gasRecordCellFailure(s,c,static_cast<ugkwp::GasTransportCode>(ugkwp::gasFaceFailure(s,f))) && nativeRefinement)asm("trap;");if(nativeRefinement)return;}
         }
-        densityRatio=oldVolume/newVolume;scale=dt/(cellAperture*newVolume);
+        densityRatio=oldVolume/newVolume;scale=GPU_OPERATOR_R(dt)/(cellAperture*newVolume);
         energyAfter=s.rhoE[c]*densityRatio+scale*dRhoE;
 
     }
@@ -767,7 +550,7 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             ? cellAperture*s.V[c] : (mixture?s.V[c]:clampMin(s.V[c],s.rhoMin));
         if (!(volume>GPU_OPERATOR_R(0)) || !ugkwp::gasFinite(volume))
         {gasCellPhysicalDiagnostic(s,c,28,ugkp::diagnostics::Code::InvalidPhysicalState,volume);return;}
-        scale=dt/volume;
+        scale=GPU_OPERATOR_R(dt)/volume;
         Energy energyScale;
         energyScale=scale;
         energyAfter=s.rhoE[c]+energyScale*dRhoE;
@@ -808,11 +591,6 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                     ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);return;}
             }
 
-
-
-
-
-
             GPU_OPERATOR_REAL beforeSum=GPU_OPERATOR_R(0.0),afterSum=GPU_OPERATOR_R(0.0);
             int dependent=Ns-1;
             bool repairable=repairableFlux;
@@ -828,7 +606,6 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
 
             for(int k=0;k<Ns;++k)if(trial[k]>trial[dependent])dependent=k;
 
-
             const GPU_OPERATOR_REAL bound=(GPU_OPERATOR_R(8*Ns)+GPU_OPERATOR_R(2)*count)*roundoff
                 *(fmax(rhoAfter,rhoBefore*densityRatio)+fabs(scale)*speciesFluxMagnitude);
             repairable=repairable&&ugkwp::gasFinite(rhoBefore)&&rhoBefore>GPU_OPERATOR_R(0.0)
@@ -836,13 +613,11 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 &&ugkwp::gasFinite(s.gasSpecies.densityClosureTolerance)&&s.gasSpecies.densityClosureTolerance>=GPU_OPERATOR_R(0.0)
                 &&fabs(beforeSum-rhoBefore)<=s.gasSpecies.densityClosureTolerance*rhoBefore;
 
-
-
             if(!ugkwp::gasFinite(beforeSum)||!ugkwp::gasFinite(afterSum))
             {gasCellResidualDiagnostic(s,c,28,!ugkwp::gasFinite(beforeSum)?beforeSum:afterSum,rhoAfter);repairable=false;}
             if(fabs(afterSum-rhoAfter)>s.gasSpecies.densityClosureTolerance*fabs(rhoAfter))
                 gasCellResidualDiagnostic(s,c,28,afterSum,rhoAfter);
-            const GPU_OPERATOR_REAL targetSum=rhoAfter+(beforeSum-rhoBefore)*densityRatio;
+            const GPU_OPERATOR_REAL targetSum=rhoAfter+ugkwp::speciesMassDefect<Ns>(beforeSum,rhoBefore)*densityRatio;
             if(!ugkwp::gasFinite(targetSum)){gasCellResidualDiagnostic(s,c,28,targetSum,rhoAfter);repairable=false;}
             if(afterSum!=targetSum&&(!repairable||fabs(afterSum-targetSum)>bound))
                 gasCellResidualDiagnostic(s,c,28,afterSum,targetSum);
@@ -851,7 +626,6 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
                 GPU_OPERATOR_REAL independent=GPU_OPERATOR_R(0.0);
                 for(int k=0;k<Ns;++k)if(k!=dependent)independent+=trial[k];
                 GPU_OPERATOR_REAL replacement=targetSum-independent;
-
 
                 GPU_OPERATOR_REAL publishedSum=GPU_OPERATOR_R(0.0);
                 for(int k=0;k<Ns;++k)publishedSum+=k==dependent?replacement:trial[k];
@@ -865,6 +639,8 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
             for(int k=0;k<Ns;++k)s.gasSpecies.rho[k*s.nCells+c]=trial[k];
         }
     }
+    if constexpr(LimitedSst)
+        if(s.sstConfigured&&!sst.publish(s,c,GPU_OPERATOR_R(dt),rhoBefore,rhoAfter,densityRatio,scale))return;
     fluxRoundoff.commit(5+(ugkwp::mixtureGasActive(s)?Ns:0));
     s.rho[c]=rhoAfter;
     s.rhoUx[c]=momentumXAfter;s.rhoUy[c]=momentumYAfter;s.rhoUz[c]=momentumZAfter;
@@ -904,8 +680,7 @@ template<class GasState>
 __global__ void blendGasConservativeStateKernel
 (
     GasState* sp,
-    const double energyInitialWeight,
-    const double energyStageWeight,
+    const GPU_OPERATOR_REAL stageWeight,
     const bool nativeRefinement=false
 )
 {
@@ -918,13 +693,11 @@ __global__ void blendGasConservativeStateKernel
     {
         return;
     }
-    const GPU_OPERATOR_REAL initialWeight=GPU_OPERATOR_REAL(energyInitialWeight);
-    const GPU_OPERATOR_REAL stageWeight=GPU_OPERATOR_REAL(energyStageWeight);
+    using ugkwp::transport::stageBlend;
     using Energy = ugkwp::GasEnergyScalar<GasState>;
     constexpr int reviewNs=ugkwp::GasStateTraits<GasState>::speciesCount;
     ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
-    const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight,
-        initialWeight*s.rhoNext[c]+stageWeight*s.rho[c]);
+    const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight);
     GPU_OPERATOR_REAL blendedSpecies[reviewNs>0?reviewNs:1]{};
     if constexpr(reviewNs>0) if(ugkwp::mixtureGasActive(s))
     {
@@ -943,7 +716,10 @@ __global__ void blendGasConservativeStateKernel
             if(!ugkwp::gasFinite(a)||!ugkwp::gasFinite(b))
             {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,!ugkwp::gasFinite(a)?a:b,k,ugkp::diagnostics::Quantity::Density);return;}
             repairable=repairable&&a>=GPU_OPERATOR_R(0)&&b>=GPU_OPERATOR_R(0);
-            sumInitial+=a;sumStage+=b;blendedSpecies[k]=fluxRoundoff.blend(5+k,a,b,stageWeight,initialWeight*a+stageWeight*b);sumBlend+=blendedSpecies[k];
+            sumInitial+=a;
+            sumStage+=b;
+            blendedSpecies[k]=fluxRoundoff.blend(5+k,a,b,stageWeight);
+            sumBlend+=blendedSpecies[k];
             if(!ugkwp::gasFinite(blendedSpecies[k]))
             {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,blendedSpecies[k],k,ugkp::diagnostics::Quantity::Density);return;}
         }
@@ -954,11 +730,12 @@ __global__ void blendGasConservativeStateKernel
             &&ugkwp::gasFinite(s.rhoNext[c])&&s.rhoNext[c]>GPU_OPERATOR_R(0)&&ugkwp::gasFinite(s.rho[c])&&s.rho[c]>GPU_OPERATOR_R(0)
             &&fabs(sumInitial-s.rhoNext[c])<=tol*s.rhoNext[c]&&fabs(sumStage-s.rho[c])<=tol*s.rho[c];
 
-
         if(fabs(sumBlend-blendedDensity)>tol*fabs(blendedDensity))gasCellResidualDiagnostic(s,c,29,sumBlend,blendedDensity);
-        const GPU_OPERATOR_REAL target=blendedDensity+initialWeight*(sumInitial-s.rhoNext[c])+stageWeight*(sumStage-s.rho[c]);
-        constexpr GPU_OPERATOR_REAL eps=GPU_OPERATOR_REAL(0x1p-52);
-        const GPU_OPERATOR_REAL bound=GPU_OPERATOR_R(8*reviewNs)*eps*(fabs(initialWeight*s.rhoNext[c])+fabs(stageWeight*s.rho[c]));
+        const GPU_OPERATOR_REAL target=blendedDensity+stageBlend(
+            ugkwp::speciesMassDefect<reviewNs>(sumInitial,s.rhoNext[c]),
+            ugkwp::speciesMassDefect<reviewNs>(sumStage,s.rho[c]),stageWeight);
+        constexpr GPU_OPERATOR_REAL eps=std::numeric_limits<GPU_OPERATOR_REAL>::epsilon();
+        const GPU_OPERATOR_REAL bound=GPU_OPERATOR_R(8*reviewNs)*eps*fabs(blendedDensity);
         if(!ugkwp::gasFinite(target)){gasCellResidualDiagnostic(s,c,29,target,blendedDensity);repairable=false;}
         if(sumBlend!=target&&(!repairable||fabs(sumBlend-target)>bound))gasCellResidualDiagnostic(s,c,29,sumBlend,target);
         if(repairable&&fabs(sumBlend-target)<=bound&&sumBlend!=target)
@@ -976,23 +753,14 @@ __global__ void blendGasConservativeStateKernel
         }
 
     }
-    const GPU_OPERATOR_REAL blendedMomentumX=fluxRoundoff.blend(1,s.rhoUxNext[c],s.rhoUx[c],stageWeight,
-        initialWeight*s.rhoUxNext[c]+stageWeight*s.rhoUx[c]);
-    const GPU_OPERATOR_REAL blendedMomentumY=fluxRoundoff.blend(2,s.rhoUyNext[c],s.rhoUy[c],stageWeight,
-        initialWeight*s.rhoUyNext[c]+stageWeight*s.rhoUy[c]);
-    const GPU_OPERATOR_REAL blendedMomentumZ=fluxRoundoff.blend(3,s.rhoUzNext[c],s.rhoUz[c],stageWeight,
-        initialWeight*s.rhoUzNext[c]+stageWeight*s.rhoUz[c]);
-    Energy blendedEnergy=s.rhoE[c];
-    {
-        if (!(s.rhoENext[c]==s.rhoE[c]
-            && initialWeight+stageWeight==GPU_OPERATOR_R(1)))
-            blendedEnergy=initialWeight*s.rhoENext[c]+stageWeight*s.rhoE[c];
-    }
-    blendedEnergy=fluxRoundoff.blend(4,s.rhoENext[c],s.rhoE[c],Energy(stageWeight),blendedEnergy);
+    const GPU_OPERATOR_REAL blendedMomentumX=fluxRoundoff.blend(1,s.rhoUxNext[c],s.rhoUx[c],stageWeight);
+    const GPU_OPERATOR_REAL blendedMomentumY=fluxRoundoff.blend(2,s.rhoUyNext[c],s.rhoUy[c],stageWeight);
+    const GPU_OPERATOR_REAL blendedMomentumZ=fluxRoundoff.blend(3,s.rhoUzNext[c],s.rhoUz[c],stageWeight);
+    const Energy blendedEnergy=fluxRoundoff.blend(4,s.rhoENext[c],s.rhoE[c],Energy(stageWeight));
     const GPU_OPERATOR_REAL blendedK=s.sstConfigured!=0
-        ?initialWeight*s.rhoKInitial[c]+stageWeight*s.rhoK[c]:GPU_OPERATOR_R(0);
+        ?stageBlend(s.rhoKInitial[c],s.rhoK[c],stageWeight):GPU_OPERATOR_R(0);
     const GPU_OPERATOR_REAL blendedOmega=s.sstConfigured!=0
-        ?initialWeight*s.rhoOmegaInitial[c]+stageWeight*s.rhoOmega[c]:GPU_OPERATOR_R(0);
+        ?stageBlend(s.rhoOmegaInitial[c],s.rhoOmega[c],stageWeight):GPU_OPERATOR_R(0);
     const double outputs[7]={double(blendedDensity),double(blendedMomentumX),double(blendedMomentumY),double(blendedMomentumZ),double(blendedEnergy),double(blendedK),double(blendedOmega)};
     for(int k=0;k<7;++k)if(!ugkwp::gasFinite(outputs[k]))
     {gasCellPhysicalDiagnostic(s,c,29,ugkp::diagnostics::Code::NonFinite,outputs[k],k);return;}
@@ -1027,7 +795,6 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
         if (species.mode != ugkwp::GasMode::SingleLegacy)
         {
 
-
             if (!species.cellStatus) { asm("trap;"); return; }
             if (nativeRefinement && species.cellStatus[c] != 0) return;
             if (!species.rho || !species.soundSpeed || !species.heatCapacity
@@ -1040,7 +807,6 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
             constexpr int Ns = ugkwp::GasStateTraits<GasState>::speciesCount;
             Energy partialDensity[Ns];
             Energy densitySum = Energy(0);
-            Energy gasConstantDensity = Energy(0.0);
             int failure=species.cellStatus[c];
             const Energy density = s.rho[c];
             for (int k = 0; k < Ns; ++k)
@@ -1067,7 +833,6 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
                 }
             }
 
-
             if(fabs(densitySum-density)>species.densityClosureTolerance*density)
                 gasCellResidualDiagnostic(s,c,30,densitySum,density);
             const Energy ux = Energy(s.rhoUx[c])/density;
@@ -1087,39 +852,45 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
                 gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,int(status),-1,ugkp::diagnostics::Quantity::Unspecified);
                 ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);return;
             }
+
+            using Primitive = GPU_OPERATOR_REAL;
+            const Primitive primitiveDensity = Primitive(density);
+            const Primitive primitiveTemperature = Primitive(temperature);
+            Primitive gasConstantDensity = Primitive(0);
             ugkwp::MixtureCaloricPrimitive<Energy> caloricPrimitive;
-            Energy cpDensity = Energy(0.0);
+            Primitive cpDensity = Primitive(0);
             for (int k = 0; k < Ns; ++k)
             {
-                gasConstantDensity += partialDensity[k]*ugkwp::universalGasConstant<Energy>()
-                    /species.thermo.species[k].molarMass;
-                Energy componentCp;
+                const Primitive partial = Primitive(partialDensity[k]);
+                gasConstantDensity += partial*ugkwp::universalGasConstant<Primitive>()
+                    /Primitive(species.thermo.species[k].molarMass);
+                Primitive componentCp;
                 if(nativeRefinement)
-                    componentCp=ugkwp::speciesCp(k, temperature, species.thermo);
+                    componentCp=ugkwp::speciesCp(k, primitiveTemperature, species.thermo);
                 else
                 {
-                    ugkwp::gasThermoDetail::SpeciesValues<Energy> values;
+                    ugkwp::gasThermoDetail::SpeciesValues<Primitive> values;
                     bool propertyEvaluated=false;
-                    const auto property=ugkwp::gasThermoDetail::evaluateSpecies(k,temperature,species.thermo,values,&propertyEvaluated);
+                    const auto property=ugkwp::gasThermoDetail::evaluateSpecies(k,primitiveTemperature,species.thermo,values,&propertyEvaluated);
                     if(!propertyEvaluated)
                     {ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage);return;}
                     if(property!=ugkwp::ThermoStatus::Success)
                     {gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,int(property),k);return;}
                     componentCp=values.cp;
                 }
-                cpDensity += partialDensity[k]*componentCp;
+                cpDensity += partial*componentCp;
                 caloricPrimitive.add(k,partialDensity[k],temperature,Energy(componentCp),species.thermo);
             }
-            Energy R = gasConstantDensity/density;
-            Energy cp = cpDensity/density;
-            Energy pressure = gasConstantDensity*temperature;
+            Primitive R = gasConstantDensity/primitiveDensity;
+            Primitive cp = cpDensity/primitiveDensity;
+            Primitive pressure = gasConstantDensity*primitiveTemperature;
             caloricPrimitive.refine(partialDensity, internalEnergy, density, species.thermo,
                 ugkwp::castThermoControls<Energy>(species.thermoControls), temperature, pressure, cp, R);
-            const Energy a2 = cp/(cp-R)*R*temperature;
+            const Primitive a2 = cp/(cp-R)*R*Primitive(temperature);
             if (!ugkwp::gasFinite(ux) || !ugkwp::gasFinite(uy) || !ugkwp::gasFinite(uz)
                 || !ugkwp::gasFinite(pressure)
                 || !ugkwp::gasFinite(sqrt(a2))
-                || (nativeRefinement && (!(pressure>Energy(0)) || !ugkwp::gasFinite(a2) || !(a2>Energy(0)))))
+                || (nativeRefinement && (!(pressure>Primitive(0)) || !ugkwp::gasFinite(a2) || !(a2>Primitive(0)))))
             {
                 gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::InvalidPhysicalState,a2);
                 ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidThermodynamics);return;
@@ -1135,18 +906,19 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
     }
     {
 
-    const GPU_OPERATOR_REAL conserved[]={s.rho[c],s.rhoUx[c],s.rhoUy[c],s.rhoUz[c]};
+    using Energy=ugkwp::GasEnergyScalar<GasState>;
+    const Energy conserved[]={s.rho[c],s.rhoUx[c],s.rhoUy[c],s.rhoUz[c]};
     for(int k=0;k<4;++k)if(!gasProducerScalarValid(s,c,conserved[k],30010))return;
     if(!gasProducerScalarValid(s,c,s.rhoE[c],30124))return;
     if(ugkwp::gasMovingGeometry(s))
     {
         if(nativeRefinement && ugkwp::gasCellFailure(s,c)!=0)return;
-        const GPU_OPERATOR_REAL density=s.rho[c];
-        if(density==GPU_OPERATOR_R(0)){gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::ZeroDenominator,density);return;}
-        const GPU_OPERATOR_REAL ux=s.rhoUx[c]/density,uy=s.rhoUy[c]/density,uz=s.rhoUz[c]/density;
-        const GPU_OPERATOR_REAL internal=s.rhoE[c]-GPU_OPERATOR_R(0.5)*density*(ux*ux+uy*uy+uz*uz);
-        const GPU_OPERATOR_REAL pressure=(s.gammaGas-GPU_OPERATOR_R(1.0))*internal;
-        const GPU_OPERATOR_REAL temperature=pressure/(density*s.Rgas);
+        const Energy density=s.rho[c];
+        if(density==Energy(0)){gasCellPhysicalDiagnostic(s,c,30,ugkp::diagnostics::Code::ZeroDenominator,density);return;}
+        const Energy ux=Energy(s.rhoUx[c])/density,uy=Energy(s.rhoUy[c])/density,uz=Energy(s.rhoUz[c])/density;
+        const Energy internal=s.rhoE[c]-Energy(0.5)*density*(ux*ux+uy*uy+uz*uz);
+        const Energy pressure=(Energy(s.gammaGas)-Energy(1.0))*internal;
+        const Energy temperature=pressure/(density*s.Rgas);
         if(!ugkwp::gasFinite(density)||!ugkwp::gasFinite(ux)||!ugkwp::gasFinite(uy)||!ugkwp::gasFinite(uz)
             ||!ugkwp::gasFinite(pressure)||!ugkwp::gasFinite(temperature))
         {
@@ -1158,7 +930,7 @@ __device__ void recoverGasPrimitiveCell(GasState& s, const int c, const bool nat
         s.Ux[c]=ux;s.Uy[c]=uy;s.Uz[c]=uz;s.p[c]=pressure;s.Tgas[c]=temperature;
         return;
     }
-    recoverStationaryGasPrimitive<GPU_OPERATOR_REAL>(s,c,conserved[0],conserved[1],conserved[2],conserved[3],s.rhoE[c]);
+    recoverStationaryGasPrimitive<Energy>(s,c,conserved[0],conserved[1],conserved[2],conserved[3],s.rhoE[c]);
     }
 }
 

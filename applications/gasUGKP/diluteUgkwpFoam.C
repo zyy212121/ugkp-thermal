@@ -1,5 +1,8 @@
 #include "../gasShared/FoamGasIncludes.H"
 #include "FoamPhysicalAdvanceTime.H"
+#include "FoamParticleSolverControls.H"
+#include "FoamParticleDiameterDistribution.H"
+#include "gpu/GpuDragModel.H"
 
 int main(int argc, char *argv[])
 {
@@ -7,9 +10,13 @@ int main(int argc, char *argv[])
     ugkp::gpu::PhysicalAdvanceTime runTime(Time::controlDictName,args);
     const char* applicationDescription =
         "gasUGKP: weighted-parcel configurable-block dynamic-heavy resident CUDA solver";
+    #include "../gasShared/openGasCase.H"
+    #include "readParticleConfiguration.H"
     #include "../gasShared/initialiseGasCase.H"
+    #include "initialiseParticles.H"
 
-    const auto gasTimeStepControls=ugkp::solverControls::readGasTimeStepControls(runTime,mesh.name());
+    const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
+        runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment);
     auto advance = [&](auto& resident, bool pureGas, auto snapshot)
     {
         const auto advanceControls=runTime.advanceControls(gasTimeStepControls);
@@ -61,7 +68,7 @@ int main(int argc, char *argv[])
     GpuParticleResidentSolver resident;
     initialiseGasParticles(resident);
     advance(resident,false,[&]{
-        resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell);
+        resident.downloadToHostMirror(runTime,rho,rhoU,rhoE,U,p,Tgas,epsS,rhoUs,rhoEs,rhoDs,rhoHp,Us,theta,Tp,dMeanCell,runTime.value());
         resident.downloadSharedGasSpecies(sharedGasModel,rho);
         ugkp::gpu::mirrorGasTurbulence(resident,runTime,gasTurbulenceModel,k,omega,nut);
         return resident.prepareParticleRestartMirror(runTime);

@@ -1,5 +1,5 @@
 #pragma once
-#include <cfloat>
+#include "../operators/Relaxation.H"
 #include <cmath>
 
 #ifdef __CUDACC__
@@ -10,230 +10,32 @@
 
 namespace Foam { namespace gpuThermal {
 
-template<class Real>
-struct ColdWallContactCooling
-{
-    Real wallTemperatureK{};
-    Real wallEffusivity{};
-    Real heatEfficiency{};
-    Real interfaceResistance{};
-    Real meltingTemperatureK{};
-    Real latentHeatJkg{};
-    bool transientWallResistance{};
-};
-
+// A film of thickness h ~ D/beta^2 retracts at sqrt(sigma/(rho h)) ~ beta over a distance ~ beta D,
+// so the capillary-inertial recoil time is a fixed multiple of t_D = sqrt(rho D^3/sigma).
+// 0.68: fitted to isothermal VOF impacts (We 2-40, Re 30-400, contact angle 145 deg).
 template<class Time>
-struct ColdWallContactTimes
-{
-    Time spreading;
-    Time recoil;
-};
-
-template<class Real>
-struct ColdWallFootprint
-{
-    Real spreadSquared;
-
-    UGKP_RECOIL_HD ColdWallFootprint(const Real area, const Real diameter) noexcept
-    :
-        spreadSquared(area/((Real(3.14159265358979323846/4.0)*diameter)*diameter))
-    {}
-
-    UGKP_RECOIL_HD Real roundedWeight() const noexcept
-    {
-        // h_f/a = 4/(3 beta^3), with h_f = V/A. Write the weight in terms of beta^2.
-        const Real scaled = Real(3.0*3.14159265358979323846/64.0)*spreadSquared;
-        return Real(1)/std::fma(scaled*scaled, spreadSquared, Real(1));
-    }
-
-    UGKP_RECOIL_HD Real roundedAreaScale() const noexcept
-    {
-        // 1/(1 - curvature) = 2/(1 + h_f/D).
-        return Real(2)*(spreadSquared/(spreadSquared + Real(2.0/3.0)));
-    }
-};
-
-template<class Time>
-UGKP_RECOIL_HD inline Time coldWallHalfCycle
+UGKP_RECOIL_HD inline Time coldWallRecoilDuration
 (
-    const Time inverseFrequency, const Time damping
+    const Time radialTime, const Time capillaryTime
 ) noexcept
 {
-    constexpr Time pi = Time(3.14159265358979323846);
-    // The decay envelope supplies a finite end point when there is no zero crossing.
-    const Time logRadius = -Time(0.5)*std::log(Time(FLT_EPSILON));
-    const Time criticalEnd = logRadius + std::log1p(Time(2)*logRadius);
-    if (damping >= Time(1))
-    {
-        const Time inverseSlowRate = damping + std::sqrt((damping - Time(1))*(damping + Time(1)));
-        return inverseFrequency*inverseSlowRate*criticalEnd;
-    }
-    const Time dampedFrequencyRatio = std::sqrt((Time(1) - damping)*(Time(1) + damping));
-    return inverseFrequency*std::fmin(pi/dampedFrequencyRatio, criticalEnd);
+    return std::hypot(radialTime, Time(0.68)*capillaryTime);
 }
 
-template<class Time>
-struct ColdWallCoolingDrag
+// Contact radius 1 - y^p: constant retraction speed for a thin film (p -> 1),
+// start from rest for a thick drop (p -> 2); the weight beta^-3 is thickness/radius.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallRecoilExponent(Real betaSquared) noexcept
 {
-    Time sensibleEnergy;
-    Time inverseHeatCapacity;
-    Time inverseFilmThickness;
-    Time energyScale;
-    Time inverseCombinedEffusivity;
-    Time interfaceResistance;
-    Time diffusivity;
-    Time impactTemperature;
-    Time viscosityActivationK;
-    Time inverseLatentHeat;
+    const Real b2 = std::fmax(betaSquared, Real(1));
+    return Real(1) + Real(1)/(b2*std::sqrt(b2));
+}
 
-    UGKP_RECOIL_HD inline Time multiplier(const Time exposureRoot) const noexcept
-    {
-        constexpr Time sqrtPi = Time(1.7724538509055160273);
-        const Time energy = energyScale*exposureRoot/
-        (
-            inverseCombinedEffusivity*sqrtPi/Time(2) + interfaceResistance/exposureRoot
-        );
-        const Time liquidCooling = std::fmin(sensibleEnergy, energy)*inverseHeatCapacity;
-        // Integral of the diffusive temperature profile, weighted by the wall shear.
-        const Time coolingDepth = Time(2)*std::sqrt(diffusivity)*exposureRoot
-            *inverseFilmThickness/sqrtPi;
-        const Time warmDepth = std::fmax(Time(0), Time(1) - coolingDepth);
-        const Time shearWeight = Time(1) - warmDepth*warmDepth*warmDepth;
-        const Time viscosityChange = std::expm1
-        (
-            viscosityActivationK*liquidCooling/
-            (impactTemperature*(impactTemperature - liquidCooling))
-        );
-        const Time solidMass = std::fmin
-        (
-            Time(1), std::fmax(Time(0), energy - sensibleEnergy)*inverseLatentHeat
-        );
-        const Time liquidMass = Time(1) - solidMass;
-        const Time resolvedVolume = std::fmax(liquidMass, Time(FLT_EPSILON));
-        // Differential effective viscosity of a dilute suspension, extended to a finite solid volume.
-        const Time viscosityRatio = Time(1)/
-            (resolvedVolume*resolvedVolume*std::sqrt(resolvedVolume));
-        return std::fma(shearWeight, viscosityChange, Time(1))*viscosityRatio;
-    }
-};
-
-template<class Time, class Real, class Material>
-UGKP_RECOIL_HD inline ColdWallContactTimes<Time> coldWallContactTimes
-(
-    const Time capillaryTime,
-    const Real maximumArea,
-    const Real diameter,
-    const Real normalSpeed,
-    const Time filmRecoilTime,
-    const Real contactAngleCosine,
-    const Real ohnesorge,
-    const Material& material,
-    const Real aluminaMolarMass,
-    const Real viscosityActivationK,
-    const ColdWallContactCooling<Real>& cooling
-) noexcept
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallRecoilArea(Real phase, Real exponent) noexcept
 {
-    constexpr Time pi = Time(3.14159265358979323846);
-    constexpr Time avogadro = Time(6.02214076e23);
-    const ColdWallFootprint<Time> footprint(maximumArea, diameter);
-    const Time beta = std::sqrt(footprint.spreadSquared);
-    const Time diameterM = Time(diameter);
-    const Time radius = beta*diameterM/Time(2);
-    const Time filmSpreadingRate = Time(normalSpeed)/radius;
-    const Time roundedWeight = footprint.roundedWeight();
-    if (roundedWeight == Time(0)) return {Time(1)/filmSpreadingRate, filmRecoilTime};
-    const Time inverseBeta = Time(1)/beta;
-    const Time inverseBetaCubed = inverseBeta*inverseBeta*inverseBeta;
-    const Time filmThickness = Time(2.0/3.0)*diameterM/footprint.spreadSquared;
-
-    // Volume of a spherical cap with the same liquid volume and peak footprint.
-    const Time capHeightToRadius = Time(2)*std::sinh
-    (
-        std::asinh(Time(4)*inverseBetaCubed)/Time(3)
-    );
-    const Time heightRatioSquared = capHeightToRadius*capHeightToRadius;
-    const Time radialMassFraction =
-        (Time(10) + heightRatioSquared*(Time(5) + heightRatioSquared))/
-        (Time(30) + Time(10)*heightRatioSquared);
-    const Time stiffness = Time(12)*(Time(1) - Time(contactAngleCosine)
-        + Time(8.0/3.0)*inverseBetaCubed);
-    const Time inverseFrequency = capillaryTime*std::sqrt(radialMassFraction/stiffness);
-    const Time wedgeExtent = radius*std::fmin(Time(1), capHeightToRadius);
-    const Time molecularLength =
-        std::cbrt(Time(aluminaMolarMass)/(Time(material.densityKgM3)*avogadro));
-
-    const Time angle = Time(2)*std::atan(capHeightToRadius);
-    const Time sine = std::sin(angle);
-    const Time angleFactor = angle > Time(0.001)
-        ? Time(2)*sine*sine/(angle - sine*std::cos(angle)) : Time(3)/angle;
-    const Time damping = Time(3)*beta*Time(ohnesorge)*angleFactor*
-        std::fmax(Time(0), std::log(wedgeExtent/molecularLength))*
-        (inverseFrequency/capillaryTime)/radialMassFraction;
-    Time roundTime = coldWallHalfCycle(inverseFrequency, damping);
-    // The footprint occupies one radial leg on approach, and the radial and axial legs on return.
-    const Time spreadingFraction = Time(1)/(Time(2) + capHeightToRadius);
-
-    if
-    (
-        cooling.heatEfficiency > Real(0)
-     && cooling.wallTemperatureK < material.temperatureK
-     && cooling.latentHeatJkg > Real(0) && material.densityKgM3 > Real(0)
-     && (!cooling.transientWallResistance || cooling.wallEffusivity > Real(0))
-    )
-    {
-        const Time heatCapacity = Time(material.specificHeatJkgK);
-        const Time density = Time(material.densityKgM3);
-        const Time diffusivity = Time(material.thermalConductivityWmK)/(density*heatCapacity);
-        const Time inverseEffusivity = Time(1)/std::sqrt
-        (
-            density*heatCapacity*Time(material.thermalConductivityWmK)
-        );
-        const Time inverseWallEffusivity = cooling.transientWallResistance
-            ? Time(1)/Time(cooling.wallEffusivity) : Time(0);
-        const Time impactTemperature = Time(material.temperatureK);
-        const Time sensibleEnergy = heatCapacity*std::fmax
-        (
-            Time(0), impactTemperature - Time(cooling.meltingTemperatureK)
-        );
-        const ColdWallCoolingDrag<Time> coolingDrag
-        {
-            sensibleEnergy, Time(1)/heatCapacity, Time(1)/filmThickness,
-            Time(cooling.heatEfficiency)*(impactTemperature - Time(cooling.wallTemperatureK))
-                /(density*filmThickness),
-            inverseEffusivity + inverseWallEffusivity, Time(cooling.interfaceResistance),
-            diffusivity, impactTemperature, Time(viscosityActivationK),
-            Time(1)/Time(cooling.latentHeatJkg)
-        };
-
-        // Mean wet age is the integral of the normalized rounded footprint.
-        const Time meanRecoilArea = std::fma
-        (
-            footprint.roundedAreaScale(), Time(10)/(Time(3)*pi) - Time(1), Time(0.5)
-        );
-        const Time wetFraction = std::fma
-        (
-            spreadingFraction, Time(2.0/3.0) - meanRecoilArea, meanRecoilArea
-        );
-        const Time firstExposure = std::sqrt(wetFraction*roundTime);
-        const Time predictedTime = coldWallHalfCycle
-        (
-            inverseFrequency, damping*coolingDrag.multiplier(firstExposure)
-        );
-        const Time meanExposure = Time(0.5)*(firstExposure + std::sqrt(wetFraction*predictedTime));
-        roundTime = coldWallHalfCycle
-        (
-            inverseFrequency, damping*coolingDrag.multiplier(meanExposure)
-        );
-    }
-
-    // Both displacements are available. Interpolate their rates so a slow rounded mode
-    // cannot impose a lower time bound on the sheet.
-    const Time filmWeight = Time(1) - roundedWeight;
-    return
-    {
-        Time(1)/(filmWeight*filmSpreadingRate + roundedWeight/(spreadingFraction*roundTime)),
-        Time(1)/(filmWeight/filmRecoilTime + roundedWeight/((Time(1) - spreadingFraction)*roundTime))
-    };
+    const Real radius = Real(1) - std::pow(phase, exponent);
+    return radius*radius;
 }
 
 template<class Real>
@@ -245,11 +47,164 @@ UGKP_RECOIL_HD inline Real coldWallRecoilArea
     if (!(phase > Real(0))) return Real(1);
     if (phase >= Real(1)) return Real(0);
     constexpr Real pi = Real(3.14159265358979323846);
-    const ColdWallFootprint<Real> footprint(maximumArea, diameter);
-    const Real cosine = std::fmax(std::cos((pi/Real(2))*phase), Real(0));
-    const Real offset = Real(1) - cosine;
-    const Real shape = footprint.roundedWeight()*footprint.roundedAreaScale();
-    return std::fma(shape*cosine, offset*offset, cosine*cosine);
+    const Real spreadSquared = maximumArea/(Real(0.25)*pi*diameter*diameter);
+    return coldWallRecoilArea(phase, coldWallRecoilExponent(spreadSquared));
+}
+
+// J = 2 integral a(s^2) ds. Spreading integrates to 14 sqrt(peak)/15.
+// On recoil s = r + (1-r)x^2 regularizes the fractional power at its start.
+// Use eight-point Gauss-Legendre on [0,1], with both endpoints excluded.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallViscousTangentialIntegral(Real peak, Real betaSquared) noexcept
+{
+    const Real r = std::sqrt(peak);
+    const Real exponent = coldWallRecoilExponent(betaSquared);
+    const Real b = (Real(1)-r)/(Real(1)+r);
+    const auto sample = [=](Real x)
+    {
+        const Real z = x*x;
+        const Real phase = z*(Real(1)-b*(Real(1)-z));
+        return x*coldWallRecoilArea(phase, exponent);
+    };
+    const auto pair = [=](Real x) { return sample(x) + sample(Real(1)-x); };
+    const Real recoil =
+        Real(0.05061426814518813)*pair(Real(0.01985507175123188))
+      + Real(0.11119051722668724)*pair(Real(0.10166676129318663))
+      + Real(0.15685332293894364)*pair(Real(0.23723379504183550))
+      + Real(0.18134189168918099)*pair(Real(0.40828267875217510));
+    return (Real(14)/Real(15))*r + Real(4)*(Real(1)-r)*recoil;
+}
+
+// The fractional tangential speed loss, 1 - exp(-K), in the moving wall frame.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallViscousTangentialLoss
+(
+    Real peak, Real beta, Real ohnesorge, Real durationOverCapillary
+) noexcept
+{
+    const Real b2 = beta*beta;
+    const Real integral = coldWallViscousTangentialIntegral(peak,b2);
+    const Real k = Real(0.84628437532163443)*std::sqrt(ohnesorge*durationOverCapillary)*b2*integral;
+    return ugkwp::relaxationFraction(k);
+}
+
+template<class Real>
+struct ColdWallImpulse
+{
+    Real x,y,z,heat;
+};
+
+// Specific impulse delivered to the wall and heat retained by the particle.
+// The saved velocity has already paid the viscous loss when release is evaluated.
+template<class Real>
+UGKP_RECOIL_HD inline ColdWallImpulse<Real> coldWallImpulse
+(
+    Real u, Real v, Real w, Real nx, Real ny, Real nz, Real un,
+    Real normalImpulse, Real normalHeat, Real tangentialLoss
+) noexcept
+{
+    const Real tx=u-un*nx, ty=v-un*ny, tz=w-un*nz;
+    const Real heat=Real(.5)*tangentialLoss*(Real(2)-tangentialLoss)*(tx*tx+ty*ty+tz*tz);
+    return {normalImpulse*nx+tangentialLoss*tx,
+            normalImpulse*ny+tangentialLoss*ty,
+            normalImpulse*nz+tangentialLoss*tz, normalHeat+heat};
+}
+
+// Isothermal rebound energy fraction e_iso^2 = rebound kinetic energy / impact kinetic energy.
+// Energies in units of pi sigma D^2 / 12 (Pasandideh-Fard 1996): S(beta) = 8/beta + 3 beta^2 (1 - cos) - 12,
+// S_eq of the Young spherical cap; eta = Lamb-damped oscillator decay to the cap (zeta = 2.5 Oh);
+// the factor 1/2 is the Culick retraction loss. E_end = S_eq + (S_max - S_eq) eta / 2, e_iso^2 = E_end / We.
+// Deposition: the kinetic energy of the solidified volume fraction phi is lost (Bhola 1997), so the drop
+// stays when phi >= e_iso^2 and otherwise leaves with V_out / V_in = sqrt(e_iso^2 - phi).
+// The result is kept strictly positive: zero marks a contact without this model, and
+// coldWallNoReboundEnergy marks a contact with no rebound energy (E_end <= 0, wetting caps).
+constexpr double coldWallNoReboundEnergy = 1.0e-30;
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallCapEnergy(const Real c) noexcept
+{
+    const Real m = Real(1)-c;
+    return Real(12)*(std::cbrt(Real(.25)*(Real(2)+c)*m*m)-Real(1));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallStoredReboundEnergy
+(
+    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real contactAngleCosine, const Real surfaceCap
+) noexcept
+{
+    constexpr Real pi = Real(3.14159265358979323846);
+    constexpr Real floor = Real(coldWallNoReboundEnergy);
+    if (!(weber > Real(0)) || !(maximumSpread > Real(0))) return Real(1);
+    const Real c = std::fmin(std::fmax(contactAngleCosine, Real(-1)), Real(1));
+    const Real oneMinus = Real(1) - c;
+    const Real surfaceMax = Real(8)/maximumSpread + Real(3)*maximumSpread*maximumSpread*oneMinus - Real(12);
+    const Real zeta = Real(2.5)*ohnesorge;
+    const Real decay = zeta < Real(1)
+        ? std::exp(-Real(2)*zeta*(pi - std::acos(zeta))/std::sqrt(Real(1) - zeta*zeta)) : Real(0);
+    const Real remaining = std::fma(Real(0.5)*decay, surfaceMax - surfaceCap, surfaceCap);
+    return std::fmin(std::fmax(remaining/weber, floor), Real(1));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallIsothermalReboundEnergy
+(
+    const Real weber, const Real ohnesorge, const Real maximumSpread, const Real c
+) noexcept
+{
+    return coldWallStoredReboundEnergy(weber,ohnesorge,maximumSpread,c,coldWallCapEnergy(c));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
+(
+    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
+    const Real contactAngleCosine, const Real surfaceCap
+) noexcept
+{
+    return sphericalCap ? Real(coldWallNoReboundEnergy)
+        : coldWallStoredReboundEnergy(weber, ohnesorge, maximumSpread, contactAngleCosine, surfaceCap);
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallImpactReboundEnergy
+(
+    const bool sphericalCap, const Real weber, const Real ohnesorge, const Real maximumSpread,
+    const Real contactAngleCosine
+) noexcept
+{
+    return coldWallImpactReboundEnergy(sphericalCap,weber,ohnesorge,maximumSpread,contactAngleCosine,
+        coldWallCapEnergy(contactAngleCosine));
+}
+
+// The contact ends in a deposit: pinned (frozen footprint), or no rebound energy is left
+// (phi >= e_iso^2, or no rebound energy at impact). reboundEnergy 0 = contact without this model.
+template<class Real>
+UGKP_RECOIL_HD inline bool coldWallContactDeposits
+(
+    const Real frozenArea, const Real reboundEnergy, const Real solidFraction
+) noexcept
+{
+    return frozenArea > Real(0)
+        || (reboundEnergy > Real(0)
+         && (!(reboundEnergy > Real(coldWallNoReboundEnergy)) || solidFraction >= reboundEnergy));
+}
+
+// Tangential velocity retains 1 - phi/e_iso^2. Only normal speed takes the square root.
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallSolidifiedTangentialFactor(Real reboundEnergy, Real solidFraction) noexcept
+{
+    if (!(reboundEnergy > Real(0))) return Real(1);
+    return std::fmax(Real(1) - solidFraction/reboundEnergy, Real(0));
+}
+
+template<class Real>
+UGKP_RECOIL_HD inline Real coldWallSolidifiedReboundFactor
+(
+    const Real reboundEnergy, const Real solidFraction
+) noexcept
+{
+    return std::sqrt(coldWallSolidifiedTangentialFactor(reboundEnergy,solidFraction));
 }
 
 } }

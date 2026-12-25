@@ -1,6 +1,7 @@
 #pragma once
 #include "WallThermalTransportPrecision.H"
 #include "WallTemperatureCoordinate.H"
+#include "WallIntervalMobility.H"
 
 namespace ugkwp { namespace gaswall { namespace detail {
 
@@ -57,7 +58,13 @@ template<class R> struct WallIntervalConduction {
     R conductivity,leftMobility,rightMobility;
 };
 
-template<class R,int N,class T,class Point>
+template<class R,int N,class T>
+UGKWP_GAS_HD inline R wallLinearCp(int j,const SpeciesThermoView<T,N>& thermo,R t){
+    const T* c=thermo.coefficients+thermo.species[j].coefficientOffset;
+    return R(c[0])+R(c[1])*t;
+}
+
+template<bool LinearIntegral=false,class R,int N,class T,class Point>
 UGKWP_GAS_HD inline WallIntervalConduction<R> wallIntervalConduction(
     const WallInput<R,N,T>& in,const WallModelConfig<R>& cfg,
     WallTemperatureCoordinate<R> coordinate,const Point& a,const Point& b,
@@ -82,11 +89,20 @@ UGKWP_GAS_HD inline WallIntervalConduction<R> wallIntervalConduction(
 
     const Pair temperatureA{a.T,a.temperatureLow},temperatureB{b.T,b.temperatureLow};
     Pair cp{};
-    for(int j=0;j<N;++j){
+    if constexpr(LinearIntegral){
+        const R t=(a.T+b.T)*R(.5);
+        for(int j=0;j<N;++j)cp.high+=(a.Y[j]+b.Y[j])*R(.5)*wallLinearCp(j,in.model.thermo,t);
+    }else for(int j=0;j<N;++j){
         const auto y=Pair{a.Y[j],0}.shifted(b.Y[j]).times(R(.5));
         cp.add(wallSpeciesMeanCp(j,in.model.thermo,temperatureA,temperatureB,jump).times(y));
     }
 
+    if constexpr(LinearIntegral){
+        const R left=(fromPr?a.mu/wallMolecularPrandtl(in,a.Y):in.model.conductivity/cp.high)+a.rho*a.nut/cfg.turbulentPrandtl;
+        const R right=(fromPr?b.mu/wallMolecularPrandtl(in,b.Y):in.model.conductivity/cp.high)+b.rho*b.nut/cfg.turbulentPrandtl;
+        const R k=transportConductance(left,right)*cp.high;
+        return {grad.times(-k),k,left,right};
+    }
     Pair ma{},mb{};
     if(fromPr){
         const auto& model=in.model.molecularViscosity;

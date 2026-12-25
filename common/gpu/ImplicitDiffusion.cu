@@ -81,6 +81,7 @@ struct ImplicitDiffusion::Implementation {
     std::vector<int> owner,neighbour,contactBoundaries;
     Array<int> contactGroupOffsets,contactGroupRows;
     int contactGroups=0;
+    int maxContactRows=1;
     std::vector<double> cachedVolume,cachedArea,cachedDelta,cachedWeights,cachedRhs,hostSolution,hostAnchor;bool hostSolutionCurrent=false;
     void geometry(Array<GpuReal>& target,std::vector<double>& cache,const std::vector<double>& values){
         if(cache!=values){target.upload(values,transfers);cache=values;}
@@ -321,7 +322,9 @@ void ImplicitDiffusion::bindParticleContact(ParticleSolidContactPort& port,const
         for(std::size_t i=0;i<boundaryFaces.size();++i)
             rows.at(d.owner.at(d.internal+boundaryFaces[i])).push_back(static_cast<int>(i));
         std::vector<int> offsets{0},order;
+        d.maxContactRows=1;
         for(const auto& row:rows)if(!row.empty()){
+            d.maxContactRows=std::max(d.maxContactRows,static_cast<int>(row.size()));
             order.insert(order.end(),row.begin(),row.end());
             offsets.push_back(static_cast<int>(order.size()));
         }
@@ -338,6 +341,9 @@ void ImplicitDiffusion::bindParticleContact(ParticleSolidContactPort& port,const
     port.cellTemperature=d.solution.ptr;
     port.cellRemainder=d.temperatureRemainder.ptr;
     port.volume=d.volume.ptr;
+    port.area=d.area.ptr+d.internal;
+    port.valueDelta=d.boundaryValueDelta.ptr;
+    port.maxRowsPerOwner=d.maxContactRows;
 }
 GpuReal* ImplicitDiffusion::deviceSolution(){data_->hostSolutionCurrent=false;return data_->solution.ptr;}
 const GpuReal* ImplicitDiffusion::deviceTemperature()const{return data_->solution.ptr;}

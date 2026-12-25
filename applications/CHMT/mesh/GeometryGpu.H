@@ -69,17 +69,19 @@ inline MeshTopologyDefinition meshTopology(const HostMesh& mesh){
         }
     }
     auto& walls=definition.walls;for(std::size_t f=0;f<mesh.boundaryKind.size();++f){const auto k=mesh.boundaryKind[f];
-            if(k==BoundaryKind::NoSlip||k==BoundaryKind::Slip||k==BoundaryKind::Interface)walls.push_back(f);}
+            if(k==BoundaryKind::NoSlip||k==BoundaryKind::Interface)walls.push_back(f);}
     return definition;
 }
 
 
 class RebuiltGeometry {
     backend::Topology topology_;std::vector<unsigned char> manifold_;backend::RebuildResult result_;
+    bool hasWalls_=false;
 public:
     explicit RebuiltGeometry(const HostMesh& mesh,bool wallDistances=true){
         auto definition=meshTopology(mesh);topology_=std::move(definition.topology);manifold_=std::move(definition.manifold);
         if(!wallDistances)definition.walls.clear();
+        hasWalls_=!definition.walls.empty();
         result_=workspace().rebuild(topology_,pack(mesh.points),definition.walls);
     }
     bool faces(HostMesh& mesh,std::string& error)const{const auto& result=result_.faces;
@@ -102,8 +104,10 @@ public:
         if(r.invalid==2)return failure(error,"nonfinite cell centroid",c);}
     return true;
     }
-    bool wallDistance(HostMesh& mesh,const std::vector<int>& walls,std::string& error)const{
-        if(walls.empty())return true;const auto& result=result_.distance;
+    bool wallDistance(HostMesh& mesh,std::string& error)const{
+        if(!hasWalls_)return true;
+        const auto& result=result_.distance;
+        if(result.size()!=mesh.wallDistance.size()){error="wall distance cell count mismatch";return false;}
     for(std::size_t c=0;c<result.size();++c){if(result[c].invalidFace>=0)return failure(error,"nonfinite wall triangle distance",result[c].invalidFace);
         if(!(result[c].distance>0)||!finite(result[c].distance))return failure(error,"invalid wall distance",c);mesh.wallDistance[c]=result[c].distance;}
     return true;

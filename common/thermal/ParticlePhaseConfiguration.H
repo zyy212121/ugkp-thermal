@@ -1,22 +1,25 @@
 #pragma once
 #include "ParticleWallCoverage.H"
+#include "operators/ParticleExchangeModel.H"
 #include <cstdint>
+#include "../GpuPrecisionTypes.H"
 namespace ugkp { namespace thermal {
 
 
 
 
 struct ParticlePhaseConfiguration {
+    ugkp::exchange::Dynamics dynamics{};
     int capacity=0,maxFaceWalkHops=32;
     std::uint64_t randomSeed=1;
-    double injectionParcelMass=1e-10;
-    double rhoSolid=3990,diameter=1e-4,minimumDiameter=1e-12,maximumDiameter=1;
-    double dn=1;
-    double minimumTemperature=1,maximumTemperature=10000;
+    GpuReal injectionParcelMass=1e-10;
+    GpuReal rhoSolid=3990,diameter=1e-4,minimumDiameter=1e-12,maximumDiameter=1;
+    GpuReal dn=1;
+    GpuReal minimumTemperature=1,maximumTemperature=10000;
     int solveTemperature=1,dragModel=1,heatTransferModel=1;
-    double dragResidualRe=1e-3,minimumSolidFraction=1e-12,minimumTheta=1e-12;
+    GpuReal dragResidualRe=1e-3,minimumSolidFraction=1e-12,minimumTheta=1e-12;
     int collisionalPressure=0,packingPressure=0,packingIterations=20;
-    double collisionalRestitution=.9,pressureKickFraction=.25,packingFraction=.63;
+    GpuReal collisionalRestitution=.98,pressureKickFraction=.25,packingFraction=.63;
     int csrCellLocalPath=1,heavyReductionMode=0,heavyAutoInterval=100;
     int particleBlockThreads=128,reductionBlockThreads=128,warpAggregatedBinning=0;
 };
@@ -24,13 +27,11 @@ struct ParticleContactConfiguration {
 
 
     int model=3,heatTransfer=1,wallTransientResistance=1,nonlinearIterations=4;
-    double sommerfeldThreshold=20,maximumCoverage=ugkp::defaultWallMaximumCoverage;
-    double acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
-    double depositionHeatTransferEfficiency=1,reflectionHeatTransferEfficiency=1;
-    double adhesionEnergyScale=1,contactAngleDegree=145;
-    double meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;
-    double solidDensity=3990,solidSpecificHeat=1273,solidThermalConductivity=5.9;
-    double pinningThicknessFraction=.2,interfaceResistance=0;
+    GpuReal acceptanceCoverage=ugkp::defaultWallAcceptanceCoverage;
+    GpuReal contactAngleDegree=145;
+    GpuReal meltingTemperature=2327,mushyRange=20,latentHeat=1.16e6;
+    GpuReal solidDensity=3990,solidSpecificHeat=1273,solidThermalConductivity=5.9;
+    GpuReal interfaceResistance=0;
 };
 
 
@@ -61,9 +62,12 @@ void visitParticlePhaseConfiguration(Archive& a,Configuration& c,bool includeRrS
 template<class Archive,class Configuration>
 void visitParticleContactConfiguration(Archive& a,Configuration& c) {
     a(c.model);a(c.heatTransfer);a(c.wallTransientResistance);a(c.nonlinearIterations);
-    a(c.sommerfeldThreshold);a(c.maximumCoverage);a(c.depositionHeatTransferEfficiency);
-    a(c.reflectionHeatTransferEfficiency);a(c.adhesionEnergyScale);a(c.contactAngleDegree);
+    // Older checkpoints stored the only acceptance threshold here, followed by three retired factors.
+    a(c.acceptanceCoverage);
+    decltype(c.acceptanceCoverage) reserved=1;
+    a(reserved);a(reserved);
+    a(reserved);a(c.contactAngleDegree);
     a(c.meltingTemperature);a(c.mushyRange);a(c.latentHeat);a(c.solidDensity);
-    a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.pinningThicknessFraction);a(c.interfaceResistance);
+    a(c.solidSpecificHeat);a(c.solidThermalConductivity);a(c.interfaceResistance);
 }
 }}

@@ -10,6 +10,7 @@ struct ParticleThermalHistory {
     GpuReal temperature=0,theta=0,specificEnthalpyResidual=0;
     GpuReal coldEnthalpyDatum=0;
     GpuReal coldProfileRemainder=0;
+    GpuReal coldReboundEnergy=0; // e_iso^2 of the current cold-wall contact, 0 = not stored
     GpuReal savedVelocity[3]{};
     GpuReal contactMaximumArea=0,contactPeakFraction=0;
     GpuReal coldNodeSpecificEnthalpy[8]{};

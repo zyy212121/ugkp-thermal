@@ -2,16 +2,19 @@
 #include "../../../common/gpu/WorkPlan.H"
 #include "GpuPrecisionTypes.H"
 #include "../../../common/GpuCollisionCentralMoment.H"
+#include "../../../common/wall/GpuColdWall1DHandles.cuh"
 #include "BoundaryInjectionApi.H"
 #include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "GpuParticlePhaseGraph.cuh"
+#include "gpu/KernelResources.cuh"
 #include "gpu/ParticleRestartHistory.H"
 #include "ParticleResidentInterval.H"
 #include "gpu/AdvanceState.cuh"
 #include "GpuParticleExecutionContext.H"
 #include "GpuParticleDirectoryGraph.H"
 #include "gasTransport/GasResidentInterval.H"
+#include "gasNumerics/ResidentSstArrays.cuh"
 #include "gasBoundary/Resident.cuh"
 #include "gasBoundary/Evaluate.H"
 #include "gasTransport/MixturePorosity.H"
@@ -25,18 +28,6 @@
 #define GPU_POOL_THETA_AFTER_REJECTION 1
 #define GPU_POOL_PARTICLE_THETA(s, i) clampMin(finiteOr(s.pTheta[i], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0))
 #define GPU_POOL_MASS_FALLBACK GPU_OPERATOR_R(0.0)
-#define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::sharedTree
-#define GPU_POOL_STATIC_DIRECTORY 1
-#define GPU_POOL_SPLIT_DIRECTORY (DirectoryKind == HeavyDirectoryKind::splitBaseAndInjection)
-#define GPU_POOL_DIRECT_PARTICLE_INDEX (DirectoryKind == HeavyDirectoryKind::baseOnly)
-#define GPU_POOL_SAMPLING_READY(s, c) preparePoissonPoolSamplingCell(s, c);
-#define GPU_POOL_END_TASK(s, c, first) first + s.csrCellTaskCount[c]
-#define GPU_DIRECTORY_PARAMETER_TYPE HeavyDirectoryKind
-#define GPU_DIRECTORY_ARGUMENT static_cast<int>(directoryKind)
-#define GPU_DIRECTORY_HAS_BASE_ONLY 1
-#define GPU_DIRECTORY_OWNS_TILE_POLICY 1
-#define GPU_DIRECTORY_SELECTOR directoryKind
-#define GPU_DIRECTORY_FULL static_cast<int>(HeavyDirectoryKind::full)
 #define GPU_OPERATOR_TINY(x) GPU_TINY(x)
 #define GPU_OPERATOR_THERMAL 0
 #define GPU_RECOVERY_INLINE __forceinline__
@@ -52,6 +43,7 @@ using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #include "../../../common/GpuOperatorContract.cuh"
 #include "GpuPackingParcelKick.H"
 #include "PackingReception.H"
+#include "GpuPackingPreviewPlanes.cuh"
 #include <cuda_runtime.h>
 #include "GpuGasOperatorDependencies.cuh"
 
@@ -85,6 +77,7 @@ using ParticleFaceKinds = ugkp::particleTracking::GasFaceKinds;
 #include "GpuParticleRestartConversion.H"
 #include "operators/ParticleExchangeHeat.H"
 #include "operators/ParticleExchangeModel.H"
+#include "operators/ParticleGasFlow.H"
 
 #include <thrust/device_ptr.h>
 #include <thrust/execution_policy.h>
@@ -125,31 +118,13 @@ static constexpr GpuReal OfVSmall = GPU_REAL_MIN;
 static constexpr GpuReal OfGreat = GPU_R(1.0)/OfSmall;
 static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
 
-enum class CsrReductionTaskSource : int
-{
-    fullIndexed = 0,
-    splitBaseDirect = 1,
-    splitInjectionIndexed = 2,
-    splitLogical = 3
-};
+#include "GpuParticleTasks.cuh"
 
-enum class HeavyDirectoryKind : int
-{
-    full = 0,
-    splitBaseAndInjection = 1,
-    baseOnly = 2
-};
-
-struct CsrReductionTask
-{
-    int cell;
-    int begin;
-    int end;
-    int source;
-};
+#include "../../../common/HeavyDirectoryKind.H"
 
 #include "GpuPressureProjectionTypes.H"
 
+#include "operators/ParticleGasDynamicsState.cuh"
 struct DeviceState;
 void releaseAdvanceSequence(DeviceState*);
 template<bool Capture> int launchBoundaryLayer(DeviceState*);
@@ -206,9 +181,12 @@ struct DeviceState
     GpuReal gasPr = 0.4;
     GpuReal gasPrClamped = 0.4;
     GpuReal gasPrOneThird = 0.0;
+    ParticleGasDynamicsState particleDynamics;
     ugkp::exchange::Kernels exchangeKernels;
     GpuReal* particleExchange = nullptr;
     GpuEnergy* particleExchangeEnergy = nullptr;
+    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
+    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
     int dragModelId = ugkp::exchange::schillerNaumann;
     GpuReal dragResidualRe = 0;
     GpuReal gravityX = 0.0;
@@ -224,6 +202,8 @@ struct DeviceState
     int hostGasFluxScheme = 2;
     int hostGasReconstruction = 0;
     int hostGasLimiter = 0;
+    ugkwp::transport::Policy transportPolicy;
+    unsigned long long* transportCounts = nullptr;
     int hostGasTimeIntegrator = 1;
     int hostTurbulenceModel = 0;
     bool hostGravityActive = false;
@@ -255,7 +235,7 @@ struct DeviceState
     GpuReal TpMin = 1.0e-12;
     GpuReal TpMax = 1.0e30;
     int collisionalPressureEnabled = 0;
-    GpuReal collisionalRestitution = 0.9;
+    GpuReal collisionalRestitution = 0.98;
     GpuReal pressureKickFraction = 0.25;
     int jammingPressureEnabled = 0;
     GpuReal packingFraction = 0.63;
@@ -267,12 +247,16 @@ struct DeviceState
     cudaStream_t particleCaptureStream=nullptr;
     cudaGraph_t particleCaptureRoot=nullptr;
     ugkwp::ParticleResidentInterval particleResidentInterval{};
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::ParticlePhaseGraphs particlePhaseGraphs{};
+#endif
     unsigned long long particleGraphEpoch=1;
     cudaStream_t gasCaptureStream = nullptr;
     cudaGraph_t gasGraph = nullptr;
     cudaGraphExec_t gasGraphExec = nullptr;
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::ParticleDirectoryGraphs particleDirectoryGraphs;
+#endif
     ugkwp::GasResidentInterval gasResidentInterval;
     cudaGraphNode_t gasGraphIntervalNode=nullptr;
     cudaKernelNodeParams gasGraphIntervalParams{};
@@ -292,7 +276,6 @@ struct DeviceState
     int heavyBlocksPerSm = 1;
     int csrHeavyCellThreshold = 0;
     int csrHeavyTileParticles = 0;
-    int csrReductionDirectoryKind = 0;
     int csrWarpAggregatedBinning = 0;
     int csrSplitPreDirectoryEnabled = 1;
     int csrHeavyTaskCapacity = 0;
@@ -339,13 +322,6 @@ struct DeviceState
     GpuReal* steadyFluxRoundoff = nullptr;
     GpuReal* steadyInitialFluxRoundoff = nullptr;
     bool gasSteadyBoundaryFrozen = false;
-    GpuReal *steadySampleSum=nullptr,*steadySampleSquare=nullptr;
-    GpuReal *steadySampleMean=nullptr,*steadySampleBegin=nullptr;
-    GpuReal *steadySampleScratch=nullptr,*steadyBoundaryBudget=nullptr;
-    GpuReal* steadySampleReductionWorkspace=nullptr;
-    GpuReal* steadyAuditWorkspace=nullptr;
-    int steadyAuditParts=0;
-    int steadyAuditInjectionBegin=0;
     GpuTime gasSteadyBoundaryTime = 0.0;
     GpuReal* gasSteadyResidual = nullptr;
     GpuReal* gasSteadyMaximumWorkspace = nullptr;
@@ -369,39 +345,11 @@ struct DeviceState
     GpuReal* gasPhiRhoE = nullptr;
     GpuReal* gasFluxPositivityScale = nullptr;
     GpuReal* gasHllcAdcSensor = nullptr;
-    int* gasBoundaryKind = nullptr;
-    int* gasBoundaryRhoFix = nullptr;
-    int* gasBoundaryUFix = nullptr;
-    int* gasBoundaryPFix = nullptr;
-    int* gasBoundaryTFix = nullptr;
-    int* gasBoundaryPWave = nullptr;
-    GpuReal* gasBoundaryPWaveGamma = nullptr;
-    GpuReal* gasBoundaryPWaveFieldInf = nullptr;
-    GpuReal* gasBoundaryPWaveLInf = nullptr;
-    GpuReal* gasBoundaryRho = nullptr;
-    GpuReal* gasBoundaryUx = nullptr;
-    GpuReal* gasBoundaryUy = nullptr;
-    GpuReal* gasBoundaryUz = nullptr;
-    GpuReal* gasBoundaryP = nullptr;
-    GpuReal* gasBoundaryT = nullptr;
-
-
-
-    int* riemannBoundaryKind = nullptr;
-    int* riemannBoundaryRhoFix = nullptr;
-    int* riemannBoundaryUFix = nullptr;
-    int* riemannBoundaryPFix = nullptr;
-    int* riemannBoundaryTFix = nullptr;
-    int* riemannBoundaryPWave = nullptr;
-    GpuReal* riemannBoundaryPWaveGamma = nullptr;
-    GpuReal* riemannBoundaryPWaveFieldInf = nullptr;
-    GpuReal* riemannBoundaryPWaveLInf = nullptr;
-    GpuReal* riemannBoundaryRho = nullptr;
-    GpuReal* riemannBoundaryUx = nullptr;
-    GpuReal* riemannBoundaryUy = nullptr;
-    GpuReal* riemannBoundaryUz = nullptr;
-    GpuReal* riemannBoundaryP = nullptr;
-    GpuReal* riemannBoundaryT = nullptr;
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    Type* gasBoundary##Member=nullptr; \
+    Type* riemannBoundary##Member=nullptr;
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     GpuReal* gradPx = nullptr;
     GpuReal* gradPy = nullptr;
     GpuReal* gradPz = nullptr;
@@ -457,8 +405,6 @@ struct DeviceState
     GpuReal* Uz = nullptr;
     GpuReal* p = nullptr;
     GpuReal* Tgas = nullptr;
-    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
-    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
 
     GpuReal* epsS = nullptr;
     GpuReal* rhoUsx = nullptr;
@@ -494,7 +440,7 @@ struct DeviceState
     PackingParcelKick<GpuReal>* packingParcelKicks = nullptr;
     GpuReal* packingFaceResponse = nullptr;
     int* packingDirectorySize = nullptr;
-    CsrReductionTask* packingTasks = nullptr;
+    PackingTileTask* packingTasks = nullptr;
     GpuReal* packingSectionMass = nullptr;
     int* packingTaskFlag = nullptr;
     PackingFaceWork<GpuReal>* packingFaceWork = nullptr;
@@ -556,7 +502,7 @@ struct DeviceState
     GpuReal* pd = nullptr;
     GpuReal* pm = nullptr;
     int* pCellId = nullptr;
-    int* pStatus = nullptr;
+    unsigned char* pStatus = nullptr;
     unsigned long long* pRng = nullptr;
     unsigned long long* pOrigId = nullptr;
     int* sortedParticleIndex = nullptr;
@@ -569,6 +515,8 @@ struct DeviceState
     int* preBaseParticleIndex = nullptr;
     int* preBaseParticleCountDevice = nullptr;
     int preBaseDirectoryReady = 0;
+    bool particleLayoutDue = false;
+    std::uint64_t lastParticleLayoutStep = 0;
     int useSplitPreDirectory = 0;
     int preInjectionSegmentActive = 0;
     int* compactCellOffset = nullptr;
@@ -618,7 +566,7 @@ struct DeviceState
     GpuReal* sourceUz = nullptr;
     GpuReal* sourceT = nullptr;
     GpuReal* sourceTheta = nullptr;
-    GpuReal* sourceD = nullptr;
+    int* sourceThetaFunction = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -637,10 +585,11 @@ struct DeviceState
     GpuReal* compactPd = nullptr;
     GpuReal* compactPm = nullptr;
     int* compactPCellId = nullptr;
-    int* compactPStatus = nullptr;
+    unsigned char* compactPStatus = nullptr;
+    int* particleSlotScratch = nullptr;
     unsigned long long* compactPRng = nullptr;
     unsigned long long* compactPOrigId = nullptr;
-    GpuReal* poissonCellCollisionProbability = nullptr;
+    CollisionStepRates* collisionStepRates = nullptr;
     PressureProjectionCell* pressureProjectionCache = nullptr;
     int trackingWorkGrid = 0;
 #include "gpu/AdvanceOwnerFields.inl"
@@ -648,28 +597,6 @@ struct DeviceState
 #include "GpuContactAgeStorage.cuh"
 
 
-struct ActiveParticleIndexPredicate
-{
-    DeviceState* state;
-
-    __device__ bool operator()(const int i) const
-    {
-        const DeviceState& s = *state;
-        const int activeCount = *s.particleCountDevice;
-        if
-        (
-            i < 0
-         || i >= activeCount
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
-        )
-        {
-            return false;
-        }
-        const int c = s.pCellId[i];
-        return c >= 0 && c < s.nCells;
-    }
-};
 
 #ifdef UGKP_DEVELOPMENT_PROBES
 
@@ -880,26 +807,11 @@ int syncDeviceState(DeviceState* s, const char* name)
     return 0;
 }
 
-int syncSstConfiguration(DeviceState* s, const char* name, bool retainConstants=false)
+int prepareSstOwners(DeviceState* s)
 {
-    const size_t first = offsetof(DeviceState, sstConfigured);
-
-
-    const size_t last = retainConstants ? offsetof(DeviceState, sstJayatillekeP)
-        : offsetof(DeviceState, sstThermalYPlus) + sizeof(s->sstThermalYPlus);
-    const cudaError_t err = cudaMemcpy
-    (
-        reinterpret_cast<unsigned char*>(s->deviceState) + first,
-        reinterpret_cast<const unsigned char*>(s) + first,
-        last - first,
-        cudaMemcpyHostToDevice
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError(name, err);
-        return 1;
-    }
-    return 0;
+    if (s->hostTurbulenceModel==3) return 0;
+    setLastErrorText("SST fields require an SST resident state");
+    return 1;
 }
 
 DeviceState* asState(void* handle)
@@ -945,8 +857,6 @@ void scrubHostCalculationScalars(DeviceState* s)
     s->gasPr = 0.0;
     s->gasPrClamped = 0.0;
     s->gasPrOneThird = 0.0;
-    s->dragModelId = ugkp::exchange::schillerNaumann;
-    s->dragResidualRe = 0;
     s->gravityX = 0.0;
     s->gravityY = 0.0;
     s->gravityZ = 0.0;
@@ -983,7 +893,12 @@ void scrubHostCalculationScalars(DeviceState* s)
 
 
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "GpuBoundaryInjectionStorage.cuh"
+#endif
+
+#include "operators/releaseParticleGasExchange.cuh"
+#include "../../../common/GpuActiveParticlePredicate.cuh"
 
 void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=nullptr)
 {
@@ -998,8 +913,10 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     releaseBoundaryLayerStorage(*s);
     releaseSharedGasSpecies(s->gasSpecies);
     releaseSharedGasSpecies(s->gasRejectedView);
+#ifndef UGKWP_STEADY_APPLICATION
     ugkp::gpu::releaseParticleDirectoryGraphs(s->particleDirectoryGraphs);
     ugkp::gpu::releaseParticlePhaseGraphs(s->particlePhaseGraphs);
+#endif
     if (s->gasGraphExec) cudaGraphExecDestroy(s->gasGraphExec);
     if (s->gasGraph) cudaGraphDestroy(s->gasGraph);
     release(s->gasGraphClock);
@@ -1036,16 +953,13 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->planeNy);
     release(s->planeNz);
     release(s->planeD);
+#ifndef UGKWP_STEADY_APPLICATION
     release(s->particleCountDevice);
 #ifdef UGKP_DEVELOPMENT_PROBES
     release(s->diagnosticPreTransportParticleCount);
 #endif
+#endif
 #ifdef UGKWP_STEADY_APPLICATION
-    release(s->steadySampleSum);release(s->steadySampleSquare);
-    release(s->steadySampleMean);release(s->steadySampleBegin);
-    release(s->steadySampleScratch);release(s->steadyBoundaryBudget);
-    release(s->steadyAuditWorkspace);
-    release(s->steadySampleReductionWorkspace);
     release(s->gasPseudoDt);
     release(s->steadyFluxRoundoff);
     release(s->steadyInitialFluxRoundoff);
@@ -1069,36 +983,11 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasPhiRhoE);
     release(s->gasFluxPositivityScale);
     release(s->gasHllcAdcSensor);
-    release(s->gasBoundaryKind);
-    release(s->gasBoundaryRhoFix);
-    release(s->gasBoundaryUFix);
-    release(s->gasBoundaryPFix);
-    release(s->gasBoundaryTFix);
-    release(s->gasBoundaryPWave);
-    release(s->gasBoundaryPWaveGamma);
-    release(s->gasBoundaryPWaveFieldInf);
-    release(s->gasBoundaryPWaveLInf);
-    release(s->gasBoundaryRho);
-    release(s->gasBoundaryUx);
-    release(s->gasBoundaryUy);
-    release(s->gasBoundaryUz);
-    release(s->gasBoundaryP);
-    release(s->gasBoundaryT);
-    release(s->riemannBoundaryKind);
-    release(s->riemannBoundaryRhoFix);
-    release(s->riemannBoundaryUFix);
-    release(s->riemannBoundaryPFix);
-    release(s->riemannBoundaryTFix);
-    release(s->riemannBoundaryPWave);
-    release(s->riemannBoundaryPWaveGamma);
-    release(s->riemannBoundaryPWaveFieldInf);
-    release(s->riemannBoundaryPWaveLInf);
-    release(s->riemannBoundaryRho);
-    release(s->riemannBoundaryUx);
-    release(s->riemannBoundaryUy);
-    release(s->riemannBoundaryUz);
-    release(s->riemannBoundaryP);
-    release(s->riemannBoundaryT);
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    release(s->gasBoundary##Member); \
+    release(s->riemannBoundary##Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     release(s->gradPx);
     release(s->gradPy);
     release(s->gradPz);
@@ -1124,36 +1013,14 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasGradientLimiterP);
     release(s->gasGradientLimiterT);
     release(s->nut);
-    release(s->rhoK);
-    release(s->rhoOmega);
-    release(s->rhoKInitial);
-    release(s->rhoOmegaInitial);
-    release(s->k);
-    release(s->omega);
-    release(s->sstWallDistance);
-    release(s->sstF1);
-    release(s->sstF2);
-    release(s->gradKX);
-    release(s->gradKY);
-    release(s->gradKZ);
-    release(s->gradOmegaX);
-    release(s->gradOmegaY);
-    release(s->gradOmegaZ);
-    release(s->sstPhiRhoK);
-    release(s->sstPhiRhoOmega);
-    release(s->sstBoundaryKMode);
-    release(s->sstBoundaryOmegaMode);
-    release(s->sstBoundaryK);
-    release(s->sstBoundaryOmega);
+    ugkwp::visitSstArrays(*s,[](auto*& field,size_t,const char*){release(field);});
     release(s->Ux);
     release(s->Uy);
     release(s->Uz);
     release(s->p);
     release(s->Tgas);
-    release(s->particleExchange);
-    release(s->particleExchangeEnergy);
-    release(s->couplingPrimitive);
-    release(s->couplingTransport);
+#ifndef UGKWP_STEADY_APPLICATION
+    releaseParticleGasExchange(s);
 
     release(s->epsS);
     release(s->rhoUsx);
@@ -1229,7 +1096,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->csrCollisionPartials);
     release(s->poissonPoolSampleTargetCount);
     release(s->poissonPoolMass);
-    release(s->poissonCellCollisionProbability);
+    release(s->collisionStepRates);
     release(s->pressureProjectionCache);
     release(s->poissonPoolMomX);
     release(s->poissonPoolMomY);
@@ -1288,23 +1155,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->preInjectionHeavyCellTaskCount);
     release(s->preInjectionHeavyPartials);
 
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceD);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
-#ifdef UGKP_DEVELOPMENT_PROBES
-    release(s->sourceInjectedCount);
-#endif
+    releaseBoundarySources(s);
 
     release(s->compactPx);
     release(s->compactPy);
@@ -1319,11 +1170,10 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->compactPm);
     release(s->compactPCellId);
     release(s->compactPStatus);
+    release(s->particleSlotScratch);
     release(s->compactPRng);
     release(s->compactPOrigId);
-
-
-
+#endif
     if(s->diagnosticOwner) {
         s->diagnosticOwner->observeCompletedWork();
         s->diagnosticOwner->dispatchPending();
@@ -1335,12 +1185,23 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     delete s;
 }
 
+#include "GpuParticleWorkStorage.cuh"
+
 int allocateFields(DeviceState* s)
 {
+#ifndef UGKWP_STEADY_APPLICATION
+    if (configureParticleWorkStorage(s))
+    {
+        releaseState(s);
+        return 1;
+    }
+#endif
     const size_t nc = static_cast<size_t>(s->nCells);
     const size_t nf = static_cast<size_t>(s->nFaces);
     const size_t nPlanes = static_cast<size_t>(s->nCellPlanes);
+#ifndef UGKWP_STEADY_APPLICATION
     const size_t np = static_cast<size_t>(s->particleCapacity);
+#endif
     int rc = 0;
 
     rc |= allocate(s->deviceState, 1, "cudaMalloc strict deviceState");
@@ -1375,6 +1236,7 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->planeNy, nPlanes, "cudaMalloc strict planeNy");
     rc |= allocate(s->planeNz, nPlanes, "cudaMalloc strict planeNz");
     rc |= allocate(s->planeD, nPlanes, "cudaMalloc strict planeD");
+#ifndef UGKWP_STEADY_APPLICATION
     rc |= allocate(s->particleCountDevice, 1, "cudaMalloc strict particleCountDevice");
 #ifdef UGKP_DEVELOPMENT_PROBES
     rc |= allocate
@@ -1384,7 +1246,7 @@ int allocateFields(DeviceState* s)
         "cudaMalloc diagnostic pre-transport particle count"
     );
 #endif
-
+#endif
     rc |= allocate(s->rho, nc, "cudaMalloc strict rho");
     rc |= allocate(s->rhoUx, nc, "cudaMalloc strict rhoUx");
     rc |= allocate(s->rhoUy, nc, "cudaMalloc strict rhoUy");
@@ -1402,36 +1264,11 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->gasPhiRhoE, nf, "cudaMalloc strict gasPhiRhoE");
     rc |= allocate(s->gasFluxPositivityScale, nc, "cudaMalloc strict gasFluxPositivityScale");
     rc |= allocate(s->gasHllcAdcSensor, nc, "cudaMalloc strict gasHllcAdcSensor");
-    rc |= allocate(s->gasBoundaryKind, nf, "cudaMalloc strict gasBoundaryKind");
-    rc |= allocate(s->gasBoundaryRhoFix, nf, "cudaMalloc strict gasBoundaryRhoFix");
-    rc |= allocate(s->gasBoundaryUFix, nf, "cudaMalloc strict gasBoundaryUFix");
-    rc |= allocate(s->gasBoundaryPFix, nf, "cudaMalloc strict gasBoundaryPFix");
-    rc |= allocate(s->gasBoundaryTFix, nf, "cudaMalloc strict gasBoundaryTFix");
-    rc |= allocate(s->gasBoundaryPWave, nf, "cudaMalloc strict gasBoundaryPWave");
-    rc |= allocate(s->gasBoundaryPWaveGamma, nf, "cudaMalloc strict gasBoundaryPWaveGamma");
-    rc |= allocate(s->gasBoundaryPWaveFieldInf, nf, "cudaMalloc strict gasBoundaryPWaveFieldInf");
-    rc |= allocate(s->gasBoundaryPWaveLInf, nf, "cudaMalloc strict gasBoundaryPWaveLInf");
-    rc |= allocate(s->gasBoundaryRho, nf, "cudaMalloc strict gasBoundaryRho");
-    rc |= allocate(s->gasBoundaryUx, nf, "cudaMalloc strict gasBoundaryUx");
-    rc |= allocate(s->gasBoundaryUy, nf, "cudaMalloc strict gasBoundaryUy");
-    rc |= allocate(s->gasBoundaryUz, nf, "cudaMalloc strict gasBoundaryUz");
-    rc |= allocate(s->gasBoundaryP, nf, "cudaMalloc strict gasBoundaryP");
-    rc |= allocate(s->gasBoundaryT, nf, "cudaMalloc strict gasBoundaryT");
-    rc |= allocate(s->riemannBoundaryKind, nf, "cudaMalloc strict riemannBoundaryKind");
-    rc |= allocate(s->riemannBoundaryRhoFix, nf, "cudaMalloc strict riemannBoundaryRhoFix");
-    rc |= allocate(s->riemannBoundaryUFix, nf, "cudaMalloc strict riemannBoundaryUFix");
-    rc |= allocate(s->riemannBoundaryPFix, nf, "cudaMalloc strict riemannBoundaryPFix");
-    rc |= allocate(s->riemannBoundaryTFix, nf, "cudaMalloc strict riemannBoundaryTFix");
-    rc |= allocate(s->riemannBoundaryPWave, nf, "cudaMalloc strict riemannBoundaryPWave");
-    rc |= allocate(s->riemannBoundaryPWaveGamma, nf, "cudaMalloc strict riemannBoundaryPWaveGamma");
-    rc |= allocate(s->riemannBoundaryPWaveFieldInf, nf, "cudaMalloc strict riemannBoundaryPWaveFieldInf");
-    rc |= allocate(s->riemannBoundaryPWaveLInf, nf, "cudaMalloc strict riemannBoundaryPWaveLInf");
-    rc |= allocate(s->riemannBoundaryRho, nf, "cudaMalloc strict riemannBoundaryRho");
-    rc |= allocate(s->riemannBoundaryUx, nf, "cudaMalloc strict riemannBoundaryUx");
-    rc |= allocate(s->riemannBoundaryUy, nf, "cudaMalloc strict riemannBoundaryUy");
-    rc |= allocate(s->riemannBoundaryUz, nf, "cudaMalloc strict riemannBoundaryUz");
-    rc |= allocate(s->riemannBoundaryP, nf, "cudaMalloc strict riemannBoundaryP");
-    rc |= allocate(s->riemannBoundaryT, nf, "cudaMalloc strict riemannBoundaryT");
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    rc|=allocate(s->gasBoundary##Member,nf,"allocate boundary mirror " #Member); \
+    rc|=allocate(s->riemannBoundary##Member,nf,"allocate boundary mirror " #Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     rc |= allocate(s->gradPx, nc, "cudaMalloc strict gradPx");
     rc |= allocate(s->gradPy, nc, "cudaMalloc strict gradPy");
     rc |= allocate(s->gradPz, nc, "cudaMalloc strict gradPz");
@@ -1459,40 +1296,23 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->nut, nc, "cudaMalloc strict nut");
     if (s->hostTurbulenceModel == 3)
     {
-        rc |= allocate(s->rhoK, nc, "cudaMalloc SST rhoK");
-        rc |= allocate(s->rhoOmega, nc, "cudaMalloc SST rhoOmega");
-        rc |= allocate(s->rhoKInitial, nc, "cudaMalloc SST rhoKInitial");
-        rc |= allocate(s->rhoOmegaInitial, nc, "cudaMalloc SST rhoOmegaInitial");
-        rc |= allocate(s->k, nc, "cudaMalloc SST k");
-        rc |= allocate(s->omega, nc, "cudaMalloc SST omega");
-        rc |= allocate(s->sstWallDistance, nc, "cudaMalloc SST wallDistance");
-        rc |= allocate(s->sstF1, nc, "cudaMalloc SST F1");
-        rc |= allocate(s->sstF2, nc, "cudaMalloc SST F2");
-        rc |= allocate(s->gradKX, nc, "cudaMalloc SST gradKX");
-        rc |= allocate(s->gradKY, nc, "cudaMalloc SST gradKY");
-        rc |= allocate(s->gradKZ, nc, "cudaMalloc SST gradKZ");
-        rc |= allocate(s->gradOmegaX, nc, "cudaMalloc SST gradOmegaX");
-        rc |= allocate(s->gradOmegaY, nc, "cudaMalloc SST gradOmegaY");
-        rc |= allocate(s->gradOmegaZ, nc, "cudaMalloc SST gradOmegaZ");
-        rc |= allocate(s->sstPhiRhoK, nf, "cudaMalloc SST phiRhoK");
-        rc |= allocate(s->sstPhiRhoOmega, nf, "cudaMalloc SST phiRhoOmega");
-        rc |= allocate(s->sstBoundaryKMode, nf, "cudaMalloc SST boundaryKMode");
-        rc |= allocate(s->sstBoundaryOmegaMode, nf, "cudaMalloc SST boundaryOmegaMode");
-        rc |= allocate(s->sstBoundaryK, nf, "cudaMalloc SST boundaryK");
-        rc |= allocate(s->sstBoundaryOmega, nf, "cudaMalloc SST boundaryOmega");
+        ugkwp::visitSstArrays(*s,[&](auto*& field,size_t count,const char* name)
+        {
+            rc |= allocate(field,count,name);
+        });
     }
     rc |= allocate(s->Ux, nc, "cudaMalloc strict Ux");
     rc |= allocate(s->Uy, nc, "cudaMalloc strict Uy");
     rc |= allocate(s->Uz, nc, "cudaMalloc strict Uz");
     rc |= allocate(s->p, nc, "cudaMalloc strict p");
     rc |= allocate(s->Tgas, nc, "cudaMalloc strict Tgas");
+#ifndef UGKWP_STEADY_APPLICATION
     if (np>0)
     {
         rc |= allocate(s->particleExchange, ugkp::exchange::stride*nc, "cudaMalloc particle exchange coefficients");
         rc |= allocate(s->particleExchangeEnergy, nc, "cudaMalloc particle exchange energy");
     }
-    rc |= allocate(s->couplingPrimitive, nc, "cudaMalloc particle coupling primitives");
-    rc |= allocate(s->couplingTransport, nc, "cudaMalloc particle coupling transport");
+    rc |= allocateParticleGasSnapshot(s);
 
     rc |= allocate(s->epsS, nc, "cudaMalloc strict epsS");
     rc |= allocate(s->rhoUsx, nc, "cudaMalloc strict rhoUsx");
@@ -1529,7 +1349,7 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.queue, 2*nc+1, "cudaMalloc oversubscribed receivers");
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
-        rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
+        rc |= allocate(s->reception.credit, std::max(nc,size_t(ugkp::PackingReception::selectBins)), "cudaMalloc returned parcel units");
         rc |= allocate(s->reception.bed, nc, "cudaMalloc packed-bed state");
         rc |= allocate(s->reception.bedRemaining, np, "cudaMalloc packed-bed remaining time");
         rc |= allocate(s->reception.bedWallImpulse, 3*nc, "cudaMalloc packed-bed support impulse");
@@ -1551,29 +1371,11 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->packingParcelKicks, np, "cudaMalloc packing parcel kicks");
         rc |= allocate(s->packingFaceResponse, nf, "cudaMalloc packing face response");
         rc |= allocate(s->packingDirectorySize, 1, "cudaMalloc packing directory size");
-        int device = 0, multiprocessors = 0, residentThreads = 0;
-        cudaError_t attribute = cudaGetDevice(&device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&multiprocessors, cudaDevAttrMultiProcessorCount, device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&residentThreads, cudaDevAttrMaxThreadsPerMultiProcessor, device);
-        const size_t residentGrid = static_cast<size_t>(multiprocessors)
-            *static_cast<size_t>(residentThreads/s->reductionBlockThreads);
-        const size_t sectionCapacity = residentGrid + 2u*nf;
-        const size_t taskCapacity = residentGrid + nc + sectionCapacity;
-        if (attribute != cudaSuccess || residentGrid == 0 || taskCapacity > 2147483647u)
+        if (allocatePackingTasks(s, nc, nf) != 0)
         {
-            setLastError("packing tile capacity", attribute != cudaSuccess ? attribute : cudaErrorInvalidValue);
             releaseState(s);
             return 1;
         }
-        s->packingTaskCapacity = static_cast<int>(taskCapacity);
-        s->packingSectionCapacity = static_cast<int>(sectionCapacity);
-        rc |= allocate(s->packingTasks, taskCapacity, "cudaMalloc packing tile tasks");
-        rc |= allocate(s->packingSectionMass, packingSectionNodes*sectionCapacity, "cudaMalloc packing section mass");
-        rc |= allocate(s->packingTaskFlag, taskCapacity, "cudaMalloc packing tile flags");
-        rc |= allocate(s->packingFaceWork, nf, "cudaMalloc packing face work");
-        rc |= allocate(s->packingWorkCounts, 8, "cudaMalloc packing work counts");
     }
     rc |= allocate(s->mobilePackingActiveCellMask, nc, "cudaMalloc mobile packing active-cell mask");
     rc |= allocate(s->mobilePackingCorrectionCellMask, nc, "cudaMalloc mobile packing correction-cell mask");
@@ -1598,7 +1400,7 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->collisionCellMoments, nc, "cudaMalloc collision central cells");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
-    rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc strict poissonCellCollisionProbability");
+    rc |= allocate(s->collisionStepRates, nc, "cudaMalloc collision step rates");
     rc |= allocate(s->pressureProjectionCache, nc, "cudaMalloc strict pressureProjectionCache");
     rc |= allocate(s->poissonPoolMomX, nc, "cudaMalloc strict poissonPoolMomX");
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");
@@ -1659,6 +1461,7 @@ int allocateFields(DeviceState* s)
     }
     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
     rc |= allocate(s->compactPStatus, np, "cudaMalloc strict compact particle status");
+    rc |= allocate(s->particleSlotScratch, np, "cudaMalloc particle slot scratch");
     if (s->csrCellLocalPathEnabled != 0)
     {
         rc |= allocate(s->preBaseParticleIndex, np, "cudaMalloc persistent base particle indices");
@@ -1681,96 +1484,18 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->compactPOrigId, np, "cudaMalloc strict compact particle origId");
     }
     rc |= allocate(s->compactCountDevice, s->csrCellLocalPathEnabled ? 2 : 1, "cudaMalloc strict selected particle count");
-
+#endif
     if (rc != 0)
     {
         releaseState(s);
         return 1;
     }
 
-    int multiprocessorCount = 1;
-    cudaError_t attrErr = cudaDeviceGetAttribute
-    (
-        &multiprocessorCount,
-        cudaDevAttrMultiProcessorCount,
-        0
-    );
-    if (attrErr != cudaSuccess)
-    {
-        setLastError("cudaDeviceGetAttribute multiprocessor count", attrErr);
-        releaseState(s);
-        return 1;
-    }
-    s->multiprocessorCount = multiprocessorCount;
-    const int capacityGrid =
-        (s->particleCapacity + s->particleBlockThreads - 1)
-       /s->particleBlockThreads;
-    const int saturatedGrid = multiprocessorCount;
-    s->particleWorkGrid = capacityGrid < saturatedGrid
-      ? capacityGrid
-      : saturatedGrid;
-    s->csrHeavyWorkerGrid = multiprocessorCount;
-
-    cudaError_t scanErr = cub::DeviceScan::ExclusiveSum
-    (
-        nullptr,
-        s->cellScanTempBytes,
-        s->cellParticleCount,
-        s->cellParticleOffset,
-        s->nCells + 1
-    );
-    if (scanErr != cudaSuccess)
-    {
-        setLastError("query cell scan temporary storage", scanErr);
-        releaseState(s);
-        return 1;
-    }
-    if
-    (
-        allocate
-        (
-            s->cellScanTempStorage,
-            s->cellScanTempBytes,
-            "cudaMalloc strict cellScanTempStorage"
-        ) != 0
-    )
+#ifndef UGKWP_STEADY_APPLICATION
+    if (allocateParticleDirectoryScratch(s))
     {
         releaseState(s);
         return 1;
-    }
-    if (s->particleCapacity > 0)
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        cudaError_t selectErr = cub::DeviceSelect::If
-        (
-            nullptr,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate
-        );
-        if (selectErr != cudaSuccess)
-        {
-            setLastError("query particle DeviceSelect temporary storage", selectErr);
-            releaseState(s);
-            return 1;
-        }
-        if
-        (
-            allocate
-            (
-                s->compactSelectTempStorage,
-                s->compactSelectTempBytes,
-                "cudaMalloc strict compactSelectTempStorage"
-            ) != 0
-        )
-        {
-            releaseState(s);
-            return 1;
-        }
     }
     cudaError_t err =
         cudaMemset(s->particleCountDevice, 0, sizeof(int));
@@ -1797,6 +1522,7 @@ int allocateFields(DeviceState* s)
         releaseState(s);
         return 1;
     }
+#endif
 #endif
     if (syncDeviceState(s, "cudaMemcpy strict deviceState") != 0)
     {
@@ -1852,12 +1578,13 @@ __device__ void recordDevelopmentProbeParticleFailure
 
 #endif
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "operators/particleSpecificHeatDevice.cuh"
 #include "operators/particleTemperatureFromSpecificEnthalpyDevice.cuh"
 #include "GpuMaterialEnthalpyMoment.cuh"
 
 #include "operators/clearSolidCell.cuh"
-
+#endif
 #include "operators/clampRange.cuh"
 
 
@@ -1969,11 +1696,16 @@ int applyGasGravitySource
     return 0;
 }
 
-#include "../../gasUGKP/private_backend/SharedGasTrialPolicy.cuh"
+inline bool residentSourceRecoveryRequired(const DeviceState*){return false;}
+inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool nativeRefinement)
+{
+    const int block=s->fixedCellBlockThreads;
+    return applyGasGravitySource(s,(s->nCells+block-1)/block,block,dt,nativeRefinement);
+}
+#include "gasTransport/ResidentGasTrial.cuh"
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "operators/recoverPrimitivesKernel.cuh"
-
-
 
 #include "operators/clearParticleMomentsKernel.cuh"
 
@@ -1983,1248 +1715,15 @@ int applyGasGravitySource
 
 #include "operators/dragInverseTimeDevice.cuh"
 #include "operators/applyGasVolumeFractionSourceKernel.cuh"
-}
-#include "operators/snapshotParticleGasCouplingStateKernel.cuh"
-
-#include "operators/uniform01Device.cuh"
-
-#include "operators/normalDevice.cuh"
-
-#include "operators/solidPressureFromMomentsDevice.cuh"
-
-#include "operators/computeCollisionalPressureKernel.cuh"
-
-using PressureReal = GpuEnergy;
-using PressureTime = GpuTime;
-#include "GpuPressureKickAccumulation.cuh"
-struct AnalyticPressureScratch
-{
-    __device__ static __forceinline__ void initialise(DeviceState&,int) {}
-};
-__global__ void accumulateCollisionalPressureKickByCellKernel
-(DeviceState* sp,const double requestedInterval,const int computeScale)
-{
-    const auto kickDt=ugkwp::particleResidentStepDt(*sp,requestedInterval);
-    runPressureKickAccumulation<AnalyticPressureScratch>(sp,kickDt,computeScale,0);
+#endif
 }
 
-#include "GpuPressureLimiter.cuh"
-
-
-#include "GpuPressureAnalyticPhysics.cuh"
-
-#include "GpuPressureAnalyticLaunch.cuh"
-#include "GpuPressurePipeline.cuh"
-int applyCollisionalPressureKick(DeviceState* s,const double dt,const int block,
-    const int split,const bool compact=false)
-{
-    return launchCommonPressureKick<AnalyticPressureLaunch>(s,dt,block,block,split!=0,compact);
-}
-
-
-
-
-
-constexpr GpuReal mobilePackingJacobiOmega = 0.8;
-
-#define GPU_BLOCK_REDUCTION_PRUNED_TREE 1
-#include "GpuBlockComponentReduction.cuh"
-#undef GPU_BLOCK_REDUCTION_PRUNED_TREE
-
-#include "operators/clearMobilePackingMomentsKernel.cuh"
-
-#include "operators/pointInsideCell.cuh"
-#include "operators/accumulateMobilePackingMomentsKernel.cuh"
-
-#include "../../../common/gasNumerics/GpuPackingProjectionAlgebra.cuh"
-
-#include "operators/prepareMobilePackingProjectionKernel.cuh"
-
-#include "operators/mobilePackingParticleEligible.cuh"
-
-#include "../../../common/gasNumerics/GpuPackingProjectionCooperative.cuh"
-
-#include "../../gasUGKP/private_backend/ConservativeWallProjection.cuh"
 #include "../../../common/GpuGasHostPolicy.cuh"
 
 #include "gasTransport/ResidentWallLaunch.inl"
-#ifdef UGKWP_STEADY_APPLICATION
-struct SteadyParcelInventory;
-struct SteadyParcelCountBeforeInjection;
-struct SteadyParcelCountAfterInjection;
-template<class Inventory=SteadyParcelInventory,bool ReuseUnchangedBlocks=false>
-int auditSteadyParcelInventory(DeviceState*,int,GpuReal);
-int auditSteadyGasBoundaryFlux(DeviceState*,double);
-using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithWallEnergy<double,double,auditSteadyGasBoundaryFlux>>;
-#else
 using GasHostPolicy=ResidentWallGasHostPolicy<GasHostWithoutWallEnergy<double,double>>;
-#endif
-#include "../../../common/GpuMobilePackingHost.cuh"
-
-#include "operators/granularCollisionTauFromCellDevice.cuh"
-
-#include "GpuPackingReception.cuh"
-#include "operators/injectBoundaryParticlesKernel.cuh"
-
-
-
-#include "GpuParticleTransport.cuh"
-
-#include "operators/trackParticlesLocalFaceWalkKernel.cuh"
-
-#include "operators/particleGasExchange.cuh"
-#include "GpuThermalParticleRelaxation.cuh"
-#include "operators/relaxMobileParticlesToResidentGasKernelStatic.cuh"
-#include "operators/particleGasExchangeLaunch.cuh"
-
-#include "GpuCollisionProbability.cuh"
-
-#define GPU_POOL_REPORT_PRETRANSPORT_COUNT 1
-#include "operators/clearPoissonThermalPoolKernel.cuh"
-#undef GPU_POOL_REPORT_PRETRANSPORT_COUNT
-
-
-#include "GpuCollisionPoolParticle.cuh"
-
-#include "../../../common/GpuCollisionPoolCell.cuh"
-
-#include "../../../common/GpuCollisionPoolSplitCell.cuh"
-
-int launchSplitPrePoissonPoolLightReduction
-(
-    DeviceState* s,
-    const double dt,
-    const int block,
-    const size_t sharedBytes,
-    cudaStream_t stream=nullptr,bool heavy=false
-)
-{
-    cudaError_t err = cudaSuccess;
-
-    if (heavy)
-    {
-        accumulatePoissonPoolSplitSegmentByCellKernel<true, false, true>
-            <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-    }
-    else
-    {
-        accumulatePoissonPoolSplitSegmentByCellKernel<true, false, false>
-            <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-    }
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("split-Dpre Base collision-pool launch", err);
-        return 1;
-    }
-
-    if (s->preInjectionSegmentActive != 0)
-    {
-        if (heavy)
-        {
-            accumulatePoissonPoolSplitSegmentByCellKernel<false, true, true>
-                <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-        }
-        else
-        {
-            accumulatePoissonPoolSplitSegmentByCellKernel<false, true, false>
-                <<<s->nCells, block, sharedBytes,stream>>>(s->deviceState, dt);
-        }
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("split-Dpre Injection collision-pool launch", err);
-            return 1;
-        }
-    }
-    return 0;
-}
-
-#include "../../../common/GpuCollisionPoolAtomic.cuh"
-
-#include "GpuCollisionPoolRange.cuh"
-
-#include "GpuCollisionPoolSplitParticle.cuh"
-
-#include "operators/accumulateCsrSplitLogicalPoolTask.cuh"
-
-
-
-
-
-
-
-
-
-
-#include "GpuCollisionPoolTarget.cuh"
-
-#include "CsrPersistentQueue.cuh"
-
-#include "GpuSegmentedPoolWorkers.cuh"
-
-int launchCsrHeavyPoolReduction
-(
-    DeviceState* s,
-    const double dt,
-    const bool poissonMode,
-    const int block,
-    const int useSplitPreDirectory,
-    cudaStream_t stream=nullptr
-)
-{
-    return launchCsrSegmentedPoolReduction(s, dt, poissonMode, block,stream);
-
-}
-
-#include "operators/preparePoissonPoolSamplingKernel.cuh"
-
-#include "../../../common/GpuCollisionPoolSampling.cuh"
-
-#include "operators/samplePoissonPoolParticlesKernel.cuh"
-#include "GpuPoissonSampleReduction.cuh"
-
-#include "../../../common/GpuCollisionPoolCorrection.cuh"
-
-__global__ void correctPoissonThermalizedParticlesKernel
-(
-    DeviceState* sp,
-    const int applyThetaDrag
-)
-{
-    DeviceState& s = *sp;
-    const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for
-    (
-        int i = blockIdx.x*blockDim.x + threadIdx.x;
-        i < nParticles;
-        i += blockDim.x*gridDim.x
-    )
-    {
-        correctOnePoissonThermalizedParticle(s, i, applyThetaDrag != 0);
-    }
-}
-
-#include "GpuCellLocalPrimary.cuh"
-#include "GpuParticlePayload.cuh"
-
-
-
-
-
-
-
-
-
-
-
-#include "operators/gatherSelectedParticlesKernel.cuh"
-
-#include "operators/swapParticlePointerDevice.cuh"
-
-#include "GpuParticleBufferCommit.cuh"
-#include "GpuDenseParticlePrefix.cuh"
-
-
-
-
-
-void swapParticleBufferPointersHost(DeviceState* s)
-{
-    swapParticleBuffersDevice(*s);
-}
-
-#include "operators/clearParticleMomentsAndCountsAtomicKernel.cuh"
-
-#include "operators/accumulateParticleMomentsAtomicKernel.cuh"
-
-#include "operators/normalizeParticleMomentsAtomicKernel.cuh"
-
-constexpr bool postTransportFusePayload = false;
-#define GPU_MOMENT_REAL GpuEnergy
-#define GPU_MOMENT_R(x) (x)
-#define GPU_MOMENT_THERMAL 0
-#define GPU_MOMENT_GATHER 1
-#include "GpuParticleMoments.cuh"
-
-
-
-#define GPU_PIPELINE_REAL GpuEnergy
-#include "GpuSegmentedMomentWorkers.cuh"
-
-
-int launchCsrSegmentedMomentReduction(DeviceState* s, const int block,
-    const bool deferRecovery = false, const bool gatherSurvivors = false)
-{
-    return launchCommonSegmentedMomentReduction(s, block,
-        {gatherSurvivors ? MomentPayload::gatherSurvivors : MomentPayload::momentsOnly,
-         deferRecovery ? MomentRecovery::deferToAdvance : MomentRecovery::completeHere});
-}
-
-int launchCsrHeavyMomentReduction(DeviceState* s, const int block, const bool deferRecovery = false, const bool gatherSurvivors = false)
-{
-    return launchCsrSegmentedMomentReduction(s, block, deferRecovery, gatherSurvivors);
-
-}
-
-__global__ void solidRecoveryFromParticleMomentsKernel(DeviceState* sp);
-
-#include "operators/clearParticleCellBinsKernel.cuh"
-
-#include "operators/countParticlesByCellKernel.cuh"
-
-
-
-#include "GpuInjectionDirectory.cuh"
-
-
-
-__global__ void captureCompactedPreBaseOffsetsKernel(DeviceState* sp)
-{
-    DeviceState& s = *sp;
-    const int stride = blockDim.x*gridDim.x;
-    for
-    (
-        int c = blockIdx.x*blockDim.x + threadIdx.x;
-        c <= s.nCells;
-        c += stride
-    )
-    {
-        s.preBaseCellOffset[c] = s.compactCellOffset[c];
-    }
-    if (blockIdx.x == 0 && threadIdx.x == 0)
-    {
-        const int compactCount = clampRange
-        (
-            s.compactCellOffset[s.nCells],
-            0,
-            s.particleCapacity
-        );
-        *s.preBaseParticleCountDevice = compactCount;
-        s.preBaseDirectoryReady = 1;
-    }
-}
-
-
-
-#include "GpuHardwareReductionTile.cuh"
-__device__ __forceinline__ int csrReductionTileParticles
-(
-    const DeviceState& s,
-    const int directoryKind
-)
-{
-    long long totalParticles = 0;
-    if (directoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
-    {
-        totalParticles = s.preBaseCellOffset[s.nCells];
-    }
-    else if
-    (
-        directoryKind
-     == static_cast<int>(HeavyDirectoryKind::splitBaseAndInjection)
-    )
-    {
-        totalParticles =
-            static_cast<long long>(s.preBaseCellOffset[s.nCells])
-          + static_cast<long long>(s.cellParticleOffset[s.nCells]);
-    }
-    else
-    {
-        totalParticles = s.cellParticleOffset[s.nCells];
-    }
-
-    const int threshold = hardwareReductionTile(totalParticles, s.reductionBlockThreads,
-        s.multiprocessorCount, s.lightBlocksPerSm);
-    if (threshold == 0) asm("trap;");
-    return threshold;
-}
-
-__global__ void configureDynamicCsrHeavyPolicyKernel
-(
-    DeviceState* sp,
-    const int directoryKind
-)
-{
-    if (blockIdx.x != 0 || threadIdx.x != 0)
-    {
-        return;
-    }
-
-    DeviceState& s = *sp;
-    const int threshold = csrReductionTileParticles(s, directoryKind);
-    s.csrHeavyCellThreshold = static_cast<int>(threshold);
-    s.csrHeavyTileParticles = static_cast<int>(threshold);
-}
-
-int configureDynamicCsrHeavyPolicy
-(
-    DeviceState* s,
-    const HeavyDirectoryKind directoryKind
-)
-{
-    if (s->csrHeavyReductionMode == 0 || s->particleCapacity <= 0)
-    {
-        return 0;
-    }
-    configureDynamicCsrHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
-    (
-        s->deviceState,
-        static_cast<int>(directoryKind)
-    );
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("configure dynamic CSR heavy policy launch", err);
-        return 1;
-    }
-    return 0;
-}
-
-
-
-
-
-#include "GpuReductionTaskCount.cuh"
-
-#include "GpuReductionTaskWrite.cuh"
-
-#include "GpuReductionTaskMaterialize.cuh"
-
-
-
-#include "GpuReductionTaskPipeline.cuh"
-
-
-
-int prepareCsrHeavyBaseReductionTasks(DeviceState* s, const int block)
-{
-    return prepareCsrSegmentedReductionTasks
-    (
-        s, block, HeavyDirectoryKind::baseOnly
-    );
-}
-
-
-
-int prepareSplitPreCsrHeavyReductionTasks(DeviceState* s, const int block)
-{
-    return prepareCsrSegmentedReductionTasks
-    (
-        s, block, HeavyDirectoryKind::splitBaseAndInjection
-    );
-}
-
-#include "../../../common/GpuParticleDirectoryHost.cuh"
-
-
-int rebuildResidentParticleMomentsFromParticles
-(
-    DeviceState* s,
-    const int nParticles
-)
-{
-    const int block = s->reductionBlockThreads;
-    const int warpCount = (block + 31)/32;
-    const int grid = (s->nCells + block - 1)/block;
-    cudaError_t err = cudaSuccess;
-
-    if (s->csrCellLocalPathEnabled != 0)
-    {
-        clearParticleMomentsKernel<<<grid, block>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError
-            (
-                "clearParticleMomentsKernel restart/create recovery launch",
-                err
-            );
-            return 1;
-        }
-
-        if (nParticles > 0 && s->particleCapacity > 0)
-        {
-            if (binParticlesByCell(s, block) != 0)
-            {
-                return 1;
-            }
-
-            const size_t momentSharedBytes =
-                8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
-
-            if (s->csrHeavyReductionEnabled != 0)
-            {
-                if (launchCsrHeavyMomentReduction(s, block) != 0)
-                {
-                    return 1;
-                }
-            }
-            else
-            {
-                accumulateParticleMomentsSegmentedKernel<false>
-                    <<<s->nCells, block, momentSharedBytes>>>
-                    (s->deviceState);
-                err = cudaGetLastError();
-                if (err != cudaSuccess)
-                {
-                    setLastError
-                    (
-                        "accumulateParticleMomentsSegmentedKernel restart/create recovery launch",
-                        err
-                    );
-                    return 1;
-                }
-            }
-        }
-    }
-    else
-    {
-        const int countGrid = (s->nCells + 1 + block - 1)/block;
-        clearParticleMomentsAndCountsAtomicKernel<<<countGrid, block>>>
-        (
-            s->deviceState
-        );
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError
-            (
-                "clearParticleMomentsAndCountsAtomicKernel restart/create recovery launch",
-                err
-            );
-            return 1;
-        }
-
-        if (nParticles > 0 && s->particleCapacity > 0)
-        {
-            accumulateParticleMomentsAtomicKernel<<<s->particleWorkGrid, s->particleBlockThreads>>>
-            (
-                s->deviceState
-            );
-            err = cudaGetLastError();
-            if (err != cudaSuccess)
-            {
-                setLastError
-                (
-                    "accumulateParticleMomentsAtomicKernel restart/create recovery launch",
-                    err
-                );
-                return 1;
-            }
-
-            normalizeParticleMomentsAtomicKernel<<<grid, block>>>
-            (
-                s->deviceState
-            );
-            err = cudaGetLastError();
-            if (err != cudaSuccess)
-            {
-                setLastError
-                (
-                    "normalizeParticleMomentsAtomicKernel restart/create recovery launch",
-                    err
-                );
-                return 1;
-            }
-        }
-    }
-
-    solidRecoveryFromParticleMomentsKernel<<<grid, block>>>(s->deviceState);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError
-        (
-            "solidRecoveryFromParticleMomentsKernel restart/create recovery launch",
-            err
-        );
-        return 1;
-    }
-
-
-
-
-    if (s->restartHistory.initialiseFromParticles())
-        initialiseEpsGPrevKernel<<<grid, block>>>(s->deviceState);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError
-        (
-            "initialiseEpsGPrevKernel restart/create recovery launch",
-            err
-        );
-        return 1;
-    }
-
-    initialiseThetaDragAlphaKernel<<<grid, block>>>(s->deviceState);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError
-        (
-            "initialiseThetaDragAlphaKernel restart/create recovery launch",
-            err
-        );
-        return 1;
-    }
-
-    return 0;
-}
-
-#include "GpuMechanicalRecovery.cuh"
-
-#define GPU_PIPELINE_REAL GpuEnergy
-#include "GpuMomentRecovery.cuh"
-#define GPU_PIPELINE_REAL GpuEnergy
-#include "GpuMomentPipeline.cuh"
-
-
-#ifdef UGKP_DEVELOPMENT_PROBES
-
-bool developmentProbeEnabled()
-{
-    return developmentProbe.mode != DevelopmentProbeMode::off;
-}
-
-bool developmentProbeFullValidation()
-{
-    return developmentProbe.mode == DevelopmentProbeMode::full;
-}
-
-void shutdownDevelopmentProbe()
-{
-    if (developmentProbe.deviceSummary != nullptr)
-    {
-        cudaFree(developmentProbe.deviceSummary);
-        developmentProbe.deviceSummary = nullptr;
-    }
-    if (developmentProbe.totalStartEvent != nullptr)
-    {
-        cudaEventDestroy(developmentProbe.totalStartEvent);
-        developmentProbe.totalStartEvent = nullptr;
-    }
-    if (developmentProbe.totalStopEvent != nullptr)
-    {
-        cudaEventDestroy(developmentProbe.totalStopEvent);
-        developmentProbe.totalStopEvent = nullptr;
-    }
-    for (int stage = 0; stage < ProbeStageCount; ++stage)
-    {
-        developmentProbe.stageOccurrenceCount[stage] = 0;
-        for (int occurrence = 0; occurrence < ProbeMaxOccurrences; ++occurrence)
-        {
-            if (developmentProbe.stageStartEvents[stage][occurrence] != nullptr)
-            {
-                cudaEventDestroy
-                (
-                    developmentProbe.stageStartEvents[stage][occurrence]
-                );
-                developmentProbe.stageStartEvents[stage][occurrence] = nullptr;
-            }
-            if (developmentProbe.stageStopEvents[stage][occurrence] != nullptr)
-            {
-                cudaEventDestroy
-                (
-                    developmentProbe.stageStopEvents[stage][occurrence]
-                );
-                developmentProbe.stageStopEvents[stage][occurrence] = nullptr;
-            }
-        }
-    }
-    if (developmentProbe.log != nullptr)
-    {
-        std::fflush(developmentProbe.log);
-        std::fclose(developmentProbe.log);
-        developmentProbe.log = nullptr;
-    }
-
-    developmentProbe.mode = DevelopmentProbeMode::off;
-    developmentProbe.owner = nullptr;
-    developmentProbe.interval = 1;
-    developmentProbe.advanceIndex = 0;
-    developmentProbe.failOnNonFinite = false;
-    developmentProbe.pid = 0;
-    developmentProbe.modeName = "off";
-    developmentProbe.runId.clear();
-    developmentProbe.variant.clear();
-    developmentProbe.logPath.clear();
-    developmentProbe.occupancy.clear();
-    developmentProbe.injectedBySource.clear();
-    developmentProbe.sourceResidualMass.clear();
-}
-
-void writeDevelopmentProbeCsvField(FILE* file, const char* value)
-{
-    std::fputc('"', file);
-    if (value != nullptr)
-    {
-        for (const char* p = value; *p != '\0'; ++p)
-        {
-            if (*p == '"')
-            {
-                std::fputc('"', file);
-                std::fputc('"', file);
-            }
-            else if (*p == '\n' || *p == '\r')
-            {
-                std::fputc(' ', file);
-            }
-            else
-            {
-                std::fputc(*p, file);
-            }
-        }
-    }
-    std::fputc('"', file);
-}
-
-int writeDevelopmentProbeHeader()
-{
-    static const char header[] =
-        "schema_version,run_id,variant,backend_pid,step,simulation_time,dt,"
-        "mode,timing_valid,status,error_stage,error_message,n_cells,"
-        "block_exponent,block_threads,sm_count,particle_blocks_per_sm,"
-        "light_blocks_per_sm,heavy_blocks_per_sm,heavy_reduction_enabled,"
-        "particle_path,particle_count,particle_capacity,particle_utilisation,"
-        "pretransport_particle_count,base_particle_count,"
-        "injected_particle_count,removed_particle_count,injection_fraction,"
-        "source_residual_mass,"
-        "occupancy_sum,occupancy_nonempty,occupancy_min,occupancy_mean,"
-        "occupancy_stddev,occupancy_cv,occupancy_p50,occupancy_p95,"
-        "occupancy_p99,occupancy_max,occupancy_i2,occupancy_imax,"
-        "heavy_threshold,heavy_tile_particles,heavy_cell_count,"
-        "heavy_particle_count,heavy_cell_fraction,heavy_particle_fraction,"
-        "heavy_task_count_estimate,occupancy_matches_count,bad_cells,"
-        "bad_particles,bad_field_mask,first_bad_cell,first_bad_particle,"
-        "total_ms,gas_flux_ms,eulerian_coupling_ms,injection_ms,bin_pre_ms,"
-        "pressure_pre_ms,collision_pool_ms,relax_ms,track_ms,bin_post_ms,"
-        "moments_ms,pressure_post_ms,compaction_ms,boundary_ms\n";
-
-    if (std::fputs(header, developmentProbe.log) == EOF)
-    {
-        setLastErrorText("cannot write UGKP development probe CSV header");
-        return 1;
-    }
-    if (std::fflush(developmentProbe.log) != 0)
-    {
-        setLastErrorText("cannot flush UGKP development probe CSV header");
-        return 1;
-    }
-    return 0;
-}
-
-int writeDevelopmentProbeSample(const DevelopmentProbeSample& sample)
-{
-    FILE* const file = developmentProbe.log;
-    if (file == nullptr)
-    {
-        setLastErrorText("UGKP development probe CSV is not open");
-        return 1;
-    }
-
-    std::fprintf(file, "3,");
-    writeDevelopmentProbeCsvField(file, developmentProbe.runId.c_str());
-    std::fputc(',', file);
-    writeDevelopmentProbeCsvField(file, developmentProbe.variant.c_str());
-    std::fprintf
-    (
-        file,
-        ",%d,%llu,%.17g,%.17g,",
-        developmentProbe.pid,
-        sample.step,
-        sample.simulationTime,
-        sample.dt
-    );
-    writeDevelopmentProbeCsvField(file, developmentProbe.modeName.c_str());
-    std::fprintf(file, ",%d,", sample.timingValid);
-    writeDevelopmentProbeCsvField(file, sample.status);
-    std::fputc(',', file);
-    writeDevelopmentProbeCsvField(file, sample.errorStage);
-    std::fputc(',', file);
-    writeDevelopmentProbeCsvField(file, sample.errorMessage);
-    std::fprintf
-    (
-        file,
-        ",%d,%d,%d,%d,%d,%d,%d,%d,"
-        "%d,%d,%d,%.17g,%d,%d,%d,%d,%.17g,%.17g,"
-        "%lld,%d,%d,%.17g,%.17g,%.17g,%d,%d,%d,%d,%.17g,%.17g,"
-        "%d,%d,%d,%lld,%.17g,%.17g,%lld,%d,"
-        "%llu,%llu,0x%016llx,%d,%d,%.9g",
-        sample.nCells,
-        sample.blockExponent,
-        sample.blockThreads,
-        sample.smCount,
-        sample.particleBlocksPerSm,
-        sample.lightBlocksPerSm,
-        sample.heavyBlocksPerSm,
-        sample.heavyReductionEnabled,
-        sample.particlePath,
-        sample.particleCount,
-        sample.particleCapacity,
-        sample.particleUtilisation,
-        sample.preTransportParticleCount,
-        sample.baseParticleCount,
-        sample.injectedParticleCount,
-        sample.removedParticleCount,
-        sample.injectionFraction,
-        sample.sourceResidualMass,
-        sample.occupancySum,
-        sample.occupancyNonEmpty,
-        sample.occupancyMin,
-        sample.occupancyMean,
-        sample.occupancyStddev,
-        sample.occupancyCv,
-        sample.occupancyP50,
-        sample.occupancyP95,
-        sample.occupancyP99,
-        sample.occupancyMax,
-        sample.occupancyI2,
-        sample.occupancyImax,
-        sample.heavyThreshold,
-        sample.heavyTileParticles,
-        sample.heavyCellCount,
-        sample.heavyParticleCount,
-        sample.heavyCellFraction,
-        sample.heavyParticleFraction,
-        sample.heavyTaskCountEstimate,
-        sample.occupancyMatchesCount,
-        sample.badCells,
-        sample.badParticles,
-        sample.badFieldMask,
-        sample.firstBadCell,
-        sample.firstBadParticle,
-        static_cast<double>(sample.totalMs)
-    );
-    for (int i = 0; i < ProbeStageCount; ++i)
-    {
-        std::fprintf(file, ",%.9g", static_cast<double>(sample.stageMs[i]));
-    }
-    std::fputc('\n', file);
-
-    if (std::fflush(file) != 0 || std::ferror(file) != 0)
-    {
-        setLastErrorText("cannot write UGKP development probe CSV sample");
-        return 1;
-    }
-    return 0;
-}
-
-std::string developmentProbePathForPid(const char* configured)
-{
-    std::string path(configured == nullptr ? "" : configured);
-    const std::string token("%p");
-    const std::string pidText = std::to_string(static_cast<long long>(::getpid()));
-    std::string::size_type pos = 0;
-    while ((pos = path.find(token, pos)) != std::string::npos)
-    {
-        path.replace(pos, token.size(), pidText);
-        pos += pidText.size();
-    }
-    return path;
-}
-
-bool developmentProbeBoolean(const char* value)
-{
-    return
-        value != nullptr
-     &&
-        (
-            std::strcmp(value, "1") == 0
-         || std::strcmp(value, "true") == 0
-         || std::strcmp(value, "on") == 0
-         || std::strcmp(value, "yes") == 0
-        );
-}
-
-#include "../../../common/GpuDevelopmentProbeInit.cuh"
-
-int collectDevelopmentProbeSample
-(
-    DeviceState* s,
-    const bool particlePath,
-    DevelopmentProbeSample& sample
-)
-{
-    cudaError_t err = cudaEventSynchronize(developmentProbe.totalStopEvent);
-    if (err != cudaSuccess)
-    {
-        setLastError("UGKP development probe final event synchronization", err);
-        return 1;
-    }
-
-    float totalElapsedMs = 0.0f;
-    err = cudaEventElapsedTime
-    (
-        &totalElapsedMs,
-        developmentProbe.totalStartEvent,
-        developmentProbe.totalStopEvent
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaEventElapsedTime UGKP development probe total", err);
-        return 1;
-    }
-    sample.totalMs = static_cast<double>(totalElapsedMs);
-    for (int stage = 0; stage < ProbeStageCount; ++stage)
-    {
-        sample.stageMs[stage] = 0.0;
-        for
-        (
-            int occurrence = 0;
-            occurrence < developmentProbe.stageOccurrenceCount[stage];
-            ++occurrence
-        )
-        {
-            if
-            (
-                !developmentProbe.stageOccurrenceExecuted[stage][occurrence]
-            )
-            {
-                continue;
-            }
-            float elapsedMs = 0.0f;
-            err = cudaEventElapsedTime
-            (
-                &elapsedMs,
-                developmentProbe.stageStartEvents[stage][occurrence],
-                developmentProbe.stageStopEvents[stage][occurrence]
-            );
-            if (err != cudaSuccess)
-            {
-                setLastError
-                (
-                    "cudaEventElapsedTime UGKP development probe stage",
-                    err
-                );
-                return 1;
-            }
-            sample.stageMs[stage] += static_cast<double>(elapsedMs);
-        }
-    }
-    sample.timingValid = 1;
-
-    int rawParticleCount = 0;
-    err = cudaMemcpy
-    (
-        &rawParticleCount,
-        s->particleCountDevice,
-        sizeof(rawParticleCount),
-        cudaMemcpyDeviceToHost
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemcpy UGKP development probe particle count", err);
-        return 1;
-    }
-    sample.particleCount = rawParticleCount;
-    sample.particleUtilisation = s->particleCapacity > 0
-      ? static_cast<double>(rawParticleCount)/static_cast<double>(s->particleCapacity)
-      : 0.0;
-    if (rawParticleCount < 0 || rawParticleCount > s->particleCapacity)
-    {
-        sample.badFieldMask |= ProbeBadParticleCount;
-        ++sample.badParticles;
-    }
-
-    sample.preTransportParticleCount = rawParticleCount;
-    if (particlePath && s->diagnosticPreTransportParticleCount != nullptr)
-    {
-        err = cudaMemcpy
-        (
-            &sample.preTransportParticleCount,
-            s->diagnosticPreTransportParticleCount,
-            sizeof(int),
-            cudaMemcpyDeviceToHost
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError
-            (
-                "cudaMemcpy diagnostic pre-transport particle count",
-                err
-            );
-            return 1;
-        }
-    }
-
-    if (s->nBoundarySources > 0)
-    {
-        try
-        {
-            developmentProbe.injectedBySource.resize
-            (
-                static_cast<size_t>(s->nBoundarySources)
-            );
-            developmentProbe.sourceResidualMass.resize
-            (
-                static_cast<size_t>(s->nBoundarySources)
-            );
-        }
-        catch (...)
-        {
-            setLastErrorText
-            (
-                "cannot allocate development-probe injection mirrors"
-            );
-            return 1;
-        }
-        err = cudaMemcpy
-        (
-            developmentProbe.injectedBySource.data(),
-            s->sourceInjectedCount,
-            static_cast<size_t>(s->nBoundarySources)*sizeof(int),
-            cudaMemcpyDeviceToHost
-        );
-        if (err == cudaSuccess)
-        {
-            err = cudaMemcpy
-            (
-                developmentProbe.sourceResidualMass.data(),
-                s->sourceResidualMass,
-                static_cast<size_t>(s->nBoundarySources)*sizeof(GpuReal),
-                cudaMemcpyDeviceToHost
-            );
-        }
-        if (err != cudaSuccess)
-        {
-            setLastError("cudaMemcpy development-probe injection counters", err);
-            return 1;
-        }
-        for (const int count : developmentProbe.injectedBySource)
-        {
-            sample.injectedParticleCount += count;
-        }
-        for (const double residual : developmentProbe.sourceResidualMass)
-        {
-            sample.sourceResidualMass += residual;
-        }
-    }
-    sample.baseParticleCount = std::max
-    (
-        sample.preTransportParticleCount - sample.injectedParticleCount,
-        0
-    );
-    sample.removedParticleCount = std::max
-    (
-        sample.preTransportParticleCount - rawParticleCount,
-        0
-    );
-    sample.injectionFraction = sample.preTransportParticleCount > 0
-      ? static_cast<double>(sample.injectedParticleCount)
-       /static_cast<double>(sample.preTransportParticleCount)
-      : 0.0;
-
-    if (particlePath)
-    {
-        err = cudaMemcpy
-        (
-            developmentProbe.occupancy.data(),
-            s->cellParticleCount,
-            static_cast<size_t>(s->nCells)*sizeof(int),
-            cudaMemcpyDeviceToHost
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("cudaMemcpy UGKP development probe cell occupancy", err);
-            return 1;
-        }
-    }
-    else
-    {
-        std::fill
-        (
-            developmentProbe.occupancy.begin(),
-            developmentProbe.occupancy.end(),
-            0
-        );
-    }
-
-    long double sumSquares = 0.0L;
-    int occupancyMin = INT_MAX;
-    int occupancyMax = INT_MIN;
-    if (sample.heavyReductionEnabled != 0)
-    {
-        int dynamicPolicy[2] = {0, 0};
-        err = cudaMemcpy
-        (
-            dynamicPolicy,
-            reinterpret_cast<const unsigned char*>(s->deviceState)
-              + offsetof(DeviceState, csrHeavyCellThreshold),
-            sizeof(dynamicPolicy),
-            cudaMemcpyDeviceToHost
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("copy dynamic UGKP heavy policy", err);
-            return 1;
-        }
-        sample.heavyThreshold = dynamicPolicy[0];
-        sample.heavyTileParticles = dynamicPolicy[1];
-    }
-    else
-    {
-        sample.heavyThreshold = 0;
-        sample.heavyTileParticles = 0;
-    }
-    for (const int count : developmentProbe.occupancy)
-    {
-        sample.occupancySum += static_cast<long long>(count);
-        sumSquares += static_cast<long double>(count)*count;
-        occupancyMin = std::min(occupancyMin, count);
-        occupancyMax = std::max(occupancyMax, count);
-        sample.occupancyNonEmpty += count > 0 ? 1 : 0;
-        if
-        (
-            sample.heavyReductionEnabled != 0
-         && count > sample.heavyThreshold
-        )
-        {
-            ++sample.heavyCellCount;
-            sample.heavyParticleCount += static_cast<long long>(count);
-            sample.heavyTaskCountEstimate +=
-                (static_cast<long long>(count) + sample.heavyTileParticles - 1)
-               /sample.heavyTileParticles;
-        }
-        if (count < 0)
-        {
-            sample.badFieldMask |= ProbeBadOccupancy;
-        }
-    }
-    if (s->nCells > 0)
-    {
-        sample.occupancyMin = occupancyMin;
-        sample.occupancyMax = occupancyMax;
-        sample.occupancyMean =
-            static_cast<double>(sample.occupancySum)/static_cast<double>(s->nCells);
-        const long double mean = static_cast<long double>(sample.occupancyMean);
-        long double variance = sumSquares/static_cast<long double>(s->nCells)
-                             - mean*mean;
-        variance = variance > 0.0L ? variance : 0.0L;
-        sample.occupancyStddev = std::sqrt(static_cast<double>(variance));
-        sample.occupancyCv = sample.occupancyMean > 0.0
-          ? sample.occupancyStddev/sample.occupancyMean
-          : 0.0;
-        if (sample.occupancySum > 0)
-        {
-            const long double particleCount =
-                static_cast<long double>(sample.occupancySum);
-            sample.occupancyI2 = static_cast<double>
-            (
-                static_cast<long double>(s->nCells)*sumSquares
-               /(particleCount*particleCount)
-            );
-            sample.occupancyImax =
-                static_cast<double>(s->nCells)
-               *static_cast<double>(occupancyMax)
-               /static_cast<double>(sample.occupancySum);
-            sample.heavyParticleFraction =
-                static_cast<double>(sample.heavyParticleCount)
-               /static_cast<double>(sample.occupancySum);
-        }
-        sample.heavyCellFraction =
-            static_cast<double>(sample.heavyCellCount)
-           /static_cast<double>(s->nCells);
-
-        std::sort
-        (
-            developmentProbe.occupancy.begin(),
-            developmentProbe.occupancy.end()
-        );
-        const size_t last = developmentProbe.occupancy.size() - 1;
-        sample.occupancyP50 = developmentProbe.occupancy[(50u*last)/100u];
-        sample.occupancyP95 = developmentProbe.occupancy[(95u*last)/100u];
-        sample.occupancyP99 = developmentProbe.occupancy[(99u*last)/100u];
-    }
-
-    sample.occupancyMatchesCount =
-        rawParticleCount >= 0
-     && rawParticleCount <= s->particleCapacity
-     && sample.occupancySum == static_cast<long long>(rawParticleCount);
-    if (!sample.occupancyMatchesCount)
-    {
-        sample.badFieldMask |= ProbeBadOccupancy;
-    }
-
-    if (developmentProbeFullValidation())
-    {
-        err = cudaMemset
-        (
-            developmentProbe.deviceSummary,
-            0,
-            sizeof(DevelopmentProbeDeviceSummary)
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("cudaMemset UGKP development probe summary", err);
-            return 1;
-        }
-
-        const int block = s->reductionBlockThreads;
-        const int cellGrid = (s->nCells + block - 1)/block;
-        validateDevelopmentProbeCellsKernel<<<cellGrid, block>>>
-        (
-            s->deviceState,
-            developmentProbe.deviceSummary,
-            particlePath ? 1 : 0
-        );
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("validateDevelopmentProbeCellsKernel launch", err);
-            return 1;
-        }
-
-        if (particlePath && s->particleWorkGrid > 0)
-        {
-            validateDevelopmentProbeParticlesKernel<<<s->particleWorkGrid, s->particleBlockThreads>>>
-            (
-                s->deviceState,
-                developmentProbe.deviceSummary
-            );
-            err = cudaGetLastError();
-            if (err != cudaSuccess)
-            {
-                setLastError("validateDevelopmentProbeParticlesKernel launch", err);
-                return 1;
-            }
-        }
-
-        DevelopmentProbeDeviceSummary summary{};
-        err = cudaMemcpy
-        (
-            &summary,
-            developmentProbe.deviceSummary,
-            sizeof(summary),
-            cudaMemcpyDeviceToHost
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("cudaMemcpy UGKP development probe summary", err);
-            return 1;
-        }
-        sample.badCells += summary.badCells;
-        sample.badParticles += summary.badParticles;
-        sample.badFieldMask |= summary.badFieldMask;
-        sample.firstBadCell = summary.firstBadCellPlusOne == 0
-          ? -1
-          : summary.firstBadCellPlusOne - 1;
-        sample.firstBadParticle = summary.firstBadParticlePlusOne == 0
-          ? -1
-          : summary.firstBadParticlePlusOne - 1;
-    }
-
-    if (sample.badFieldMask != 0)
-    {
-        sample.status = "state_invalid";
-    }
-    return 0;
-}
-
-constexpr bool developmentProbeIncludesScheduling = true;
-#include "../../../common/GpuDevelopmentAdvanceProbe.cuh"
-
+#ifndef UGKWP_STEADY_APPLICATION
+#include "../../gasUGKP/private_backend/ParticleOperators.cuh"
 #endif
 
 #include "../../gasUGKP/private_backend/SharedGasAdapter.cuh"
@@ -3238,268 +1737,14 @@ extern "C" const char* ugkwpGpuResidentStrictLastError()
 
 #include "../../../common/GpuGasAdvance.cuh"
 
-template<class Kernel>
-int queryKernelBlocksPerSm
-(
-    int& blocksPerSm,
-    const char* label,
-    Kernel kernel,
-    const int blockThreads,
-    const size_t dynamicSharedBytes
-)
-{
-    blocksPerSm = 0;
-    const cudaError_t err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-    (
-        &blocksPerSm,
-        kernel,
-        blockThreads,
-        dynamicSharedBytes
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError(label, err);
-        return 1;
-    }
-    if (blocksPerSm <= 0)
-    {
-        std::snprintf
-        (
-            lastError,
-            sizeof(lastError),
-            "%s cannot launch with B=%d",
-            label,
-            blockThreads
-        );
-        return 1;
-    }
-    return 0;
-}
-
-
 #include "../../../common/GpuWorkPlanPublish.cuh"
 
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "GpuParticleLaunchConfiguration.cuh"
 
-int configureParticleLaunchGeometry(DeviceState* s)
-{
-    const int particleBlock = s->particleBlockThreads;
-    const int reductionBlock = s->reductionBlockThreads;
-    cudaError_t err = cudaDeviceGetAttribute
-    (
-        &s->hardwareMaxThreadsPerBlock,
-        cudaDevAttrMaxThreadsPerBlock,
-        0
-    );
-    if (err == cudaSuccess)
-    {
-        err = cudaDeviceGetAttribute
-        (
-            &s->hardwareMaxBlocksPerSm,
-            cudaDevAttrMaxBlocksPerMultiprocessor,
-            0
-        );
-    }
-    if (err != cudaSuccess)
-    {
-        setLastError("query UGKP hardware launch limits", err);
-        return 1;
-    }
-    if
-    (
-        particleBlock > s->hardwareMaxThreadsPerBlock
-     || reductionBlock > s->hardwareMaxThreadsPerBlock
-    )
-    {
-        setLastErrorText("B2 or B3 exceeds the device thread-block limit");
-        return 1;
-    }
-    const int warpCount = (reductionBlock + 31)/32;
-    const size_t poolSharedBytes =
-        6u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
-    const size_t componentSharedBytes =
-        8u*static_cast<size_t>(warpCount)*sizeof(GpuEnergy);
-
-    int gasBlocks = 0;
-    if (queryKernelBlocksPerSm(gasBlocks,
-        "occupancy query gas internal-face kernel",
-        computeGasInternalFaceFluxKernel<true, DeviceState>, s->fixedFaceBlockThreads, 0) != 0)
-    {
-        return 1;
-    }
-
-    (void)gasBlocks;
-    s->lightBlocksPerSm = 0;
-    s->heavyBlocksPerSm = 0;
-    s->csrHeavyWorkerGrid = 0;
-    if (s->csrHeavyReductionEnabled != 0)
-    {
-        int heavyPoolBlocks = 0;
-        int heavyPoolBaseBlocks = 0;
-        int heavyPoolSplitBlocks = 0;
-        int heavyMomentBlocks = 0;
-        if
-        (
-            queryKernelBlocksPerSm
-            (
-                heavyPoolBlocks,
-                "occupancy query segmented pool worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::full>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                heavyPoolBaseBlocks,
-                "occupancy query segmented pool baseOnly worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::baseOnly>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                heavyPoolSplitBlocks,
-                "occupancy query segmented pool splitBaseAndInjection worker kernel",
-                accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::splitBaseAndInjection>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                heavyMomentBlocks,
-                "occupancy query segmented moment worker kernel",
-                accumulateCsrSegmentedMomentTasksPersistentKernel<postTransportFusePayload>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-        )
-        {
-            return 1;
-        }
-        heavyPoolBlocks = std::min(heavyPoolBlocks, std::min(heavyPoolBaseBlocks, heavyPoolSplitBlocks));
-        s->heavyBlocksPerSm =
-            heavyPoolBlocks < heavyMomentBlocks
-          ? heavyPoolBlocks
-          : heavyMomentBlocks;
-        s->lightBlocksPerSm = s->heavyBlocksPerSm;
-        s->csrHeavyWorkerGrid =
-            s->multiprocessorCount*s->heavyBlocksPerSm;
-    }
-    else
-    {
-        int lightPoolFull = 0;
-        int lightPoolSplit = 0;
-        int lightMoments = 0;
-        if
-        (
-            queryKernelBlocksPerSm
-            (
-                lightPoolFull,
-                "occupancy query full light pool kernel",
-                accumulatePoissonPoolParticlesByCellKernel<false>,
-                reductionBlock,
-                poolSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                lightPoolSplit,
-                "occupancy query split light pool kernel",
-                accumulatePoissonPoolSplitSegmentByCellKernel<true, false, false>,
-                reductionBlock,
-                poolSharedBytes
-            ) != 0
-         || queryKernelBlocksPerSm
-            (
-                lightMoments,
-                "occupancy query light moment kernel",
-                accumulateParticleMomentsSegmentedKernel<false>,
-                reductionBlock,
-                componentSharedBytes
-            ) != 0
-        )
-        {
-            return 1;
-        }
-        s->lightBlocksPerSm = lightPoolFull;
-        if (lightPoolSplit < s->lightBlocksPerSm)
-        {
-            s->lightBlocksPerSm = lightPoolSplit;
-        }
-        if (lightMoments < s->lightBlocksPerSm)
-        {
-            s->lightBlocksPerSm = lightMoments;
-        }
-    }
-
-    s->mobilePackingCooperativeGrid = 0;
-    if (s->jammingPressureEnabled != 0)
-    {
-        int device = 0;
-        int cooperativeLaunch = 0;
-        int residentBlocks = 0;
-        err = cudaGetDevice(&device);
-        if (err == cudaSuccess)
-        {
-            err = cudaDeviceGetAttribute
-            (
-                &cooperativeLaunch,
-                cudaDevAttrCooperativeLaunch,
-                device
-            );
-        }
-        if (err == cudaSuccess && cooperativeLaunch != 0)
-        {
-            err = cudaOccupancyMaxActiveBlocksPerMultiprocessor
-            (
-                &residentBlocks,
-                completeMobilePackingProjectionCooperativeKernel,
-                s->reductionBlockThreads,
-                0
-            );
-        }
-        if (err != cudaSuccess || cooperativeLaunch == 0 || residentBlocks <= 0)
-        {
-            if (err != cudaSuccess)
-            {
-                setLastError("CUDA mobile-packing cooperative occupancy", err);
-            }
-            else
-            {
-                setLastErrorText("GPU does not support mobile-packing cooperative launch");
-            }
-            return 1;
-        }
-        s->mobilePackingCooperativeGrid =
-            s->multiprocessorCount*residentBlocks;
-    }
-
-    if (queryParticleKernelResidency(s, countParticlesByCellKernel<true>, s->particleBlocksPerSm) != 0) return 1;
-    setParticleWorkGridFromResidency(s, s->particleBlocksPerSm);
-    if (configureTrackingWorkGrid(s) != 0) return 1;
-
-    std::fprintf
-    (
-        stderr,
-        "Launch geometry: B1cell=%d B1face=%d (startup WorkPlan) "
-        "B2=%d B3=%d SM=%d "
-        "hardwareMaxThreadsPerBlock=%d hardwareMaxBlocksPerSM=%d "
-        "particleBlocksPerSM=%d lightBlocksPerSM=%d "
-        "heavyBlocksPerSM=%d\n",
-        s->fixedCellBlockThreads,
-        s->fixedFaceBlockThreads,
-        s->particleBlockThreads,
-        s->reductionBlockThreads,
-        s->multiprocessorCount,
-        s->hardwareMaxThreadsPerBlock,
-        s->hardwareMaxBlocksPerSm,
-        s->particleBlocksPerSm,
-        s->lightBlocksPerSm,
-        s->heavyBlocksPerSm
-    );
-    return syncDeviceState(s, "sync Particle launch geometry");
-}
-
+#include "GpuLaunchOccupancy.cuh"
+#endif
 extern "C" int ugkwpGpuResidentStrictCreate
 (
     int nCells,
@@ -3621,7 +1866,9 @@ extern "C" int ugkwpGpuResidentStrictCreate
         return 1;
     }
     DeviceState* s = new DeviceState;
-    s->particleTrackingKernel = reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel<true>);
+#ifndef UGKWP_STEADY_APPLICATION
+    s->particleTrackingKernel = reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel);
+#endif
     s->diagnosticOwner = new ugkp::diagnostics::GpuOwner;
     const auto diagnosticAllocation=s->diagnosticOwner->initialise();
     if(diagnosticAllocation!=cudaSuccess) {
@@ -3636,6 +1883,12 @@ extern "C" int ugkwpGpuResidentStrictCreate
     s->nFaces = nFaces;
     s->nInternalFaces = nInternalFaces;
     s->nCellPlanes = nCellPlanes;
+#ifdef UGKWP_STEADY_APPLICATION
+    if (particleCapacity!=0) {
+        setLastErrorText("gasUGKPSteady supports only gas. Use gasUGKP for particles");
+        releaseState(s);return 1;
+    }
+#endif
     s->particleCapacity = particleCapacity;
     s->maxFaceWalkHops = maxFaceWalkHops;
     s->injectionParcelMass = injectionParcelMass;
@@ -3658,7 +1911,9 @@ extern "C" int ugkwpGpuResidentStrictCreate
     s->gasPrOneThird = std::pow(s->gasPrClamped, 1.0/3.0);
     s->dragModelId = dragModelId;
     s->dragResidualRe = GpuReal(dragResidualRe);
-    bindParticleGasExchange<ParticleCellMeanGas>(s);
+#ifndef UGKWP_STEADY_APPLICATION
+    bindParticleCellMeanGasKernels(s);
+#endif
     s->gravityX = gravityX;
     s->gravityY = gravityY;
     s->gravityZ = gravityZ;
@@ -3683,9 +1938,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
         releaseState(s);return 1;
     }
-    s->csrHeavyReductionMode = csrHeavyReductionMode;
     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
-    s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
     s->particleBlockThreads = particleBlockThreads;
@@ -3717,7 +1970,8 @@ extern "C" int ugkwpGpuResidentStrictCreate
         return 1;
     }
 
-    if (configureParticleLaunchGeometry(s) != 0)
+#ifndef UGKWP_STEADY_APPLICATION
+    if (configureLaunchOccupancy(s) != 0)
     {
         releaseState(s);
         return 1;
@@ -3730,7 +1984,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         return 1;
     }
 #endif
-
+#endif
     *handle = s;
     return 0;
 }
@@ -3859,224 +2113,12 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     return publishUploadedDonorBounds(s,{cellPlaneStart,cellPlaneCount,Cx,Cy,Cz,cellLength,planeNx,planeNy,planeNz,planeD});
 }
 
+#ifndef UGKWP_STEADY_APPLICATION
 #include "GpuParticleInjectionVelocityConfiguration.cuh"
+#include "GpuParticleGasDynamicsConfiguration.cuh"
 
-extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
-(
-    void* handle,
-    int nBoundarySources,
-    const int* sourceCell,
-    const int* sourceFace,
-    const double* sourcePx,
-    const double* sourcePy,
-    const double* sourcePz,
-    const double* sourceUx,
-    const double* sourceUy,
-    const double* sourceUz,
-    const double* sourceT,
-    const double* sourceTheta,
-    const double* sourceD,
-    const double* sourceMassRate
-)
-{
-    DeviceState* s = asState(handle);
-    if (validateState(s, "boundary source upload") != 0)
-    {
-        return 1;
-    }
-
-
-
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceD);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
-#ifdef UGKP_DEVELOPMENT_PROBES
-    release(s->sourceInjectedCount);
+#include "GpuBoundarySourceApi.cuh"
 #endif
-    s->nBoundarySources = 0;
-
-
-    const size_t n = static_cast<size_t>(nBoundarySources);
-    if (n == 0)
-    {
-        return syncDeviceState(s, "cudaMemcpy strict deviceState after empty boundary source upload");
-    }
-
-    if
-    (
-        sourceCell == nullptr
-     || sourceFace == nullptr
-     || sourcePx == nullptr
-     || sourcePy == nullptr
-     || sourcePz == nullptr
-     || sourceUx == nullptr
-     || sourceUy == nullptr
-     || sourceUz == nullptr
-     || sourceT == nullptr
-     || sourceTheta == nullptr
-     || sourceD == nullptr
-     || sourceMassRate == nullptr
-    )
-    {
-        setLastErrorText("null GPU resident boundary source array");
-        return 1;
-    }
-
-    int rc = 0;
-    rc |= allocate(s->sourceCell, n, "cudaMalloc strict sourceCell");
-    rc |= allocate(s->sourceFace, n, "cudaMalloc strict sourceFace");
-    rc |= allocate(s->sourcePx, n, "cudaMalloc strict sourcePx");
-    rc |= allocate(s->sourcePy, n, "cudaMalloc strict sourcePy");
-    rc |= allocate(s->sourcePz, n, "cudaMalloc strict sourcePz");
-    rc |= allocate(s->sourceUx, n, "cudaMalloc strict sourceUx");
-    rc |= allocate(s->sourceUy, n, "cudaMalloc strict sourceUy");
-    rc |= allocate(s->sourceUz, n, "cudaMalloc strict sourceUz");
-    rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
-    rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
-    rc |= allocate(s->sourceD, n, "cudaMalloc strict sourceD");
-    rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
-    rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
-#ifdef UGKP_DEVELOPMENT_PROBES
-    rc |= allocate
-    (
-        s->sourceInjectedCount,
-        n,
-        "cudaMalloc diagnostic sourceInjectedCount"
-    );
-#endif
-    if (rc != 0)
-    {
-        return 1;
-    }
-
-    rc |= copyToDevice(s->sourceCell, sourceCell, n, "cudaMemcpy strict sourceCell");
-    rc |= copyToDevice(s->sourceFace, sourceFace, n, "cudaMemcpy strict sourceFace");
-    rc |= copyToDevice(s->sourcePx, sourcePx, n, "cudaMemcpy strict sourcePx");
-    rc |= copyToDevice(s->sourcePy, sourcePy, n, "cudaMemcpy strict sourcePy");
-    rc |= copyToDevice(s->sourcePz, sourcePz, n, "cudaMemcpy strict sourcePz");
-    rc |= copyToDevice(s->sourceUx, sourceUx, n, "cudaMemcpy strict sourceUx");
-    rc |= copyToDevice(s->sourceUy, sourceUy, n, "cudaMemcpy strict sourceUy");
-    rc |= copyToDevice(s->sourceUz, sourceUz, n, "cudaMemcpy strict sourceUz");
-    rc |= copyToDevice(s->sourceT, sourceT, n, "cudaMemcpy strict sourceT");
-    rc |= copyToDevice(s->sourceTheta, sourceTheta, n, "cudaMemcpy strict sourceTheta");
-    rc |= copyToDevice(s->sourceD, sourceD, n, "cudaMemcpy strict sourceD");
-    rc |= copyToDevice(s->sourceMassRate, sourceMassRate, n, "cudaMemcpy strict sourceMassRate");
-    if (rc != 0)
-    {
-        return 1;
-    }
-    for (int i = 0; i < nBoundarySources; ++i)
-    {
-        if (std::isfinite(sourceMassRate[i]) && sourceMassRate[i] > 0.0)
-        {
-            s->particlesMayBePresent = true;
-            break;
-        }
-    }
-
-    cudaError_t err = cudaMemset(s->sourceResidualMass, 0, n*sizeof(GpuReal));
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemset strict sourceResidualMass", err);
-        return 1;
-    }
-#ifdef UGKP_DEVELOPMENT_PROBES
-    err = cudaMemset(s->sourceInjectedCount, 0, n*sizeof(int));
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemset diagnostic sourceInjectedCount", err);
-        return 1;
-    }
-#endif
-
-    s->nBoundarySources = nBoundarySources;
-
-
-    if(s->nBoundarySources>0)s->particlesMayBePresent=true;
-    return syncDeviceState(s, "cudaMemcpy strict deviceState after boundary source upload");
-}
-
-
-
-extern "C" int ugkwpGpuResidentStrictDownloadSourceResidualMass
-(
-    void* handle,
-    int* nSources,
-    int maxSources,
-    int* sourceFace,
-    double* residualMass
-)
-{
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual download") != 0 || nSources == nullptr)
-    {
-        return 1;
-    }
-    *nSources = s->nBoundarySources;
-    if (maxSources == 0)
-    {
-        return 0;
-    }
-    if
-    (
-        maxSources < s->nBoundarySources
-     || sourceFace == nullptr
-     || residualMass == nullptr
-    )
-    {
-        setLastErrorText("invalid source residual download buffers");
-        return 1;
-    }
-    const size_t n = static_cast<size_t>(s->nBoundarySources);
-    int rc = 0;
-    rc |= copyToHost(sourceFace, s->sourceFace, n, "cudaMemcpy strict sourceFace restart");
-    rc |= copyToHost(residualMass, s->sourceResidualMass, n, "cudaMemcpy strict source residual restart");
-    return s->diagnosticOwner->completeReadback(rc == 0 ? 0 : 1, n != 0);
-}
-
-extern "C" int ugkwpGpuResidentStrictUploadSourceResidualMass
-(
-    void* handle,
-    int nSources,
-    const int* sourceFace,
-    const double* residualMass
-)
-{
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual upload") != 0)
-    {
-        return 1;
-    }
-    if
-    (
-        nSources != 0 && residualMass == nullptr
-    )
-    {
-        setLastErrorText("source residual restart count/buffer mismatch");
-        return 1;
-    }
-
-    (void)sourceFace;
-    return copyToDevice
-    (
-        s->sourceResidualMass,
-        residualMass,
-        static_cast<size_t>(nSources),
-        "cudaMemcpy strict source residual upload"
-    );
-}
-
 #include "gasBoundary/BackendApi.inl"
 
 extern "C" int ugkwpGpuResidentStrictUploadFields
@@ -4118,6 +2160,7 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
         return 1;
     }
 
+#ifndef UGKWP_STEADY_APPLICATION
     cudaError_t clearErr = cudaSuccess;
 
 #define CLEAR_SOLID_ARRAY(ptr, name)                                      \
@@ -4182,7 +2225,7 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
             return 1;
         }
     }
-
+#endif
     s->gasInitialFieldsUploaded = true;
     scrubHostCalculationScalars(s);
     return 0;
@@ -4210,629 +2253,10 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasScalarSolvers(
     return 0;
 }
 
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1,
-    double alphaK2,
-    double alphaOmega1,
-    double alphaOmega2,
-    double beta1,
-    double beta2,
-    double betaStar,
-    double gamma1,
-    double gamma2,
-    double a1,
-    double b1,
-    double c1,
-    double kMin,
-    double omegaMin,
-    int wallTreatment,
-    double wallKappa,
-    double wallE,
-    double wallCmu,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
-)
-{
-    wallTreatment = ugkwp::gaswall::canonicalWallTreatment(wallTreatment);
-    DeviceState* s = asState(handle);
-    if (validateState(s, "configure SST") != 0)
-    {
-        return 1;
-    }
-    if (s->gasSpecies.mode != ugkwp::GasMode::SingleLegacy)
-    {
-        const auto capability=ugkwp::validateGasCapabilities
-            (sharedGasCapabilityRequest(s,s->gasSpecies.mode,wallTreatment));
-        if(!capability){setLastErrorText(capability.message);return 1;}
-    }
-    if
-    (
-        k == nullptr
-     || omega == nullptr
-     || wallDistance == nullptr
-     || boundaryKMode == nullptr
-     || boundaryOmegaMode == nullptr
-     || boundaryK == nullptr
-     || boundaryOmega == nullptr
-    )
-    {
-        setLastErrorText("null SST configuration array");
-        return 1;
-    }
-    if (wallTreatment < 0 || wallTreatment > 2)
-    {setLastErrorText("unavailable SST wall operator");return 1;}
-    for (int f = 0; f < s->nFaces; ++f)
-    {
-        if
-        (
-            boundaryKMode[f] < 0 || boundaryKMode[f] > 2
-         || boundaryOmegaMode[f] < 0 || boundaryOmegaMode[f] > 2
-        )
-        {
-            setLastErrorText("invalid SST boundary mode or value");
-            return 1;
-        }
-    }
-
-    const int previousConfigured=s->sstConfigured;
-    const double previousKappa=s->sstWallKappa,previousE=s->sstWallE;
-    const bool retainInventory=s->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy&&previousConfigured;
-    const bool updateConstants=previousKappa!=wallKappa||previousE!=wallE;
-    const auto configurationFailed=[&](){
-
-
-        s->sstConfigured=previousConfigured;
-        s->sstWallKappa=previousKappa;s->sstWallE=previousE;
-        return 1;
-    };
-    s->sstCoefficients = ugkwp::SstCoefficients
-    {
-        GPU_R(alphaK1),
-        GPU_R(alphaK2),
-        GPU_R(alphaOmega1),
-        GPU_R(alphaOmega2),
-        GPU_R(beta1),
-        GPU_R(beta2),
-        GPU_R(betaStar),
-        GPU_R(gamma1),
-        GPU_R(gamma2),
-        GPU_R(a1),
-        GPU_R(b1),
-        GPU_R(c1)
-    };
-    s->sstKMin = kMin;
-    s->sstOmegaMin = omegaMin;
-    s->sstWallTreatment = wallTreatment;
-    s->sstWallKappa = wallKappa;
-    s->sstWallE = wallE;
-    s->sstWallCmu = wallCmu;
-    s->sstConfigured = 1;
-
-    int rc = 0;
-    const size_t nc = static_cast<size_t>(s->nCells);
-    const size_t nf = static_cast<size_t>(s->nFaces);
-    if(!retainInventory){
-        rc |= copyToDevice(s->k, k, nc, "cudaMemcpy SST k");
-        rc |= copyToDevice(s->omega, omega, nc, "cudaMemcpy SST omega");
-    }
-    rc |= copyToDevice
-    (
-        s->sstWallDistance,
-        wallDistance,
-        nc,
-        "cudaMemcpy SST wallDistance"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryKMode,
-        boundaryKMode,
-        nf,
-        "cudaMemcpy SST boundaryKMode"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmegaMode,
-        boundaryOmegaMode,
-        nf,
-        "cudaMemcpy SST boundaryOmegaMode"
-    );
-    rc |= copyToDevice(s->sstBoundaryK, boundaryK, nf, "cudaMemcpy SST boundaryK");
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmega,
-        boundaryOmega,
-        nf,
-        "cudaMemcpy SST boundaryOmega"
-    );
-    if (rc != 0 || syncSstConfiguration(s, "cudaMemcpy SST configuration", retainInventory) != 0)
-    {
-        return configurationFailed();
-    }
-
-    invalidateSharedGasConfiguration(s);
-    if(retainInventory&&!updateConstants)return 0;
-    const int block = retainInventory ? 1 : s->fixedCellBlockThreads;
-    const int grid = retainInventory ? 1 : (s->nCells + block - 1)/block;
-    initialiseSstConservativeStateKernel<<<grid, block>>>(s->deviceState, !retainInventory);
-    cudaError_t err = cudaGetLastError();
-    if (err == cudaSuccess)
-    {
-        err = cudaDeviceSynchronize();
-
-    if(err==cudaSuccess) {
-        err=s->diagnosticOwner->observeCompletedWork();
-        if(s->diagnosticOwner->dispatchPending())return 1;
-    }
-    }
-
-
-
-    if (err == cudaSuccess)
-    {
-        const size_t first = offsetof(DeviceState, sstJayatillekeP);
-        const size_t last = offsetof(DeviceState, sstThermalYPlus)
-            + sizeof(s->sstThermalYPlus);
-        err = cudaMemcpy
-        (
-            reinterpret_cast<unsigned char*>(s) + first,
-            reinterpret_cast<const unsigned char*>(s->deviceState) + first,
-            last - first,
-            cudaMemcpyDeviceToHost
-        );
-    }
-    if (err != cudaSuccess)
-    {
-        setLastError("initialiseSstConservativeStateKernel", err);
-        return configurationFailed();
-    }
-    return 0;
-}
-
+#include "gasNumerics/ResidentSst.inl"
 
 using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
-
-extern "C" int ugkwpGpuResidentStrictAdvance
-(
-    void* handle,
-    double dt,
-    double simulationTime
-)
-{
-
-
-
-    DeviceState* s = asState(handle);
-    if (validateState(s, "advance") != 0)
-    {
-        return 1;
-    }
-    s->restartHistory.finishRestore();
-    if(s->gasSpecies.mode!=ugkwp::GasMode::SingleLegacy
-        && !(s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen && s->particlesMayBePresent)
-    )
-    {
-
-
-
-        if(s->particlesMayBePresent)
-        {setLastErrorText("selected mixture particle thermal and void-fraction coupling has no implementation");return 1;}
-        return ugkwpGpuResidentStrictAdvanceGasOnly(handle,dt,simulationTime);
-    }
-    if (
-#ifdef UGKWP_STEADY_APPLICATION
-        !s->gasSteadyBoundaryFrozen &&
-#endif
-        s->gasSpecies.mode==ugkwp::GasMode::SingleLegacy
-        && publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
-    {
-        return 1;
-    }
-
-#ifndef UGKP_DEVELOPMENT_PROBES
-    if (s->gasGraphMode < 0)
-    {
-        const char* value = std::getenv("UGKP_GAS_GRAPH");
-        s->gasGraphMode = !value || std::strcmp(value, "1") == 0;
-    }
-    if (s->gasSpecies.mode == ugkwp::GasMode::SingleLegacy
-        && s->gasGraphMode && !s->particlesMayBePresent && !s->hostGravityActive)
-        return advancePureGasGraph(s, dt, simulationTime-dt);
-#endif
-
-    const int block = s->reductionBlockThreads;
-    const int grid = (s->nCells + block - 1)/block;
-    cudaError_t err = cudaSuccess;
-
-#ifdef UGKP_DEVELOPMENT_PROBES
-    DevelopmentAdvanceProbe developmentAdvanceProbe(s, dt, simulationTime);
-    if (developmentAdvanceProbe.failed())
-    {
-        return 1;
-    }
-#define UGKP_DEV_PROBE_ENTER(STAGE) developmentAdvanceProbe.enter(STAGE)
-#define UGKP_DEV_PROBE_LEAVE_IF(STAGE, EXECUTED) \
-    do \
-    { \
-        if (developmentAdvanceProbe.leave(STAGE, EXECUTED) != 0) \
-        { \
-            return 1; \
-        } \
-    } while (false)
-#define UGKP_DEV_PROBE_LEAVE(STAGE) \
-    UGKP_DEV_PROBE_LEAVE_IF(STAGE, true)
-#else
-#define UGKP_DEV_PROBE_ENTER(STAGE) ((void)0)
-#define UGKP_DEV_PROBE_LEAVE(STAGE) ((void)0)
-#define UGKP_DEV_PROBE_LEAVE_IF(STAGE, EXECUTED) ((void)0)
-#endif
-
-    UGKP_DEV_PROBE_ENTER(ProbeGasFlux);
-    if (advanceGasFluxScheduled(s, dt, simulationTime-dt) != 0)
-    {
-        return 1;
-    }
-
-    const int gasCellBlock = s->fixedCellBlockThreads;
-    const int gasCellGrid = (s->nCells + gasCellBlock - 1)/gasCellBlock;
-    if (applyGasGravitySource(s, gasCellGrid, gasCellBlock, dt) != 0)
-    {
-        return 1;
-    }
-
-    UGKP_DEV_PROBE_LEAVE(ProbeGasFlux);
-
-    const bool skipParticlePath = !s->particlesMayBePresent || s->particleCapacity<=0;
-    const bool pairedMixture=s->gasSpecies.mode==ugkwp::GasMode::MixtureFrozen && !skipParticlePath;
-
-    auto submitParticles=[&](double dt,double simulationTime)->int {
-    const auto stream=ugkp::gpu::particleRecordingStream(s);
-    if (!skipParticlePath)
-    {
-    UGKP_DEV_PROBE_ENTER(ProbeEulerianCoupling);
-    applyGasVolumeFractionSourceKernel<<<grid, block,0,stream>>>
-    (
-        s->deviceState,
-        dt
-    );
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("applyGasVolumeFractionSourceKernel launch", err);
-        return 1;
-    }
-    recoverPrimitivesKernel<<<grid, block,0,stream>>>(s->deviceState);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("recoverPrimitivesKernel post-volume-source launch", err);
-        return 1;
-    }
-
-    if (prepareParticleGasExchange(s,grid,block,stream)) return 1;
-    UGKP_DEV_PROBE_LEAVE(ProbeEulerianCoupling);
-
-    UGKP_DEV_PROBE_ENTER(ProbeInjection);
-    const bool runInjection = s->nBoundarySources > 0;
-#ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory<SteadyParcelCountBeforeInjection>(s,GpuSteadySamplingReport::gasFluxFields,-1))return 1;
-#endif
-    if (runInjection)
-    {
-        err=preparePackingReception<false>(s,dt,stream);
-        if (err!=cudaSuccess) {setLastError("packing inlet inventory",err); return 1;}
-        const int sourceGrid =
-            (s->nBoundarySources + s->particleBlockThreads - 1)
-           /s->particleBlockThreads;
-        injectBoundaryParticlesKernel
-            <<<sourceGrid, s->particleBlockThreads,0,stream>>>
-            (s->deviceState,dt,simulationTime,s->particlePhaseGraphs.positionSequence+1,
-                s->particlePhaseGraphs.positionSequenceEnabled);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("injectBoundaryParticlesKernel launch", err);
-            return 1;
-        }
-    }
-#ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory<SteadyParcelCountAfterInjection,true>(s,GpuSteadySamplingReport::gasFluxFields,1))return 1;
-#endif
-    UGKP_DEV_PROBE_LEAVE_IF(ProbeInjection, runInjection);
-
-
-    UGKP_DEV_PROBE_ENTER(ProbeBinPre);
-    const int particleGrid = s->particleWorkGrid;
-#ifdef UGKP_DEVELOPMENT_PROBES
-    const bool runBinPre = s->csrCellLocalPathEnabled != 0;
-#endif
-    if (prepareParticleDirectoryAndSchedule(s, block) != 0)
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE_IF(ProbeBinPre, runBinPre);
-
-    UGKP_DEV_PROBE_ENTER(ProbePressurePre);
-    if
-    (
-        applyCollisionalPressureKick
-        (
-            s,
-            0.5*dt,
-            block,
-            s->useSplitPreDirectory
-        ) != 0
-    )
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbePressurePre);
-
-
-
-
-
-    UGKP_DEV_PROBE_ENTER(ProbeCollisionPool);
-    recoverPrimitivesKernel<<<grid, block,0,stream>>>(s->deviceState);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("recoverPrimitivesKernel post-macro-coupling launch", err);
-        return 1;
-    }
-
-
-
-    if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
-    const int centralDirectory=s->csrCellLocalPathEnabled ? static_cast<int>(currentPreTransportDirectoryKind(s)) : 0;
-    const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
-    if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("clearPoissonThermalPoolKernel launch", err);
-        return 1;
-    }
-    const size_t poolReduceSharedBytes =
-        6u*static_cast<size_t>((block+31)/32)*sizeof(GpuReal);
-
-    if (particleGrid > 0)
-    {
-        if(s->csrCellLocalPathEnabled!=0) {
-            const int directory=static_cast<int>(currentPreTransportDirectoryKind(s));
-            const double poolInterval=dt;
-            if(launchCsrConditional(s,5+directory,block,directory,0,[&](cudaStream_t stream,bool heavy){
-                if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,s->useSplitPreDirectory,stream);
-                if(s->useSplitPreDirectory) {
-                    if(launchSplitPrePoissonPoolLightReduction(s,poolInterval,block,poolReduceSharedBytes,stream,false))return 1;
-                }else{
-                    accumulatePoissonPoolParticlesByCellKernel<false><<<s->nCells,block,poolReduceSharedBytes,stream>>>(s->deviceState,poolInterval);
-                    const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("accumulatePoissonPoolParticlesByCellKernel launch",error);return 1;}
-                }
-                preparePoissonPoolSamplingKernel<<<grid,block,0,stream>>>(s->deviceState);
-                const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("preparePoissonPoolSamplingKernel launch",error);return 1;}
-                return 0;
-            }))return 1;
-        }else{
-            accumulateParticlePoolAtomicKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("accumulateParticlePoolAtomicKernel<true> launch",err);return 1;}
-            reduceCollisionCellCentralKernel<true><<<s->nCells,block,centralSharedBytes,stream>>>
-                (s->deviceState,0);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("selected pool central reduction",err);return 1;}
-            preparePoissonPoolSamplingKernel<<<grid,block,0,stream>>>(s->deviceState);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("preparePoissonPoolSamplingKernel launch",err);return 1;}
-        }
-
-        if(launchPoissonPoolSampling(s,block,particleGrid,
-            static_cast<int>(currentPreTransportDirectoryKind(s)),stream))return 1;
-
-        correctPoissonThermalizedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>
-        (
-            s->deviceState,
-            0
-        );
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("correctPoissonThermalizedParticlesKernel launch", err);
-            return 1;
-        }
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbeCollisionPool);
-
-    UGKP_DEV_PROBE_ENTER(ProbeRelax);
-    if (particleGrid>0 && launchParticleGasExchange(s,grid,block,particleGrid,stream,GpuTime(dt))) return 1;
-    UGKP_DEV_PROBE_LEAVE(ProbeRelax);
-
-    UGKP_DEV_PROBE_ENTER(ProbePressurePre);
-    if (particleGrid > 0 && applyMobilePackingProjection(s, dt, block) != 0)
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbePressurePre);
-
-    UGKP_DEV_PROBE_ENTER(ProbeTrack);
-#ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory(s,GpuSteadySamplingReport::gasFluxFields+6,-1))return 1;
-#endif
-    if (particleGrid > 0)
-    {
-        err = launchParticleTracking(s, dt);
-        if (err != cudaSuccess)
-        {
-            setLastError("trackParticlesLocalFaceWalkKernel launch", err);
-            return 1;
-        }
-        err = settlePackingBed(s, ugkp::gpu::particleRecordingStream(s));
-        if (err != cudaSuccess)
-        {
-            setLastError("packed-bed momentum settlement launch", err);
-            return 1;
-        }
-    }
-#ifdef UGKWP_STEADY_APPLICATION
-    if(auditSteadyParcelInventory(s,GpuSteadySamplingReport::gasFluxFields+6,1))return 1;
-#endif
-    UGKP_DEV_PROBE_LEAVE(ProbeTrack);
-
-    UGKP_DEV_PROBE_ENTER(ProbeBinPost);
-    const bool runBinPost =
-        particleGrid > 0 && s->csrCellLocalPathEnabled != 0;
-    if (runBinPost)
-    {
-        if (binParticlesByCell(s, block, true) != 0)
-        {
-            return 1;
-        }
-    }
-    UGKP_DEV_PROBE_LEAVE_IF(ProbeBinPost, runBinPost);
-
-    UGKP_DEV_PROBE_ENTER(ProbeMoments);
-    if (launchPostTransportMomentPipeline(s, particleGrid, block) != 0)
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbeMoments);
-
-    UGKP_DEV_PROBE_ENTER(ProbePressurePost);
-    if (particleGrid > 0)
-    {
-        if (applyCollisionalPressureKick(s, 0.5*dt, block, 0,
-            s->csrCellLocalPathEnabled != 0 && postTransportFusePayload) != 0)
-        {
-            return 1;
-        }
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbePressurePost);
-
-    UGKP_DEV_PROBE_ENTER(ProbeCompaction);
-    if (s->csrCellLocalPathEnabled != 0)
-    {
-        if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
-        if (s->nBoundarySources == 0 && prepareCsrHeavyBaseReductionTasks(s, block) != 0)
-            return 1;
-        s->preBaseDirectoryReady = 1;
-    }
-    else
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        err = cub::DeviceSelect::If
-        (
-            s->compactSelectTempStorage,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate,stream
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("CUB DeviceSelect active particle indices", err);
-            return 1;
-        }
-
-        gatherSelectedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("gatherSelectedParticlesKernel launch", err);
-            return 1;
-        }
-
-        commitSelectedParticleBuffersKernel<<<1, 1,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("commitSelectedParticleBuffersKernel launch", err);
-            return 1;
-        }
-    }
-    if (s->csrCellLocalPathEnabled == 0) swapParticleBufferPointersHost(s);
-    s->preBaseDirectoryReady = s->csrCellLocalPathEnabled != 0 ? 1 : 0;
-    s->useSplitPreDirectory = 0;
-    UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
-
-    }
-    else
-    {
-
-
-        UGKP_DEV_PROBE_ENTER(ProbeEulerianCoupling);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeEulerianCoupling, false);
-        UGKP_DEV_PROBE_ENTER(ProbeInjection);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeInjection, false);
-        UGKP_DEV_PROBE_ENTER(ProbeBinPre);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeBinPre, false);
-        UGKP_DEV_PROBE_ENTER(ProbePressurePre);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbePressurePre, false);
-        UGKP_DEV_PROBE_ENTER(ProbeCollisionPool);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeCollisionPool, false);
-        UGKP_DEV_PROBE_ENTER(ProbeRelax);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeRelax, false);
-        UGKP_DEV_PROBE_ENTER(ProbeTrack);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeTrack, false);
-        UGKP_DEV_PROBE_ENTER(ProbeBinPost);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeBinPost, false);
-        UGKP_DEV_PROBE_ENTER(ProbeMoments);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeMoments, false);
-        UGKP_DEV_PROBE_ENTER(ProbePressurePost);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbePressurePost, false);
-        UGKP_DEV_PROBE_ENTER(ProbeCompaction);
-        UGKP_DEV_PROBE_LEAVE_IF(ProbeCompaction, false);
-    }
-
-    return 0;
-    };
-#ifdef UGKP_DEVELOPMENT_PROBES
-    if(submitParticles(dt,simulationTime))return 1;
-#else
-    if(!skipParticlePath&&ugkp::gpu::launchParticlePhaseGraph(s,dt,simulationTime,
-        submitParticles,[&](){swapParticleBufferPointersHost(s);},
-        [&](const char* label,cudaError_t error){setLastError(label,error);}))return 1;
-#endif
-
-    UGKP_DEV_PROBE_ENTER(ProbeBoundary);
-    if (finaliseGasBoundaryStage(s, dt, simulationTime) != 0)
-    {
-        return 1;
-    }
-
-    UGKP_DEV_PROBE_LEAVE(ProbeBoundary);
-
-#ifdef UGKP_DEVELOPMENT_PROBES
-    if (developmentAdvanceProbe.finish(!skipParticlePath) != 0)
-    {
-        return 1;
-    }
-#endif
-
-#undef UGKP_DEV_PROBE_ENTER
-#undef UGKP_DEV_PROBE_LEAVE
-
-
-
-    if(pairedMixture&&SharedGasTrialPolicy::complete(s))return 1;
-
-
-    if(s->particlePhaseGraphs.positionSequenceEnabled
-#ifndef UGKP_DEVELOPMENT_PROBES
-        &&skipParticlePath
-#endif
-    )++s->particlePhaseGraphs.positionSequence;
-    return 0;
-}
-
 
 extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 (
@@ -4862,17 +2286,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 
     if (s->gasSpecies.mode != ugkwp::GasMode::SingleLegacy)
     {
-        if (!s->gasSpeciesUploaded)
-        {
-            setLastErrorText("mixture advance requires initialized species state");
-            return 1;
-        }
-        const GasRequestedIntervalControls<double> controls;
-        const int result=advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime,controls);
-
-
-        const int completion=SharedGasTrialPolicy::complete(s);
-        return result||completion;
+        return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
     }
 #ifndef UGKP_DEVELOPMENT_PROBES
     if (s->gasGraphMode < 0)
@@ -4886,7 +2300,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 
     if
     (
-        advanceGasFluxStage(s, dt, simulationTime-dt) != 0
+        advanceGasFluxStage(s,dt,simulationTime-dt,false,pureGasStageInputs(*s)) != 0
     )
     {
         return 1;
@@ -4952,6 +2366,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadFields
     if(diagnosticReadback!=cudaSuccess) {setLastError("diagnostics at field readback",diagnosticReadback);rc|=1;}
     if(s->diagnosticOwner->dispatchPending())return 1;
 
+#ifndef UGKWP_STEADY_APPLICATION
+    if (!epsS) return rc == 0 ? 0 : 1;
     rc |= copyToHost(epsS, s->epsS, n, "cudaMemcpy strict epsS result");
     rc |= copyToHost(rhoUsx, s->rhoUsx, n, "cudaMemcpy strict rhoUsx result");
     rc |= copyToHost(rhoUsy, s->rhoUsy, n, "cudaMemcpy strict rhoUsy result");
@@ -4965,9 +2381,11 @@ extern "C" int ugkwpGpuResidentStrictDownloadFields
     rc |= copyToHost(theta, s->theta, n, "cudaMemcpy strict theta result");
     rc |= copyToHost(Tp, s->Tp, n, "cudaMemcpy strict Tp result");
     rc |= copyToHost(dMeanCell, s->dMeanCell, n, "cudaMemcpy strict dMeanCell result");
+#endif
     return rc == 0 ? 0 : 1;
 }
 
+#ifndef UGKWP_STEADY_APPLICATION
 extern "C" int ugkwpGpuResidentStrictDownloadEpsGPrev
 (
     void* handle,
@@ -5014,7 +2432,7 @@ extern "C" int ugkwpGpuResidentStrictUploadEpsGPrev
 
     return uploadRestartPoreHistory(s,epsGPrev);
 }
-
+#endif
 extern "C" int ugkwpGpuResidentStrictDownloadGasBoundaryFields
 (
     void* handle,
@@ -5101,6 +2519,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadSst
     return s->diagnosticOwner->completeReadback(rc == 0 ? 0 : 1, n != 0);
 }
 
+#ifndef UGKWP_STEADY_APPLICATION
 extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
 (
     void* handle,
@@ -5149,9 +2568,10 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         setLastErrorText("null particle restart mirror upload array");
         return 1;
     }
+    if (validateParticleStatus(pStatus, nParticles)) return 1;
 
     cudaError_t err =
-        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(int));
+        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(*s->pStatus));
     if (err != cudaSuccess)
     {
         setLastError("cudaMemset strict particle restart status", err);
@@ -5198,6 +2618,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     rc |= copyToDevice(s->pStatus, pStatus, n, "cudaMemcpy strict restart pStatus");
     rc |= copyToDevice(s->pRng, pRng, n, "cudaMemcpy strict restart pRng");
     rc |= copyToDevice(s->pOrigId, pOrigId, n, "cudaMemcpy strict restart pOrigId");
+    rc |= clearParticleEddySamples(s,n);
 
     if (rc != 0)
     {
@@ -5295,10 +2716,10 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     rc |= copyToHost(pOrigId, s->pOrigId, n, "cudaMemcpy strict restart pOrigId");
     return s->diagnosticOwner->completeReadback(rc == 0 ? 0 : 1);
 }
-
+#endif
 extern "C" void ugkwpGpuResidentStrictRelease(void* handle)
 {
-#ifdef UGKP_DEVELOPMENT_PROBES
+#if defined(UGKP_DEVELOPMENT_PROBES) && !defined(UGKWP_STEADY_APPLICATION)
     if (developmentProbe.owner == asState(handle))
     {
         shutdownDevelopmentProbe();
@@ -5324,7 +2745,7 @@ extern "C" void ugkwpGpuResidentStrictSetDiagnosticSink(void* handle,const ugkp:
 
 extern "C" void ugkwpGpuResidentStrictReleaseDiagnostics(void* handle,ugkp::diagnostics::Snapshot* snapshot)
 {
-#ifdef UGKP_DEVELOPMENT_PROBES
+#if defined(UGKP_DEVELOPMENT_PROBES) && !defined(UGKWP_STEADY_APPLICATION)
     if (developmentProbe.owner == asState(handle))
     {
         shutdownDevelopmentProbe();

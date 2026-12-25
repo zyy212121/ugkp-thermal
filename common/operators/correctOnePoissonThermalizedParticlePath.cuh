@@ -62,10 +62,12 @@ __global__ void correctPoissonThermalizedMobileParticlesKernel
         {
             const bool contact = s.pStuck[i] != 0;
             s.particleContactHeatEpoch[i] = contact;
-            if (!contact)
-                correctOnePoissonThermalizedMobileParticle(s, i, applyThetaDrag != 0);
-            else if (s.pStatus[i] != 2)
-                accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
+            if (contact)
+            {
+                if (s.pStatus[i] != 2)
+                    accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
+                continue;
+            }
         }
         else
 #endif
@@ -74,11 +76,11 @@ __global__ void correctPoissonThermalizedMobileParticlesKernel
             {
                 continue;
             }
-            correctOnePoissonThermalizedMobileParticle
-            (
-                s, i, applyThetaDrag != 0
-            );
         }
+        correctOnePoissonThermalizedMobileParticle(s,i,applyThetaDrag!=0);
+#ifdef GPU_PAIRED_PARTICLE_HEAT
+        if (s.particleWallHeatTransferEnabled) accumulateParticleWallLensArea(s,i);
+#endif
     }
 }
 
@@ -107,7 +109,7 @@ __global__ void correctPoissonThermalizedStuckParticlesKernel
         pos += blockDim.x*gridDim.x
     )
     {
-        const int i = s.compactPStatus[pos];
+        const int i = ugkp::particleSlotScratch(s)[pos];
         if (i < 0 || i >= s.particleCapacity)
         {
             asm("trap;");
@@ -121,6 +123,7 @@ __global__ void correctPoissonThermalizedStuckParticlesKernel
 #ifdef GPU_PAIRED_PARTICLE_HEAT
         if constexpr (PairedHeat)
             accumulatePairedParticleHeatCandidate<Seen, SeenDrag>(s, i, heatDt);
+        if (s.particleWallHeatTransferEnabled && !s.pStuck[i]) accumulateParticleWallLensArea(s,i);
 #endif
     }
 }

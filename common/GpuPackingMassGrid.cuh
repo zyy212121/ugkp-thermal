@@ -1,10 +1,6 @@
 #pragma once
 
-#if GPU_OPERATOR_THERMAL
-constexpr bool splitPackingFlightPreview = sizeof(GPU_OPERATOR_REAL) == sizeof(float);
-#else
-constexpr bool splitPackingFlightPreview = false;
-#endif
+constexpr bool splitPackingFlightPreview = sizeof(GPU_OPERATOR_REAL)==sizeof(float);
 
 // A positive finite mass is an integer multiple of 2^low, with highest
 // nonzero bit high. Compare the raw formats so subnormals keep their units.
@@ -15,7 +11,7 @@ __device__ inline void packingMassBitRange(Real mass,int& low,int& high)
     if constexpr (sizeof(Real)==sizeof(float))
     {
         const unsigned bits=__float_as_uint(mass);
-        if (!bits || bits>=0x7f800000u) return;
+        if (!bits || bits>=0x7f800000u) { low=-2048; high=2048; return; }
         const int e=int(bits>>23);
         const unsigned significand=(bits&0x7fffffu)|(e ? 0x800000u : 0u);
         unit=e ? e-127-23 : -149;
@@ -25,7 +21,7 @@ __device__ inline void packingMassBitRange(Real mass,int& low,int& high)
     else
     {
         const auto bits=static_cast<unsigned long long>(__double_as_longlong(mass));
-        if (!bits || bits>=0x7ff0000000000000ULL) return;
+        if (!bits || bits>=0x7ff0000000000000ULL) { low=-2048; high=2048; return; }
         const int e=int(bits>>52);
         const auto significand=(bits&0xfffffffffffffULL)|(e ? 0x10000000000000ULL : 0ULL);
         unit=e ? e-1023-52 : -1074;
@@ -36,15 +32,57 @@ __device__ inline void packingMassBitRange(Real mass,int& low,int& high)
     high=max(high,unit+last);
 }
 
-template<class Real>
-__device__ inline void measurePackingMassGrid(const Real* masses,const int* status,int n,
-    int* gridLow,int* gridHigh)
+__device__ __forceinline__ int reservePackingWarpSlot(int* count,unsigned active)
 {
+    const unsigned lane=threadIdx.x%warpSize;
+    const int leader=__ffs(active)-1;
+    int start=0;
+    if (int(lane)==leader) start=atomicAdd(count,__popc(active));
+    start=__shfl_sync(active,start,leader);
+    return start+__popc(active&((1u<<lane)-1));
+}
+
+__device__ __forceinline__ void appendPackingFlight(int* list,int i)
+{
+    list[1+reservePackingWarpSlot(list,__activemask())]=i;
+}
+
+template<class State>
+__device__ inline double packingMassLimit(const State& s,int c)
+{
+    return __dmul_rd(__dmul_rd(double(s.rhoSolid),double(s.packingFraction)),double(s.V[c]));
+}
+
+template<class State>
+__device__ inline void measurePackingMassGrid(State& s,int n)
+{
+    auto& r=s.reception;
     int low=2048,high=-2048;
+    if (r.injectionMassOnly && s.csrCellLocalPathEnabled)
+    {
+        if (!blockIdx.x && !threadIdx.x && n>0)
+        {
+            packingMassBitRange(s.injectionParcelMass,low,high);
+            r.massGridLow=low;
+            r.massGridHigh=high;
+        }
+        return;
+    }
+    const bool check=s.csrCellLocalPathEnabled && !r.massPatternChecked;
+    bool mismatch=false;
     for (int i=blockIdx.x*blockDim.x+threadIdx.x;i<n;i+=blockDim.x*gridDim.x)
     {
-        if (status[i]==1) packingMassBitRange(masses[i],low,high);
+        if (s.pStatus[i]==1)
+        {
+            const auto m=s.pm[i];
+            packingMassBitRange(m,low,high);
+            if (check && m!=s.injectionParcelMass) mismatch=true;
+        }
+        else if (check) mismatch=true;
     }
+    if (check && __syncthreads_or(mismatch) && !threadIdx.x) atomicExch(&r.massMismatch,1);
+    int* gridLow=&r.massGridLow;
+    int* gridHigh=&r.massGridHigh;
     const int lane=threadIdx.x%warpSize;
     const int valid=min(warpSize,int(blockDim.x)-int(threadIdx.x)+lane);
     const unsigned mask=0xffffffffu>>(warpSize-valid);
@@ -121,11 +159,33 @@ __device__ inline void addPackingMass(Sum* field,Sum mass,int low)
     atomicAdd(field,mass);
 }
 
+template<class Real>
+__device__ __forceinline__ double groupedPackingMass(int cell,Real mass)
+{
+#if __CUDA_ARCH__ >= 700
+    if constexpr (sizeof(Real)==sizeof(float))
+    {
+        const unsigned active=__activemask();
+        const unsigned peers=__match_any_sync(active,cell)&__match_any_sync(active,__float_as_uint(mass));
+        if (int(threadIdx.x%warpSize)!=__ffs(peers)-1) return 0.;
+        return packingMassAsDouble(mass)*double(__popc(peers));
+    }
+#endif
+    return packingMassAsDouble(mass);
+}
+
+template<class Real>
+__device__ inline void addPackingMassGroup(double* field,int cell,Real mass)
+{
+    const double m=groupedPackingMass(cell,mass);
+    if (m>0) atomicAdd(field,m);
+}
+
 // Remove a changed flight before admission counts its new destination. All
 // removals finish before any additions, so intermediate sums stay subsets of
 // the certified inventory, including for counterflow between full cells.
-template<class State>
-__device__ inline void invalidatePackingPrediction(State& s,int particle,int donor)
+template<class State,class Remove>
+__device__ inline void invalidatePackingPrediction(State& s,int particle,int donor,Remove remove)
 {
     auto& r=s.reception;
     if (!r.next) return;
@@ -136,19 +196,27 @@ __device__ inline void invalidatePackingPrediction(State& s,int particle,int don
         if (previous>=0)
         {
             const double mass=packingMassAsDouble(s.pm[particle]);
-            if (mass>0 && isfinite(mass)) atomicAdd(r.mass+previous,-mass);
+            if (mass>0 && isfinite(mass)) remove(previous,-mass);
         }
     }
     r.next[particle]=r.retrace;
+}
+template<class State>
+__device__ inline void invalidatePackingPrediction(State& s,int particle,int donor)
+{
+    invalidatePackingPrediction(s,particle,donor,[&](int c,double m) { atomicAdd(s.reception.mass+c,m); });
 }
 
 // Invoke only when every partial sum is representable in Sum.
 template<class Sum, class Real>
 __device__ inline void addCertifiedPackingMass(Sum* field, int cell, Real parcelMass, int low)
 {
-    Sum mass;
-    if constexpr (sizeof(Sum)>sizeof(Real)) mass=packingMassAsDouble(parcelMass);
-    else mass=parcelMass;
+    if constexpr (sizeof(Sum)>sizeof(Real))
+    {
+        addPackingMassGroup(field+cell,cell,parcelMass);
+        return;
+    }
+    Sum mass=parcelMass;
 #if __CUDA_ARCH__ >= 700
     const unsigned peers=__match_any_sync(__activemask(),cell);
     const int first=__ffs(peers)-1;

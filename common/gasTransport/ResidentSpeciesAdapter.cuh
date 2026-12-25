@@ -23,7 +23,7 @@ inline bool sharedGasViewRollbackFailed(DeviceState* state)
     return true;
 }
 inline int discardSharedGasSpecies(DeviceState* state,
-    ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies>& owner)
+    decltype(DeviceState::gasSpecies)& owner)
 {
     if(!releaseSharedGasSpecies(owner))return 0;
 
@@ -58,9 +58,11 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
        || args->mechanismBytes>std::numeric_limits<std::size_t>::max()
        || (args->mechanismBytes && !mechanismText))
     {setLastErrorText("invalid shared gas model payload");return 1;}
+    if(args->version!=ugkwpGpu::gasModelApiVersion || args->speciesCount!=ugkwp::compiledGasSpecies)
+    {setLastErrorText("gas model API version or compiled species count mismatch");return 1;}
     auto accepted=state->gasSpecies;
     const bool replacing=accepted.rho!=nullptr;
-    ugkwp::GasSpeciesState<double,ugkwp::compiledGasSpecies> candidate;
+    decltype(DeviceState::gasSpecies) candidate;
     try
     {
         const auto model=ugkwp::parseGasModelProperties(std::string(modelText,args->modelBytes));
@@ -86,16 +88,26 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
             mechanism=ugkwp::parseGasMechanismProperties<ugkwp::compiledGasSpecies>
                 (std::string(mechanismText,args->mechanismBytes),hostThermo,model.phase,model.speciesNames);
         }
+        if (args->mode!=static_cast<std::uint32_t>(model.mode) || args->speciesOrderHash!=model.speciesOrderHash
+            || args->thermoHash!=model.thermoHash || args->mechanismHash!=mechanism.mechanismHash)
+            throw std::runtime_error("gas model identity differs from the configuration payload");
+        if (replacing && accepted.thermo.speciesOrderHash!=model.speciesOrderHash)
+            throw std::runtime_error("cannot reorder species in an active gas state");
         const std::size_t cells=static_cast<std::size_t>(state->nCells),faces=static_cast<std::size_t>(state->nFaces);
+        if (std::max(cells,faces)>std::size_t(std::numeric_limits<int>::max())/ugkwp::compiledGasSpecies)
+            throw std::runtime_error("species-major gas fields exceed the supported device index range");
         const std::size_t species=ugkwp::compiledGasSpecies;
         int rc=0;
 #define ALLOC_SHARED(Name,Count) rc|=allocateSharedGasZero(candidate.Name,(Count))
         if (!replacing)
         {
         ALLOC_SHARED(rho,species*cells); ALLOC_SHARED(initial,species*cells);
-        ALLOC_SHARED(flux,species*faces); ALLOC_SHARED(gradX,species*cells);
-        ALLOC_SHARED(gradY,species*cells); ALLOC_SHARED(gradZ,species*cells);
-        ALLOC_SHARED(limiter,cells); ALLOC_SHARED(boundaryMassFraction,species*faces);
+        ALLOC_SHARED(flux,species*faces);
+        if constexpr(species>1) {
+            ALLOC_SHARED(gradX,species*cells); ALLOC_SHARED(gradY,species*cells);
+            ALLOC_SHARED(gradZ,species*cells); ALLOC_SHARED(limiter,cells);
+        }
+        ALLOC_SHARED(boundaryMassFraction,species*faces);
         ALLOC_SHARED(compositionBoundaryFixed,faces); ALLOC_SHARED(positivityScale,species*cells);
         ALLOC_SHARED(soundSpeed,cells); ALLOC_SHARED(heatCapacity,cells);
         ALLOC_SHARED(gasConstant,cells); ALLOC_SHARED(cellStatus,cells); ALLOC_SHARED(faceStatus,faces);
@@ -160,21 +172,30 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
     catch(const std::exception& error)
     {discardSharedGasSpecies(state,candidate);setLastErrorText(error.what());return 1;}
 }
+inline bool validSpeciesBinding(const DeviceState* state,const ugkwpGpu::GasSpeciesIdentityV1* id)
+{
+    if(!state || !id)return false;
+    const auto& sp=state->gasSpecies;
+    const ugkwpGpu::GasSpeciesIdentityV1 expected{ugkwpGpu::gasModelApiVersion,ugkwp::compiledGasSpecies,
+        sp.thermo.speciesOrderHash,sp.thermo.thermoHash,sp.mechanism.mechanismHash};
+    return ugkwpGpu::sameGasSpeciesIdentity(*id,expected);
+}
 extern "C" int ugkwpGpuResidentStrictUploadSpeciesV1
 (void* handle,const ugkwpGpu::GasSpeciesIdentityV1* identity,const double* values)
 {
     DeviceState* state=asState(handle);
-    (void)identity;
+    if(!validSpeciesBinding(state,identity))
+    {setLastErrorText("gas species transfer identity mismatch");return 1;}
     if(validateState(state,"species upload") || !values || !state->gasSpecies.rho)
     {setLastErrorText("missing species upload storage or input");return 1;}
 
 
-    double* staged=nullptr;
+    decltype(state->gasSpecies.rho) staged=nullptr;
     const std::size_t count=std::size_t(state->nCells)*ugkwp::compiledGasSpecies;
     if(allocateSharedGasZero(staged,count)
        ||copyToDevice(staged,values,count,"upload initial species density"))
     {discardSharedGasField(state,staged,state->gasRejectedView.rho);return 1;}
-    double* accepted=state->gasSpecies.rho;
+    auto* accepted=state->gasSpecies.rho;
     state->gasSpecies.rho=staged;
     if(syncSharedGasSpecies(state))
     {
@@ -193,7 +214,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadSpeciesV1
 (void* handle,const ugkwpGpu::GasSpeciesIdentityV1* identity,double* values)
 {
     DeviceState* state=asState(handle);
-    (void)identity;
+    if(!validSpeciesBinding(state,identity))
+    {setLastErrorText("gas species transfer identity mismatch");return 1;}
     if(validateState(state,"species download") || !values || !state->gasSpecies.rho)
     {setLastErrorText("missing species download storage or output");return 1;}
     std::vector<double> staged(std::size_t(state->nCells)*ugkwp::compiledGasSpecies);
@@ -205,12 +227,13 @@ extern "C" int ugkwpGpuResidentStrictUploadSpeciesBoundaryV1
 (void* handle,const ugkwpGpu::GasSpeciesIdentityV1* identity,const int* fixed,const double* values)
 {
     DeviceState* state=asState(handle);
-    (void)identity;
+    if(!validSpeciesBinding(state,identity))
+    {setLastErrorText("gas species transfer identity mismatch");return 1;}
     if(validateState(state,"species boundary upload") || !fixed || !values
        || !state->gasSpecies.compositionBoundaryFixed || !state->gasSpecies.boundaryMassFraction)
     {setLastErrorText("missing species boundary storage or input");return 1;}
     int* stagedFixed=nullptr;
-    double* stagedValues=nullptr;
+    decltype(state->gasSpecies.boundaryMassFraction) stagedValues=nullptr;
     const std::size_t count=std::size_t(state->nFaces)*ugkwp::compiledGasSpecies;
     if(allocateSharedGasZero(stagedFixed,state->nFaces)
        ||allocateSharedGasZero(stagedValues,count)
@@ -221,7 +244,7 @@ extern "C" int ugkwpGpuResidentStrictUploadSpeciesBoundaryV1
         return 1;
     }
     int* acceptedFixed=state->gasSpecies.compositionBoundaryFixed;
-    double* acceptedValues=state->gasSpecies.boundaryMassFraction;
+    auto* acceptedValues=state->gasSpecies.boundaryMassFraction;
     state->gasSpecies.compositionBoundaryFixed=stagedFixed;
     state->gasSpecies.boundaryMassFraction=stagedValues;
     if(syncSharedGasSpecies(state))

@@ -4,7 +4,6 @@
 #include "../../../common/gasTransport/GasModelIO.H"
 namespace chmt {
 
-
 inline bool bindSharedGasModel(const ugkwp::GasModelConfiguration& shared,
     ModelConfig& model,std::string& error) {
 
@@ -52,7 +51,7 @@ inline bool bindSharedGasModel(const ugkwp::GasModelConfiguration& shared,
     for(int s=0;s<Ns;++s){
         const auto& source=shared.species[s];auto& target=physics.species[s];
         target=SpeciesThermo{};target.model=source.model;
-        target.R=ugkwp::universalGasConstant<Real>()/source.molarMass;
+        target.R=ugkwp::universalGasConstant<PhysicalReal>()/source.molarMass;
         target.Tmin=source.minTemperature;target.Tmax=source.maxTemperature;target.Tmid=source.midTemperature;
         target.referencePressure=source.referencePressure;target.referenceTemperature=source.referenceTemperature;
         target.referenceEntropy=source.referenceEntropy;target.hasEntropyReference=source.hasEntropyReference;
@@ -66,7 +65,6 @@ inline bool bindSharedGasModel(const ugkwp::GasModelConfiguration& shared,
     }
     error.clear();return true;
 }
-
 
 inline bool bindSingleGasModel(const ugkwp::GasModelConfiguration& materialGas,
     const std::string& activeName,ModelConfig& model,std::string& error) {

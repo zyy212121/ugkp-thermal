@@ -18,3 +18,5 @@ EXE_LIBS = \
     -lz \
     -lOpenFOAM \
     $(UGKWP_CUDA_EXE_LIBS)
+
+$(OBJECTS_DIR)/%.dep: private LIB_HEADER_DIRS += $(addprefix -I,$(wildcard ../../common/*/ ../../common/*/*/))

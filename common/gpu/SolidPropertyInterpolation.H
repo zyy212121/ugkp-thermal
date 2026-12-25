@@ -30,7 +30,7 @@ UGKP_THERMAL_HD inline CompensatedValue<Real> interpolateSolidProperty(
 }
 
 template<class Table,class Value>
-UGKP_THERMAL_HD inline Value lookupSolidProperty(const Table& table,Value input,int property,ThermalPropertyStatus& status){
+UGKP_THERMAL_HD inline Value lookupSolidProperty(const Table& table,Value input,int property,ThermalPropertyStatus& status,int* segment=nullptr){
     using Real=decltype(table.constantValue);
     if(status.error!=ThermalPropertyError::None)return {};
     const auto t=thermalCoordinateParts(input);
@@ -52,6 +52,7 @@ UGKP_THERMAL_HD inline Value lookupSolidProperty(const Table& table,Value input,
                 else{first=middle+1;count-=step+1;}
             }
             const int lower=first<1?0:(first>=n?n-2:first-1);
+            if(segment)*segment=lower;
             result=t.high==x[lower]&&t.low==0?Value{y[lower]}:
                 interpolateSolidProperty(input,x[lower],x[lower+1],y[lower],y[lower+1]);
         }
@@ -62,6 +63,33 @@ UGKP_THERMAL_HD inline Value lookupSolidProperty(const Table& table,Value input,
         status.error=ThermalPropertyError::Value;status.property=property;status.temperature=t.high;status.value=value.high;
     }
     return result;
+}
+
+template<class Table>
+UGKP_THERMAL_HD inline FixedGradientFace::Pair predictGradientConductivity(
+    const Table& table,int segment,const FixedGradientFace& wall,FixedGradientFace::Pair k){
+    using Pair=FixedGradientFace::Pair;
+    if(segment<0||!(k.high>0)||!(wall.appliedConductivity.high>0))return k;
+    const auto* x=table.temperatures+segment;
+    const auto* y=table.values+segment;
+    const auto inside=[&](Pair t){return !t.less({x[0],0})&&!Pair{x[1],0}.less(t);};
+    if(!inside(wall.temperature)||!inside(wall.previousTemperature)||!(x[1]>x[0]))return k;
+    const auto slope=(y[1]-y[0])/(x[1]-x[0]);
+    const auto jump=wall.temperatureJump;
+    const auto a=jump.high*slope;
+    if(!(std::fabs(a)<k.high)||a==0)return k;
+    const auto b=k.high+a;
+    const auto c=k.minus(wall.appliedConductivity).times(jump).high;
+    const auto discriminant=b*b-GpuReal(4)*slope*c;
+    if(!(discriminant>0)||c==0)return k;
+    const auto correction=-GpuReal(2)*c/(b+std::sqrt(discriminant));
+    const auto next=wall.temperature.shifted(correction);
+    if(!std::isfinite(correction)||!inside(next)||!(next.high>0))return k;
+    const auto trial=interpolateSolidProperty(next,x[0],x[1],y[0],y[1]);
+    const auto nextJump=jump.shifted(correction);
+    if(!(std::fabs(slope*nextJump.high)<trial.high))return k;
+    const auto imposed=jump.times(wall.appliedConductivity);
+    return std::fabs(nextJump.times(trial).minus(imposed).high)<std::fabs(c)?trial:k;
 }
 
 template<class Table>

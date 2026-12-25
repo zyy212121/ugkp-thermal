@@ -5,30 +5,96 @@
 namespace ugkwp {
 
 
-struct MolecularTransportConfiguration {
+template<class Real> struct MolecularTransportConfigurationStorage {
     MolecularViscosityModel model=MolecularViscosityModel::Constant;
     std::vector<std::string> speciesNames;
-    std::vector<SutherlandSpecies<double>> species;
-    std::vector<double> massRatioQuarter,wilkeDenominator;
-    MolecularViscosityView<double> coefficients;
-    std::vector<PowerLawDiffusivity<double>> diffusion;
+    std::vector<SutherlandSpecies<Real>> species;
+    std::vector<Real> massRatioQuarter,wilkeDenominator;
+    MolecularViscosityView<Real> coefficients;
+    std::vector<PowerLawDiffusivity<Real>> diffusion;
     std::uint64_t hash=0;
-    MolecularViscosityView<double> view() const {
+    MolecularViscosityView<Real> view() const {
         auto v=coefficients;v.model=model;v.count=int(speciesNames.empty()?species.size():speciesNames.size());
         v.species=species.data();v.massRatioQuarter=massRatioQuarter.data();v.wilkeDenominator=wilkeDenominator.data();
         v.diffusion=diffusion.empty()?nullptr:diffusion.data();v.diffusionCount=int(diffusion.size());return v;
     }
 };
+using MolecularTransportConfiguration = MolecularTransportConfigurationStorage<GasTableReal>;
+
+template<class R>
+inline void validateTransportPolynomial(const R* a,const char* name,bool zeroAllowed)
+{
+    const auto check=[&](R value) {
+        if(!gasFinite(value) || (zeroAllowed?value<R(0):value<=R(0)))
+            throw std::runtime_error(std::string(name)+": invalid over mass fractions [0,1]");
+    };
+    check(a[0]);check(transportPolynomial(a,R(1)));
+    if(a[2]!=R(0)) {
+        const R x=-R(.5)*a[1]/a[2];
+        if(x>R(0)&&x<R(1))check(transportPolynomial(a,x));
+    }
+}
+
+template<class D, class S>
+inline MolecularTransportConfigurationStorage<D> castMolecularTransportConfiguration
+(const MolecularTransportConfigurationStorage<S>& input)
+{
+    MolecularTransportConfigurationStorage<D> out;
+    const auto representable=[](S x) {
+        if(!std::isfinite(x) || std::abs(x)>std::numeric_limits<D>::max()
+           || (x!=S(0) && D(x)==D(0)))
+            throw std::runtime_error("gasTransportProperties: value outside storage precision");
+    };
+    for(const auto& a:input.species) {
+        representable(a.muRef);representable(a.TRef);representable(a.S);representable(a.molarMass);
+    }
+    for(const auto& a:input.diffusion) {
+        representable(a.DRef);representable(a.TRef);representable(a.pRef);
+        representable(a.temperatureExponent);representable(a.pressureExponent);
+    }
+    representable(input.coefficients.compositionTRef);
+    for(S x:input.coefficients.muCoefficients)representable(x);
+    for(S x:input.coefficients.sCoefficients)representable(x);
+    for(S x:input.coefficients.prandtlCoefficients)representable(x);
+    out.model=input.model;
+    out.speciesNames=input.speciesNames;
+    out.species=castGasModelTable<SutherlandSpecies<D>>(input.species);
+    out.coefficients=castMolecularViscosityMetadata<D>(input.coefficients);
+    out.diffusion=castGasModelTable<PowerLawDiffusivity<D>>(input.diffusion);
+    out.hash=input.hash;
+    if(out.model==MolecularViscosityModel::MassFractionSutherland) {
+        validateTransportPolynomial(out.coefficients.muCoefficients,"muRef",false);
+        validateTransportPolynomial(out.coefficients.sCoefficients,"S",true);
+    }
+    if(out.coefficients.prandtlSpecies>=0)
+        validateTransportPolynomial(out.coefficients.prandtlCoefficients,"Pr",false);
+    const auto pairs=out.species.size()*out.species.size();
+    out.massRatioQuarter.reserve(pairs);out.wilkeDenominator.reserve(pairs);
+
+
+    for (const auto& a : out.species) for (const auto& b : out.species)
+    {
+        const D quarter=std::sqrt(std::sqrt(b.molarMass/a.molarMass));
+        const D denominator=std::sqrt(D(8)*(D(1)+a.molarMass/b.molarMass));
+        if(!(quarter>D(0))||!gasFinite(quarter)||!gasFinite(denominator))
+            throw std::runtime_error("gasTransportProperties: unrepresentable Wilke factors");
+        out.massRatioQuarter.push_back(quarter);
+        out.wilkeDenominator.push_back(denominator);
+    }
+    return out;
+}
+
 inline MolecularTransportConfiguration parseMolecularTransport(const std::string& text,
     const std::vector<std::string>& expected={}) {
     using namespace gasModelIoDetail;
-    MolecularTransportConfiguration out;if(text.empty())return out;
+
+    MolecularTransportConfigurationStorage<double> out;if(text.empty())return castMolecularTransportConfiguration<GasTableReal>(out);
     Tokens tokens(text);const auto dict=tokens.dictionary();
     const auto tag=word(dict,"viscosityModel");
     const auto optionalWord=[&](const char* key,const char* fallback){return dict.find(key)==dict.end()?std::string(fallback):word(dict,key);};
     const auto pr=optionalWord("conductivityModel","constantPrandtl");
     const auto dm=optionalWord("diffusivityModel","const");
-    if(tag=="const"&&pr=="constantPrandtl"&&dm=="const")return out;
+    if(tag=="const"&&pr=="constantPrandtl"&&dm=="const")return castMolecularTransportConfiguration<GasTableReal>(out);
     if(tag!="const"&&tag!="sutherland"&&tag!="massFractionSutherland")throw std::runtime_error("unknown viscosityModel: "+tag);
     if(pr!="constantPrandtl"&&pr!="massFractionPrandtl")throw std::runtime_error("unknown conductivityModel: "+pr);
     if(dm!="const"&&dm!="powerLaw")throw std::runtime_error("unknown diffusivityModel: "+dm);
@@ -51,10 +117,6 @@ inline MolecularTransportConfiguration parseMolecularTransport(const std::string
         out.species.push_back(s);hashScalar(out.hash,s.muRef);hashScalar(out.hash,s.TRef);
         hashScalar(out.hash,s.S);hashScalar(out.hash,s.molarMass);
     }
-    for(const auto& a:out.species)for(const auto& b:out.species){
-        out.massRatioQuarter.push_back(std::sqrt(std::sqrt(b.molarMass/a.molarMass)));
-        out.wilkeDenominator.push_back(std::sqrt(8*(1+a.molarMass/b.molarMass)));
-    }
     }
     const auto selected=[&](const auto& data){const auto name=word(data,"species");
         const auto it=std::find(out.speciesNames.begin(),out.speciesNames.end(),name);
@@ -63,11 +125,6 @@ inline MolecularTransportConfiguration parseMolecularTransport(const std::string
     const auto polynomial=[&](const auto& data,const char* name,double* a){
         const auto values=list(data,name);if(values.empty()||values.size()>3)throw std::runtime_error(std::string(name)+": require 1 to 3 ascending polynomial coefficients");
         for(std::size_t i=0;i<values.size();++i){std::size_t used=0;a[i]=std::stod(values[i],&used);if(used!=values[i].size()||!gasFinite(a[i]))throw std::runtime_error(std::string(name)+": nonfinite or invalid coefficient");}
-    };
-    const auto positivePolynomial=[&](const double* a,const char* name,bool zeroAllowed){
-        double minimum=std::min(a[0],a[0]+a[1]+a[2]);
-        if(a[2]>0){double x=-a[1]/(2*a[2]);if(x>0&&x<1)minimum=std::min(minimum,transportPolynomial(a,x));}
-        if(!gasFinite(minimum)||(zeroAllowed?minimum<0:minimum<=0))throw std::runtime_error(std::string(name)+": must be positive over mass fractions [0,1]");
     };
     if(tag=="massFractionSutherland"||pr!="constantPrandtl"||dm!="const"){
         if(!out.hash)out.hash=speciesIdentity(out.speciesNames);
@@ -78,14 +135,14 @@ inline MolecularTransportConfiguration parseMolecularTransport(const std::string
         out.model=MolecularViscosityModel::MassFractionSutherland;v.compositionSpecies=selected(d);v.compositionTRef=scalar(d,"TRef");
         if(!gasFinite(v.compositionTRef)||v.compositionTRef<=0)throw std::runtime_error("massFractionSutherland: TRef must be positive");
         polynomial(d,"muRefCoefficients",v.muCoefficients);polynomial(d,"SCoefficients",v.sCoefficients);
-        positivePolynomial(v.muCoefficients,"muRef",false);positivePolynomial(v.sCoefficients,"S",true);
+        validateTransportPolynomial(v.muCoefficients,"muRef",false);validateTransportPolynomial(v.sCoefficients,"S",true);
         hashWord(out.hash,out.speciesNames[v.compositionSpecies]);hashScalar(out.hash,v.compositionTRef);
         for(double a:v.muCoefficients)hashScalar(out.hash,a);
         for(double a:v.sCoefficients)hashScalar(out.hash,a);
     }
     if(pr=="massFractionPrandtl"){
         const auto& d=subdict(dict,"massFractionPrandtl");auto& v=out.coefficients;v.prandtlSpecies=selected(d);
-        polynomial(d,"coefficients",v.prandtlCoefficients);positivePolynomial(v.prandtlCoefficients,"Pr",false);
+        polynomial(d,"coefficients",v.prandtlCoefficients);validateTransportPolynomial(v.prandtlCoefficients,"Pr",false);
         hashWord(out.hash,out.speciesNames[v.prandtlSpecies]);for(double a:v.prandtlCoefficients)hashScalar(out.hash,a);
     }
     if(dm=="powerLaw")for(const auto& name:out.speciesNames){
@@ -96,7 +153,7 @@ inline MolecularTransportConfiguration parseMolecularTransport(const std::string
         if(a.DRef<0||a.TRef<=0||a.pRef<=0)throw std::runtime_error("powerLaw: DRef >= 0, TRef and pRef > 0 required");
         out.diffusion.push_back(a);
     }
-    return out;
+    return castMolecularTransportConfiguration<GasTableReal>(out);
 }
 template<class Species> inline void validateTransportMolarMasses(const MolecularTransportConfiguration& transport,
     const std::vector<Species>& species) {
@@ -104,8 +161,8 @@ template<class Species> inline void validateTransportMolarMasses(const Molecular
     if(transport.species.size()!=species.size())
         throw std::runtime_error("molecular transport and thermodynamic species counts differ");
     for(std::size_t i=0;i<species.size();++i)
-        if(std::abs(transport.species[i].molarMass-species[i].molarMass)
-            >1e-12*species[i].molarMass)
+        if(std::abs(transport.species[i].molarMass-GasTableReal(species[i].molarMass))
+            >GasTableReal(1e-12)*GasTableReal(species[i].molarMass))
             throw std::runtime_error("gasTransportProperties: molarMass differs from gas calorics for "+transport.speciesNames[i]);
 }
 inline MolecularTransportConfiguration readMolecularTransport(const std::string& path,

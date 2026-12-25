@@ -23,7 +23,7 @@ struct IterationView {
     int faceCount;
     Amount* fixedMass;
     Amount* mass;
-    ImplicitWindowStorage::Extents* extents;
+    ImplicitWindowStorage::CellTransfers* transfers;
     EnergyReal* fixedEnergy;
     EnergyReal* target;
     EnergyReal* conducted;
@@ -56,7 +56,7 @@ __global__ void startCells(IterationView v){
         auto received=exchange.mass[k];received.add(before);const PhysicalReal after=received.value();
         const PhysicalReal roundoff=PhysicalReal(8)*std::numeric_limits<PhysicalReal>::epsilon()*absValue(before);
         if(!finite(after)||after<-maxValue(roundoff,PhysicalReal(v.physics->tolerances.absoluteMass))){
-            fail(v.diagnostics,38521,EntityKind::Cell,c,after);return;
+            fail(v.diagnostics,38521,EntityKind::Cell,c,after,k);return;
         }
         fixed[k]=maxValue(PhysicalReal(0),after);
     }
@@ -81,7 +81,7 @@ __global__ void startCells(IterationView v){
     }
     v.fixedMass[c]=fixed;v.fixedEnergy[c]=energy.value();v.temperature[c]=offset.shifted(origin).high;
     v.temperatureOffset[c]=offset.high;v.temperatureOffsetLow[c]=offset.low;v.conservativeOffset[c]=offset;
-    v.extents[c]={};v.conducted[c]=0;
+    v.transfers[c]={};v.conducted[c]=0;
 }
 
 __global__ void clearFaces(Face* faces,int n,const ImplicitWindowReport* report){
@@ -115,7 +115,8 @@ __global__ void reconstructCells(IterationView v,bool transport,bool reactions){
         }
     }
     if(reactions)for(int r=0;r<v.physics->nReactions;++r)
-        applyExtent(mass,v.physics->reactions[r],r,v.extents[c].values[r]);
+        applyExtent(mass,v.physics->reactions[r],r,v.transfers[c].extents[r]);
+    if(transport)v.transfers[c].sweep={};
     v.mass[c]=mass;v.cellMetrics[c]={};
 }
 
@@ -129,7 +130,7 @@ __device__ inline void reconstructDryInventory(IterationView v,int c,bool transp
         for(int k=0;k<Nc;++k)delta[k]+=f.left==c?-Real(f.transfer[k]):Real(f.transfer[k]);
     }
     if(reactions)for(int r=0;r<v.physics->nReactions;++r)
-        for(int k=0;k<Nc;++k)delta[k]+=Real(v.extents[c].values[r])*v.physics->reactions[r].condensedNu[k];
+        for(int k=0;k<Nc;++k)delta[k]+=Real(v.transfers[c].extents[r])*v.physics->reactions[r].condensedNu[k];
     for(int k=0;k<Nc;++k){
         const Real before=v.base[c].condensed[k];
         const auto rounded=PhysicalReal(before+delta[k]);
@@ -138,13 +139,18 @@ __device__ inline void reconstructDryInventory(IterationView v,int c,bool transp
     }
 }
 
-template<bool CorrectDry>
+template<bool CorrectDry,bool FluxPredictor=false>
 __global__ void prepareState(IterationView v,bool transport,bool reactions){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
     if constexpr(CorrectDry)reconstructDryInventory(v,c,transport,reactions);
-    if(prepareCell(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
-        v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c])){
+    if(prepareCell<FluxPredictor>(v.mass[c],v.fixedMass[c],v.temperature[c],v.mesh.volumes[c],v.baseVolumes[c],*v.physics,
+        v.base[c],v.state[c],v.caloric[c],v.transport.primitive[c],c,
+        CorrectDry?v.committedCarry+c:nullptr,CorrectDry?v.trialCarry+c:nullptr,v.transfers[c].sweep)){
         fail(v.diagnostics,38521,EntityKind::Cell,c,v.temperature[c]);return;
+    }
+    if constexpr(FluxPredictor){
+        v.transport.poreVelocity[c]={};
+        return;
     }
     auto& q=v.state[c];const auto& law=v.caloric[c];auto& primitive=v.transport.primitive[c];
     const auto origin=v.referenceTemperature;
@@ -171,13 +177,14 @@ __device__ bool activeFace(const Face& face,const Real* swept){
     return face.right>=0||(swept&&swept[face.geometry]!=0);
 }
 
+template<bool PhysicalTransport>
 __global__ void transportRates(IterationView v){
     const int f=blockIdx.x*blockDim.x+threadIdx.x;if(f>=v.faceCount||hasFatal(v.diagnostics))return;
     const auto& face=v.faces[f];
     if(!activeFace(face,v.swept))return;
     const int slot=face.geometry;
     v.transport.splitFlux[slot]={};
-    const auto error=materialTransport::face(v.mesh,v.state,*v.physics,v.swept,v.controls->dt,slot,v.transport);
+    const auto error=materialTransport::face<PhysicalTransport>(v.mesh,v.state,*v.physics,v.swept,v.controls->dt,slot,v.transport);
     if(error!=MaterialTransportError::None)fail(v.diagnostics,38522,EntityKind::Face,slot,int(error));
 }
 
@@ -188,7 +195,7 @@ __global__ void massColor(IterationView v,int first,int count,bool darcy,bool di
     auto& metrics=v.faceMetrics[slot];metrics={};
     if(!activeFace(f,v.swept))return;
     PhysicalReal spacing=0,area=0;
-    if(f.right>=0){
+    if(f.right>=0&&(darcy||diffusion)){
         const auto normal=v.mesh.areaVectors[physical];
         const auto distance=v.mesh.neighbour[physical]>=0
             ?v.mesh.cellCentres[f.right]-v.mesh.cellCentres[f.left]
@@ -199,13 +206,14 @@ __global__ void massColor(IterationView v,int first,int count,bool darcy,bool di
     if(updateMass(f,v.mass[f.left],f.right>=0?&v.mass[f.right]:nullptr,v.mesh.volumes,*v.physics,
         v.transport.primitive,v.transport.faceFlux[physical],v.transport.splitFlux[physical],
         v.transport.faceDiffusionLossLeft[physical]+v.transport.faceDiffusionLossRight[physical],spacing,area,
-        v.swept?PhysicalReal(v.swept[physical]):PhysicalReal(0),v.controls->dt,darcy,diffusion,metrics.mass))
+        v.swept?v.swept[physical]:Real(0),v.controls->dt,darcy,diffusion,metrics.mass,
+        v.transfers[f.left].sweep,f.right>=0?&v.transfers[f.right].sweep:nullptr))
         fail(v.diagnostics,38523,EntityKind::Face,physical);
 }
 
 __global__ void reactCells(IterationView v){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=v.mesh.cells||hasFatal(v.diagnostics))return;
-    if(!constitutive::updateReactions(v.mass[c],v.extents[c].values,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
+    if(!constitutive::updateReactions(v.mass[c],v.transfers[c].extents,PhysicalReal(v.mesh.volumes[c]),v.temperature[c],
         *v.physics,v.controls->dt,v.cellMetrics[c].mass))
         fail(v.diagnostics,38524,EntityKind::Cell,c);
 }
@@ -283,19 +291,12 @@ __global__ void restoreTemperatureOffset(IterationView v,GpuReal* solution){
 
 // The colored updates change a large absolute cell inventory in small increments.
 // Recombine only the accepted face values, then retain the rounding error on device.
-__device__ inline bool carryEnergy(IterationView v,int c){
-    return v.committedCarry&&(v.report->shear.requested>0||v.report->impact.requested>0||v.committedCarry[c].energy!=0);
-}
 __device__ inline EnergyReal energyWithCarry(IterationView v,int c,Real base,Real delta){
     const EnergyReal high=EnergyReal(base+delta);
     v.trialCarry[c].energy=EnergyReal((base-Real(high))+delta);
     return high;
 }
 __device__ inline void rebuildThermalTarget(IterationView v,int c,bool transport){
-    if(!carryEnergy(v,c)){
-        v.trialCarry[c].energy=0;
-        return;
-    }
     Real delta=Real(v.committedCarry[c].energy)+Real(v.exchange[c].energy.value());
     if(transport){
         delta+=poreGravityWork(v,c);
@@ -317,7 +318,7 @@ __global__ void recoverConservativeEnergy(IterationView v,const GpuReal* solutio
     const EnergyReal conducted=inwardConduction(v,c,flux,dt,&boundary);
     v.conducted[c]=conducted;
     const EnergyReal target=v.target[c];
-    const EnergyReal energy=carryEnergy(v,c)
+    const EnergyReal energy=v.committedCarry
         ?energyWithCarry(v,c,target,Real(v.trialCarry[c].energy)+Real(conducted))
         :target+conducted;
     auto& q=v.state[c];q.energy=energy;

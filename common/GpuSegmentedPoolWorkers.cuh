@@ -1,11 +1,12 @@
 #pragma once
+#include <algorithm>
 #include "GpuPoolMomentOperations.cuh"
 #include "CsrPersistentQueue.cuh"
+#include "HeavyDirectoryKind.H"
+#include "GpuCollisionPoolTarget.cuh"
 
 template<bool PoissonMode
-#if GPU_POOL_STATIC_DIRECTORY
     , HeavyDirectoryKind DirectoryKind = HeavyDirectoryKind::full
-#endif
 >
 struct CsrPoolOperation
 {
@@ -24,7 +25,7 @@ struct CsrPoolOperation
                 return false;
             }
 #endif
-            *probability = s.poissonCellCollisionProbability[current->cell];
+            *probability = s.collisionStepRates[current->cell].probability;
         }
         else *probability = GPU_OPERATOR_R(1.0);
         return true;
@@ -43,24 +44,21 @@ struct CsrPoolOperation
                 return;
             }
             GpuReal sums[6];
-            if
-            (
-                GPU_POOL_SPLIT_DIRECTORY
-            )
+            if constexpr (DirectoryKind == HeavyDirectoryKind::splitBaseAndInjection)
             {
                 accumulateCsrSplitLogicalPoolTask<PoissonMode>
                 (
-                    s, c, descriptor.begin, descriptor.end,
+                    s, c, descriptor.range.begin, descriptor.range.end,
                     collisionProbability, sums, collisionWarpPartials
                 );
             }
             else
             {
-                const bool directParticleIndex =
-                    GPU_POOL_DIRECT_PARTICLE_INDEX;
+                constexpr bool directParticleIndex =
+                    DirectoryKind == HeavyDirectoryKind::baseOnly;
                 accumulateCsrHeavyPoolTask<PoissonMode>
                 (
-                    s, c, descriptor.begin, descriptor.end,
+                    s, c, descriptor.range.begin, descriptor.range.end,
                     directParticleIndex, collisionProbability,
                     sums, collisionWarpPartials
                 );
@@ -70,7 +68,7 @@ struct CsrPoolOperation
                 if (s.csrCellTaskCount[c] == 1)
                 {
                     publishPoolCell<false>(s, c, sums);
-                    GPU_POOL_SAMPLING_READY(s, c)
+                    preparePoissonPoolSamplingCell(s, c);
                 }
                 else
                 {
@@ -82,9 +80,7 @@ struct CsrPoolOperation
 };
 
 template<bool PoissonMode
-#if GPU_POOL_STATIC_DIRECTORY
     , HeavyDirectoryKind DirectoryKind = HeavyDirectoryKind::full
-#endif
 >
 __global__ void accumulateCsrSegmentedPoolTasksPersistentKernel
 (DeviceState* sp, const GPU_OPERATOR_TIME dt)
@@ -94,9 +90,7 @@ __global__ void accumulateCsrSegmentedPoolTasksPersistentKernel
     __shared__ GPU_OPERATOR_REAL probability;
     extern __shared__ GpuReal collisionWarpPartials[];
     CsrPoolOperation<PoissonMode
-#if GPU_POOL_STATIC_DIRECTORY
         , DirectoryKind
-#endif
     > operation
         {&descriptor, &probability, collisionWarpPartials};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
@@ -113,7 +107,7 @@ struct CsrPoolFinalizeOperation
     if (s.csrCellTaskCount[c] == 1) return;
         GpuReal sums[6] = {};
         const int firstTask = s.csrCellTaskOffset[c];
-        const int endTask = GPU_POOL_END_TASK(s, c, firstTask);
+        const int endTask = firstTask + s.csrCellTaskCount[c];
         for (int task = firstTask + threadIdx.x; task < endTask; task += blockDim.x)
         {
             GpuReal other[6];
@@ -124,7 +118,7 @@ struct CsrPoolFinalizeOperation
         if (threadIdx.x == 0)
         {
             publishPoolCell<false>(s, c, sums);
-                    GPU_POOL_SAMPLING_READY(s, c)
+                    preparePoissonPoolSamplingCell(s, c);
         }
 
     }
@@ -135,7 +129,7 @@ __global__ void finalizeCsrSegmentedPoolCellsKernel(DeviceState* sp)
     DeviceState& s = *sp;
     extern __shared__ GpuReal collisionWarpPartials[];
     CsrPoolFinalizeOperation operation{collisionWarpPartials};
-    runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
+    runCsrCellFolds(s,operation);
 }
 
 #ifndef UGKP_POOL_REDUCTION_DEVICE_ONLY
@@ -145,7 +139,8 @@ int launchCsrSegmentedPoolReduction
     const GPU_OPERATOR_TIME dt,
     const bool poissonMode,
     const int block,
-    cudaStream_t stream=nullptr
+    const int directory,
+    cudaStream_t stream
 )
 {
     if (s->csrHeavyReductionEnabled == 0 || s->particleCapacity <= 0)
@@ -164,13 +159,12 @@ int launchCsrSegmentedPoolReduction
         6u*static_cast<size_t>(warpCount)*sizeof(GpuReal);
     if (poissonMode)
     {
-#if GPU_POOL_STATIC_DIRECTORY
-        if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::full))
+        if (directory == static_cast<int>(HeavyDirectoryKind::full))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::full>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-        else if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
+        else if (directory == static_cast<int>(HeavyDirectoryKind::baseOnly))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::baseOnly>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
@@ -180,20 +174,15 @@ int launchCsrSegmentedPoolReduction
             accumulateCsrSegmentedPoolTasksPersistentKernel<true, HeavyDirectoryKind::splitBaseAndInjection>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-#else
-        accumulateCsrSegmentedPoolTasksPersistentKernel<true>
-            <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
-#endif
     }
     else
     {
-#if GPU_POOL_STATIC_DIRECTORY
-        if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::full))
+        if (directory == static_cast<int>(HeavyDirectoryKind::full))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<false, HeavyDirectoryKind::full>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-        else if (s->csrReductionDirectoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
+        else if (directory == static_cast<int>(HeavyDirectoryKind::baseOnly))
         {
             accumulateCsrSegmentedPoolTasksPersistentKernel<false, HeavyDirectoryKind::baseOnly>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
@@ -203,10 +192,6 @@ int launchCsrSegmentedPoolReduction
             accumulateCsrSegmentedPoolTasksPersistentKernel<false, HeavyDirectoryKind::splitBaseAndInjection>
                 <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
         }
-#else
-        accumulateCsrSegmentedPoolTasksPersistentKernel<false>
-            <<<s->csrHeavyWorkerGrid, block, sharedBytes,stream>>>(s->deviceState, dt);
-#endif
     }
     err = cudaGetLastError();
     if (err != cudaSuccess)
@@ -214,16 +199,7 @@ int launchCsrSegmentedPoolReduction
         setLastError("CSR segmented pool worker launch", err);
         return 1;
     }
-    const int finalizeGrid =
-        s->multiprocessorCount < s->nCells
-      ? s->multiprocessorCount
-      : s->nCells;
-    err = resetCsrPersistentQueue(s,stream);
-    if (err != cudaSuccess)
-    {
-        setLastError("reset CSR persistent queue", err);
-        return 1;
-    }
+    const int finalizeGrid = csrCellFoldGrid(*s);
     finalizeCsrSegmentedPoolCellsKernel
         <<<finalizeGrid, block, sharedBytes,stream>>>(s->deviceState);
     err = cudaGetLastError();
@@ -235,13 +211,17 @@ int launchCsrSegmentedPoolReduction
     return 0;
 }
 
-
-#if !GPU_POOL_STATIC_DIRECTORY
-cudaError_t thermalPoolLaunchOccupancy(int* count, int block, size_t sharedBytes)
+inline cudaError_t segmentedPoolBlocksPerSm(int* count,const int block,const size_t sharedBytes)
 {
-    return cudaOccupancyMaxActiveBlocksPerMultiprocessor
-        (count, accumulateCsrSegmentedPoolTasksPersistentKernel<true>, block, sharedBytes);
+    int full=0,base=0,split=0;
+    cudaError_t err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&full,
+        accumulateCsrSegmentedPoolTasksPersistentKernel<true,HeavyDirectoryKind::full>,block,sharedBytes);
+    if(err==cudaSuccess)err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&base,
+        accumulateCsrSegmentedPoolTasksPersistentKernel<true,HeavyDirectoryKind::baseOnly>,block,sharedBytes);
+    if(err==cudaSuccess)err=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&split,
+        accumulateCsrSegmentedPoolTasksPersistentKernel<true,HeavyDirectoryKind::splitBaseAndInjection>,block,sharedBytes);
+    *count=std::min(full,std::min(base,split));
+    return err;
 }
-#endif
 
 #endif

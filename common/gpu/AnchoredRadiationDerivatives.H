@@ -16,24 +16,32 @@ template<class Real> struct AnchoredTemperatureDerivative {
 };
 
 
+template<class Real,class Caloric,class Entries,class Sum=SerialAnchorSum>
+UGKP_RAD_DERIV_HD AnchoredTemperatureDerivative<Real> anchoredTemperatureDerivative
+(const AnchoredParticleRadiationResponse<Real,Caloric,Entries>& response,bool heating,
+ const RadiationEnergyDomain<Real>& d,Sum sum={}){
+    AnchoredTemperatureDerivative<Real> r;r.mass=d.mass;
+    r.capacityMagnitude=heating?d.upper:-d.lower;r.available=r.capacityMagnitude>Real(0)&&r.mass>Real(0);
+    if(!r.available)return r;
+    r.valid=true;
+    auto term=[&](int i,bool& valid){
+        const auto& p=response.entries[i];
+        if(!p.eligible||p.mass==Real(0))return Real(0);
+        const Real a=std::abs(response.specificCapacity(p,heating));
+        const Real t=response.entryTemperature(p);
+        const Real side=std::nextafter(t,heating?Real(INFINITY):-Real(INFINITY));
+        const Real cp=response.enthalpyDerivative(p,side);
+        if(!std::isfinite(cp)||!(cp>Real(0))){valid=false;return Real(0);}
+        return Real(p.mass*a/cp);
+    };
+    const Real total=sum.template orderedSum<Real>(response.count,term,r.valid);
+    r.derivative=total/(r.mass*r.capacityMagnitude);
+    r.valid=r.valid&&std::isfinite(r.derivative);return r;
+}
 template<class Real,class Caloric,class Entries>
 UGKP_RAD_DERIV_HD AnchoredTemperatureDerivative<Real> anchoredTemperatureDerivative
 (const AnchoredParticleRadiationResponse<Real,Caloric,Entries>& response,bool heating){
-    AnchoredTemperatureDerivative<Real> r;const auto d=response.domain();r.mass=d.mass;
-    r.capacityMagnitude=heating?d.upper:-d.lower;r.available=r.capacityMagnitude>Real(0)&&r.mass>Real(0);
-    if(!r.available)return r;
-    Real sum=0;r.valid=true;
-    for(int i=0;i<response.count;++i){const auto& p=response.entries[i];if(!p.eligible||p.mass==Real(0))continue;
-        const Real a=std::abs(response.specificCapacity(p,heating));
-        const Real t=response.entryTemperature(p);
-
-        const Real side=std::nextafter(t,heating?Real(INFINITY):-Real(INFINITY));
-        const Real cp=response.enthalpyDerivative(p,side);
-        if(!std::isfinite(cp)||!(cp>Real(0))){r.valid=false;continue;}
-        sum+=p.mass*a/cp;
-    }
-    r.derivative=sum/(r.mass*r.capacityMagnitude);
-    r.valid=r.valid&&std::isfinite(r.derivative);return r;
+    return anchoredTemperatureDerivative(response,heating,response.domain());
 }
 template<class Real> struct BandEmissionDerivative {
     Real band=0,bandDerivative=0,B=0,BLow=0,derivative=0;

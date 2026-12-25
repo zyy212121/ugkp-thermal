@@ -4,7 +4,7 @@
 #include "GpuParticleDirectoryHostPolicy.cuh"
 #include "GpuParticleDirectoryGraph.cuh"
 
-int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnly,cudaStream_t stream)
+int countParticleCellRanks(DeviceState* s,const int block,bool survivorsOnly,cudaStream_t stream)
 {
     const int cellGrid = (s->nCells + 1 + block - 1)/block;
     clearParticleCellBinsKernel<<<cellGrid, block,0,stream>>>(s->deviceState);
@@ -38,7 +38,14 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
         return 1;
     }
 
-    err = cub::DeviceScan::ExclusiveSum
+    return 0;
+}
+
+int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnly,cudaStream_t stream)
+{
+    const bool direct = survivorsOnly && s->preBaseDirectoryReady;
+    if (!direct && countParticleCellRanks(s,block,survivorsOnly,stream)) return 1;
+    cudaError_t err = cub::DeviceScan::ExclusiveSum
     (
         s->cellScanTempStorage,
         s->cellScanTempBytes,
@@ -52,7 +59,28 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
         return 1;
     }
 
-    scatterRankedParticlesByCellKernel
+    if (survivorsOnly)
+    {
+        static_assert(!postTransportFusePayload);
+        const int cellGrid = (s->nCells + 1 + block - 1)/block;
+        prepareDenseParticlePrefixKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
+        err = cudaGetLastError();
+        if (err != cudaSuccess)
+        {
+            setLastError("prepare dense particle prefix",err);
+            return 1;
+        }
+        if (!direct)
+            scatterRankedParticlesByCellKernel<true>
+                <<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+        else if (s->csrWarpAggregatedBinning)
+            scatterRankedParticlesByCellKernel<true,true,true>
+                <<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+        else
+            scatterRankedParticlesByCellKernel<true,true>
+                <<<s->particleWorkGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
+    }
+    else scatterRankedParticlesByCellKernel<false>
         <<<s->particleWorkGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
     err = cudaGetLastError();
     if (err != cudaSuccess)
@@ -66,13 +94,20 @@ int submitFullParticleDirectory(DeviceState* s,const int block,bool survivorsOnl
 int binParticlesByCell(DeviceState* s,const int block,const bool survivorsOnly=false)
 {
     selectParticleDirectory(s,false);
-    s->csrTasksReady=0;
-    if(submitParticleDirectoryGraph(s,survivorsOnly?1:0,block,
-        [&](cudaStream_t stream){return submitFullParticleDirectory(s,block,survivorsOnly,stream);}))return 1;
-    return prepareParticleDirectoryTasks(s,block,fullParticleDirectoryKind());
+    const auto submit = [&](cudaStream_t stream)
+    {
+        return submitFullParticleDirectory(s,block,survivorsOnly,stream);
+    };
+    if (survivorsOnly && !s->preBaseDirectoryReady)
+    {
+        if (submit(ugkp::gpu::particleRecordingStream(s))) return 1;
+    }
+    else if (submitParticleDirectoryGraph(s,survivorsOnly?1:0,block,submit)) return 1;
+    const auto source=survivorsOnly ? CsrReductionTaskSource::splitBaseDirect
+                                    : CsrReductionTaskSource::fullIndexed;
+    return prepareParticleDirectoryTasks(s,block,fullParticleDirectoryKind(),source);
 }
 
-#if GPU_DIRECTORY_HAS_BASE_ONLY
 int prepareSourceFreeSplitPreDirectory(DeviceState* s)
 {
     cudaError_t err = cudaMemsetAsync
@@ -91,7 +126,6 @@ int prepareSourceFreeSplitPreDirectory(DeviceState* s)
     s->useSplitPreDirectory = 1;
     return 0;
 }
-#endif
 
 int submitSplitParticleDirectory(DeviceState* s,const int block,cudaStream_t stream)
 {
@@ -167,13 +201,10 @@ int preparePreTransportParticleDirectory(DeviceState* s, const int block)
         return binParticlesByCell(s, block);
     }
 
-#if GPU_DIRECTORY_HAS_BASE_ONLY
 
 
     if (s->nBoundarySources == 0) return prepareSourceFreeSplitPreDirectory(s);
-#endif
     selectParticleDirectory(s, true);
-    s->csrTasksReady = 0;
 
     if(submitParticleDirectoryGraph(s,2,block,
         [&](cudaStream_t stream){return submitSplitParticleDirectory(s,block,stream);}))return 1;

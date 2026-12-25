@@ -10,7 +10,7 @@ namespace ugkwp {
 
 // A negative age requests a fresh sample after cold start or a legacy restart.
 UGKP_WINDOW_STEP_HD inline bool courantRefreshDue(int age,int period){
-    return age<0||age>=period;
+    return period==1||age<0||age>=period;
 }
 UGKP_WINDOW_STEP_HD inline int acceptedCourantAge(int age,int period,bool refreshed){
     return refreshed?1:(age<period?age+1:period);

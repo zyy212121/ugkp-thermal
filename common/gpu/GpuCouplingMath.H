@@ -1,4 +1,5 @@
 #include "GpuPrecisionTypes.H"
+#include "operators/Relaxation.H"
 #ifndef GPU_COUPLING_MATH_H
 #define GPU_COUPLING_MATH_H
 
@@ -10,51 +11,19 @@
 #define GPU_COUPLING_HD
 #endif
 
-GPU_COUPLING_HD inline GpuReal gpuCouplingOneMinusExpNeg(const GpuReal x)
-{
-    if (!(x > GPU_R(0.0)))
-    {
-        return GPU_R(0.0);
-    }
-
-    if (x < GPU_R(1.0e-6))
-    {
-        return x*(GPU_R(1.0) - GPU_R(0.5)*x + x*x/GPU_R(6.0));
-    }
-
-    return GPU_R(1.0) - ::exp(-x);
-}
-
-GPU_COUPLING_HD inline GpuReal gpuFiniteCapacityHeatExchange
+GPU_COUPLING_HD inline GpuEnergy gpuFiniteCapacityHeatExchange
 (
-    const GpuReal gasCapacity,
-    const GpuReal solidCapacity,
-    const GpuReal gasTemperature,
-    const GpuReal solidTemperature,
-    const GpuReal solidRelaxationRate,
+    const GpuEnergy gasCapacity,
+    const GpuEnergy solidCapacity,
+    const GpuEnergy gasTemperature,
+    const GpuEnergy solidTemperature,
+    const GpuEnergy solidRelaxationRate,
     const GpuTime dt
 )
 {
-    if
-    (
-        !(gasCapacity > GPU_R(0.0))
-     || !(solidCapacity > GPU_R(0.0))
-     || !(solidRelaxationRate > GPU_R(0.0))
-     || !(dt > GPU_R(0.0))
-    )
-    {
-        return GPU_R(0.0);
-    }
-
-    const GpuReal totalCapacity = gasCapacity + solidCapacity;
-    const GpuReal effectiveCapacity =
-        gasCapacity*solidCapacity/totalCapacity;
-    const GpuReal coupledRate =
-        solidRelaxationRate*(GPU_R(1.0) + solidCapacity/gasCapacity);
-
-    return effectiveCapacity
-       *(gasTemperature - solidTemperature)
-       *gpuCouplingOneMinusExpNeg(coupledRate*dt);
+    if (!(solidRelaxationRate>0 && dt>0)) return GpuEnergy(0);
+    return ugkwp::finiteCapacityHeatExchange(gasCapacity,solidCapacity,
+        gasTemperature-solidTemperature,solidRelaxationRate*GpuEnergy(dt));
 }
 
 #undef GPU_COUPLING_HD

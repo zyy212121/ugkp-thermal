@@ -3,11 +3,11 @@
 #include "FoamAdvanceProgress.H"
 #include "FoamParticleSolverControls.H"
 #include "FoamSolverScheme.H"
-#include "FoamSommerfeldConfiguration.H"
-#include "FoamParticleInjectionVelocity.H"
+#include "FoamWallInteractionConfiguration.H"
+#include "FoamParticleGasDynamics.H"
 #include "FoamBoundaryInjectionSampling.H"
+#include "gasBoundary/FoamResidentSst.H"
 #include "thermal/ParticleTrackingGeometry.H"
-#include "gasBoundary/FoamInput.H"
 #include "gasBoundary/Api.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "gasTransport/FoamBoundaryLayerInput.H"
@@ -146,42 +146,21 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     const double* planeD
 );
 
-extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
-(
-    void* handle,
-    int nBoundarySources,
-    const int* sourceCell,
-    const int* sourceFace,
-    const double* sourcePx,
-    const double* sourcePy,
-    const double* sourcePz,
-    const double* sourceUx,
-    const double* sourceUy,
-    const double* sourceUz,
-    const double* sourceT,
-    const double* sourceTheta,
-    const double* sourceD,
-    const double* sourceMassRate
-);
+using ::ugkwpGpuResidentStrictUploadBoundarySources;
 
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
 (
     void* handle,
     int nFaces,
     const unsigned char* candidateFaceMask,
-    double sommerfeldThreshold,
     int heatTransferEnabled,
-    double maximumCoverage,
     double acceptanceCoverage,
-    double depositionHeatTransferEfficiency,
-    double reflectionHeatTransferEfficiency,
-    double adhesionEnergyScale,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double pinningThicknessFraction,
-    double interfaceResistanceM2KW
+    double interfaceResistanceM2KW,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleWallEffusivityPatch
@@ -411,6 +390,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
+    const double* pColdReboundEnergy,
     const unsigned long long* pRng,
     const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
@@ -445,6 +425,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
+    double* pColdReboundEnergy,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual
@@ -527,9 +508,8 @@ class GpuResidentStrictBase
 protected:
     SharedGasModelInput* sharedGasModel_=nullptr;
     void* handle_;
-    std::streamoff eddyPayloadOffset_=-1;
-    bool eddyHistoryEnabled_=false;
-    int eddyHistorySources_=0;
+    ugkp::boundary::foam::ParticleThetaProgram thetaProgram_;
+    ResidentParticleGasDynamics particleDynamics_;
     const Time* diagnosticTime_=nullptr;
     mutable std::uint64_t diagnosticSequence_=0;
     label hostMirrorCells_;
@@ -570,91 +550,10 @@ public:
         check(ugkp::gpu::collectFoamAdvance(handle_,report,time),"collect device advance");return report;
     }
 
-    void configureParticleNearWallGas(const dictionary& ugkwpProps)
+    void configureParticleGasDynamics(const dictionary& properties)
     {
-        requireInitialised("configure particle near-wall gas");
-        const dictionary* model = ugkwpProps.found("particleNearWallGas")
-          ? &ugkwpProps.subDict("particleNearWallGas") : nullptr;
-        const word name = model ? model->lookupOrDefault<word>("model", "cellMean") : word("cellMean");
-        int mode = 0;
-        if (name == "wallProfile") mode = 1;
-        else if (name != "cellMean")
-        {
-            FatalIOErrorInFunction(*model)
-                << "particleNearWallGas model must be cellMean or wallProfile, not " << name
-                << exit(FatalIOError);
-        }
-        const bool drag = model ? model->lookupOrDefault<bool>("drag", true) : true;
-        int source = 0;
-        check
-        (
-            ugkwpGpuResidentStrictConfigureParticleNearWallGas(handle_, mode, drag ? 1 : 0, &source),
-            "configure GPU resident particle near-wall gas"
-        );
-        static const char* sources[] =
-            {"cellMean", "molecularSublayer", "wallFunctionSublayer", "boundaryLayerProfile"};
-        Info<< "Particle near-wall gas: model=" << name << " drag=" << drag
-            << " source=" << sources[source] << endl;
-
-        const dictionary forces = ugkwpProps.subOrEmptyDict("particleForces");
-        const dictionary dispersionDict = forces.subOrEmptyDict("turbulentDispersion");
-        const dictionary liftDict = forces.subOrEmptyDict("lift");
-        const word dispersionName = dispersionDict.lookupOrDefault<word>("model", "none");
-        const word liftName = liftDict.lookupOrDefault<word>("model", "none");
-        if (dispersionName != "none" && dispersionName != "eddyInteraction")
-        {
-            FatalIOErrorInFunction(dispersionDict)
-                << "particleForces.turbulentDispersion model must be none or eddyInteraction, not "
-                << dispersionName << exit(FatalIOError);
-        }
-        if (liftName != "none" && liftName != "saffmanMei")
-        {
-            FatalIOErrorInFunction(liftDict)
-                << "particleForces.lift model must be none or saffmanMei, not " << liftName
-                << exit(FatalIOError);
-        }
-        if (liftName == "saffmanMei"
-         && ugkwpProps.lookupOrDefault<word>("dragModel", "SchillerNaumann") == "none")
-        {
-            FatalIOErrorInFunction(liftDict)
-                << "particleForces.lift saffmanMei requires an active dragModel."
-                << exit(FatalIOError);
-        }
-        const scalar timeScale = dispersionDict.lookupOrDefault<scalar>("timeScaleConstant", 0.15);
-        check
-        (
-            ugkwpGpuResidentStrictConfigureParticleForces
-            (
-                handle_, dispersionName == "eddyInteraction" ? 1 : 0, timeScale,
-                liftName == "saffmanMei" ? 1 : 0, &source
-            ),
-            "configure GPU resident particle forces"
-        );
-        eddyHistoryEnabled_=dispersionName=="eddyInteraction" && residentParticleCapacity_>0;
-        if (eddyHistoryEnabled_)
-        {
-            check(ugkwpGpuResidentStrictDownloadSourceResidualMass(handle_,&eddyHistorySources_,0,nullptr,nullptr),
-                "read injection sequence count");
-            const int n=particleCount();
-            if (eddyPayloadOffset_>=0)
-            {
-                const fileName path=particleRestartFile(*diagnosticTime_);
-                std::ifstream is(path.c_str(),std::ios::binary);
-                is.seekg(eddyPayloadOffset_,std::ios::beg);
-                List<double> clocks(n);
-                List<unsigned long long> serials(eddyHistorySources_);
-                try {gpuChtRestart::readEddyHistory(is,n,clocks.begin(),eddyHistorySources_,serials.begin());}
-                catch(const std::exception& e){failParticleRestartInput(path,e.what());}
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
-                    clocks.begin(),serials.begin(),1),"restore particle eddy history");
-            }
-            else if (n)
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,n,eddyHistorySources_,
-                    nullptr,nullptr,2),"initialise legacy particle eddy history");
-        }
-        Info<< "Particle forces: turbulentDispersion=" << dispersionName
-            << " timeScaleConstant=" << timeScale << " lift=" << liftName
-            << " nearWallSource=" << sources[source] << endl;
+        requireInitialised("configure particle gas dynamics");
+        particleDynamics_.configure(handle_,properties,particleRestartFile(*diagnosticTime_),check);
     }
 
     void configureBoundaryLayer(BoundaryLayerInput& input,const Time& time,
@@ -1287,7 +1186,7 @@ public:
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr, nullptr,
                 nullptr, nullptr, nullptr,
-                nullptr, nullptr
+                nullptr, nullptr, nullptr
             ),
             "query GPU resident particle count"
         );
@@ -1526,11 +1425,11 @@ protected:
             );
         const scalar collisionalRestitution =
             particleWallProps == nullptr
-          ? scalar(0.9)
+          ? scalar(0.98)
           : particleWallProps->lookupOrDefault<scalar>
             (
                 "gpuResidentCollisionalRestitution",
-                scalar(0.9)
+                scalar(0.98)
             );
         const scalar pressureKickFraction =
             particleWallProps == nullptr
@@ -1665,7 +1564,8 @@ protected:
             p,
             Tgas,
             RgasValue,
-            strictOpenFoamGasBoundaries
+            strictOpenFoamGasBoundaries,
+            enableParticleModule ? &theta : nullptr
         );
         if (enableParticleModule)
         {
@@ -1674,13 +1574,8 @@ protected:
                 mesh,
                 epsS,
                 U,
-                Tp,
                 theta,
-                dMeanCell,
                 rhoSolid,
-                particleDiameterFallback,
-                thetaMin,
-                injectionTheta,
                 injectionTp,
                 TpMin,
                 *particleWallProps
@@ -1877,136 +1772,12 @@ protected:
     }
 
 public:
-    void configureSst
-    (
-        const fvMesh& mesh,
-        const volScalarField& k,
-        const volScalarField& omega,
-        const volScalarField& wallDistance,
-        const scalar alphaK1,
-        const scalar alphaK2,
-        const scalar alphaOmega1,
-        const scalar alphaOmega2,
-        const scalar beta1,
-        const scalar beta2,
-        const scalar betaStar,
-        const scalar gamma1,
-        const scalar gamma2,
-        const scalar a1,
-        const scalar b1,
-        const scalar c1,
-        const scalar kMin,
-        const scalar omegaMin,
-        const label wallTreatment,
-        const scalar wallKappa,
-        const scalar wallE,
-        const scalar wallCmu
-    )
+    void configureSst(const ResidentSstInput& input)
     {
+        if (!input.active()) return;
         requireInitialised("configure SST");
-
-        labelList boundaryKMode(mesh.nFaces(), 0);
-        labelList boundaryOmegaMode(mesh.nFaces(), 0);
-        scalarField boundaryK(mesh.nFaces(), kMin);
-        scalarField boundaryOmega(mesh.nFaces(), omegaMin);
-        forAll(mesh.boundary(), patchI)
-        {
-            const polyPatch& patch = mesh.boundaryMesh()[patchI];
-            const fvPatchScalarField& kPatch = k.boundaryField()[patchI];
-            const fvPatchScalarField& omegaPatch =
-                omega.boundaryField()[patchI];
-
-            const bool kInletOutlet =
-                isA<inletOutletFvPatchScalarField>(kPatch);
-            const bool omegaInletOutlet =
-                isA<inletOutletFvPatchScalarField>(omegaPatch);
-            const inletOutletFvPatchScalarField* kIo = kInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(kPatch)
-              : nullptr;
-            const inletOutletFvPatchScalarField* omegaIo = omegaInletOutlet
-              ? &refCast<const inletOutletFvPatchScalarField>(omegaPatch)
-              : nullptr;
-
-            forAll(patch, patchFaceI)
-            {
-                const label faceI = patch.start() + patchFaceI;
-                if (isA<wallPolyPatch>(patch))
-                {
-                    boundaryKMode[faceI] = wallTreatment == 0 ? 1 : 0;
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryK[faceI] =
-                        wallTreatment == 0 ? scalar(0) : kMin;
-                    boundaryOmega[faceI] = wallTreatment == 0
-                      ? max(omegaPatch[patchFaceI], omegaMin)
-                      : omegaMin;
-                    continue;
-                }
-
-                if (kInletOutlet)
-                {
-                    boundaryKMode[faceI] = 2;
-                    boundaryK[faceI] = max(kIo->refValue()[patchFaceI], kMin);
-                }
-                else if (kPatch.fixesValue())
-                {
-                    boundaryKMode[faceI] = 1;
-                    boundaryK[faceI] = max(kPatch[patchFaceI], kMin);
-                }
-
-                if (omegaInletOutlet)
-                {
-                    boundaryOmegaMode[faceI] = 2;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaIo->refValue()[patchFaceI],
-                        omegaMin
-                    );
-                }
-                else if (omegaPatch.fixesValue())
-                {
-                    boundaryOmegaMode[faceI] = 1;
-                    boundaryOmega[faceI] = max
-                    (
-                        omegaPatch[patchFaceI],
-                        omegaMin
-                    );
-                }
-            }
-        }
-
-        check
-        (
-            ugkwpGpuResidentStrictConfigureSst
-            (
-                handle_,
-                alphaK1,
-                alphaK2,
-                alphaOmega1,
-                alphaOmega2,
-                beta1,
-                beta2,
-                betaStar,
-                gamma1,
-                gamma2,
-                a1,
-                b1,
-                c1,
-                kMin,
-                omegaMin,
-                int(wallTreatment),
-                wallKappa,
-                wallE,
-                wallCmu,
-                k.primitiveField().begin(),
-                omega.primitiveField().begin(),
-                wallDistance.primitiveField().begin(),
-                boundaryKMode.begin(),
-                boundaryOmegaMode.begin(),
-                boundaryK.begin(),
-                boundaryOmega.begin()
-            ),
-            "configure GPU resident explicit SST"
-        );
+        check(input.upload(handle_,hostMirrorCells_,hostMirrorFaces_),
+            "configure GPU resident explicit SST");
     }
 
     void downloadSstToHostMirror
@@ -2190,6 +1961,7 @@ public:
         assignScalar(rhoHp, rhoHpF);
         assignVector(Us, UsxF, UsyF, UszF);
         assignScalar(theta, thetaF);
+        thetaProgram_.mirror(theta,runTime.value());
         assignScalar(Tp, TpF);
         assignScalar(dMeanCell, dMeanF);
 
@@ -2260,6 +2032,7 @@ public:
         List<double> pColdContactAge(nParticles, 0.0);
         List<double> pColdEnthalpyDatum(nParticles, 0.0);
         List<double> pColdProfileRemainder(nParticles, 0.0);
+        List<double> pColdReboundEnergy(nParticles, 0.0);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
 
@@ -2296,6 +2069,7 @@ public:
                     pColdContactAge.begin(),
                     pColdEnthalpyDatum.begin(),
                     pColdProfileRemainder.begin(),
+                    pColdReboundEnergy.begin(),
                     pRng.begin(),
                     pOrigId.begin(),
                     pThermalEnthalpyResidual.begin()
@@ -2338,20 +2112,14 @@ public:
             , pColdContactAge.cdata()
             , puxOld.cdata(), puyOld.cdata(), puzOld.cdata()
             , pThermalEnthalpyResidual.cdata(), pColdEnthalpyDatum.cdata(), pColdProfileRemainder.cdata()
+            , pColdReboundEnergy.cdata()
         };
         try
         {
             gpuThermalRestart::validate(restartView);
             const ugkp::gpu::RestartZeroExtent zeros(os);
             gpuChtRestart::writeCurrent(os,restartView,zeros);
-            if (eddyHistoryEnabled_)
-            {
-                List<double> clocks(nParticles);
-                List<unsigned long long> serials(eddyHistorySources_);
-                check(ugkwpGpuResidentStrictParticleEddyHistory(handle_,nParticles,eddyHistorySources_,
-                    clocks.begin(),serials.begin(),0),"download particle eddy history");
-                gpuChtRestart::writeEddyHistory(os,nParticles,clocks.cdata(),eddyHistorySources_,serials.cdata());
-            }
+            particleDynamics_.snapshot(handle_,nParticles,check).write(os);
             os.close();
             if (!os.good() || std::rename(stagingFile.c_str(),restartFile.c_str())!=0)
                 throw std::runtime_error("failed publishing complete particle restart");
@@ -2810,6 +2578,7 @@ protected:
         List<double> pColdContactAge(nParticles, 0.0);
         List<double> pColdEnthalpyDatum(nParticles, 0.0);
         List<double> pColdProfileRemainder(nParticles, 0.0);
+        List<double> pColdReboundEnergy(nParticles, 0.0);
         List<unsigned long long> pRng(nParticles);
         List<unsigned long long> pOrigId(nParticles);
 
@@ -2836,12 +2605,13 @@ protected:
                 , pColdContactAge.begin()
                 , puxOld.begin(), puyOld.begin(), puzOld.begin()
                 , pThermalEnthalpyResidual.begin(), pColdEnthalpyDatum.begin(), pColdProfileRemainder.begin()
+                , pColdReboundEnergy.begin()
             };
             try
             {
-                if(header.fp32)gpuChtRestart::readBinaryPayload<float>(is,header.chunk,restartView);
-                else gpuChtRestart::readBinaryPayload<double>(is,header.chunk,restartView);
-                if (is.peek()!=std::char_traits<char>::eof()) eddyPayloadOffset_=is.tellg();
+                if(header.fp32)gpuChtRestart::readBinaryPayload<float>(is,header.chunk,restartView,header.reboundEnergy);
+                else gpuChtRestart::readBinaryPayload<double>(is,header.chunk,restartView,header.reboundEnergy);
+                particleDynamics_.locateHistory(is,nParticles);
             }
             catch (const std::exception& error)
             {
@@ -2881,6 +2651,7 @@ protected:
                 pColdContactAge.begin(),
                 pColdEnthalpyDatum.begin(),
                 pColdProfileRemainder.begin(),
+                pColdReboundEnergy.begin(),
                 pRng.begin(),
                 pOrigId.begin(),
                 pThermalEnthalpyResidual.begin()
@@ -3006,37 +2777,13 @@ protected:
             model = &ugkwpProps.subDict("gpuResidentStuckModel");
         }
 
-        const scalar sommerfeldThreshold =
-            model == nullptr
-          ? scalar(20)
-          : readSommerfeldThreshold(*model);
         const bool heatTransfer =
             model != nullptr
          && model->lookupOrDefault<bool>("heatTransfer", false);
-        const scalar maximumCoverage = model
-          ? model->lookupOrDefault<scalar>("maximumCoverage", ugkp::defaultWallMaximumCoverage)
-          : ugkp::defaultWallMaximumCoverage;
         const scalar acceptanceCoverage = model
           ? model->lookupOrDefault<scalar>("acceptanceCoverage", ugkp::defaultWallAcceptanceCoverage)
           : ugkp::defaultWallAcceptanceCoverage;
-        const scalar depositionHeatTransferEfficiency =
-            model == nullptr
-          ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "depositionHeatTransferEfficiency", scalar(1)
-            );
-        const scalar reflectionHeatTransferEfficiency =
-            model == nullptr
-          ? scalar(1)
-          : model->lookupOrDefault<scalar>
-            (
-                "reflectionHeatTransferEfficiency", scalar(1)
-            );
-        const scalar adhesionEnergyScale =
-            model == nullptr
-          ? scalar(1)
-          : readAdhesionEnergyScale(*model);
+        const auto shear=readShearDetachment(model ? *model : dictionary::null);
         const scalar contactAngleDegree =
             model == nullptr
           ? scalar(145)
@@ -3053,12 +2800,6 @@ protected:
           : model->lookupOrDefault<scalar>
             (
                 "solidThermalConductivity", scalar(5.9)
-            );
-        const scalar pinningThicknessFraction = model == nullptr
-          ? scalar(0.2)
-          : model->lookupOrDefault<scalar>
-            (
-                "pinningThicknessFraction", scalar(0.2)
             );
         const scalar interfaceResistanceM2KW = model == nullptr
           ? scalar(0)
@@ -3122,36 +2863,25 @@ protected:
                 handle_,
                 int(mesh.nFaces()),
                 candidateFaceMask.begin(),
-                sommerfeldThreshold,
                 heatTransfer ? 1 : 0,
-                maximumCoverage,
                 acceptanceCoverage,
-                depositionHeatTransferEfficiency,
-                reflectionHeatTransferEfficiency,
-                adhesionEnergyScale,
                 contactAngleDegree,
                 wallTransientResistance ? 1 : 0,
                 int(nonlinearIterations),
                 solidThermalConductivityWmK,
-                pinningThicknessFraction,
-                interfaceResistanceM2KW
+                interfaceResistanceM2KW,
+                shear.timeScale>0 ? &shear : nullptr
             ),
-            "configure GPU resident Sommerfeld stuck model"
+            "configure GPU resident stuck model"
         );
+        if (shear.timeScale>0)
+            Info<< "Particle shear detachment: criticalShearStress=" << shear.criticalStress
+                << " Pa timeScale=" << shear.timeScale << " s exponent=" << shear.exponent << endl;
         Info<< "Particle stuck model: candidatePatches="
             << candidatePatches
-            << " SommerfeldThreshold="
-            << (std::isinf(sommerfeldThreshold) ? word("false") : Foam::name(sommerfeldThreshold))
             << " heatTransfer=" << heatTransfer
-            << " maximumCoverage=" << maximumCoverage
             << " acceptanceCoverage=" << acceptanceCoverage
             << " aluminaWallProperties=temperatureDependent"
-            << " depositionHeatTransferEfficiency="
-            << depositionHeatTransferEfficiency
-            << " reflectionHeatTransferEfficiency="
-            << reflectionHeatTransferEfficiency
-            << " adhesionEnergyScale="
-            << (std::isinf(adhesionEnergyScale) ? word("false") : Foam::name(adhesionEnergyScale))
             << " contactAngleDegree=" << contactAngleDegree
             << " wallInteractionModel="
             << (interaction == gpuThermal::particleWallReboundContact ? "reboundContact" : "coldWall1D")
@@ -3487,14 +3217,15 @@ protected:
         const volScalarField& p,
         const volScalarField& Tgas,
         const scalar RgasValue,
-        const bool strictOpenFoamGasBoundaries
+        const bool strictOpenFoamGasBoundaries,
+        const volScalarField* theta = nullptr
     )
     {
-        const auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
+        auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,Tgas,
             strictOpenFoamGasBoundaries);
-        check(ugkwpGpuResidentStrictConfigureBoundary(handle_,int(boundary.faces.size()),
-            boundary.faces.data(),int(boundary.functions.size()),boundary.functions.data(),
-            int(boundary.terms.size()),boundary.terms.data()),
+        if(sharedGasModel_)sharedGasModel_->configureComposition(boundary);
+        thetaProgram_.configure(boundary,theta);
+        check(ugkwpGpuResidentStrictConfigureBoundaryProgram(handle_,&boundary),
             "configure shared resident gas boundary library");
     }
 
@@ -3503,194 +3234,58 @@ protected:
         const fvMesh& mesh,
         const volScalarField& epsS,
         const volVectorField& U,
-        const volScalarField& Tp,
         const volScalarField& theta,
-        const volScalarField& dMeanCell,
         const scalar rhoSolid,
-        const scalar particleDiameterFallback,
-        const scalar thetaMin,
-        const scalar injectionTheta,
         const scalar injectionTp,
         const scalar TpMin,
         const dictionary& particleProperties
     )
     {
         const auto injectionVelocity=readParticleInjectionVelocity(particleProperties);
-        check(ugkwpGpuResidentStrictConfigureParticleInjectionVelocity
-          (handle_,injectionVelocity.specified,injectionVelocity.value.x(),
-           injectionVelocity.value.y(),injectionVelocity.value.z()),
-          "configure particle injection velocity");
-        BoundaryInjectionGeometry sourceGeometry;
-        DynamicList<label> sourceCell;
-        DynamicList<label> sourceFace;
-        DynamicList<scalar> sourcePx;
-        DynamicList<scalar> sourcePy;
-        DynamicList<scalar> sourcePz;
-        DynamicList<scalar> sourceUx;
-        DynamicList<scalar> sourceUy;
-        DynamicList<scalar> sourceUz;
-        DynamicList<scalar> sourceT;
-        DynamicList<scalar> sourceTheta;
-        DynamicList<scalar> sourceD;
-        DynamicList<scalar> sourceMassRate;
-
-        const vectorField& faceCentres = mesh.faceCentres();
-        const vectorField& faceAreas = mesh.faceAreas();
-        const scalarField& magFaceAreas = mesh.magFaceAreas();
-        const scalarField& volumes = mesh.V();
-        const vectorField& cellCentres = mesh.C().primitiveField();
-
-        scalar totalMassRate = 0;
-
-        forAll(mesh.boundary(), patchI)
+        std::vector<ugkwp::InjectionDiameterKnot> diameterTable;
+        if(particleProperties.found("injectionDiameterTable"))
         {
-            const fvPatchScalarField& epsPatch = epsS.boundaryField()[patchI];
-            if (isA<wallPolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<emptyPolyPatch>(mesh.boundaryMesh()[patchI])
-
-
-                || isA<wedgePolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<symmetryPolyPatch>(mesh.boundaryMesh()[patchI])
-                || isA<symmetryPlanePolyPatch>(mesh.boundaryMesh()[patchI])
-                || mesh.boundaryMesh()[patchI].coupled())
+            const List<scalarList> rows(particleProperties.lookup("injectionDiameterTable"));
+            if(rows.empty()) FatalIOErrorInFunction(particleProperties)
+                << "Empty injectionDiameterTable" << exit(FatalIOError);
+            const scalar d=readScalar(particleProperties.lookup("dS"));
+            const scalar lower=particleProperties.lookupOrDefault<scalar>("dMin",d);
+            const scalar upper=particleProperties.lookupOrDefault<scalar>("dMax",d);
+            const label width=rows[0].size();
+            diameterTable.reserve(rows.size());
+            forAll(rows,r)
             {
-                continue;
+                const auto& row=rows[r];
+                if((width!=4 && width!=8) || row.size()!=width)
+                    FatalIOErrorInFunction(particleProperties)
+                        << "Expected uniform four- or eight-column injectionDiameterTable at row "
+                        << r << exit(FatalIOError);
+                ugkwp::InjectionDiameterKnot knot{row[0],{row[1],row[2],row[3]},{},0};
+                if(width==8)
+                {
+                    knot.secondary={row[4],row[5],row[6]};
+                    knot.secondaryMassFraction=row[7];
+                }
+                if(!std::isfinite(knot.time) || (r && !(knot.time>diameterTable.back().time))
+                    || !ugkwp::validInjectionBand(knot.primary,lower,upper)
+                    || (width==8 && !ugkwp::validInjectionBand(knot.secondary,lower,upper))
+                    || !(knot.secondaryMassFraction>=0 && knot.secondaryMassFraction<=1))
+                    FatalIOErrorInFunction(particleProperties)
+                        << "Expected increasing time and dMin <= lower <= scale <= upper <= dMax "
+                        << "for each band, secondary mass fraction in [0,1] at injectionDiameterTable row "
+                        << r << exit(FatalIOError);
+                diameterTable.push_back(knot);
             }
-
-            const fvPatch& patch = mesh.boundary()[patchI];
-            const labelUList& faceCells = patch.faceCells();
-            const label start = mesh.boundaryMesh()[patchI].start();
-            const fvPatchVectorField& UPatch = U.boundaryField()[patchI];
-            const fvPatchScalarField& thetaPatch = theta.boundaryField()[patchI];
-            const fvPatchScalarField& dPatch = dMeanCell.boundaryField()[patchI];
-
-            forAll(faceCells, i)
-            {
-                const label cellI = faceCells[i];
-                if (cellI < 0 || cellI >= mesh.nCells())
-                {
-                    continue;
-                }
-
-                const scalar epsBc = max(epsPatch[i], scalar(0));
-                const label faceI = start + i;
-                const vector& Sf = faceAreas[faceI];
-                const vector particleVelocity=injectionVelocity.select(UPatch[i]);
-                const scalar massFlux = epsBc*rhoSolid*(particleVelocity & Sf);
-                const scalar incomingMassRate = max(-massFlux, scalar(0));
-
-                vector n = Sf/(magFaceAreas[faceI] + SMALL);
-                const scalar h =
-                    Foam::pow(max(volumes[cellI], SMALL), scalar(1.0/3.0));
-                vector x = faceCentres[faceI] - n*(scalar(1.0e-6)*h);
-
-                const vector toCell = cellCentres[cellI] - faceCentres[faceI];
-                if (((x - faceCentres[faceI]) & toCell) < scalar(0))
-                {
-                    x = faceCentres[faceI] + n*(scalar(1.0e-6)*h);
-                }
-
-                scalar dValue = dPatch[i];
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = dMeanCell.primitiveField()[cellI];
-                }
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = particleDiameterFallback;
-                }
-                if (!finiteMirrorScalar(dValue) || dValue <= SMALL)
-                {
-                    dValue = scalar(1.0e-6);
-                }
-
-                scalar Tvalue = injectionTp;
-                if (!finiteMirrorScalar(Tvalue) || Tvalue <= SMALL)
-                {
-                    Tvalue = TpMin;
-                }
-
-                scalar thetaValue = theta.boundaryField()[patchI].fixesValue()
-                    && thetaPatch.size() == epsPatch.size()
-                    ? thetaPatch[i]
-                    : theta.primitiveField()[cellI];
-                if (!finiteMirrorScalar(thetaValue) || thetaValue < scalar(0))
-                {
-                    thetaValue = scalar(0);
-                }
-
-
-                if(thetaPatch.type()=="zeroGradient")thetaValue=scalar(-1);
-
-                sourceGeometry.append(mesh, faceI);
-                sourceCell.append(cellI);
-                sourceFace.append(faceI);
-                sourcePx.append(x.x());
-                sourcePy.append(x.y());
-                sourcePz.append(x.z());
-                sourceUx.append(particleVelocity.x());
-                sourceUy.append(particleVelocity.y());
-                sourceUz.append(particleVelocity.z());
-                sourceT.append(max(Tvalue, max(TpMin, SMALL)));
-                sourceTheta.append(thetaValue);
-                sourceD.append(dValue);
-                sourceMassRate.append(incomingMassRate);
-                totalMassRate += incomingMassRate;
-            }
+            Info<< "Inlet diameter schedule rows=" << rows.size()
+                << " modes=" << (width==8 ? 2 : 1) << nl;
         }
-
-        labelList sourceCellList(sourceCell.size());
-        labelList sourceFaceList(sourceFace.size());
-        scalarField sourcePxField(sourcePx.size());
-        scalarField sourcePyField(sourcePy.size());
-        scalarField sourcePzField(sourcePz.size());
-        scalarField sourceUxField(sourceUx.size());
-        scalarField sourceUyField(sourceUy.size());
-        scalarField sourceUzField(sourceUz.size());
-        scalarField sourceTField(sourceT.size());
-        scalarField sourceThetaField(sourceTheta.size());
-        scalarField sourceDField(sourceD.size());
-        scalarField sourceMassRateField(sourceMassRate.size());
-
-        forAll(sourceCellList, i)
-        {
-            sourceCellList[i] = sourceCell[i];
-            sourceFaceList[i] = sourceFace[i];
-            sourcePxField[i] = sourcePx[i];
-            sourcePyField[i] = sourcePy[i];
-            sourcePzField[i] = sourcePz[i];
-            sourceUxField[i] = sourceUx[i];
-            sourceUyField[i] = sourceUy[i];
-            sourceUzField[i] = sourceUz[i];
-            sourceTField[i] = sourceT[i];
-            sourceThetaField[i] = sourceTheta[i];
-            sourceDField[i] = sourceD[i];
-            sourceMassRateField[i] = sourceMassRate[i];
-        }
-
-        check
+        uploadFoamBoundarySources
         (
-            ugkwpGpuResidentStrictUploadBoundarySources
-            (
-                handle_,
-                int(sourceCellList.size()),
-                reinterpret_cast<const int*>(sourceCellList.begin()),
-                reinterpret_cast<const int*>(sourceFaceList.begin()),
-                sourcePxField.begin(),
-                sourcePyField.begin(),
-                sourcePzField.begin(),
-                sourceUxField.begin(),
-                sourceUyField.begin(),
-                sourceUzField.begin(),
-                sourceTField.begin(),
-                sourceThetaField.begin(),
-                sourceDField.begin(),
-                sourceMassRateField.begin()
-            ),
-            "upload GPU resident boundary particle sources"
+            handle_,mesh,epsS,U,theta,rhoSolid,injectionTp,TpMin,
+            injectionVelocity,thetaProgram_,finiteMirrorScalar,check,
+            ugkwpGpuResidentStrictUploadBoundarySources,
+            int(diameterTable.size()),diameterTable.data()
         );
-        check(sourceGeometry.upload(handle_), "upload boundary injection polygons");
-
     }
 
     void uploadFields
@@ -4043,6 +3638,33 @@ public:
         residentTpMin_ = TpMin;
         residentTpMax_ = TpMax;
         residentParticleCapacity_ = particleCapacity;
+        if (scheduling.pureGasOnly)
+        {
+            const auto path = particleRestartFile(runTime);
+            if (isFile(path))
+            {
+                std::ifstream stream(path.c_str());
+                try
+                {
+                    if (gpuChtRestart::readHeader<label>(stream).count)
+                        failParticleRestartInput(path, "pure-gas CHT cannot restore particles");
+                }
+                catch (const std::exception& failure)
+                {
+                    failParticleRestartInput(path, failure.what());
+                }
+            }
+            initialiseGasBase
+            (
+                mesh, rho, rhoU, rhoE, U, p, Tgas, maxFaceWalkHops, rngSeed,
+                gammaGas, RgasValue, strictOpenFoamGasBoundaries, gasMu, gasPr,
+                0, scalar(1.0e-3), gravity.x(), gravity.y(), gravity.z(),
+                gasFluxScheme, gasReconstruction, gasLimiter, gasTimeIntegrator,
+                gasTurbulenceModel, lesDeltaCoeff, turbulentPrandtl, waleCw,
+                smagorinskyCs, rhoMin, TgasMin, scheduling
+            );
+            return;
+        }
         initialiseBase
         (
             runTime,

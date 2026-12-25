@@ -18,7 +18,7 @@ __device__ inline CoupledSurfaceSample readCoupledSurfaceSample(const SharedGasD
     CoupledSurfaceSample sample;auto& w=sample.primitive;auto& g=sample.gradient;
     w.rho=v.rho[cell];w.temperature=v.Tgas[cell];w.pressure=v.p[cell];w.velocity={v.Ux[cell],v.Uy[cell],v.Uz[cell]};
     const bool mixture=v.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy;
-    w.soundSpeed=mixture?v.gasSpecies.soundSpeed[cell]:sqrt(v.gammaGas*w.pressure/w.rho);
+    w.soundSpeed=mixture?v.gasSpecies.soundSpeed[cell]:ugkpriemann::perfectGasSoundSpeed(v.gammaGas,w.pressure,w.rho);
     g.rho={v.gradRhoX[cell],v.gradRhoY[cell],v.gradRhoZ[cell]};
     g.temperature={v.gradTX[cell],v.gradTY[cell],v.gradTZ[cell]};
     g.pressure={v.gradPx[cell],v.gradPy[cell],v.gradPz[cell]};
@@ -27,7 +27,7 @@ __device__ inline CoupledSurfaceSample readCoupledSurfaceSample(const SharedGasD
     g.velocity[2]={v.gradUzX[cell],v.gradUzY[cell],v.gradUzZ[cell]};
     for(int s=0;s<Ns;++s){
         w.Y[s]=mixture?v.gasSpecies.rho[s*v.nCells+cell]/w.rho:(s==activeSpecies?1:0);
-        g.Y[s]=mixture?Vec3{v.gasSpecies.gradX[s*v.nCells+cell],v.gasSpecies.gradY[s*v.nCells+cell],v.gasSpecies.gradZ[s*v.nCells+cell]}:Vec3{};
+        g.Y[s]=Ns>1&&mixture?PhysicalVec3{v.gasSpecies.gradX[s*v.nCells+cell],v.gasSpecies.gradY[s*v.nCells+cell],v.gasSpecies.gradZ[s*v.nCells+cell]}:PhysicalVec3{};
     }
     sample.flux=readCoupledFaceFlux(v,face,activeSpecies);
     return sample;

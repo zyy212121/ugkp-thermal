@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuOperatorContract.cuh"
 __global__ void accumulateParticleWallRepresentedContactAreaKernel
 (
     DeviceState* sp
@@ -37,11 +38,11 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
             asm("trap;");
         }
 
-        GPU_OPERATOR_REAL physicalContactArea = GPU_OPERATOR_R(0.0);
+        GPU_OPERATOR_GEOMETRY physicalContactArea = GPU_OPERATOR_G(0.0);
         if (wallState == Foam::gpuThermal::particleWallDeposited)
         {
             physicalContactArea =
-                static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
+                static_cast<GPU_OPERATOR_GEOMETRY>(s.pDepositionArea[i]);
 
         }
         else if
@@ -52,35 +53,33 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
         {
             const GPU_OPERATOR_TIME duration =
                 static_cast<GPU_OPERATOR_TIME>(s.pContactDuration[i]);
-            const GPU_OPERATOR_REAL maximumArea =
-                static_cast<GPU_OPERATOR_REAL>(s.pContactMaximumArea[i]);
-            const GPU_OPERATOR_REAL peakTimeFraction =
-                static_cast<GPU_OPERATOR_REAL>(s.pContactPeakFraction[i]);
-            const GPU_OPERATOR_REAL damageArea =
-                static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
+            const GPU_OPERATOR_GEOMETRY maximumArea =
+                static_cast<GPU_OPERATOR_GEOMETRY>(s.pContactMaximumArea[i]);
+            const GPU_OPERATOR_GEOMETRY peakTimeFraction =
+                static_cast<GPU_OPERATOR_GEOMETRY>(s.pContactPeakFraction[i]);
             const GPU_OPERATOR_TIME age =
                 clampRange(finiteOr(particleContactAgeStorage(s, i, 0), GPU_OPERATOR_TIME(0)), GPU_OPERATOR_TIME(0), duration);
 
             const unsigned char interactionType =
                 s.particleStuckCandidateMask[faceI];
-            const GPU_OPERATOR_REAL kinematicArea =
+            const GPU_OPERATOR_GEOMETRY kinematicArea =
                 maximumArea*Foam::gpuThermal::normalizedKinematicArea
                 (
                     age/duration, peakTimeFraction, maximumArea, s.pd[i],
                     interactionType == Foam::gpuThermal::particleWallSolidifyingDeposition
                 );
-            const GPU_OPERATOR_REAL frozenArea =
+            const GPU_OPERATOR_GEOMETRY frozenArea =
                 interactionType
              == Foam::gpuThermal::particleWallSolidifyingDeposition
-              ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
-              : GPU_OPERATOR_R(0.0);
+              ? static_cast<GPU_OPERATOR_GEOMETRY>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
+              : GPU_OPERATOR_G(0.0);
             physicalContactArea = clampMin
             (
-                fmax(kinematicArea, frozenArea) - damageArea,
-                GPU_OPERATOR_R(0.0)
+                fmax(kinematicArea, frozenArea),
+                GPU_OPERATOR_G(0.0)
             );
 
-            if (!(physicalContactArea > GPU_OPERATOR_R(0.0)))
+            if (!(physicalContactArea > GPU_OPERATOR_G(0.0)))
             {
                 continue;
             }
@@ -90,7 +89,7 @@ __global__ void accumulateParticleWallRepresentedContactAreaKernel
             asm("trap;");
         }
 
-        const GPU_OPERATOR_REAL representedArea =
+        const GPU_OPERATOR_GEOMETRY representedArea =
             Foam::gpuThermal::representedDepositionContactArea
             (
                 s.rhoSolid,

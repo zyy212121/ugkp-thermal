@@ -9,13 +9,8 @@ CHMT_HD inline PhysicalReal acceptedShear(PhysicalVec3 traction,PhysicalVec3 sf,
     if(!(area>0)||!finite(area)||!finite(scale)||scale<0)return -1;
     return mag(cross(traction,sf))*scale/area;
 }
-template<class T> CHMT_HD inline T shearPower(T excess,T exponent){
-    return exponent==1?excess:exponent==2?excess*excess:std::pow(excess,exponent);
-}
-CHMT_HD inline Real shearExposureTime(Real tau,const ShearDetachmentLaw& law,Real dt){
-    if(law.timeScale<=0||tau<=law.criticalStress)return 0;
-    return dt*shearPower((tau-law.criticalStress)/law.criticalStress,law.exponent);
-}
+using ugkp::thermal::shearPower;
+using ugkp::thermal::shearExposureTime;
 // The normal load is unchanged. Shielded tangential momentum belongs to the
 // overlying material even with stripping off. The gas still sees the full flux.
 CHMT_HD inline PhysicalVec3 substrateImpulse(PhysicalVec3 full,PhysicalVec3 traction,

@@ -1,6 +1,7 @@
 #pragma once
 #include "configuration/ModelIO.H"
 #include "FoamParticleMaterial.H"
+#include "FoamParticleGasDynamics.H"
 #include "FoamMomentumTransportInput.H"
 namespace chmt { namespace io {
 inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& momentum,
@@ -54,6 +55,11 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 t.packingPressure=flag(a,"packingPressure",t.packingPressure);
                 const auto drag=Foam::GpuDragModel::New(a);
                 t.dragModel=drag->modelId();
+                t.dynamics=Foam::readParticleGasDynamics(a);
+                require(!t.dynamics.dispersion || p.enableSst,
+                    "particle turbulent dispersion requires kOmegaSST");
+                require(!t.dynamics.lift || t.dragModel!=ugkp::exchange::none,
+                    "particleForces.lift saffmanMei requires an active dragModel");
                 t.dragResidualRe=drag->residualRe();
                 t.heatTransferModel=phase.heatId;
                 auto& w=m.particleContact;
@@ -62,21 +68,9 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 {
                     const auto& c=contactProperties;
 #define CHMT_CONTACT_NUMBER(name) w.name=readPhysical(c,#name,w.name)
-                    w.sommerfeldThreshold=Foam::readSommerfeldThreshold(c,w.sommerfeldThreshold);CHMT_CONTACT_NUMBER(maximumCoverage);
                     CHMT_CONTACT_NUMBER(acceptanceCoverage);
-                    // Enabling either the erosion model or collision damage never enables stripping.
-                    const auto strip=c.subOrEmptyDict("shearDetachment");
-                    if(flag(strip,"enabled",false)){
-                        auto& law=p.meshMotion.shearDetachment;
-                        law.criticalStress=readNumber(strip,"criticalShearStress");
-                        law.timeScale=readNumber(strip,"timeScale");
-                        law.exponent=readNumber(strip,"exponent",1);
-                        require(finite(law.criticalStress)&&law.criticalStress>0&&finite(law.timeScale)&&law.timeScale>0
-                            &&finite(law.exponent)&&law.exponent>0,
-                            "shearDetachment requires positive criticalShearStress [Pa], timeScale [s] and exponent");
-                    }
-                    CHMT_CONTACT_NUMBER(depositionHeatTransferEfficiency);CHMT_CONTACT_NUMBER(reflectionHeatTransferEfficiency);
-                    w.adhesionEnergyScale=Foam::readAdhesionEnergyScale(c,w.adhesionEnergyScale);CHMT_CONTACT_NUMBER(contactAngleDegree);
+                    p.meshMotion.shearDetachment=Foam::readShearDetachment(c);
+                    CHMT_CONTACT_NUMBER(contactAngleDegree);
                     const ugkwp::ParticleCaloric law;
                     w.solidDensity=t.rhoSolid;
                     w.solidSpecificHeat=law.solidCp;
@@ -84,7 +78,7 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     w.mushyRange=law.mushyRange;
                     w.latentHeat=law.latentHeat;
                     CHMT_CONTACT_NUMBER(solidThermalConductivity);
-                    CHMT_CONTACT_NUMBER(pinningThicknessFraction);w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);
+                    w.interfaceResistance=readPhysical(c,"interfaceThermalResistance",w.interfaceResistance);
 #undef CHMT_CONTACT_NUMBER
                     w.heatTransfer=flag(c,"heatTransfer",false);
                     w.wallTransientResistance=flag(c,"wallTransientResistance",w.wallTransientResistance);

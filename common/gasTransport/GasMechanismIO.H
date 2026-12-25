@@ -10,25 +10,25 @@ namespace ugkwp
 {
 
 
-struct GasMechanismConfiguration
+template<class Real> struct GasMechanismConfigurationStorage
 {
     std::string phase;
     std::string sourceSha256;
     std::vector<std::string> speciesNames;
-    std::vector<GasReactionData<double>> reactions;
-    std::vector<GasStoichTerm<double>> reactants;
-    std::vector<GasStoichTerm<double>> products;
-    std::vector<GasColliderEfficiency<double>> efficiencies;
-    std::vector<double> stoichiometricBasis;
+    std::vector<GasReactionData<Real>> reactions;
+    std::vector<GasStoichTerm<Real>> reactants;
+    std::vector<GasStoichTerm<Real>> products;
+    std::vector<GasColliderEfficiency<Real>> efficiencies;
+    std::vector<Real> stoichiometricBasis;
     int independentRank = 0;
-    double referencePressure = 0;
+    Real referencePressure = 0;
     std::uint64_t speciesOrderHash = 0;
     std::uint64_t mechanismHash = 0;
 
     template<int Ns>
-    GasMechanismView<double, Ns> mechanismView() const
+    GasMechanismView<Real, Ns> mechanismView() const
     {
-        GasMechanismView<double, Ns> view;
+        GasMechanismView<Real, Ns> view;
         view.reactions = reactions.data();
         view.reactionCount = static_cast<int>(reactions.size());
         view.reactants = reactants.data();
@@ -45,6 +45,28 @@ struct GasMechanismConfiguration
         return view;
     }
 };
+using GasMechanismConfiguration = GasMechanismConfigurationStorage<GasTableReal>;
+
+template<class D, class S>
+inline GasMechanismConfigurationStorage<D> castGasMechanismConfiguration
+(const GasMechanismConfigurationStorage<S>& input)
+{
+    GasMechanismConfigurationStorage<D> out;
+    out.phase=input.phase;
+    out.sourceSha256=input.sourceSha256;
+    out.speciesNames=input.speciesNames;
+    out.reactions=castGasModelTable<GasReactionData<D>>(input.reactions);
+    out.reactants=castGasModelTable<GasStoichTerm<D>>(input.reactants);
+    out.products=castGasModelTable<GasStoichTerm<D>>(input.products);
+    out.efficiencies=castGasModelTable<GasColliderEfficiency<D>>(input.efficiencies);
+    out.stoichiometricBasis=castGasModelTable<D>(input.stoichiometricBasis);
+    out.independentRank=input.independentRank;
+    out.referencePressure=static_cast<D>(input.referencePressure);
+    out.speciesOrderHash=input.speciesOrderHash;
+    out.mechanismHash=input.mechanismHash;
+    return out;
+}
+
 
 namespace gasModelIoDetail
 {
@@ -58,7 +80,7 @@ inline bool boolean(const Dictionary& dict, const std::string& key)
 inline GasArrheniusData<double> arrhenius(const Dictionary& dict, const std::string& key)
 {
     const auto values = numbers(dict, key);
-    if (values.size() < 3) throw error("'" + key + "' requires (A b Ea) in SI molar units");
+    if (values.size() != 3) throw error("'" + key + "' requires (A b Ea) in SI molar units");
     GasArrheniusData<double> rate;
     rate.preExponential = values[0];
     rate.temperatureExponent = values[1];
@@ -78,7 +100,7 @@ inline void stoich(const Dictionary& dict, const std::string& key, std::vector<G
         terms.push_back(term);
     }
 }
-inline std::uint64_t mechanismIdentity(const GasMechanismConfiguration& model)
+inline std::uint64_t mechanismIdentity(const GasMechanismConfigurationStorage<double>& model)
 {
     std::uint64_t hash = model.speciesOrderHash;
     hashScalar(hash, model.referencePressure);
@@ -125,11 +147,11 @@ inline std::uint64_t mechanismIdentity(const GasMechanismConfiguration& model)
 }
 }
 
-template<int Ns>
+template<int Ns, class Real>
 inline GasMechanismConfiguration parseGasMechanismProperties
 (
     const std::string& text,
-    const SpeciesThermoView<double, Ns>& thermo,
+    const SpeciesThermoView<Real, Ns>& thermo,
     const std::string& expectedPhase,
     const std::vector<std::string>& thermoSpeciesNames = {}
 )
@@ -137,27 +159,25 @@ inline GasMechanismConfiguration parseGasMechanismProperties
     using namespace gasModelIoDetail;
     Tokens tokens(text);
     const Dictionary dict = tokens.dictionary();
-    (void)expectedPhase;
-    (void)thermo;
-    GasMechanismConfiguration model;
+
+    GasMechanismConfigurationStorage<double> model;
     if (dict.count("phase")) model.phase = word(dict, "phase");
     model.speciesNames = list(dict, "species");
 
 
-    std::vector<int> speciesMap(thermoSpeciesNames.empty()
-        ? std::max(model.speciesNames.size(),static_cast<std::size_t>(Ns))
-        : model.speciesNames.size(), -1);
-    if (thermoSpeciesNames.empty())
-    {
-        for (std::size_t s=0; s<speciesMap.size(); ++s) speciesMap[s]=static_cast<int>(s);
-    }
-    else
-    {
-        std::vector<bool> used(thermoSpeciesNames.size(), false);
-        for (std::size_t s=0; s<model.speciesNames.size(); ++s)
-            for (std::size_t t=0; t<thermoSpeciesNames.size(); ++t)
-                if (!used[t] && model.speciesNames[s]==thermoSpeciesNames[t])
-                {speciesMap[s]=static_cast<int>(t);used[t]=true;break;}
+    if (!expectedPhase.empty() && model.phase!=expectedPhase)
+        throw error("mechanism phase '"+model.phase+"' differs from '"+expectedPhase+"'");
+    uniqueNames(model.speciesNames,"mechanism species");
+    if (model.speciesNames.size()!=Ns || (!thermoSpeciesNames.empty() && thermoSpeciesNames.size()!=Ns))
+        throw error("mechanism and thermo tables must each have "+std::to_string(Ns)+" species");
+    const auto& targets=thermoSpeciesNames.empty()?model.speciesNames:thermoSpeciesNames;
+    if (thermo.speciesOrderHash && speciesIdentity(targets)!=thermo.speciesOrderHash)
+        throw error("mechanism target order differs from the thermo view");
+    std::vector<int> speciesMap(Ns);
+    for (int s=0;s<Ns;++s) {
+        const auto it=std::find(targets.begin(),targets.end(),model.speciesNames[s]);
+        if (it==targets.end()) throw error("mechanism species '"+model.speciesNames[s]+"' has no thermo entry");
+        speciesMap[s]=int(it-targets.begin());
     }
     model.referencePressure = scalar(dict, "referencePressure");
     model.independentRank = integer(scalar(dict, "independentRank"), "independentRank");
@@ -197,7 +217,7 @@ inline GasMechanismConfiguration parseGasMechanismProperties
         {
             const auto troe = numbers(data, "troe");
             reaction.troe.hasT2 = boolean(data, "troeHasT2");
-            if (troe.size() < (reaction.troe.hasT2 ? 4U : 3U))
+            if (troe.size() != (reaction.troe.hasT2 ? 4U : 3U))
                 throw error("troe is missing alpha, T3, T1 or the selected T2 term");
             reaction.troe.alpha=troe[0];reaction.troe.T3=troe[1];reaction.troe.T1=troe[2];
             if (reaction.troe.hasT2) reaction.troe.T2=troe[3];
@@ -223,56 +243,21 @@ inline GasMechanismConfiguration parseGasMechanismProperties
         reaction.efficiencyCount = static_cast<int>(model.efficiencies.size())-reaction.efficiencyOffset;
         model.reactions.push_back(reaction);
     }
-    for (auto* terms : {&model.reactants, &model.products}) for (auto& term : *terms)
-    {
-        const int mapped=speciesMap[term.species];
-        if (mapped<0) throw error("reaction uses a species absent from the compiled thermo model");
-        term.species=mapped;
+    for (auto* terms : {&model.reactants, &model.products})
+        for (auto& term : *terms) term.species=speciesMap[term.species];
+    for (auto& term : model.efficiencies) term.species=speciesMap[term.species];
+    const auto rank=static_cast<std::size_t>(model.independentRank);
+    if (model.stoichiometricBasis.size()!=rank*Ns)
+        throw error("stoichiometricBasis must have one row per mechanism species and independentRank columns");
+    if (rank) {
+        const auto source=model.stoichiometricBasis;
+        for (int s=0;s<Ns;++s)
+            std::copy_n(source.begin()+rank*s,rank,model.stoichiometricBasis.begin()+rank*speciesMap[s]);
     }
-    for (auto& term : model.efficiencies)
-    {
-        const int mapped=speciesMap[term.species];
-        if (mapped<0) throw error("collider uses a species absent from the compiled thermo model");
-        term.species=mapped;
-    }
-
-
-    if (model.independentRank)
-    {
-        const auto sourceBasis=model.stoichiometricBasis;
-        const std::size_t rank=model.independentRank;
-        if (sourceBasis.size()<static_cast<std::size_t>(Ns)*rank)
-            throw error("stoichiometricBasis is missing required compiled rows");
-        const std::size_t rows=std::min(speciesMap.size(),sourceBasis.size()/rank);
-        std::vector<bool> usedRows(rows,false);
-        std::size_t nextRow=0;
-        const auto appendRow=[&](std::size_t source)
-        {
-            for (std::size_t j=0;j<rank;++j)
-                model.stoichiometricBasis[nextRow*rank+j]=sourceBasis[source*rank+j];
-            usedRows[source]=true;
-            ++nextRow;
-        };
-        const std::size_t targets=std::max(static_cast<std::size_t>(Ns),thermoSpeciesNames.size());
-        for (std::size_t target=0;target<targets;++target)
-        {
-            const auto found=std::find(speciesMap.begin(),speciesMap.end(),static_cast<int>(target));
-            const std::size_t source=found-speciesMap.begin();
-            if (found==speciesMap.end() || source>=rows)
-            {
-                if (target<static_cast<std::size_t>(Ns))
-                    throw error("stoichiometricBasis is missing the mapped species row");
-                continue;
-            }
-            appendRow(source);
-        }
-
-        for (std::size_t source=0;source<rows;++source)
-            if (!usedRows[source]) appendRow(source);
-    }
-    model.speciesOrderHash=speciesIdentity(thermoSpeciesNames.empty()?model.speciesNames:thermoSpeciesNames);
+    if (!thermoSpeciesNames.empty()) model.speciesNames=thermoSpeciesNames;
+    model.speciesOrderHash=speciesIdentity(model.speciesNames);
     model.mechanismHash=mechanismIdentity(model);
-    return model;
+    return castGasMechanismConfiguration<GasTableReal>(model);
 }
 
 inline std::string resolveGasMechanismPath
@@ -288,11 +273,11 @@ inline std::string resolveGasMechanismPath
     return constantDirectory + (constantDirectory.back() == '/' ? "" : "/") + model.mechanism;
 }
 
-template<int Ns>
+template<int Ns, class Real>
 inline GasMechanismConfiguration readGasMechanismProperties
 (
     const std::string& path,
-    const SpeciesThermoView<double, Ns>& thermo,
+    const SpeciesThermoView<Real, Ns>& thermo,
     const std::string& expectedPhase,
     const std::vector<std::string>& thermoSpeciesNames = {}
 )

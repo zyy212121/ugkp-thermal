@@ -74,7 +74,49 @@ __device__ int leaveParticleDomain(DeviceState& s, const int i)
     return -1;
 }
 
-template<bool SommerfeldEnabled = true, bool Preview = false>
+template<bool Preview>
+__device__ __noinline__ int invalidParticleFlight(DeviceState& s,int i,int c,int plane)
+{
+    if constexpr (!Preview)
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,39616,39,0,
+            EntityKind::Particle,i,c,plane,s.pCellId[i]));
+    }
+    return -1;
+}
+
+// In a warped mesh the donor and receiver side planes may not join on
+// the same edge. Recover an admissible entry point, not a wall impulse.
+__device__ __noinline__ bool locateFlightEntry
+(
+    const DeviceState& s, int c, int plane, GPU_OPERATOR_GEOMETRY d,
+    GPU_OPERATOR_GEOMETRY& x, GPU_OPERATOR_GEOMETRY& y, GPU_OPERATOR_GEOMETRY& z
+)
+{
+    using G=GPU_OPERATOR_GEOMETRY;
+    const G nx=s.planeNx[plane],ny=s.planeNy[plane],nz=s.planeNz[plane];
+    const G tol=cellClassificationTolerance(s,c);
+    const G offset=(d+tol)/(nx*nx+ny*ny+nz*nz);
+    const G a=x-offset*nx,b=y-offset*ny,e=z-offset*nz;
+    const G cx=s.Cx[c],cy=s.Cy[c],cz=s.Cz[c];
+    G fraction=0;
+    const int start=s.cellPlaneStart[c],end=start+s.cellPlaneCount[c];
+    for (int k=start;k<end;++k)
+    {
+        const G gap=facePlaneDistance(s,k,a,b,e);
+        if (gap<=0) continue;
+        const G depth=-facePlaneDistance(s,k,cx,cy,cz);
+        if (!(depth>0)) return false;
+        fraction=fmax(fraction,fmin(G(1),(gap+tol)/(gap+depth)));
+    }
+    const G u=a+fraction*(cx-a),v=b+fraction*(cy-b),w=e+fraction*(cz-e);
+    if (!(isfinite(u) && isfinite(v) && isfinite(w)) || !pointInsideCell(s,c,u,v,w)) return false;
+    x=u; y=v; z=w;
+    return true;
+}
+
+template<bool Preview = false>
 __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const GPU_OPERATOR_TIME dt)
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
@@ -85,7 +127,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
     int c = s.pCellId[i];
     if (c < 0 || c >= s.nCells)
     {
-        return leaveParticleDomain<Preview>(s, i);
+        return invalidParticleFlight<Preview>(s,i,c,-1);
     }
 
 #if GPU_OPERATOR_THERMAL
@@ -123,9 +165,11 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
     GPU_OPERATOR_GEOMETRY x = s.px[i];
     GPU_OPERATOR_GEOMETRY y = s.py[i];
     GPU_OPERATOR_GEOMETRY z = s.pz[i];
-    GPU_OPERATOR_GEOMETRY vxStep = GPU_OPERATOR_G(0.5)*(s.puxOld[i] + s.pux[i]);
-    GPU_OPERATOR_GEOMETRY vyStep = GPU_OPERATOR_G(0.5)*(s.puyOld[i] + s.puy[i]);
-    GPU_OPERATOR_GEOMETRY vzStep = GPU_OPERATOR_G(0.5)*(s.puzOld[i] + s.puz[i]);
+    const auto shift=particleFlightShift(s,i);
+    bool shifted=shift.x!=0 || shift.y!=0 || shift.z!=0;
+    GPU_OPERATOR_GEOMETRY vxStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puxOld[i],s.pux[i],shift.x);
+    GPU_OPERATOR_GEOMETRY vyStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puyOld[i],s.puy[i],shift.y);
+    GPU_OPERATOR_GEOMETRY vzStep = GPU_OPERATOR_G(0.5)*flightVelocitySum(s.puzOld[i],s.puz[i],shift.z);
     GPU_OPERATOR_TIME remainingDt = dt;
     bool firstSegment = true;
     bool endpointInside = false;
@@ -169,10 +213,34 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
         firstSegment = false;
         if (plane < 0)
         {
-            return leaveParticleDomain<Preview>(s, i);
+            return invalidParticleFlight<Preview>(s,i,c,plane);
         }
 
         const int kind = s.cellFaceKind[plane];
+        // Keep a straight flight through internal and translated periodic
+        // faces. Recheck a boundary segment with the physical velocity
+        // before any wall impulse, exit, or heat-transfer decision.
+        if (shifted && kind!=0 && kind!=ParticleFaceKinds::periodic)
+        {
+            shifted=false;
+            vxStep=GPU_OPERATOR_G(0.5)*(s.puxOld[i]+s.pux[i]);
+            vyStep=GPU_OPERATOR_G(0.5)*(s.puyOld[i]+s.puy[i]);
+            vzStep=GPU_OPERATOR_G(0.5)*(s.puzOld[i]+s.puz[i]);
+            ++hopsLeft;
+            continue;
+        }
+        if (hitT==0 || hitT==1)
+        {
+            const auto d=facePlaneDistance(s,plane,x,y,z);
+            if (d>cellClassificationTolerance(s,c))
+            {
+                if (!locateFlightEntry(s,c,plane,d,x,y,z))
+                    return invalidParticleFlight<Preview>(s,i,c,plane);
+                // Repeat the same remaining physical time from the corrected
+                // point. The ordinary no-progress guard still bounds retries.
+                continue;
+            }
+        }
         const int next = s.cellFaceNeighbor[plane];
         const GPU_OPERATOR_GEOMETRY xHit = x + hitT*(x1 - x);
         const GPU_OPERATOR_GEOMETRY yHit = y + hitT*(y1 - y);
@@ -244,7 +312,7 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             const int faceI = s.cellFaceId[plane];
             if (!isPeriodicFace(s, faceI))
             {
-                return leaveParticleDomain<Preview>(s, i);
+                return invalidParticleFlight<Preview>(s,i,c,plane);
             }
             const GPU_OPERATOR_GEOMETRY eps =
                 GPU_OPERATOR_G(1.0e-9)*clampMin(s.cellLength[next], GPU_OPERATOR_G(1.0e-12));
@@ -390,41 +458,14 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             }
             const unsigned char wallInteractionType =
                 particleWallFaceInteraction(s,globalFaceId);
-            const GPU_OPERATOR_GEOMETRY normalSpeed = fabs
-            (
+            const GPU_OPERATOR_GEOMETRY relativeNormal =
                 (vxStep - wallUx)*nx
               + (vyStep - wallUy)*ny
-              + (vzStep - wallUz)*nz
-            );
+              + (vzStep - wallUz)*nz;
+            const GPU_OPERATOR_GEOMETRY normalSpeed = fabs(relativeNormal);
 
             const bool coldWall1D =
                 wallInteractionType == Foam::gpuThermal::particleWallSolidifyingDeposition;
-            Foam::gpuThermal::ColdWallContactCooling<GpuReal> cooling;
-            if (coldWall1D && s.particleWallHeatTransferEnabled != 0)
-            {
-                const auto& parameters = s.coldWallSolidificationParameters;
-                const GpuReal wallEffusivity = ugkwp::particleWallEffusivity
-                (
-                    s, globalFaceId, s.particleWallEffusivityByFace != nullptr
-                  ? s.particleWallEffusivityByFace[globalFaceId]
-                  : sqrt
-                    (
-                        s.particleWallDensityKgM3*s.particleWallSpecificHeatJkgK
-                       *s.particleWallConductivityWmK
-                    )
-                );
-                cooling =
-                {
-                    static_cast<GpuReal>(ugkwp::particleWallTemperature(s, globalFaceId)),
-                    wallEffusivity,
-                    s.particleWallReflectionHeatTransferEfficiency
-                   *s.particleWallContactAreaScale[globalFaceId],
-                    parameters.interfaceResistanceM2KW,
-                    parameters.meltingTemperatureK,
-                    parameters.latentHeatJkg,
-                    parameters.wallTransientResistance != 0
-                };
-            }
             const Foam::gpuThermal::FiniteWallContactImpact finiteImpact =
                 Foam::gpuThermal::evaluateFiniteWallContactImpact
                 (
@@ -433,12 +474,17 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
                     s.pd[i],
                     normalSpeed,
                     s.particleWallContactAngleCosine,
-                    coldWall1D, cooling
+                    coldWall1D
                 );
             const auto contactDuration = GPU_CONTACT_DURATION(finiteImpact.contactDurationS);
             const double contactMaximumArea = double(finiteImpact.maximumAreaM2);
             const auto contactPeakFraction = GPU_CONTACT_PEAK(finiteImpact.peakTimeFraction);
 
+            if (!finiteImpact.valid || !(contactDuration > 0))
+            {
+                if constexpr (!Preview) invalidColdContact(s,i,contactMaximumArea);
+                return c;
+            }
             if (contactMaximumArea == 0)
             {
                 resumeReflectedFlight();
@@ -446,23 +492,20 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             }
             remainingDt = GPU_OPERATOR_G(0.0);
             if constexpr (Preview) break;
-            s.puxOld[i] = vxStep - normalImpulse*nx;
-            s.puyOld[i] = vyStep - normalImpulse*ny;
-            s.puzOld[i] = vzStep - normalImpulse*nz;
+            // The stored velocity reserves the isothermal normal and viscous tangential rebound.
+            const GPU_OPERATOR_REAL reboundEnergy = coldWall1D
+                ? Foam::gpuThermal::coldWallImpactReboundEnergy
+                  (
+                      finiteImpact.sphericalCap, finiteImpact.weber, finiteImpact.ohnesorge,
+                      finiteImpact.betaMax, s.particleWallContactAngleCosine, s.particleWallCapEnergy
+                  )
+                : GPU_OPERATOR_R(0.0);
             s.pux[i] = 0;
             s.puy[i] = 0;
             s.puz[i] = 0;
-            s.pStuck[i] = Foam::gpuThermal::particleWallTransientRebound;
-            if constexpr (SommerfeldEnabled)
-            {
-                if (wallInteractionType != Foam::gpuThermal::particleWallReboundContact)
-                {
-                    const auto impact = Foam::gpuThermal::evaluateSommerfeldImpact
-                        (particle, s.pT[i], normalSpeed, s.pd[i], s.sommerfeldThreshold);
-                    if (impact.deposit)
-                        s.pStuck[i] = Foam::gpuThermal::particleWallTransientDeposit;
-                }
-            }
+            s.pStuck[i] = coldWall1D && !(reboundEnergy > GPU_OPERATOR_R(Foam::gpuThermal::coldWallNoReboundEnergy))
+                ? Foam::gpuThermal::particleWallTransientDeposit   // no rebound energy: spreads and stays
+                : Foam::gpuThermal::particleWallTransientRebound;
             s.pStuckFaceId[i] = globalFaceId;
             s.pTheta[i] = GPU_OPERATOR_G(0.0);
             GPU_RESET_CONTACT_AGE(s, i)
@@ -474,35 +517,69 @@ __device__ int trackOneParticleLocalFaceWalk(DeviceState& s, const int i, const 
             s.pContactPeakFraction[i] =
                 contactPeakFraction;
             if (coldWall1D)
+            {
                 initialiseColdWallParticleState(s, i, s.pT[i]);
+                if (!Foam::gpuWall::setColdReboundEnergy(s, i, reboundEnergy))
+                {
+                    invalidColdContact(s,i,reboundEnergy);
+                    return c;
+                }
+                const GpuReal loss = Foam::gpuThermal::coldWallViscousTangentialLoss
+                (
+                    finiteImpact.peakTimeFraction, finiteImpact.betaMax, finiteImpact.ohnesorge,
+                    GpuReal(finiteImpact.contactDurationS/finiteImpact.capillaryTimeS)
+                );
+                if (!(loss >= 0 && loss <= 1))
+                {
+                    invalidColdContact(s,i,loss);
+                    return c;
+                }
+                const auto impulse = Foam::gpuThermal::coldWallImpulse<GPU_OPERATOR_GEOMETRY>
+                (
+                    vxStep-wallUx, vyStep-wallUy, vzStep-wallUz, nx,ny,nz,relativeNormal,
+                    (GPU_OPERATOR_G(1)+GPU_OPERATOR_G(sqrt(reboundEnergy)))*relativeNormal,
+                    GPU_OPERATOR_G(.5)*(GPU_OPERATOR_G(1)-reboundEnergy)*relativeNormal*relativeNormal, loss
+                );
+                s.puxOld[i] = vxStep - impulse.x;
+                s.puyOld[i] = vyStep - impulse.y;
+                s.puzOld[i] = vzStep - impulse.z;
+                recordColdWallWork(s,i,-(wallUx*impulse.x+wallUy*impulse.y+wallUz*impulse.z));
+                addColdWallProfileHeat(s,i,GpuReal(impulse.heat));
+            }
             else
+            {
+                s.puxOld[i] = vxStep - normalImpulse*nx;
+                s.puyOld[i] = vyStep - normalImpulse*ny;
+                s.puzOld[i] = vzStep - normalImpulse*nz;
                 clearColdWallParticleState(s, i);
+            }
             break;
         }
 #endif
-        else
+        else if (kind==3 || kind==4)
         {
             return leaveParticleDomain<Preview>(s, i);
         }
-
-        if (c < 0 || c >= s.nCells)
+        else
         {
-            return leaveParticleDomain<Preview>(s, i);
+            return invalidParticleFlight<Preview>(s,i,c,plane);
         }
     }
 
     // A direct endpoint was already classified at the same geometry precision.
     // Wall contacts, vetoes and zero-duration flights still check their final point.
-    if ((!endpointInside && !pointInsideCell(s, c, x, y, z)) || remainingDt > GPU_OPERATOR_G(0.0))
+    if (!endpointInside && !pointInsideCell(s,c,x,y,z))
     {
-        return leaveParticleDomain<Preview>(s, i);
+        const int plane=mostViolatedPlane(s,c,x,y,z);
+        if (plane<0 || !locateFlightEntry(s,c,plane,facePlaneDistance(s,plane,x,y,z),x,y,z))
+            return invalidParticleFlight<Preview>(s,i,c,plane);
     }
     if constexpr (!Preview)
     {
         s.px[i] = x;
         s.py[i] = y;
         s.pz[i] = z;
-        s.pCellId[i] = c;
+        if (!firstSegment) s.pCellId[i] = c;
     }
     return c;
 }

@@ -2,7 +2,7 @@
 #include "ParticleInjectionVelocity.H"
 #pragma once
 #include "../wall/GpuColdWall1DHandles.cuh"
-#include "BoundaryInjectionSequence.H"
+#include "BoundaryInjectionSampling.H"
 #include "ParticleResidentInterval.H"
 #include "GpuParticleThermalCarryStorage.cuh"
 template<class State,class Real,class Time>
@@ -27,13 +27,12 @@ __device__ bool fieldParticleInlet(const State& s,int face,int cell,Time time,
     rate=(eps>Real(0)?eps:Real(0))*s.rhoSolid*(incoming>Real(0)?incoming:Real(0));
     return true;
 }
+template<bool timedTheta, bool Dispersion>
 __global__ void injectBoundaryParticlesKernel
 (
     DeviceState* sp,
     const GPU_OPERATOR_TIME requestedDt,
-    const GPU_OPERATOR_TIME requestedSimulationTime,
-    const unsigned long long positionSequence=0,
-    const bool positionSequenceEnabled=false
+    const GPU_OPERATOR_TIME requestedSimulationTime
 )
 {
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
@@ -76,9 +75,12 @@ __global__ void injectBoundaryParticlesKernel
 
 
 
-    const GPU_OPERATOR_REAL sourceTheta=clampMin(finiteOr(
-        s.sourceTheta[j]==GPU_OPERATOR_R(-1.0)?s.theta[sourceCell]:s.sourceTheta[j],
-        GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0));
+    GPU_OPERATOR_REAL sourceTheta=s.sourceTheta[j]==GPU_OPERATOR_R(-1.0)?s.theta[sourceCell]:s.sourceTheta[j];
+    if constexpr(timedTheta) {
+        sourceTheta=GPU_OPERATOR_REAL(ugkp::boundary::evaluate(
+            s.gasBoundaryProgram,s.sourceThetaFunction[j],simulationTime,sourceTheta));
+    }
+    sourceTheta=clampMin(finiteOr(sourceTheta,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(0.0));
     GPU_OPERATOR_REAL rate=finiteOr(s.sourceMassRate[j],GPU_OPERATOR_R(0.0));
     fieldParticleInlet(s,sourceFace,sourceCell,simulationTime,
         sourceUx,sourceUy,sourceUz,rate,ugkp::boundary::Capability<DeviceState>{});
@@ -88,29 +90,35 @@ __global__ void injectBoundaryParticlesKernel
     }
 
     const GPU_OPERATOR_REAL injectionParcelMass = s.injectionParcelMass;
-    GPU_OPERATOR_REAL available =
+    const GPU_OPERATOR_REAL available =
         clampMin(finiteOr(s.sourceResidualMass[j], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0)) + rate*GPU_OPERATOR_REAL(dt);
-    if (available < injectionParcelMass)
+    const auto batch=ugkwp::injectionBatch(available,injectionParcelMass,s.particleCapacity);
+    if (!batch.count)
     {
         s.sourceResidualMass[j] = available;
         return;
     }
 
-    const int nNew = static_cast<int>(floor(available/injectionParcelMass));
-    GPU_OPERATOR_REAL consumed = GPU_OPERATOR_R(0.0);
+    const int nNew=batch.count;
     int created = 0;
 
+#if GPU_OPERATOR_THERMAL
+    ugkwp::InjectionDiameterMixture<GPU_OPERATOR_REAL> diameters{
+        {s.particleDiameterMin,s.particleDiameterFallback,s.particleDiameterMax},{},0};
+    if(s.diameterRows)
+        diameters=ugkwp::inletDiameterAt<GPU_OPERATOR_REAL>
+            (s.diameterTable,s.diameterRows,simulationTime);
+#endif
+    auto serial=s.particleDynamics.injectionSerial[j];
     for (int k = 0; k < nNew; ++k)
     {
-#if GPU_OPERATOR_THERMAL
-        if (s.particleNearWall.dispersion && s.particleEddySerial[j] >= (1ULL<<40)-(1ULL<<31))
+        if (serial >= ugkp::exchange::injectionSerialLimit)
         {
             using namespace ugkp::diagnostics;
             recordFatal(s.diagnostics,makeRecord(Code::InvalidIndex,39615,39,0,
-                EntityKind::Face,sourceFace,-1,double(s.particleEddySerial[j])));
+                EntityKind::Face,sourceFace,-1,double(serial)));
             return;
         }
-#endif
         if (!reservePackingInlet(s,sourceCell,double(injectionParcelMass))) break;
         const int slot = atomicAdd(s.particleCountDevice, 1);
         if (slot >= s.particleCapacity)
@@ -122,20 +130,9 @@ __global__ void injectBoundaryParticlesKernel
 
         Foam::gpuWall::allocateColdWall1DHandle(s,slot);
 
-        unsigned long long identity =
-            (static_cast<unsigned long long>(j) << 40) ^ static_cast<unsigned long long>(slot);
-        unsigned long long sampleKey=(static_cast<unsigned long long>(j)<<32)
-            + static_cast<unsigned long long>(slot);
-#if GPU_OPERATOR_THERMAL
-        if (s.particleNearWall.dispersion)
-        {
-            const auto serial = (1ULL << 31) + s.particleEddySerial[j]++;
-            identity = (static_cast<unsigned long long>(j) << 40) | serial;
-            sampleKey = identity;
-            s.particleEddyClock[slot] = 0.0;
-        }
-#endif
-        unsigned long long rng = mixSeed(s.rngSeed ^ (0xd1b54a32d192ed03ULL + sampleKey));
+        const auto identity=ugkp::exchange::injectedParticleId(j,serial++);
+        if constexpr (Dispersion) s.particleDynamics.eddyClock[slot] = 0.0;
+        unsigned long long rng = mixSeed(s.rngSeed ^ (0xd1b54a32d192ed03ULL + identity));
         s.px[slot] = finiteOr(s.sourcePx[j], s.Cx[sourceCell]);
         s.py[slot] = finiteOr(s.sourcePy[j], s.Cy[sourceCell]);
         s.pz[slot] = finiteOr(s.sourcePz[j], s.Cz[sourceCell]);
@@ -145,8 +142,7 @@ __global__ void injectBoundaryParticlesKernel
             const int begin = geometry.offsets[j];
             ugkwp::sampleBoundaryInjection(geometry.triangles,
                 begin, begin + geometry.counts[j],
-                ugkwp::particleInjectionPositionSeed(s,s.rngSeed,sourceFace,
-                    double(simulationTime),k,positionSequence,positionSequenceEnabled),x,y,z);
+                ugkwp::injectionPositionSeed(s.rngSeed,identity),x,y,z);
             s.px[slot] = x; s.py[slot] = y; s.pz[slot] = z;
         }
         s.pux[slot] = sourceUx;
@@ -157,7 +153,15 @@ __global__ void injectBoundaryParticlesKernel
         resetParticleThermalEnthalpyResidual(s, slot, 0);
         s.pTheta[slot] = sourceTheta;
         resetSeparateContactAge(s, slot, 0);
-        s.pd[slot] = sampleDiameterAroundDevice(s, finiteOr(s.sourceD[j], s.particleDiameterFallback), rng);
+#if GPU_OPERATOR_THERMAL
+        const auto& band=diameters.secondaryMassFraction>0
+            && uniform01Device(rng)<diameters.secondaryMassFraction
+            ? diameters.secondary : diameters.primary;
+        s.pd[slot]=sampleDiameterAroundDevice(s,band.scale,band.lower,band.upper,rng);
+#else
+        s.pd[slot]=sampleDiameterAroundDevice(s,s.particleDiameterFallback,
+            s.particleDiameterMin,s.particleDiameterMax,rng);
+#endif
         s.pm[slot] = injectionParcelMass;
         s.pCellId[slot] = sourceCell;
         s.pStatus[slot] = 1;
@@ -177,16 +181,35 @@ __global__ void injectBoundaryParticlesKernel
 #endif
         s.pRng[slot] = rng;
         s.pOrigId[slot] = identity;
+        s.particleDynamics.invalidateEddySample(slot);
 
-        consumed += GPU_OPERATOR_REAL(s.pm[slot]);
         ++created;
     }
 
-    s.sourceResidualMass[j] = available - consumed;
+    if(created)s.particleDynamics.injectionSerial[j]=serial;
+    s.sourceResidualMass[j]=created==nNew ? batch.remaining
+        : ugkwp::injectionRemainder(available,injectionParcelMass,created);
 #if defined(UGKP_DEVELOPMENT_PROBES) && !GPU_OPERATOR_THERMAL
     if (s.sourceInjectedCount != nullptr)
     {
         s.sourceInjectedCount[j] = created;
     }
 #endif
+}
+
+inline void launchBoundaryInjection(DeviceState* s,GPU_OPERATOR_TIME dt,GPU_OPERATOR_TIME time,
+    cudaStream_t stream)
+{
+    const int block=independentParticleThreads(s,s->nBoundarySources,s->particleBlockThreads);
+    const int grid=(s->nBoundarySources+block-1)/block;
+    const auto launch=[&](auto dispersion)
+    {
+        constexpr bool eddy=decltype(dispersion)::value;
+        if(s->sourceThetaFunction)
+            injectBoundaryParticlesKernel<true,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time);
+        else
+            injectBoundaryParticlesKernel<false,eddy><<<grid,block,0,stream>>>(s->deviceState,dt,time);
+    };
+    if(s->particleDynamics.dispersion) launch(std::true_type{});
+    else launch(std::false_type{});
 }

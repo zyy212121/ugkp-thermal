@@ -5,12 +5,19 @@
 namespace chmt {
 enum class MaterialInventoryCode : int {Success=0,DonorInventory,NonfiniteInventory,NonfiniteEnergy};
 
-
-
-
+template<class Scalar> struct NativeMaterialSum {
+    Scalar total{};
+    NativeMaterialSum()=default;
+    CHMT_HD explicit NativeMaterialSum(Scalar value):total(value){}
+    CHMT_HD void add(Scalar x){total+=x;}
+    CHMT_HD Scalar value()const{return total;}
+    CHMT_HD NativeMaterialSum multiplied(Scalar x)const{return NativeMaterialSum(total*x);}
+    CHMT_HD int compareMagnitude(NativeMaterialSum x)const{return absValue(total)>absValue(x.total);}
+};
 
 struct MaterialPacketAccumulator {
-    using Wide=ugkp::numerics::ExtendedAccumulator;
+    using Wide=std::conditional_t<std::is_same_v<PhysicalReal,double>,
+        ugkp::numerics::ExtendedAccumulator,NativeMaterialSum<PhysicalReal>>;
     Wide sum[Nc+Ns+1],scale[Nc+Ns];
     std::uint64_t count=0;
     CHMT_HD void begin(const SolidQ& initial){
@@ -28,9 +35,9 @@ struct MaterialPacketAccumulator {
     CHMT_HD MaterialInventoryCode finish(const SolidQ& initial,SolidQ& output)const{
         SolidQ result=initial;
         for(int component=0;component<Nc+Ns;++component){
-            Real value=sum[component].value();
+            PhysicalReal value=sum[component].value();
             if(value<0){
-                const auto bound=scale[component].multiplied((count+2)*std::numeric_limits<Real>::epsilon());
+                const auto bound=scale[component].multiplied(PhysicalReal(count+2)*std::numeric_limits<PhysicalReal>::epsilon());
                 if(sum[component].compareMagnitude(bound)>0)return MaterialInventoryCode::DonorInventory;
                 value=0;
             }

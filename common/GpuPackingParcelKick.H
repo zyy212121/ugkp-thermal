@@ -14,5 +14,5 @@ struct PackingFaceWork
     Real budget, lower, upper;
 };
 
-constexpr int packingSectionBits = 4;
+constexpr int packingSectionBits = 3;
 constexpr int packingSectionNodes = (1 << packingSectionBits) - 1;

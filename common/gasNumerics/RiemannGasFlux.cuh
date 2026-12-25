@@ -46,6 +46,16 @@
 namespace ugkpriemann
 {
 
+UGKP_RIEMANN_HD GpuReal perfectGasSoundSpeedSquared(GpuReal gamma,GpuReal pressure,GpuReal density)
+{
+    return gamma*pressure/density;
+}
+
+UGKP_RIEMANN_HD GpuReal perfectGasSoundSpeed(GpuReal gamma,GpuReal pressure,GpuReal density)
+{
+    return std::sqrt(perfectGasSoundSpeedSquared(gamma,pressure,density));
+}
+
 enum class Scheme : int
 {
     RusanovTadmor = 0,
@@ -536,8 +546,8 @@ UGKP_RIEMANN_HD FluxResult rusanovTadmorFluxUnitNormal
 {
     const Conservative leftConserved = conservative(left, gamma);
     const Conservative rightConserved = conservative(right, gamma);
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     return rusanovTadmorFluxUnitNormal
     (
         left, leftConserved, leftSoundSpeed,
@@ -658,7 +668,7 @@ UGKP_RIEMANN_HD FluxResult hllKurganovFluxUnitNormal
 )
 {
     const Conservative leftConserved=conservative(left,gamma),rightConserved=conservative(right,gamma);
-    const GpuReal leftSoundSpeed=::sqrt(gamma*left.p/left.rho),rightSoundSpeed=::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed=perfectGasSoundSpeed(gamma,left.p,left.rho),rightSoundSpeed=perfectGasSoundSpeed(gamma,right.p,right.rho);
     return hllKurganovFluxUnitNormal(left,leftConserved,leftSoundSpeed,right,rightConserved,rightSoundSpeed,nx,ny,nz,inheritedFallback);
 }
 
@@ -682,8 +692,8 @@ UGKP_RIEMANN_HD FluxResult hlleFluxUnitNormal
     projectedEulerFlux(left, leftConserved, nx, ny, nz, leftFlux);
     projectedEulerFlux(right, rightConserved, nx, ny, nz, rightFlux);
 
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     const GpuReal leftNormalVelocity = normalVelocity(left, nx, ny, nz);
     const GpuReal rightNormalVelocity = normalVelocity(right, nx, ny, nz);
     const RoeAverage roe =
@@ -847,8 +857,8 @@ UGKP_RIEMANN_HD FluxResult hllemFluxUnitNormal
         return result;
     }
 
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     const GpuReal leftNormalVelocity = normalVelocity(left, nx, ny, nz);
     const GpuReal rightNormalVelocity = normalVelocity(right, nx, ny, nz);
     const RoeAverage roe =
@@ -1075,8 +1085,8 @@ UGKP_RIEMANN_HD FluxResult slau2FluxUnitNormalImpl
         left.ux*left.ux + left.uy*left.uy + left.uz*left.uz;
     const GpuReal rightVelocitySquared =
         right.ux*right.ux + right.uy*right.uy + right.uz*right.uz;
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     const GpuReal interfaceSoundSpeed =
         GPU_R(0.5)*(leftSoundSpeed + rightSoundSpeed);
     const GpuReal soundScale = maximum
@@ -1459,8 +1469,8 @@ UGKP_RIEMANN_HD FluxResult hllcFluxUnitNormal
     projectedEulerFlux(left, leftConserved, nx, ny, nz, leftFlux);
     projectedEulerFlux(right, rightConserved, nx, ny, nz, rightFlux);
 
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     const GpuReal leftNormalVelocity = normalVelocity(left, nx, ny, nz);
     const GpuReal rightNormalVelocity = normalVelocity(right, nx, ny, nz);
     const RoeAverage roe =
@@ -1850,8 +1860,8 @@ UGKP_RIEMANN_HD FluxResult roeFluxUnitNormal
     GpuReal rightFlux[5];
     projectedEulerFlux(left, leftConserved, nx, ny, nz, leftFlux);
     projectedEulerFlux(right, rightConserved, nx, ny, nz, rightFlux);
-    const GpuReal leftSoundSpeed = ::sqrt(gamma*left.p/left.rho);
-    const GpuReal rightSoundSpeed = ::sqrt(gamma*right.p/right.rho);
+    const GpuReal leftSoundSpeed = perfectGasSoundSpeed(gamma,left.p,left.rho);
+    const GpuReal rightSoundSpeed = perfectGasSoundSpeed(gamma,right.p,right.rho);
     const GpuReal leftNormalVelocity = normalVelocity(left, nx, ny, nz);
     const GpuReal rightNormalVelocity = normalVelocity(right, nx, ny, nz);
 

@@ -42,7 +42,7 @@ bool beginImplicitMaterialExchange(MaterialBackend&,const HostState&,const Coupl
 ugkp::gpu::ExecutionGraphNode appendImplicitMaterialExchange(MaterialBackend&,const ResidentMaterialDriveHistory&,
     const GasWindowProgress*,bool,ugkp::gpu::ExecutionGraph,ugkp::gpu::ExecutionGraphNode,void*,WallHeatIntegral*);
 void enqueueImplicitMaterialFrame(MaterialBackend&,const CoupledSurfaceDownload*,std::size_t faces,
-    std::uint64_t acceptedFrame,bool particles,void* stream);
+    std::uint64_t acceptedFrame,bool particles,void* stream,WallHeatIntegral* heat);
 bool collectImplicitWindowRemoval(MaterialBackend&,std::vector<ImplicitWindowRemoval>&,std::string&);
 bool implicitWindowMeshConfigured(const MaterialBackend&,const HostMesh&,const std::vector<Real>&);
 bool configureImplicitWindowMesh(MaterialBackend&,const HostMesh&,const std::vector<Real>&,

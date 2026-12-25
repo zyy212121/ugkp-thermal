@@ -58,8 +58,6 @@
         GpuTime activeDt = dt;
         if (finiteContact)
         {
-            const GpuReal damageArea =
-                static_cast<GpuReal>(s.pDepositionArea[i]);
             const GpuTime age0 = clampRange
             (
                 finiteOr(s.pContactAge[i], GPU_R(0.0)),
@@ -80,7 +78,7 @@
                 (
                     kinematicAreaMid,
                     static_cast<GpuReal>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
-                ) - damageArea,
+                ),
                 GPU_R(0.0)
             );
         }
@@ -115,9 +113,6 @@
         GpuReal meanTemperature = GPU_R(0.0);
         GpuReal frozenArea = GPU_R(0.0);
         GpuReal wallEnergy = GPU_R(0.0);
-        const GpuReal efficiency = finiteContact
-          ? s.particleWallReflectionHeatTransferEfficiency
-          : s.particleWallDepositionHeatTransferEfficiency;
         const GpuReal wallEffusivity =
             ugkwp::particleWallEffusivity(s,faceI,s.particleWallEffusivityByFace != nullptr
           ? s.particleWallEffusivityByFace[faceI]

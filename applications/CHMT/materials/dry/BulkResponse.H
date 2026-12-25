@@ -2,42 +2,37 @@
 #define CHMT_DRY_BULK_RESPONSE_H
 #include "Types.H"
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace chmt { namespace dry {
 
-
-
 template<std::size_t Nc, std::size_t Ns, class GasThermo>
 CHMT_DRY_HD CaloricState caloricState(const MaterialState<Nc,Ns>& q,
-    const std::array<CondensedThermo,Nc>& solid, const GasThermo& gas, double T)
+    const std::array<CondensedThermo,Nc>& solid, const GasThermo& gas, ThermalReal T)
 {
     CaloricState out;
     for(std::size_t c=0;c<Nc;++c) {
-        out.energy+=q.condensedMass[c]*solid[c].internalEnergy(T);
-        out.capacity+=q.condensedMass[c]*solid[c].heatCapacity(T);
+        out.energy+=ThermalReal(q.condensedMass[c])*solid[c].internalEnergy(T);
+        out.capacity+=ThermalReal(q.condensedMass[c])*solid[c].heatCapacity(T);
     }
     for(std::size_t s=0;s<Ns;++s) if(q.poreMass[s]!=0) {
-        out.energy+=q.poreMass[s]*gas.internalEnergy(s,T);
-        out.capacity+=q.poreMass[s]*gas.heatCapacityCv(s,T);
+        out.energy+=ThermalReal(q.poreMass[s])*ThermalReal(gas.internalEnergy(s,T));
+        out.capacity+=ThermalReal(q.poreMass[s])*ThermalReal(gas.heatCapacityCv(s,T));
     }
     return out;
 }
 
-
-
-
-
 struct TemperatureSolve {
-    double temperature=0, residual=0;
+    ThermalReal temperature=0, residual=0;
     int iterations=0;
     bool converged=false;
 };
 template<std::size_t Nc, std::size_t Ns, class GasThermo>
 CHMT_DRY_HD TemperatureSolve recoverTemperature(const MaterialState<Nc,Ns>& q,
     const std::array<CondensedThermo,Nc>& solid, const GasThermo& gas,
-    double initialTemperature, double absoluteTolerance=1e-10,
-    double relativeTolerance=1e-12, int maximumIterations=30)
+    ThermalReal initialTemperature, ThermalReal absoluteTolerance=ThermalReal(1e-10),
+    ThermalReal relativeTolerance=sizeof(ThermalReal)==sizeof(double) ? ThermalReal(1e-12) : std::numeric_limits<ThermalReal>::epsilon(), int maximumIterations=30)
 {
     TemperatureSolve out;
     out.temperature=initialTemperature;
@@ -54,28 +49,27 @@ CHMT_DRY_HD TemperatureSolve recoverTemperature(const MaterialState<Nc,Ns>& q,
 }
 
 template<std::size_t Nc, std::size_t Ns, class GasThermo>
-CHMT_DRY_HD MaterialPrimitive primitive(const MaterialState<Nc,Ns>& q, double volume,
-    double temperature, const std::array<CondensedThermo,Nc>& solid,
-    const GasThermo& gas, double poreGasConductivity)
+CHMT_DRY_HD MaterialPrimitive primitive(const MaterialState<Nc,Ns>& q, PhysicalReal volume,
+    PhysicalReal temperature, const std::array<CondensedThermo,Nc>& solid,
+    const GasThermo& gas, PhysicalReal poreGasConductivity)
 {
     MaterialPrimitive p;
     p.temperature=temperature;
     p.porosity=1;
-    double mass=0, massR=0;
+    PhysicalReal mass=0, massR=0;
     for(std::size_t c=0;c<Nc;++c) if(q.condensedMass[c]!=0) {
-        const double fraction=q.condensedMass[c]/(solid[c].density*volume);
+        const PhysicalReal fraction=q.condensedMass[c]/(solid[c].density*volume);
         p.porosity-=fraction;
-        p.conductivity+=fraction*solid[c].conductivity;
+        p.conductivity+=ThermalReal(fraction)*solid[c].conductivity;
     }
     for(std::size_t s=0;s<Ns;++s) {
         mass+=q.poreMass[s];massR+=q.poreMass[s]*gas.gasConstant(s);
     }
 
-
     if(mass!=0) {
         p.poreDensity=mass/(p.porosity*volume);
         p.pressure=massR*temperature/(p.porosity*volume);
-        p.conductivity+=p.porosity*poreGasConductivity;
+        p.conductivity+=ThermalReal(p.porosity)*ThermalReal(poreGasConductivity);
     }
     return p;
 }
@@ -83,12 +77,10 @@ CHMT_DRY_HD MaterialPrimitive primitive(const MaterialState<Nc,Ns>& q, double vo
 template<std::size_t Nc, std::size_t Ns>
 struct Reaction {
     Stoichiometry<Nc,Ns> production;
-    std::array<double,Nc> condensedOrder{};
-    std::array<double,Ns> poreOrder{};
-    double preExponential=0, temperaturePower=0, activationEnergy=0;
+    std::array<PhysicalReal,Nc> condensedOrder{};
+    std::array<PhysicalReal,Ns> poreOrder{};
+    PhysicalReal preExponential=0, temperaturePower=0, activationEnergy=0;
 };
-
-
 
 template<std::size_t Nc, std::size_t Ns>
 struct ReactionView {
@@ -98,21 +90,13 @@ struct ReactionView {
     CHMT_DRY_HD const Reaction<Nc,Ns>* end()const{return count?data+count:data;}
 };
 
-
-
-
-
-
-
-
-
 template<std::size_t Nc, std::size_t Ns>
-CHMT_DRY_HD double reactionRate(const Reaction<Nc,Ns>& reaction,
-    const std::array<double,Nc>& condensedConcentration,
-    const std::array<double,Ns>& poreConcentration, double temperature)
+CHMT_DRY_HD PhysicalReal reactionRate(const Reaction<Nc,Ns>& reaction,
+    const std::array<PhysicalReal,Nc>& condensedConcentration,
+    const std::array<PhysicalReal,Ns>& poreConcentration, PhysicalReal temperature)
 {
-    constexpr double Ru=8.31446261815324;
-    double rate=reaction.preExponential*std::pow(temperature,reaction.temperaturePower)
+    constexpr PhysicalReal Ru=PhysicalReal(8.31446261815324);
+    PhysicalReal rate=reaction.preExponential*std::pow(temperature,reaction.temperaturePower)
         *std::exp(-reaction.activationEnergy/(Ru*temperature));
     for(std::size_t c=0;c<Nc;++c) if(reaction.condensedOrder[c]!=0)
         rate*=std::pow(condensedConcentration[c],reaction.condensedOrder[c]);
@@ -123,13 +107,13 @@ CHMT_DRY_HD double reactionRate(const Reaction<Nc,Ns>& reaction,
 
 template<std::size_t Nc, std::size_t Ns>
 CHMT_DRY_HD MaterialState<Nc,Ns> reactionSourceFromConcentrations(ReactionView<Nc,Ns> network,
-    const std::array<double,Nc>& condensedConcentration,
-    const std::array<double,Ns>& poreConcentration,
-    double temperature, double volume)
+    const std::array<PhysicalReal,Nc>& condensedConcentration,
+    const std::array<PhysicalReal,Ns>& poreConcentration,
+    PhysicalReal temperature, PhysicalReal volume)
 {
     MaterialState<Nc,Ns> source;
     for(const auto& reaction:network) {
-        const double extentRate=volume*reactionRate(reaction,
+        const PhysicalReal extentRate=volume*reactionRate(reaction,
             condensedConcentration,poreConcentration,temperature);
         for(std::size_t c=0;c<Nc;++c)
             source.condensedMass[c]+=reaction.production.condensed[c]*extentRate;
@@ -140,19 +124,14 @@ CHMT_DRY_HD MaterialState<Nc,Ns> reactionSourceFromConcentrations(ReactionView<N
     return source;
 }
 
-
-
-
-
-
 template<std::size_t Nc, std::size_t Ns>
 CHMT_DRY_HD MaterialState<Nc,Ns> reactionSource(const MaterialState<Nc,Ns>& q,
-    ReactionView<Nc,Ns> network, double volume,
-    const std::array<CondensedThermo,Nc>& solid, double temperature)
+    ReactionView<Nc,Ns> network, PhysicalReal volume,
+    const std::array<CondensedThermo,Nc>& solid, PhysicalReal temperature)
 {
-    std::array<double,Nc> condensedConcentration{};
-    std::array<double,Ns> poreConcentration{};
-    double poreVolume=volume;
+    std::array<PhysicalReal,Nc> condensedConcentration{};
+    std::array<PhysicalReal,Ns> poreConcentration{};
+    PhysicalReal poreVolume=volume;
     for(std::size_t c=0;c<Nc;++c) {
         condensedConcentration[c]=q.condensedMass[c]/volume;
         if(q.condensedMass[c]!=0)poreVolume-=q.condensedMass[c]/solid[c].density;
@@ -164,28 +143,19 @@ CHMT_DRY_HD MaterialState<Nc,Ns> reactionSource(const MaterialState<Nc,Ns>& q,
         poreConcentration,temperature,volume);
 }
 
-
-
-
-
-
 template<std::size_t Nc, std::size_t Ns>
-CHMT_DRY_HD double reactionEuler(MaterialState<Nc,Ns>& q,
-    const MaterialState<Nc,Ns>& source, double dt)
+CHMT_DRY_HD PhysicalReal reactionEuler(MaterialState<Nc,Ns>& q,
+    const MaterialState<Nc,Ns>& source, PhysicalReal dt)
 {
-    double fraction=1;
+    PhysicalReal fraction=1;
     for(std::size_t c=0;c<Nc;++c) if(source.condensedMass[c]<0) {
-        const double available=q.condensedMass[c]/(-dt*source.condensedMass[c]);
+        const PhysicalReal available=q.condensedMass[c]/(-dt*source.condensedMass[c]);
         if(available<fraction)fraction=available;
     }
     for(std::size_t s=0;s<Ns;++s) if(source.poreMass[s]<0) {
-        const double available=q.poreMass[s]/(-dt*source.poreMass[s]);
+        const PhysicalReal available=q.poreMass[s]/(-dt*source.poreMass[s]);
         if(available<fraction)fraction=available;
     }
-
-
-
-
 
     for(std::size_t c=0;c<Nc;++c) {
         const bool limiting=fraction<1 && source.condensedMass[c]<0
@@ -202,34 +172,28 @@ CHMT_DRY_HD double reactionEuler(MaterialState<Nc,Ns>& q,
     return fraction;
 }
 
-
-
-
-
 template<std::size_t Nc, std::size_t Ns>
 CHMT_DRY_HD void applyExtent(MaterialState<Nc,Ns>& q,
-    const Stoichiometry<Nc,Ns>& production, double extent)
+    const Stoichiometry<Nc,Ns>& production, PhysicalReal extent)
 {
     for(std::size_t c=0;c<Nc;++c)q.condensedMass[c]+=extent*production.condensed[c];
     for(std::size_t s=0;s<Ns;++s)q.poreMass[s]+=extent*production.gas[s];
 }
 
-
-
 template<std::size_t Nc, std::size_t Ns>
-CHMT_DRY_HD double massResidual(const Stoichiometry<Nc,Ns>& reaction)
+CHMT_DRY_HD PhysicalReal massResidual(const Stoichiometry<Nc,Ns>& reaction)
 {
-    double residual=0;
-    for(double x:reaction.condensed)residual+=x;
-    for(double x:reaction.gas)residual+=x;
+    PhysicalReal residual=0;
+    for(PhysicalReal x:reaction.condensed)residual+=x;
+    for(PhysicalReal x:reaction.gas)residual+=x;
     return residual;
 }
 template<std::size_t Nc, std::size_t Ns, std::size_t Ne>
-CHMT_DRY_HD std::array<double,Ne> elementResidual(const Stoichiometry<Nc,Ns>& reaction,
-    const std::array<std::array<double,Ne>,Nc>& solidElementMassFractions,
-    const std::array<std::array<double,Ne>,Ns>& gasElementMassFractions)
+CHMT_DRY_HD std::array<PhysicalReal,Ne> elementResidual(const Stoichiometry<Nc,Ns>& reaction,
+    const std::array<std::array<PhysicalReal,Ne>,Nc>& solidElementMassFractions,
+    const std::array<std::array<PhysicalReal,Ne>,Ns>& gasElementMassFractions)
 {
-    std::array<double,Ne> residual{};
+    std::array<PhysicalReal,Ne> residual{};
     for(std::size_t e=0;e<Ne;++e) {
         for(std::size_t c=0;c<Nc;++c)
             residual[e]+=reaction.condensed[c]*solidElementMassFractions[c][e];
@@ -241,16 +205,16 @@ CHMT_DRY_HD std::array<double,Ne> elementResidual(const Stoichiometry<Nc,Ns>& re
 
 template<std::size_t Nc, std::size_t Ns>
 MaterialState<Nc,Ns> reactionSourceFromConcentrations(const std::vector<Reaction<Nc,Ns>>& network,
-    const std::array<double,Nc>& condensedConcentration,
-    const std::array<double,Ns>& poreConcentration,double temperature,double volume)
+    const std::array<PhysicalReal,Nc>& condensedConcentration,
+    const std::array<PhysicalReal,Ns>& poreConcentration,PhysicalReal temperature,PhysicalReal volume)
 {
     return reactionSourceFromConcentrations(ReactionView<Nc,Ns>{network.data(),network.size()},
         condensedConcentration,poreConcentration,temperature,volume);
 }
 template<std::size_t Nc, std::size_t Ns>
 MaterialState<Nc,Ns> reactionSource(const MaterialState<Nc,Ns>& q,
-    const std::vector<Reaction<Nc,Ns>>& network,double volume,
-    const std::array<CondensedThermo,Nc>& solid,double temperature)
+    const std::vector<Reaction<Nc,Ns>>& network,PhysicalReal volume,
+    const std::array<CondensedThermo,Nc>& solid,PhysicalReal temperature)
 {
     return reactionSource(q,ReactionView<Nc,Ns>{network.data(),network.size()},volume,solid,temperature);
 }

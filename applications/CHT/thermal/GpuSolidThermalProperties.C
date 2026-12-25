@@ -31,29 +31,6 @@ namespace
     );
 }
 
-bool finiteScalar(const scalar value)
-{
-    return std::isfinite(static_cast<double>(value));
-}
-
-scalar checkedProduct
-(
-    const scalar first,
-    const scalar second,
-    const char* context
-)
-{
-    const scalar product = first*second;
-    if (!finiteScalar(product) || product <= scalar(0))
-    {
-        FatalErrorInFunction
-            << "invalid consumed solid rhoCp; context=" << context
-            << "; first=" << first << "; second=" << second
-            << "; rhoCp=" << product << exit(FatalError);
-    }
-    return product;
-}
-
 }
 
 GpuSolidThermalProperties::PropertyModel
@@ -81,7 +58,7 @@ GpuSolidThermalProperties::readProperty
     property.name = propertyName;
     property.constant = false;
     property.clampOutOfBounds = false;
-    property.constantValue = scalar(0);
+    property.constantValue = GpuReal(0);
 
     if (type == "constant")
     {
@@ -165,9 +142,11 @@ GpuSolidThermalProperties::readProperty
     property.values.setSize(nodes.size());
     forAll(nodes, nodeI)
     {
-        const scalar temperature = nodes[nodeI].first();
-        const scalar value = nodes[nodeI].second();
+        const GpuReal temperature = nodes[nodeI].first();
+        const GpuReal value = nodes[nodeI].second();
 
+        if (!std::isfinite(temperature) || (nodeI && temperature <= property.temperatures[nodeI - 1]))
+            propertiesFailure(propertyName, "table temperatures must be finite and strictly increasing in field precision");
         property.temperatures[nodeI] = temperature;
         property.values[nodeI] = value;
     }
@@ -175,154 +154,67 @@ GpuSolidThermalProperties::readProperty
     return property;
 }
 
-scalar GpuSolidThermalProperties::lowerBound
+GpuReal GpuSolidThermalProperties::lowerBound
 (
     const PropertyModel& property
 )
 {
     return property.constant
-      ? -std::numeric_limits<scalar>::infinity()
+      ? -std::numeric_limits<GpuReal>::infinity()
       : property.temperatures.first();
 }
 
-scalar GpuSolidThermalProperties::upperBound
-(
-    const PropertyModel& property
-)
+ugkp::gpu::ThermalPropertyDeviceTable GpuSolidThermalProperties::view(const PropertyModel& p,int index)
 {
-    return property.constant
-      ? std::numeric_limits<scalar>::infinity()
-      : property.temperatures.last();
+    return {p.constant,p.clampOutOfBounds,index==3,p.constantValue,int(p.temperatures.size()),
+            p.temperatures.begin(),p.values.begin()};
 }
 
-scalar GpuSolidThermalProperties::evaluate
+void GpuSolidThermalProperties::check
 (
-    const PropertyModel& property,
-    const scalar temperature
-)
+    const ugkp::gpu::ThermalPropertyStatus& status,GpuReal from,GpuReal to
+) const
 {
-    if (!finiteScalar(temperature) || temperature < scalar(0))
+    const PropertyModel* properties[] = {&rho_,&Cp_,&kappa_,&emissivity_};
+    if (status.error!=ugkp::gpu::ThermalPropertyError::None)
     {
-        FatalErrorInFunction
-            << "invalid consumed solid temperature=" << temperature
-            << "; property=" << property.name << exit(FatalError);
+        const char* name=status.property>=0 && status.property<4
+            ? properties[status.property]->name.c_str() : "rhoCp";
+        FatalErrorInFunction << "invalid consumed solid property " << name
+            << " at T=" << status.temperature << " value=" << status.value
+            << " interval=[" << from << ',' << to << "] kind=" << int(status.error)
+            << exit(FatalError);
     }
-    const auto consumedValue = [&](const scalar value)->scalar
+    if (status.extrapolated && hostDiagnosticWarningsEnabled())
     {
-        if
-        (
-            !finiteScalar(value)
-         || (property.name != "emissivity" && value <= scalar(0))
-        )
+        for(int index=0;index<4;++index)if(status.extrapolated & (1u<<index))
         {
-            FatalErrorInFunction
-                << "invalid consumed solid property; property=" << property.name
-                << "; temperature=" << temperature << "; value=" << value
-                << exit(FatalError);
-        }
-        return value;
-    };
-    if (property.constant)
-    {
-        return consumedValue(property.constantValue);
-    }
-
-    if
-    (
-        temperature < property.temperatures.first()
-     || temperature > property.temperatures.last()
-    )
-    {
-        if (property.clampOutOfBounds)
-        {
-            return consumedValue
-            (
-                temperature < property.temperatures.first()
-              ? property.values.first() : property.values.last()
-            );
-        }
-        if (hostDiagnosticWarningsEnabled())
-        {
-            WarningInFunction
-                << "finite solid table extrapolation; legacy outOfBounds=error"
-                << "; property=" << property.name
-                << "; temperature=" << temperature
-                << "; tableMinimum=" << property.temperatures.first()
-                << "; tableMaximum=" << property.temperatures.last() << '\n';
+            const auto& property=*properties[index];
+            WarningInFunction << "finite solid table extrapolation for " << property.name
+                << " interval=[" << from << ',' << to << "] range=["
+                << property.temperatures.first() << ',' << property.temperatures.last() << "]\n";
         }
     }
-
-    if (temperature == property.temperatures.last())
-    {
-        return consumedValue(property.values.last());
-    }
-
-
-
-    label first = 0;
-    label count = property.temperatures.size();
-    while (count)
-    {
-        const label step = count/2;
-        const label middle = first + step;
-        if (!(temperature < property.temperatures[middle]))
-        {
-            first = middle + 1;
-            count -= step + 1;
-        }
-        else
-        {
-            count = step;
-        }
-    }
-    const label lowerI = temperature < property.temperatures.first()
-      ? 0
-      : temperature > property.temperatures.last()
-      ? property.temperatures.size() - 2
-      : std::max(label(0), std::min(first - 1, property.temperatures.size() - 2));
-    const scalar x0 = property.temperatures[lowerI];
-    const scalar x1 = property.temperatures[lowerI + 1];
-    if (temperature == x0)
-    {
-        return consumedValue(property.values[lowerI]);
-    }
-    if (temperature == x1)
-    {
-        return consumedValue(property.values[lowerI + 1]);
-    }
-
-    const scalar directWidth = x1 - x0;
-    scalar fraction = scalar(0);
-    if (finiteScalar(directWidth))
-    {
-        fraction = (temperature - x0)/directWidth;
-    }
-    else
-    {
-        const scalar scale = std::max(std::abs(x0), std::abs(x1));
-        const scalar scaledX0 = x0/scale;
-        const scalar scaledX1 = x1/scale;
-        const scalar scaledTemperature = temperature/scale;
-        fraction =
-            (scaledTemperature - scaledX0)/(scaledX1 - scaledX0);
-    }
-
-    const scalar lowerValue = property.values[lowerI];
-    const scalar upperValue = property.values[lowerI + 1];
-    const scalar result = fraction <= scalar(0.5)
-      ? lowerValue + fraction*(upperValue - lowerValue)
-      : upperValue + (scalar(1) - fraction)*(lowerValue - upperValue);
-
-    return consumedValue(result);
 }
 
-scalarField GpuSolidThermalProperties::buildRhoCpKnotUnion
+GpuReal GpuSolidThermalProperties::evaluate
+(
+    const PropertyModel& property,int index,GpuReal temperature
+) const
+{
+    ugkp::gpu::ThermalPropertyStatus status;
+    const auto value=ugkp::gpu::thermalProperty(view(property,index),temperature,index,status);
+    check(status,temperature,temperature);
+    return value;
+}
+
+Field<GpuReal> GpuSolidThermalProperties::buildRhoCpKnotUnion
 (
     const PropertyModel& rho,
     const PropertyModel& Cp
 )
 {
-    std::vector<scalar> knots;
+    std::vector<GpuReal> knots;
     knots.reserve
     (
         static_cast<std::size_t>
@@ -343,14 +235,10 @@ scalarField GpuSolidThermalProperties::buildRhoCpKnotUnion
         Cp.temperatures.end()
     );
 
-
-    std::sort(knots.begin(), knots.end(), [](scalar a, scalar b)
-    {
-        return std::isnan(b) ? !std::isnan(a) : (!std::isnan(a) && a < b);
-    });
+    std::sort(knots.begin(),knots.end());
     knots.erase(std::unique(knots.begin(), knots.end()), knots.end());
 
-    scalarField result(static_cast<label>(knots.size()));
+    Field<GpuReal> result(static_cast<label>(knots.size()));
     forAll(result, knotI)
     {
         result[knotI] = knots[static_cast<std::size_t>(knotI)];
@@ -358,7 +246,7 @@ scalarField GpuSolidThermalProperties::buildRhoCpKnotUnion
     return result;
 }
 
-scalar GpuSolidThermalProperties::selectReferenceTemperature
+GpuReal GpuSolidThermalProperties::selectReferenceTemperature
 (
     const PropertyModel& rho,
     const PropertyModel& Cp
@@ -366,10 +254,10 @@ scalar GpuSolidThermalProperties::selectReferenceTemperature
 {
     if (rho.constant && Cp.constant)
     {
-        return scalar(0);
+        return GpuReal(0);
     }
 
-    const scalar reference = std::max(lowerBound(rho), lowerBound(Cp));
+    const GpuReal reference = std::max(lowerBound(rho), lowerBound(Cp));
 
     return reference;
 }
@@ -388,160 +276,64 @@ GpuSolidThermalProperties::GpuSolidThermalProperties
 {
 }
 
-scalar GpuSolidThermalProperties::rho(const scalar temperature) const
+scalar GpuSolidThermalProperties::rho(const scalar inputTemperature) const
 {
-    return evaluate(rho_, temperature);
+    return evaluate(rho_, 0, GpuReal(inputTemperature));
 }
 
-scalar GpuSolidThermalProperties::Cp(const scalar temperature) const
+scalar GpuSolidThermalProperties::Cp(const scalar inputTemperature) const
 {
-    return evaluate(Cp_, temperature);
+    return evaluate(Cp_, 1, GpuReal(inputTemperature));
 }
 
-scalar GpuSolidThermalProperties::kappa(const scalar temperature) const
+scalar GpuSolidThermalProperties::kappa(const scalar inputTemperature) const
 {
-    return evaluate(kappa_, temperature);
+    return evaluate(kappa_, 2, GpuReal(inputTemperature));
 }
 
-scalar GpuSolidThermalProperties::emissivity(const scalar temperature) const
+scalar GpuSolidThermalProperties::emissivity(const scalar inputTemperature) const
 {
-    return evaluate(emissivity_, temperature);
+    return evaluate(emissivity_, 3, GpuReal(inputTemperature));
 }
 
-scalar GpuSolidThermalProperties::integrateRhoCp
+GpuReal GpuSolidThermalProperties::integrateRhoCp
 (
-    const scalar lowerTemperature,
-    const scalar upperTemperature
+    const GpuReal lowerTemperature,
+    const GpuReal upperTemperature
 ) const
 {
-    if (lowerTemperature == upperTemperature)
-    {
-        return scalar(0);
-    }
-    if (upperTemperature < lowerTemperature)
-    {
-        return -integrateRhoCp(upperTemperature, lowerTemperature);
-    }
-
-    scalar integral = scalar(0);
-    const auto integrateSegment =
-    [&](const scalar a, const scalar b)
-    {
-        const scalar width = b - a;
-
-        const scalar rho0 = evaluate(rho_, a);
-        const scalar rho1 = evaluate(rho_, b);
-        const scalar Cp0 = evaluate(Cp_, a);
-        const scalar Cp1 = evaluate(Cp_, b);
-        const scalar rho0Cp0 = checkedProduct
-        (
-            rho0,
-            Cp0,
-            "segment lower endpoint"
-        );
-        const scalar rho0Cp1 = checkedProduct
-        (
-            rho0,
-            Cp1,
-            "segment cross endpoint rho0*Cp1"
-        );
-        const scalar rho1Cp0 = checkedProduct
-        (
-            rho1,
-            Cp0,
-            "segment cross endpoint rho1*Cp0"
-        );
-        const scalar rho1Cp1 = checkedProduct
-        (
-            rho1,
-            Cp1,
-            "segment upper endpoint"
-        );
-        const scalar weightedEndpointProducts =
-            scalar(2)*rho0Cp0
-          + rho0Cp1
-          + rho1Cp0
-          + scalar(2)*rho1Cp1;
-
-        const scalar segmentIntegral =
-            (width/scalar(6))*weightedEndpointProducts;
-
-        const scalar accumulated = integral + segmentIntegral;
-
-        integral = accumulated;
-    };
-
-    scalar segmentLower = lowerTemperature;
-    forAll(rhoCpKnots_, knotI)
-    {
-        const scalar knot = rhoCpKnots_[knotI];
-        if (knot > lowerTemperature && knot < upperTemperature)
-        {
-            integrateSegment(segmentLower, knot);
-            segmentLower = knot;
-        }
-    }
-    integrateSegment(segmentLower, upperTemperature);
-
-    return integral;
+    ugkp::gpu::ThermalPropertyStatus status;
+    const auto value=ugkp::gpu::thermalIntegral(deviceTables().data(),rhoCpKnots_.begin(),rhoCpKnots_.size(),
+        lowerTemperature,upperTemperature,status);
+    check(status,lowerTemperature,upperTemperature);
+    return value;
 }
 
-scalar GpuSolidThermalProperties::Hv(const scalar temperature) const
+scalar GpuSolidThermalProperties::Hv(const scalar inputTemperature) const
 {
+    const GpuReal temperature=GpuReal(inputTemperature);
     return integrateRhoCp(referenceTemperature_, temperature);
 }
 
-scalar GpuSolidThermalProperties::deltaHv
-(
-    const scalar newTemperature,
-    const scalar oldTemperature
-) const
+scalar GpuSolidThermalProperties::deltaHv(scalar next,scalar previous) const
 {
-    return integrateRhoCp(oldTemperature, newTemperature);
+    return integrateRhoCp(GpuReal(previous),GpuReal(next));
 }
 
-scalar GpuSolidThermalProperties::Csec
-(
-    const scalar trialTemperature,
-    const scalar oldTemperature
-) const
+scalar GpuSolidThermalProperties::Csec(scalar trial,scalar previous) const
 {
-    if (trialTemperature == oldTemperature)
-    {
-        return checkedProduct
-        (
-            rho(oldTemperature), Cp(oldTemperature),
-            "coincident rho(Told)*Cp(Told)"
-        );
-    }
-
-    const scalar deltaTemperature = trialTemperature - oldTemperature;
-
-    const scalar secant =
-        deltaHv(trialTemperature, oldTemperature)/deltaTemperature;
-
-    if (!finiteScalar(secant) || secant <= scalar(0))
-    {
-        FatalErrorInFunction
-            << "invalid consumed solid Csec=" << secant
-            << "; trialTemperature=" << trialTemperature
-            << "; oldTemperature=" << oldTemperature << exit(FatalError);
-    }
-    return secant;
+    ugkp::gpu::ThermalPropertyStatus status;
+    const auto value=ugkp::gpu::thermalSecant(deviceTables().data(),rhoCpKnots_.begin(),rhoCpKnots_.size(),
+        GpuReal(trial),GpuReal(previous),status);
+    check(status,GpuReal(previous),GpuReal(trial));
+    return value;
 }
 
-std::array<ugkp::gpu::ThermalPropertyTable,4>
+std::array<ugkp::gpu::ThermalPropertyDeviceTable,4>
 GpuSolidThermalProperties::deviceTables() const
 {
-    const PropertyModel* properties[] = {&rho_, &Cp_, &kappa_, &emissivity_};
-    std::array<ugkp::gpu::ThermalPropertyTable,4> tables;
-    for (int i=0; i<4; ++i)
-    {
-        const auto& property = *properties[i];
-        tables[i] = {property.constant, property.clampOutOfBounds, i==3,
-            property.constantValue, int(property.temperatures.size()),
-            property.temperatures.begin(), property.values.begin()};
-    }
+    std::array<ugkp::gpu::ThermalPropertyDeviceTable,4> tables{
+        view(rho_,0),view(Cp_,1),view(kappa_,2),view(emissivity_,3)};
     return tables;
 }
 

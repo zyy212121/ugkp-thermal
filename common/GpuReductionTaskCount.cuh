@@ -1,19 +1,51 @@
 #pragma once
+#include "GpuHardwareReductionTile.cuh"
+#include "HeavyDirectoryKind.H"
 
-__global__ void countCsrReductionTasksKernel(DeviceState* sp, const int GPU_DIRECTORY_SELECTOR)
+__device__ __forceinline__ int csrReductionTileParticles
+(
+    const DeviceState& s,
+    const int directoryKind
+)
+{
+    long long totalParticles = 0;
+    if (directoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
+    {
+        totalParticles = s.preBaseCellOffset[s.nCells];
+    }
+    else if
+    (
+        directoryKind
+     == static_cast<int>(HeavyDirectoryKind::splitBaseAndInjection)
+    )
+    {
+        totalParticles =
+            static_cast<long long>(s.preBaseCellOffset[s.nCells])
+          + static_cast<long long>(s.cellParticleOffset[s.nCells]);
+    }
+    else
+    {
+        totalParticles = s.cellParticleOffset[s.nCells];
+    }
+
+    const int threshold = particleReductionTile(totalParticles, s.reductionBlockThreads,
+        s.multiprocessorCount, s.lightBlocksPerSm);
+    if (threshold == 0) asm("trap;");
+    return threshold;
+}
+
+
+__global__ void countCsrReductionTasksKernel(DeviceState* sp, const int directoryKind)
 {
     DeviceState& s = *sp;
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
     if (c > s.nCells) return;
-#if GPU_DIRECTORY_OWNS_TILE_POLICY
-    const int tile = csrReductionTileParticles(s, GPU_DIRECTORY_SELECTOR);
+    const int tile = csrReductionTileParticles(s, directoryKind);
     if (c == 0)
     {
         s.csrHeavyCellThreshold = tile;
         s.csrHeavyTileParticles = tile;
-        s.csrReductionDirectoryKind = GPU_DIRECTORY_SELECTOR;
     }
-#endif
     if (c == 0)
     {
         *s.csrHeavyCellCount = 0;
@@ -24,26 +56,21 @@ __global__ void countCsrReductionTasksKernel(DeviceState* sp, const int GPU_DIRE
         s.csrCellTaskCount[c] = 0;
         return;
     }
-#if !GPU_DIRECTORY_OWNS_TILE_POLICY
-    const int tile = s.csrHeavyTileParticles;
-#endif
     if (tile <= 0) asm("trap;");
-    if (GPU_DIRECTORY_SELECTOR == GPU_DIRECTORY_FULL)
+    if (directoryKind == static_cast<int>(HeavyDirectoryKind::full))
     {
-        const int count = s.cellParticleOffset[c + 1] - s.cellParticleOffset[c];
-        s.csrCellTaskCount[c] = count > 0 ? 1 + (count - 1)/tile : 0;
+        const int count = ugkp::particleCellCount(s, c);
+        s.csrCellTaskCount[c] = reductionTileCount(count, tile);
         return;
     }
-    const int baseCount = s.preBaseCellOffset[c + 1] - s.preBaseCellOffset[c];
-#if GPU_DIRECTORY_HAS_BASE_ONLY
-    const int baseTasks = baseCount > 0 ? 1 + (baseCount - 1)/tile : 0;
-    if (GPU_DIRECTORY_SELECTOR == static_cast<int>(HeavyDirectoryKind::baseOnly))
+    const int baseCount = ugkp::particleBaseCount(s, c);
+    const int baseTasks = reductionTileCount(baseCount, tile);
+    if (directoryKind == static_cast<int>(HeavyDirectoryKind::baseOnly))
     {
         s.csrCellTaskCount[c] = baseTasks;
         return;
     }
-#endif
-    const int injectionCount = s.cellParticleOffset[c + 1] - s.cellParticleOffset[c];
+    const int injectionCount = ugkp::particleCellCount(s, c);
     const int totalCount = baseCount + injectionCount;
-    s.csrCellTaskCount[c] = totalCount > 0 ? 1 + (totalCount - 1)/tile : 0;
+    s.csrCellTaskCount[c] = reductionTileCount(totalCount, tile);
 }

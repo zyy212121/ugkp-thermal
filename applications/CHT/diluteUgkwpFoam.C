@@ -1,4 +1,5 @@
 #include "FoamParticleMaterial.H"
+#include "gasBoundary/FoamInletValidation.H"
 #include "FoamCoupledInterfaces.H"
 #include "../../common/FoamPhysicalAdvanceTime.H"
 #include "FoamGasNumericsControls.H"
@@ -108,19 +109,13 @@ int main(int argc, char *argv[])
     );
     fvMesh& mesh = fluidMeshPtr();
     #include "createFields.H"
+    ugkp::boundary::foam::validateParticleInletInput(ugkwpProps,epsS,gpuScheduling.pureGasOnly);
 
-    const volScalarField* sstWallDistancePtr = nullptr;
-    if (gasTurbulenceModel == 3)
-    {
-        sstWallDistancePtr = &wallDist::New(mesh).y();
-        Info<< "Gas turbulence: RAS kOmegaSST, explicit resident CUDA; "
-            << "wallTreatment=" << sstWallTreatmentName
-            << " wallKappa=" << sstWallKappa
-            << " wallE=" << sstWallE
-            << " wallCmu=" << sstWallCmu
-            << "; kMin=" << sstCoefficients.minimumK
-            << " omegaMin=" << sstCoefficients.minimumOmega << nl;
-    }
+    const ResidentSstInput sstInput
+    (
+        k,omega,gasTurbulenceModel==3,sstCoefficients,sstWallTreatment,
+        sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu
+    );
 
 #ifdef UGKWP_USE_CUDA
     Info<< "GPU precision=" << ugkp::precision::compiledBits
@@ -166,7 +161,7 @@ int main(int argc, char *argv[])
         auto& launchPlan = ugkp::gpu::workPlan();
         ugkp::gpu::fitChtGasBlocks(launchPlan, gasTurbulenceModel);
         const label gpuResidentParticleCapacity =
-            gpuScheduling.particleCapacity;
+            gpuResidentPureGasOnly ? 0 : gpuScheduling.particleCapacity;
 
         const scalar gpuResidentSeedInput =
             ugkwpProps.lookupOrDefault<scalar>
@@ -179,7 +174,8 @@ int main(int argc, char *argv[])
 
         const label gpuResidentMaxFaceWalkHops =
             gpuScheduling.maxFaceWalkHops;
-        const auto gasTimeStepControls=ugkp::solverControls::readGasTimeStepControls(runTime,mesh.name());
+        const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
+            runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment);
 
         const scalar epsSMinStrict =
             ugkwpProps.lookupOrDefault<scalar>("epsSMin", 1.0e-12);
@@ -223,60 +219,19 @@ int main(int argc, char *argv[])
 
 
 
-        const bool gpuResidentPureGasChtBridge =
+        const bool pureGasCoupled =
             gpuResidentPureGasOnly && gpuResidentSolidThermalCoupling;
 
-        using GasSolverReal=typename std::conditional<ugkp::precision::compiledBits==32,float,double>::type;
         const auto gasScalarSolvers=ugkp::gasNumerics::readGasScalarSolverControls<GasSolverReal>
             (ugkp::solverControls::startupScheme(runTime),mesh.name());
         const auto configureResidentSst = [&](auto& resident)
         {
             resident.configureGasScalarSolvers(gasScalarSolvers);
-            if (gasTurbulenceModel != 3)
-            {
-                return;
-            }
-            if (sstWallDistancePtr == nullptr)
-            {
-                FatalErrorInFunction
-                    << "SST wall-distance geometry was not constructed."
-                    << exit(FatalError);
-            }
-            resident.configureSst
-            (
-                mesh,
-                k,
-                omega,
-                *sstWallDistancePtr,
-                sstCoefficients.sigmaK1,
-                sstCoefficients.sigmaK2,
-                sstCoefficients.sigmaOmega1,
-                sstCoefficients.sigmaOmega2,
-                sstCoefficients.beta1,
-                sstCoefficients.beta2,
-                sstCoefficients.betaStar,
-                sstCoefficients.gamma1,
-                sstCoefficients.gamma2,
-                sstCoefficients.a1,
-                sstB1,
-                sstCoefficients.productionLimit,
-                sstCoefficients.minimumK,
-                sstCoefficients.minimumOmega,
-                sstWallTreatment,
-                sstWallKappa,
-                sstWallE,
-                sstWallCmu
-            );
+            resident.configureSst(sstInput);
         };
 
-        if (gpuResidentPureGasChtBridge)
-        {
-            Info<< "Pure-gas CHT mode: gas/solid coupling is active while "
-                << "particle loading and particle physics remain disabled. "
-                << "The zero-particle resident bridge is used because the "
-                << "thermal coupler consumes the shared gas-wall energy "
-                << "ledger." << endl;
-        }
+        if (pureGasCoupled)
+            Info<< "Pure-gas CHT: gas-only advance, gas-solid wall ledger active, particle capacity 0" << endl;
 
         if (gpuResidentPureGasOnly && !gpuResidentSolidThermalCoupling)
         {
@@ -521,16 +476,6 @@ int main(int argc, char *argv[])
             gpuResidentPureGasOnly ? labelList::null() : interfaces.fluidPatchIds
         );
         configureResidentSst(resident);
-        if (gpuResidentPureGasChtBridge && resident.particleCount() != 0)
-        {
-            FatalErrorInFunction
-                << "Pure-gas CHT requires an empty particle state at "
-                << "initialisation, but the resident bridge restored "
-                << resident.particleCount() << " particles. Remove the "
-                << "particle restart and keep every inlet particle volume "
-                << "fraction equal to zero."
-                << exit(FatalError);
-        }
         if (gpuResidentSolidThermalCoupling)
         {
             solidThermalCoupler.reset
@@ -554,7 +499,7 @@ int main(int argc, char *argv[])
         scalar lastMeasuredCo = scalar(0);
         resident.configureMolecularTransport(molecularTransport.config());
         resident.configureBoundaryLayer(boundaryLayerInput,runTime,mesh,Tgas);
-        resident.configureParticleNearWallGas(ugkwpProps);
+        if (!gpuResidentPureGasOnly) resident.configureParticleGasDynamics(ugkwpProps);
 
         const label maxThermalEvents=runTime.controlDict().lookupOrDefault<label>("maxThermalCouplingEvents",0);
         if(maxThermalEvents<0||(maxThermalEvents>0&&!solidThermalCoupler.valid()))
@@ -564,7 +509,7 @@ int main(int argc, char *argv[])
                 << exit(FatalIOError);
         }
         const auto advanceControls=runTime.advanceControls(gasTimeStepControls);
-        resident.configureAdvance(runTime.initialAdvance(advanceControls),false);
+        resident.configureAdvance(runTime.initialAdvance(advanceControls),gpuResidentPureGasOnly);
         bool deviceThermal=false,requestedDeviceThermal=false;
         label completedThermalEvents=0,completedRadiationEvents=0;
         bool advancePending=false;

@@ -3,11 +3,14 @@
 struct ParticleSeenGas
 {
     GpuReal T, ux, uy, uz;
+    GpuReal sublayerWeight=1;
+    bool wallDrag=false;
 };
 
 struct ParticleCellMeanGas
 {
     static constexpr bool velocity = false;
+    static constexpr bool dispersion = false;
     static constexpr bool lift = false;
     static constexpr bool wallScan = false;
 

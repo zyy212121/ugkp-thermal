@@ -44,7 +44,7 @@ IterationView view(MaterialBackend& b){
     auto& s=b.implicit;auto transport=b.workspace();transport.splitFlux=s.splitFlux.data();
     return {b.mesh(),transport,b.devicePhysics.data(),b.initial.data(),b.next.data(),b.initialVolumes.data(),s.swept.data(),
         s.nativeVolume.data(),s.exchange.data(),s.mechanicalFraction.data(),s.committedCarry.data(),s.trialCarry.data(),s.incidentOffsets.data(),s.incident.data(),s.orderedFaces.data(),s.conductionFace.data(),s.face.data(),
-        int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.extents.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
+        int(s.face.size()),s.fixedMass.data(),s.mass.data(),s.transfers.data(),s.fixedEnergy.data(),s.target.data(),s.conducted.data(),
         s.temperature.data(),s.temperatureOffset.data(),s.temperatureOffsetLow.data(),s.solutionLow.data(),s.conservativeOffset.data(),s.referenceEnergy.data(),
         s.storageChange.data(),s.referenceTemperature,s.caloric.data(),s.thermal.data(),s.capacity.data(),s.source.data(),s.conductivity.data(),
         s.cellMetrics.data(),s.faceMetrics.data(),s.controls.data(),s.report.data(),b.diagnostics.device()};
@@ -94,7 +94,7 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
     const int threads=ugkp::gpu::workPlan().materialBlockThreads;
     const int count=std::max(cells,int(s.face.size()));
     if(!b.upload(s.nativeVolume,volumes)||!b.allocate(s.fixedMass,cells)||!b.allocate(s.mass,cells)
-        ||!b.allocate(s.extents,cells)||!b.allocate(s.fixedEnergy,cells)||!b.allocate(s.target,cells)
+        ||!b.allocate(s.transfers,cells)||!b.allocate(s.fixedEnergy,cells)||!b.allocate(s.target,cells)
         ||!b.allocate(s.conducted,cells)||!b.allocate(s.temperature,cells)||!b.allocate(s.temperatureOffset,cells)
         ||!b.allocate(s.temperatureOffsetLow,cells)||!b.allocate(s.solutionLow,cells)
         ||!b.allocate(s.conservativeOffset,cells)||!b.allocate(s.referenceEnergy,cells)||!b.allocate(s.storageChange,cells)
@@ -112,7 +112,9 @@ bool configureImplicitWindowMesh(MaterialBackend& b,const HostMesh& mesh,const s
 ImplicitWindowThermalFields implicitWindowThermalFields(MaterialBackend& b){
     auto& s=b.implicit;return {s.capacity.data(),s.source.data(),s.conductivity.data(),b.stream.get()};
 }
-GuardedMaterialGraph& guardedMaterialGraph(MaterialBackend& b){return b.implicit.guardedGraph;}
+MaterialSolveGraph& guardedMaterialGraph(MaterialBackend& b,bool radiation){
+    return b.implicit.guardedGraph[radiation];
+}
 bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDiffusion& diffusion,
     ugkp::gpu::SparseConjugateGradient& sparse,std::string& error){
     auto& s=b.implicit;
@@ -135,7 +137,7 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     signature.add(m.cellFaceOffsets);signature.add(m.cellFaces);signature.add(m.cellFaceSigns);
     signature.add(w.primitive);signature.add(w.pressureGradient);signature.add(w.poreVelocity);
     signature.add(w.gradientSensitivity);signature.add(w.faceFlux);signature.add(w.faceDiffusionLossLeft);signature.add(w.faceDiffusionLossRight);
-    signature.add(s.nativeVolume.data());signature.add(s.fixedMass.data());signature.add(s.mass.data());signature.add(s.extents.data());
+    signature.add(s.nativeVolume.data());signature.add(s.fixedMass.data());signature.add(s.mass.data());signature.add(s.transfers.data());
     signature.add(s.fixedEnergy.data());signature.add(s.target.data());signature.add(s.conducted.data());signature.add(s.temperature.data());
     signature.add(s.referenceTemperature);signature.add(s.temperatureOffset.data());signature.add(s.temperatureOffsetLow.data());signature.add(s.solutionLow.data());signature.add(s.conservativeOffset.data());
     signature.add(s.referenceEnergy.data());signature.add(s.storageChange.data());
@@ -150,21 +152,28 @@ bool configureImplicitWindowConduction(MaterialBackend& b,ugkp::gpu::ImplicitDif
     error.clear();return true;
 }
 
+static void submitImplicitRadiation(MaterialBackend& b,const EnergyReal* radiation,cudaStream_t stream){
+    using namespace implicitWindowGpu;
+    auto& s=b.implicit;
+    const int threads=ugkp::gpu::workPlan().materialBlockThreads,owners=s.surfaceCells.size();
+    if(radiation&&owners)addExternalRadiation<<<blocks(owners,threads),threads,0,stream>>>(radiation,s.surfaceCells.data(),
+        owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),s.receivers.data(),s.exchange.data(),s.report.data(),b.diagnostics.device());
+}
+
 ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,const EnergyReal* radiation,
     ugkp::gpu::ExecutionGraph graph,ugkp::gpu::ExecutionGraphNode dependency,void* executionStream){
     using namespace ugkp::gpu;using namespace executionGraphDetail;using namespace implicitWindowGpu;
     auto& s=b.implicit;auto& diffusion=*s.diffusion;auto& sparse=*s.sparse;
     const auto stream=static_cast<cudaStream_t>(executionStream);
     const auto v=view(b);
-    const int threads=workPlan().materialBlockThreads,owners=s.surfaceCells.size();
+    const int threads=workPlan().materialBlockThreads;
     const int cells=blocks(b.cells,threads),faces=blocks(s.face.size(),threads),parts=std::max(cells,faces);
     const auto total=s.parts.data()+parts;
     const std::size_t shared=threads*sizeof(ImplicitWindowMetrics);
     cudaGraphConditionalHandle loop,prepare,solve,recover;
     checked(cudaGraphConditionalHandleCreate(&loop,graph,0,cudaGraphCondAssignDefault));
     const auto initialized=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
-        if(radiation&&owners)addExternalRadiation<<<blocks(owners,threads),threads,0,stream>>>(radiation,s.surfaceCells.data(),
-            owners,s.surfaceOffsets.data(),s.surfaceFaces.data(),s.receivers.data(),s.exchange.data(),v.report,v.diagnostics);
+        if(radiation)submitImplicitRadiation(b,radiation,stream);
         startCells<<<cells,threads,0,stream>>>(v);
         if(faces)clearFaces<<<faces,threads,0,stream>>>(v.faces,v.faceCount,v.report);
         startLoop<<<1,1,0,stream>>>(v.report,v.diagnostics,loop);
@@ -179,9 +188,13 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialSolve(MaterialBackend& b,con
         const bool reactions=b.physics.enableReactions;
         reconstructCells<<<cells,threads,0,stream>>>(v,s.transport,reactions);
         if(s.transport){
-            prepareState<false><<<cells,threads,0,stream>>>(v,false,false);
-            porePressure<<<cells,threads,0,stream>>>(v);
-            if(faces)transportRates<<<faces,threads,0,stream>>>(v);
+            prepareState<false,true><<<cells,threads,0,stream>>>(v,false,false);
+            if(s.darcy||s.diffusionActive){
+                porePressure<<<cells,threads,0,stream>>>(v);
+                if(faces)transportRates<true><<<faces,threads,0,stream>>>(v);
+            }else if(faces){
+                transportRates<false><<<faces,threads,0,stream>>>(v);
+            }
             for(std::size_t i=1;i<s.colorOffsets.size();++i){
                 const int first=s.colorOffsets[i-1],count=s.colorOffsets[i]-first;
                 massColor<<<blocks(count,threads),threads,0,stream>>>(v,first,count,s.darcy,s.diffusionActive);
@@ -237,22 +250,24 @@ bool readImplicitWindowReport(MaterialBackend& b,ImplicitWindowReport& report,st
 bool enqueueImplicitContinuation(MaterialBackend& b,const EnergyReal* radiation,std::string& error){
     using namespace ugkp::gpu;using namespace executionGraphDetail;
     auto& s=b.implicit;
-    auto signature=s.signature;signature.add(radiation);
-    if(!s.continuation||!(signature==s.continuationSignature)){
-        cudaGraph_t graph=nullptr;
+    auto& cache=s.continuation;
+    if(!cache.executable||!(s.signature==cache.signature)){
         try{
-            checked(cudaGraphCreate(&graph,0));
-            appendImplicitMaterialSolve(b,radiation,graph,nullptr,b.stream.get());
-            cudaGraphExec_t executable=nullptr;checked(cudaGraphInstantiateWithFlags(&executable,graph,0));
-            if(s.continuation)cudaGraphExecDestroy(s.continuation);
-            s.continuation=executable;s.continuationSignature=std::move(signature);
-            checked(cudaGraphDestroy(graph));graph=nullptr;
+            auto signature=s.signature;
+            WindowGraph next;
+            checked(cudaGraphCreate(&next.graph,0));
+            appendImplicitMaterialSolve(b,nullptr,next.graph,nullptr,b.stream.get());
+            checked(cudaGraphInstantiateWithFlags(&next.executable,next.graph,0));
+            std::swap(cache.executable,next.executable);cache.signature=std::move(signature);
         }catch(const std::exception& exception){
-            if(graph)cudaGraphDestroy(graph);
             error=exception.what();return false;
         }
     }
-    if(!b.fault.check(cudaGraphLaunch(s.continuation,b.stream.get()),"submit implicit material window"))return b.failure(error);
+    if(radiation){
+        submitImplicitRadiation(b,radiation,b.stream.get());
+        if(!b.fault.check(cudaGetLastError(),"add implicit window radiation"))return b.failure(error);
+    }
+    if(!b.fault.check(cudaGraphLaunch(cache.executable,b.stream.get()),"submit implicit material window"))return b.failure(error);
     return true;
 }
 }
@@ -262,7 +277,7 @@ bool runImplicitMaterialSolve(MaterialBackend& b,const IntervalRadiationDeviceVi
         error="implicit material window radiation extent mismatch";return false;
     }
     if(radiation.faces&&radiation.producerStream!=b.stream.get())acceptImplicitWindowExecution(b,radiation.producerStream);
-    return enqueueImplicitContinuation(b,radiation.energy,error);
+    return enqueueImplicitContinuation(b,radiation.faces?radiation.energy:nullptr,error);
 }
 
 MechanicalInput mechanicalInput(MaterialBackend& b){

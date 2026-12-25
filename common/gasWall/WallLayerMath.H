@@ -1,89 +1,25 @@
 #pragma once
-#include "WallModelTypes.H"
+#include "WallIntervalMobility.H"
 namespace ugkwp { namespace gaswall { namespace detail {
 
 template<class R> UGKWP_GAS_HD inline R centeredDerivative(R left,R center,R right,R hLeft,R hRight){
     return hRight*(center-left)/(hLeft*(hLeft+hRight))+hLeft*(right-center)/(hRight*(hLeft+hRight));
 }
 
-
-
-
-template<class R> UGKWP_GAS_HD inline R transportConductance(R a,R b){
-    if(a==b)return a;
-    if(a==0||b==0)return R(0);
-    const R sign=a<0&&b<0?R(-1):R(1);
-    a*=sign;b*=sign;
-    if(!(a>0&&b>0))return std::numeric_limits<R>::quiet_NaN();
-    const R low=min(a,b),high=max(a,b),difference=high-low;
-    const bool ratioOverflows=low<R(1)&&difference>std::numeric_limits<R>::max()*low;
-    const R logarithm=ratioOverflows?(::log(high)-::log(low)): ::log1p(difference/low);
-    return sign*difference/logarithm;
-}
-
-
-
-template<class R> UGKWP_GAS_HD inline R thermalWorkVelocityWeight(R muA,R muB,R bA,R bB){
-    if(!(muA>0&&muB>0&&bA>0&&bB>0))return R(.5);
-
-
-    const bool reversed=muB<muA;
-    if(reversed){R swap=muA;muA=muB;muB=swap;swap=bA;bA=bB;bB=swap;}
-    const R difference=muB-muA;
-    if(difference==0)return R(.5);
-    const bool wide=muA<R(1)&&difference>std::numeric_limits<R>::max()*muA;
-    const R logarithm=wide?(::log(muB)-::log(muA)): ::log1p(difference/muA);
-    const R g=R(.2886751345948128822545743902509787),t[2]={R(.5)-g,R(.5)+g};
-    R weights[2],logWeights[2];bool useLogs=wide;
-    for(int j=0;j<2;++j){
-        if(wide){
-            const R logMu=::log(muA)+t[j]*logarithm,mu=::exp(logMu);
-
-
-            const R logPosition=logMu-::log(muB)+::log1p(-muA/mu)-::log1p(-muA/muB);
-            const R position=::exp(logPosition);
-            const R left=::log(bA)+::log1p(-position),right=::log(bB)+logPosition;
-            const R largest=max(left,right);
-            const R logB=largest+::log(::exp(left-largest)+::exp(right-largest));
-            logWeights[j]=logMu-logB;
-        }else{
-            const R relative=::expm1(t[j]*logarithm);
-            const R position=muA*relative/difference,mu=muA*(R(1)+relative);
-            const R b=(R(1)-position)*bA+position*bB;
-            weights[j]=mu/b;
-            if(!(weights[j]>0&&weights[j]<=std::numeric_limits<R>::max())){
-                logWeights[j]=::log(mu)-::log(b);useLogs=true;}
-        }
-    }
-    if(useLogs){
-        if(!wide)for(int j=0;j<2;++j)
-            if(weights[j]>0&&weights[j]<=std::numeric_limits<R>::max())logWeights[j]=::log(weights[j]);
-        const R largest=max(logWeights[0],logWeights[1]);
-        for(int j=0;j<2;++j)weights[j]=::exp(logWeights[j]-largest);}
-    else {const R largest=max(weights[0],weights[1]);
-        for(int j=0;j<2;++j)weights[j]/=largest;}
-    const R result=(weights[0]*t[0]+weights[1]*t[1])/(weights[0]+weights[1]);
-    return reversed?R(1)-result:result;
-}
-
-
-
-
-
 template<class R> UGKWP_GAS_HD inline R powerValue(R a,R b,R ya,R yb,R y){
     if(!(a>0&&b>0&&ya>0))return a+(b-a)*(y-ya)/(yb-ya);
-    const R exponent=::log(b/a)/::log(yb/ya);
-    return a*::exp(exponent*::log(y/ya));
+    const R exponent=std::log(b/a)/std::log(yb/ya);
+    return a*std::exp(exponent*std::log(y/ya));
 }
 template<class R> UGKWP_GAS_HD inline R powerGradient(R a,R b,R ya,R yb,R y){
     if(!(a>0&&b>0&&ya>0))return (b-a)/(yb-ya);
-    const R exponent=::log(b/a)/::log(yb/ya);
+    const R exponent=std::log(b/a)/std::log(yb/ya);
     return exponent*powerValue(a,b,ya,yb,y)/y;
 }
 template<class R> UGKWP_GAS_HD inline R powerIntegral(R a,R b,R ya,R yb,R lo,R hi){
-    const R exponent=::log(b/a)/::log(yb/ya),e=exponent+R(1);
-    const R value=powerValue(a,b,ya,yb,lo),logarithm=::log(hi/lo);
-    return value*lo*(e==R(0)?logarithm:(::expm1(e*logarithm)/e));
+    const R exponent=std::log(b/a)/std::log(yb/ya),e=exponent+R(1);
+    const R value=powerValue(a,b,ya,yb,lo),logarithm=std::log(hi/lo);
+    return value*lo*(e==R(0)?logarithm:(std::expm1(e*logarithm)/e));
 }
 template<class R> UGKWP_GAS_HD inline R omegaSquareAverage(R a,R b,R c,R ya,R yb,R yc){
     const R lo=(ya+yb)/R(2),hi=(yb+yc)/R(2);
@@ -132,65 +68,25 @@ template<class R> UGKWP_GAS_HD inline R omegaDestructionFit(R y,R faceLeft,R fac
 template<class R> UGKWP_GAS_HD inline R nearWallKShape(R y,R y1,R ell,R p,R advection){
     if(y<=0)return R(0);
     R shape;
-    if(ell<=0)shape=::pow(y/y1,p);
+    if(ell<=0)shape=std::pow(y/y1,p);
     else {const R exponent=R(2)*p-R(1);
-        const R numerator=-::expm1(-exponent*::log1p(y/ell));
-        const R denominator=-::expm1(-exponent*::log1p(y1/ell));
-        shape=::pow((y+ell)/(y1+ell),p)*numerator/denominator;}
-    return shape*::exp(advection*(y-y1));
+        const R numerator=-std::expm1(-exponent*std::log1p(y/ell));
+        const R denominator=-std::expm1(-exponent*std::log1p(y1/ell));
+        shape=std::pow((y+ell)/(y1+ell),p)*numerator/denominator;}
+    return shape*std::exp(advection*(y-y1));
 }
 template<class R> UGKWP_GAS_HD inline R nearWallKDerivative(R y,R y1,R ell,R p,R advection){
     const R shape=nearWallKShape(y,y1,ell,p,advection);
     if(ell<=0)return shape*(p/y+advection);
     const R exponent=R(2)*p-R(1);
-    const R correction=exponent/((y+ell)*::expm1(exponent*::log1p(y/ell)));
+    const R correction=exponent/((y+ell)*std::expm1(exponent*std::log1p(y/ell)));
     return shape*(p/(y+ell)+correction+advection);
 }
 template<class R> UGKWP_GAS_HD inline R nearWallKDerivativeAtWall(R y1,R ell,R p,R advection){
     if(ell<=0)return R(0);
-    const R exponent=R(2)*p-R(1),denominator=-::expm1(-exponent*::log1p(y1/ell));
-    return exponent/ell*::pow(ell/(y1+ell),p)/denominator*::exp(-advection*y1);
+    const R exponent=R(2)*p-R(1),denominator=-std::expm1(-exponent*std::log1p(y1/ell));
+    return exponent/ell*std::pow(ell/(y1+ell),p)/denominator*std::exp(-advection*y1);
 }
 
 
-template<class R> UGKWP_GAS_HD inline R logSlopeRemainder(R x){
-    if(::fabs(x)<=R(0.125)){
-      R q=R(1)/R(19);
-
-      q=R(1)/R(18)-x*q;
-      q=R(1)/R(17)-x*q;
-      q=R(1)/R(16)-x*q;
-      q=R(1)/R(15)-x*q;
-      q=R(1)/R(14)-x*q;
-      q=R(1)/R(13)-x*q;
-      q=R(1)/R(12)-x*q;
-      q=R(1)/R(11)-x*q;
-      q=R(1)/R(10)-x*q;
-      q=R(1)/R(9)-x*q;
-      q=R(1)/R(8)-x*q;
-      q=R(1)/R(7)-x*q;
-      q=R(1)/R(6)-x*q;
-      q=R(1)/R(5)-x*q;
-      q=R(1)/R(4)-x*q;
-      q=R(1)/R(3)-x*q;
-      q=R(1)/R(2)-x*q;
-      return q;
-    }
-    return (R(1)-::log1p(x)/x)/x;
-}
-
-
-
-template<class R> UGKWP_GAS_HD inline R logShearDerivative(R left,R center,R right,R hLeft,R hRight,R y){
-    if(y>hLeft){
-      const R qLeft=logSlopeRemainder(-hLeft/y);
-      const R qRight=logSlopeRemainder(hRight/y);
-
-
-      const R spacing=max(hLeft,hRight),a=hLeft/spacing,b=hRight/spacing;
-      const R weight=b*qRight/(a*qLeft+b*qRight);
-      return weight*(center-left)/hLeft+(R(1)-weight)*(right-center)/hRight;
-    }
-    return centeredDerivative(left,center,right,hLeft,hRight);
-}
 }}}

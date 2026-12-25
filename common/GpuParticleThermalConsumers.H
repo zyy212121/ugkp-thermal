@@ -1,5 +1,6 @@
 #pragma once
 #include "GpuParticleThermalCarry.H"
+#include "operators/ParticleExchangeHeat.H"
 
 #if defined(__CUDACC__)
 #define UGKWP_THERMAL_CONSUMER_HD __host__ __device__
@@ -14,8 +15,44 @@ struct ParticleWallThermalPublication
     GpuReal wallEnergy;
 };
 
+template<class Storage,class Caloric>
+UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishParticleWallEnergy
+(
+    ParticleThermalCarry<Storage>& state, GpuReal specificHeat, GpuReal parcelMass,
+    Storage minimumTemperature, Storage maximumTemperature, const Caloric& caloric
+)
+{
+    if (!(parcelMass>=0) || !finiteThermalCarry(parcelMass)) return {false,0};
+    auto candidate=state;
+    const auto publication=publishParticleThermalHeat(candidate,specificHeat,
+        minimumTemperature,maximumTemperature,caloric);
+    const GpuReal wallEnergy=-parcelMass*publication.acceptedSpecificHeat;
+    if (!publication.valid || !finiteThermalCarry(wallEnergy)) return {false,0};
+    state=candidate;
+    return {true,wallEnergy};
+}
 
-
+template<class Storage,class Caloric>
+UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishGapThermalHeat
+(
+    ParticleThermalCarry<Storage>& state, GpuReal wallTemperature, GpuReal physicalMass,
+    GpuReal parcelMass, GpuReal conductanceIntegral,
+    Storage minimumTemperature, Storage maximumTemperature, const Caloric& caloric
+)
+{
+    if (!(physicalMass>0 && wallTemperature>0 && conductanceIntegral>=0)
+        || !finiteThermalCarry(physicalMass) || !finiteThermalCarry(wallTemperature)
+        || !finiteThermalCarry(conductanceIntegral)) return {false,0};
+    const GpuReal oldT=effectiveParticleTemperature(state,caloric);
+    const GpuReal span=wallTemperature-oldT;
+    if (span==0 || conductanceIntegral==0) return {true,0};
+    const GpuReal equilibrium=caloric.enthalpyIncrement(oldT,span);
+    const GpuReal cp=equilibrium/span;
+    if (!(cp>0) || !finiteThermalCarry(cp)) return {false,0};
+    return publishParticleWallEnergy(state,relaxedSpecificEnthalpy(
+        equilibrium,conductanceIntegral,physicalMass,cp),parcelMass,
+        minimumTemperature,maximumTemperature,caloric);
+}
 
 template<class Storage, class Caloric>
 UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishFiniteWallThermalHeat
@@ -65,13 +102,8 @@ UGKWP_THERMAL_CONSUMER_HD inline ParticleWallThermalPublication publishFiniteWal
             : (conductanceIntegral/physicalMass)*(delta-solvedDelta);
     }
 
-    auto candidate=state;
-    const auto publication=publishParticleThermalHeatImpl<true>
-        (candidate,proposedSpecificHeat,minimumTemperature,maximumTemperature,caloric);
-    const GpuReal wallEnergy=-parcelMass*publication.acceptedSpecificHeat;
-    if(!publication.valid||!finiteThermalCarry(wallEnergy))return {false,0.f};
-    state=candidate;
-    return {true,wallEnergy};
+    return publishParticleWallEnergy(state,proposedSpecificHeat,parcelMass,
+        minimumTemperature,maximumTemperature,caloric);
 }
 
 template<class Storage, class Caloric>
@@ -96,7 +128,6 @@ UGKWP_THERMAL_CONSUMER_HD inline ParticleThermalPublication publishAffineRadiati
         return {false, false, 0.0f};
 
     const GpuReal proposedSpecificHeat = caloric.enthalpyIncrement(oldTemperature, temperatureIncrement);
-
 
     if (scale >= 0.0f && scale <= 1.0f
         && proposedTemperature >= GpuReal(minimumTemperature)

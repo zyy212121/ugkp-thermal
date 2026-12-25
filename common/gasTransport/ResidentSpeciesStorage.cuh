@@ -1,4 +1,5 @@
 #pragma once
+#include "GasModelCast.H"
 
 
 #include <limits>
@@ -30,8 +31,8 @@ int releaseSharedGasPointer(T*& pointer)
         if(error!=cudaSuccess){setLastError("free shared gas storage",error);return 1;}pointer=nullptr;}
     return 0;
 }
-template<class Real,int Ns>
-int releaseSharedGasSpecies(ugkwp::GasSpeciesState<Real,Ns>& state)
+template<class Real,int Ns,class TableReal>
+int releaseSharedGasSpecies(ugkwp::GasSpeciesState<Real,Ns,TableReal>& state)
 {
     int result=0;
 #define RELEASE_SHARED(Name) result|=releaseSharedGasPointer(state.Name)
@@ -47,7 +48,7 @@ int releaseSharedGasSpecies(ugkwp::GasSpeciesState<Real,Ns>& state)
     RELEASE_SHARED(mechanism.reactants); RELEASE_SHARED(mechanism.products);
     RELEASE_SHARED(mechanism.efficiencies); RELEASE_SHARED(mechanism.stoichiometricBasis);
 #undef RELEASE_SHARED
-    if(!result)state=ugkwp::GasSpeciesState<Real,Ns>{};
+    if(!result)state=ugkwp::GasSpeciesState<Real,Ns,TableReal>{};
     return result;
 }
 template<class T>
@@ -58,13 +59,18 @@ int allocateSharedGasZero(T*& pointer,std::size_t count)
     { setLastErrorText("failed to initialize shared gas storage"); return 1; }
     return 0;
 }
-template<class T>
-int uploadSharedGasTable(const T*& pointer,const T* source,std::size_t count)
+template<class T,class Source>
+int uploadSharedGasTable(const T*& pointer,const Source* source,std::size_t count)
 {
     T* allocation=nullptr;
     const int rc=allocate(allocation,count,"allocate immutable gas model table");
     pointer=allocation;
-    return rc?rc:copyToDevice(allocation,source,count,"upload immutable gas model table");
+    if(rc)return rc;
+    if constexpr(std::is_same_v<T,Source>)
+        return copyToDevice(allocation,source,count,"upload immutable gas model table");
+    std::vector<T> staged(count);
+    for(std::size_t i=0;i<count;++i)staged[i]=ugkwp::castGasModel<T>(source[i]);
+    return copyToDevice(allocation,staged.data(),count,"upload immutable gas model table");
 }
 inline int syncSharedGasSpecies(DeviceState* state)
 {

@@ -15,7 +15,9 @@ namespace ugkp { namespace gpu {
 
 struct ParticleRadiationResponseView {
     bool enabled=false;int capacity=0;
-    const int *count=nullptr,*cell=nullptr,*status=nullptr,*cellOffsets=nullptr;
+    const int *count=nullptr,*cell=nullptr;
+    const unsigned char* status=nullptr;
+    const int* cellOffsets=nullptr;
     const unsigned char* wallState=nullptr;
     const GpuReal *mass=nullptr,*temperature=nullptr;
     RadiationReal minimumTemperature=0,maximumTemperature=0;

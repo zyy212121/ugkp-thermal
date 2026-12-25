@@ -7,54 +7,49 @@ namespace ugkwp {
 #define UGKP_CALORIC_RESPONSE_HD
 #endif
 struct ParticleHeatSegment {
-    double lower=-1.7976931348623157e308,upper=1.7976931348623157e308,curvature=0.;
+    GpuReal lower=-GPU_REAL_MAX,upper=GPU_REAL_MAX,curvature=GPU_R(0);
 };
 struct ParticleCaloricHeatResponse {
     ParticleCaloric law;
-    double initialTemperature,fraction,minimumTemperature,maximumTemperature;
+    GpuReal initialTemperature,fraction,minimumTemperature,maximumTemperature;
 
-
-
-
-    UGKP_CALORIC_RESPONSE_HD ParticleHeatSegment segment(double gasTemperature)const noexcept {
+    UGKP_CALORIC_RESPONSE_HD ParticleHeatSegment segment(GpuReal gasTemperature)const noexcept {
         ParticleHeatSegment out;
-        if(fraction==0.)return out;
-        if(!(fraction>0.)||!std::isfinite(fraction)){
+        if(fraction==GPU_R(0))return out;
+        if(!(fraction>GPU_R(0))||!std::isfinite(fraction)){
             out.lower=out.upper=gasTemperature;return out;
         }
-        const double delta=fraction*(gasTemperature-initialTemperature);
+        const GpuReal delta=fraction*(gasTemperature-initialTemperature);
         const bool active=delta>minimumTemperature-initialTemperature
             &&delta<maximumTemperature-initialTemperature;
-        const double endpoint=initialTemperature+delta;
-        if(active&&endpoint>2327.&&endpoint<4000.
+        const GpuReal endpoint=initialTemperature+delta;
+        if(active&&endpoint>ParticleCaloric::liquidMin&&endpoint<ParticleCaloric::liquidMax
             &&endpoint>law.liquidus())
-            out.curvature=(0.0031/0.101961276)*fraction*fraction;
-        const double cuts[6]={minimumTemperature,maximumTemperature,2327.,4000.,
+            out.curvature=ParticleCaloric::liquidSlope*fraction*fraction;
+        const GpuReal cuts[6]={minimumTemperature,maximumTemperature,ParticleCaloric::liquidMin,ParticleCaloric::liquidMax,
             law.solidus(),law.liquidus()};
         for(int k=0;k<6;++k){
 
             if(k>=2&&!active)continue;
-            const double offset=(cuts[k]-initialTemperature)/fraction;
-            const double cut=initialTemperature+offset;
+            const GpuReal offset=(cuts[k]-initialTemperature)/fraction;
+            const GpuReal cut=initialTemperature+offset;
             if(!std::isfinite(cut))continue;
-            const double margin=16.*2.2204460492503131e-16
-                *(::fabs(initialTemperature)+::fabs(offset)+::fabs(gasTemperature)+1.);
-            if(gasTemperature<cut)out.upper=::fmin(out.upper,cut-margin);
-            else out.lower=::fmax(out.lower,cut+margin);
+            const GpuReal margin=GPU_R(16)*GPU_REAL_EPSILON
+                *(std::fabs(initialTemperature)+std::fabs(offset)+std::fabs(gasTemperature)+GPU_R(1));
+            if(gasTemperature<cut)out.upper=std::fmin(out.upper,cut-margin);
+            else out.lower=std::fmax(out.lower,cut+margin);
         }
         return out;
     }
 
-
-
-    UGKP_CALORIC_RESPONSE_HD void operator()(double gasTemperature,
-        double& specificHeat,double& derivative)const noexcept {
-        const double rawDelta=fraction*(gasTemperature-initialTemperature);
-        const double lower=minimumTemperature-initialTemperature;
-        const double upper=maximumTemperature-initialTemperature;
-        const double delta=rawDelta<lower?lower:(rawDelta>upper?upper:rawDelta);
+    UGKP_CALORIC_RESPONSE_HD void operator()(GpuReal gasTemperature,
+        GpuReal& specificHeat,GpuReal& derivative)const noexcept {
+        const GpuReal rawDelta=fraction*(gasTemperature-initialTemperature);
+        const GpuReal lower=minimumTemperature-initialTemperature;
+        const GpuReal upper=maximumTemperature-initialTemperature;
+        const GpuReal delta=rawDelta<lower?lower:(rawDelta>upper?upper:rawDelta);
         specificHeat=law.enthalpyIncrement(initialTemperature,delta);
-        derivative=rawDelta<lower || rawDelta>upper?0.:
+        derivative=rawDelta<lower || rawDelta>upper?GPU_R(0):
             fraction*law.enthalpyDerivative(initialTemperature+delta);
     }
 };

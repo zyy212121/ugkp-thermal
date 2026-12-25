@@ -1,13 +1,12 @@
 #pragma once
 #include "ParticleGeometryApi.H"
+#include "../ParticleSplitDirectory.cuh"
 namespace {
 __global__ void invalidateParticleGeometryDirectory(DeviceState* sp,bool planesChanged=false){
     if(threadIdx.x||blockIdx.x)return;
     if(planesChanged) sp->reception.donorBounds=nullptr;
-    sp->preBaseDirectoryReady=0;sp->splitPreDirectoryActive=0;
-    sp->csrTasksReady=0;sp->csrPreparedDirectoryKind=-1;
+    sp->preBaseDirectoryReady=0;resetParticleSplitDirectory(*sp);
 }
-
 
 
 #include "GpuParticleRelocation.cuh"
@@ -21,6 +20,11 @@ int refreshParticleGeometryMoments(DeviceState* s){
     if(!code)s->particleGeometryDirty=false;
     return code;
 }
+template<class Scalar> __device__ inline GpuGeometry trackingMetric(
+    const Scalar* field,const GpuGeometry* tracking,int face) {
+    if constexpr(std::is_same_v<Scalar,GpuGeometry>)return field[face];
+    return tracking[face];
+}
 __global__ void refreshParticleTrackingGeometryKernel(DeviceState* sp,
     ugkp::thermal::ParticleTrackingBoundaryView boundary) {
     DeviceState& s=*sp;
@@ -30,7 +34,9 @@ __global__ void refreshParticleTrackingGeometryKernel(DeviceState* sp,
     for(int p=begin;p<end;++p) {
         const int f=s.cellFaceId[p];
         const auto plane=ugkp::thermal::particleTrackingPlane(c,s.faceOwner[f],
-            s.Sfx[f],s.Sfy[f],s.Sfz[f],s.magSf[f],s.faceCx[f],s.faceCy[f],s.faceCz[f],GpuReal(OfSmall));
+            trackingMetric(s.Sfx,s.trackingSfx,f),trackingMetric(s.Sfy,s.trackingSfy,f),
+            trackingMetric(s.Sfz,s.trackingSfz,f),trackingMetric(s.magSf,s.trackingMagSf,f),
+            s.faceCx[f],s.faceCy[f],s.faceCz[f],GpuGeometry(OfSmall));
         s.planeNx[p]=plane.x;s.planeNy[p]=plane.y;s.planeNz[p]=plane.z;s.planeD[p]=plane.d;
         const bool internal=f<s.nInternalFaces;
         const int kind=internal?0:boundary.kind[f];
@@ -69,9 +75,24 @@ namespace ugkp { namespace thermal {
 int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryView& boundary,cudaStream_t stream) {
     auto* s=asState(owner);
     if(validateState(s,"refresh resident particle tracking geometry"))return 1;
+    if constexpr(!std::is_same_v<GpuReal,GpuGeometry>){
+        if(s->nFaces&&(!s->trackingSfx||!s->trackingSfy||!s->trackingSfz||!s->trackingMagSf)){
+            setLastErrorText("particle face geometry is unavailable");return 1;
+        }
+    }
     if(boundary.nFaces!=s->nFaces || (s->nFaces>s->nInternalFaces
        && (!boundary.kind||!boundary.restitution||!boundary.tangential))) {
         setLastErrorText("particle tracking requires matching resident boundary topology/coefficients");return 1;
+    }
+    if(s->nBoundarySources&&s->boundaryInjection.offsets&&(boundary.nPoints||boundary.points)){
+        if(!boundary.points||boundary.nPoints!=s->boundaryInjection.pointCount){
+            setLastErrorText("moving injection requires the original point topology");return 1;
+        }
+        const int threads=s->fixedFaceBlockThreads;
+        buildBoundaryInjectionKernel<true><<<(s->nBoundarySources+threads-1)/threads,threads,0,stream>>>(
+            s->deviceState,boundary.points);
+        const auto error=cudaGetLastError();
+        if(error!=cudaSuccess){setLastError("refresh moving injection polygons",error);return 1;}
     }
     if(s->nCells) {
         refreshParticleTrackingGeometryKernel<<<(s->nCells+s->fixedCellBlockThreads-1)/s->fixedCellBlockThreads,s->fixedCellBlockThreads,0,stream>>>(s->deviceState,boundary);
@@ -82,7 +103,7 @@ int refreshParticleTrackingGeometry(void* owner,const ParticleTrackingBoundaryVi
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
     s->reception.donorBounds=nullptr;
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 int relocateMobileParticles(void* owner,cudaStream_t stream) {
@@ -96,7 +117,7 @@ int relocateMobileParticles(void* owner,cudaStream_t stream) {
     invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState);
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 int mapAttachedParticles(void* owner,const ParticleSurfaceGeometry& previous,
@@ -117,7 +138,7 @@ int mapAttachedParticles(void* owner,const ParticleSurfaceGeometry& previous,
     invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(s->deviceState);
     const auto invalidated=cudaGetLastError();
     if(invalidated!=cudaSuccess){setLastError("invalidate moved particle directory",invalidated);return 1;}
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;s->particleGeometryDirty=true;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);s->particleGeometryDirty=true;
     return 0;
 }
 gpu::ExecutionGraphNode appendParticleGeometryMoments(void* owner,gpu::ExecutionGraph graph,
@@ -128,8 +149,7 @@ gpu::ExecutionGraphNode appendParticleGeometryMoments(void* owner,gpu::Execution
     const DeviceState saved=*state;
     try{
         state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
-        state->preBaseDirectoryReady=0;state->splitPreDirectoryActive=0;
-        state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
+        state->preBaseDirectoryReady=0;resetParticleSplitDirectory(*state);
         const auto node=appendRecorded(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},stream,[&]{
             invalidateParticleGeometryDirectory<<<1,1,0,stream>>>(state->deviceState);
             if(state->particleCapacity>0)relocateMobileParticleCellsKernel<<<state->particleWorkGrid,state->particleBlockThreads,0,stream>>>(state->deviceState);

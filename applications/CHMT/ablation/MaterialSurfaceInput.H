@@ -27,8 +27,15 @@ CHMT_HD inline void setMaterialSurfaceGasGeometry(SurfacePhysicsInput& in,Real a
     in.gasNormal=-gasAreaVector/gasArea;in.gasDistance=gasDistance;in.dt=dt;
     in.baseVelocity=baseVelocity;
 }
-CHMT_HD inline void setMaterialSurfaceSolidGeometry(SurfacePhysicsInput& in,Real distance,Vec3 areaVector){
-    const Real area=mag(areaVector);
-    in.solidDistance=distance;in.solidArea=area;in.solidNormal=areaVector/area;
+CHMT_HD inline void setMaterialSurfaceSolidGeometry(SurfacePhysicsInput& in,Real distance,int cell,int face,
+    const Vec3* areas,const int* offsets,const int* faces,const BoundaryKind* kinds,bool poreOutflow){
+    const Real area=mag(areas[face]);
+    in.solidDistance=distance;in.solidArea=area;in.solidNormal=areas[face]/area;
+    in.poreBoundaryArea=in.solidArea;
+    if(!poreOutflow||!in.ablating||in.useAcceptedFlux)return;
+    for(int i=offsets[cell];i<offsets[cell+1];++i){
+        const int other=faces[i];
+        if(other!=face&&kinds[other]==BoundaryKind::Interface)in.poreBoundaryArea+=PhysicalReal(mag(areas[other]));
+    }
 }
 }

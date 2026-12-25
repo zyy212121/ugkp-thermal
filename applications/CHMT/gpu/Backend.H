@@ -2,6 +2,7 @@
 #define CHMT_GPU_BACKEND_H
 #include "../../../common/gpu/RadiationResidentView.H"
 #include "core/HostState.H"
+#include "../../../common/gasNumerics/TransportStability.H"
 #include "../../../common/gpu/ParticleRadiationResponse.H"
 #include "../../../common/DiagnosticsHost.H"
 #include "coupling/IntervalContracts.H"
@@ -19,7 +20,10 @@ struct MaterialBackend;
 class CoupledHistoryArchive;
 struct GasExecutionOptions {int fluxScheme=1,reconstruction=0,limiter=0,timeIntegrator=1,turbulenceModel=0;
     int courantUpdateInterval=1;double maximumTimeStepGrowth=1.05;
-    bool adjustTimeStep=true;double fixedDeltaT=0;};
+    bool adjustTimeStep=true;double fixedDeltaT=0;
+    ugkwp::transport::Policy transport;
+};
+bool readSstOutflowCounts(Backend&,unsigned long long (&)[2],std::string&);
 Backend* createBackend(const ModelConfig&,const ugkwp::GasModelConfiguration&,
     const ugkwp::GasMechanismConfiguration&,const GasExecutionOptions&,const HostState&,std::string&);
 void destroyBackend(Backend*) noexcept;
@@ -32,7 +36,6 @@ struct GasMicroReport {
 };
 bool beginGasWindow(Backend&,const WallProgram&,std::string&);
 bool advanceGasMicrostep(Backend&,Real,GasMicroReport&,std::string&);
-
 
 struct GasWindowProgress;
 struct GasWindowDeviceView {const GasWindowProgress* progress=nullptr;void* producerStream=nullptr;};
@@ -62,12 +65,12 @@ bool publishAcceptedState(Backend&,HostState&,std::string&);
 bool commitGasWindow(Backend&,HostState&,std::string&,bool preservePublishedEndpoint=false);
 bool acceptCoupledWindow(Backend&,HostState&,const MaterialWindowCommit&,Real nextDt,std::string&);
 bool downloadState(const Backend&,HostState&,std::string&);
-struct ParticleRadiationState {ugkp::gpu::RadiationParticleDeviceView resident{};std::vector<Real> mass,temperature,diameter,occupiedArea;ugkp::gpu::ParticleRadiationResponseView response{};};
+struct ParticleRadiationState {ugkp::gpu::RadiationParticleDeviceView resident{};std::vector<EnergyReal> mass,temperature,diameter,occupiedArea;ugkp::gpu::ParticleRadiationResponseView response{};};
 bool downloadRadiationState(Backend&,ParticleRadiationState&,std::string&);
 bool borrowRadiationState(Backend&,ParticleRadiationState&,std::string&);
 bool applyResidentRadiationEnergy(Backend&,const ugkp::gpu::RadiationMaterialDeviceView&,ugkp::gpu::RadiationAcceptedEnergyDeviceView&,HostState&,std::string&);
-bool applyRadiationEnergy(Backend&,const std::vector<Real>&,std::vector<Real>&,HostState&,std::string&);
-void setWindowRadiationEnergy(Backend&,const std::vector<Real>&);
+bool applyRadiationEnergy(Backend&,const std::vector<EnergyReal>&,std::vector<EnergyReal>&,HostState&,std::string&);
+void setWindowRadiationEnergy(Backend&,const std::vector<EnergyReal>&);
 bool setWindowRadiationEnergy(Backend&,const ugkp::gpu::RadiationMaterialDeviceView&,std::string&);
 
 }

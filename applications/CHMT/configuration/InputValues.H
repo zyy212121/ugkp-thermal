@@ -21,6 +21,9 @@ namespace chmt { namespace io {
         inline PhysicalReal readPhysical(const Foam::dictionary& d,const char* key,PhysicalReal fallback) {
             return d.found(key)?readPhysical(d,key):fallback;
         }
+        template<class Scalar> inline Scalar readConfiguredNumber(const Foam::dictionary& d,const char* key,Scalar fallback) {
+            return d.found(key)?Scalar(readNumber(d,key)):fallback;
+        }
         inline std::string text(const Foam::dictionary& d, const char* key) {
             Foam::token value(d.lookup(key));
             require(value.isWord() || value.isString(), std::string("expected word or quoted string for ")+key);
@@ -41,24 +44,26 @@ namespace chmt { namespace io {
             return out;
         }
         inline PhysicalVec3 readPhysicalVector(const Foam::dictionary& d,const char* key,PhysicalVec3 fallback={}) {
-            return readVector(d,key,fallback);
+            if(!d.found(key))return fallback;
+            const Foam::vector v=d.lookup<Foam::vector>(key);
+            return {PhysicalReal(v.x()),PhysicalReal(v.y()),PhysicalReal(v.z())};
         }
-        inline std::vector<Real> scalars(const Foam::dictionary& d, const char* key) {
+        template<class Scalar=Real> inline std::vector<Scalar> scalars(const Foam::dictionary& d, const char* key) {
             const Foam::scalarList v(d.lookup(key));
-            std::vector<Real> out(v.begin(), v.end());
+            std::vector<Scalar> out(v.begin(), v.end());
             return out;
         }
-        template<int N> inline void array(const Foam::dictionary& d, const char* key, Real (&out)[N],
+        template<class Scalar,int N> inline void array(const Foam::dictionary& d, const char* key, Scalar (&out)[N],
             bool optional = false) {
             if (optional && !d.found(key)) {
                 return;
             }
             const auto values = scalars(d, key);
-            for(int i=0;i<N;++i)out[i]=values.at(i);
+            for(int i=0;i<N;++i)out[i]=Scalar(values.at(i));
         }
-        template<int N> inline void elements(const Foam::dictionary& d, Real (&out)[N], int count) {
+        template<class Scalar,int N> inline void elements(const Foam::dictionary& d, Scalar (&out)[N], int count) {
             const auto values = scalars(d, "element");
-            for(int i=0;i<N&&i<count;++i)out[i]=values.at(i);
+            for(int i=0;i<N&&i<count;++i)out[i]=Scalar(values.at(i));
         }
 }}
 #endif

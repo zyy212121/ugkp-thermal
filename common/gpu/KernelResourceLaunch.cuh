@@ -4,20 +4,8 @@
 #include <algorithm>
 #include <climits>
 #include <cstddef>
-#include <vector>
+#include "KernelResources.cuh"
 namespace ugkp { namespace gpu {
-struct KernelResources {int multiprocessors=0,blocksPerMultiprocessor=0;};
-template<class Kernel>
-cudaError_t kernelResources(Kernel kernel,int blockThreads,std::size_t dynamicSharedBytes,KernelResources& result){
-    int device=0;auto error=cudaGetDevice(&device);if(error!=cudaSuccess)return error;
-    struct Entry {int device,threads;std::size_t shared;Kernel kernel;KernelResources resources;};
-    static thread_local std::vector<Entry> cache;
-    for(const auto& e:cache)if(e.device==device&&e.threads==blockThreads&&e.shared==dynamicSharedBytes&&e.kernel==kernel){result=e.resources;return cudaSuccess;}
-    KernelResources resources;
-    error=cudaDeviceGetAttribute(&resources.multiprocessors,cudaDevAttrMultiProcessorCount,device);if(error!=cudaSuccess)return error;
-    error=cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resources.blocksPerMultiprocessor,kernel,blockThreads,dynamicSharedBytes);if(error!=cudaSuccess)return error;
-    cache.push_back({device,blockThreads,dynamicSharedBytes,kernel,resources});result=resources;return cudaSuccess;
-}
 struct KernelGridBuckets {int count=0;int blocks[32]{};};
 template<class Kernel>
 cudaError_t kernelGridBuckets(Kernel kernel,int blockThreads,std::size_t dynamicSharedBytes,

@@ -3,6 +3,7 @@
 #include "OSspecific.H"
 #include "Switch.H"
 #include "Time.H"
+#include "gasNumerics/SstModel.H"
 
 namespace ugkp { namespace solverControls {
 
@@ -20,10 +21,8 @@ inline Foam::word rasModel(const Foam::dictionary& ras,const Foam::word& fallbac
     return fallback.empty() ? Foam::word(ras.lookup("model")) : ras.lookupOrDefault<Foam::word>("model",fallback);
 }
 
-struct FoamSstCoefficients {
-    Foam::scalar sigmaK1=0.85,sigmaK2=1.0,sigmaOmega1=0.5,sigmaOmega2=0.856;
-    Foam::scalar beta1=0.075,beta2=0.0828,betaStar=0.09,gamma1=5.0/9.0,gamma2=0.44;
-    Foam::scalar a1=0.31,productionLimit=10.0,minimumK=1e-12,minimumOmega=1e-6;
+struct FoamSstCoefficients : ugkwp::SstModelInput<double> {
+    Foam::scalar minimumK=1e-12,minimumOmega=1e-6;
 };
 
 template<class Coefficients>
@@ -42,6 +41,7 @@ inline void readSstCoefficients(const Foam::dictionary& input,Coefficients& sst)
     read("gamma1",sst.gamma1);
     read("gamma2",sst.gamma2);
     read("a1",sst.a1);
+    read("b1",sst.b1);
     read("c1",sst.productionLimit);
     read("kMin",sst.minimumK);
     read("omegaMin",sst.minimumOmega);

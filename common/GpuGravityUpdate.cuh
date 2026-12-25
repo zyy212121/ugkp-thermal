@@ -35,8 +35,8 @@ __device__ __forceinline__ void applyGasGravityCell
     if constexpr (std::is_same<Energy,GPU_OPERATOR_REAL>::value)
     {
         const GPU_OPERATOR_REAL g2=sqr3(gx,gy,gz);
-        const GPU_OPERATOR_REAL work=dt*(mx*gx+my*gy+mz*gz);
-        updatedEnergy=energy+work+GPU_OPERATOR_R(0.5)*rho*dt*dt*g2;
+        const GPU_OPERATOR_REAL work=GPU_OPERATOR_REAL(dt)*(mx*gx+my*gy+mz*gz);
+        updatedEnergy=energy+work+GPU_OPERATOR_R(0.5)*rho*GPU_OPERATOR_REAL(dt)*GPU_OPERATOR_REAL(dt)*g2;
     }
     else
     {
@@ -44,9 +44,9 @@ __device__ __forceinline__ void applyGasGravityCell
     const Energy work=Energy(dt)*(Energy(mx)*Energy(gx)+Energy(my)*Energy(gy)+Energy(mz)*Energy(gz));
     updatedEnergy=energy+work+Energy(0.5)*Energy(rho)*Energy(dt)*Energy(dt)*g2;
     }
-    const GPU_OPERATOR_REAL updatedMx=mx+rho*gx*dt;
-    const GPU_OPERATOR_REAL updatedMy=my+rho*gy*dt;
-    const GPU_OPERATOR_REAL updatedMz=mz+rho*gz*dt;
+    const GPU_OPERATOR_REAL updatedMx=mx+rho*gx*GPU_OPERATOR_REAL(dt);
+    const GPU_OPERATOR_REAL updatedMy=my+rho*gy*GPU_OPERATOR_REAL(dt);
+    const GPU_OPERATOR_REAL updatedMz=mz+rho*gz*GPU_OPERATOR_REAL(dt);
     if constexpr (Diagnose)
     {
         const Energy results[]={updatedEnergy,Energy(updatedMx),Energy(updatedMy),Energy(updatedMz)};

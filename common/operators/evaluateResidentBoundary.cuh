@@ -1,12 +1,19 @@
 #pragma once
 
-template<class State> __device__ bool evaluateResidentBoundary(State& s,int f,GPU_OPERATOR_TIME time,
+template<bool RefreshComposition=true,class State> __device__ bool evaluateResidentBoundary(State& s,int f,GPU_OPERATOR_TIME time,
     bool* scheduledComponents=nullptr)
 {
     if constexpr (ugkp::boundary::Capability<State>::value) {
         const auto& program=s.gasBoundaryProgram;
         if(!program.faces||f>=program.count)return false;
         const auto& b=program.faces[f];
+        if constexpr(RefreshComposition && ugkwp::GasStateTraits<State>::speciesCount>0) {
+            constexpr int Ns=ugkwp::GasStateTraits<State>::speciesCount;
+            const int first=b.compositionFunction();
+            if(first>=0 && ugkwp::mixtureGasActive(s) &&
+                !ugkp::boundary::evaluateComposition<Ns>(program,first,time,f,s.nFaces,
+                    s.gasSpecies.boundaryMassFraction,s.diagnostics))return true;
+        }
         const bool total=b.pMode==2||b.tMode==2||b.uMode==4;
         bool varying=false;
         for(int c=0;c<ugkp::boundary::Components;++c)varying=varying||b.function[c]>=0;

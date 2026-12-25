@@ -1,5 +1,6 @@
 #pragma once
 #include "GasStateView.H"
+#include <type_traits>
 #include "GasCapabilities.H"
 
 namespace ugkwp
@@ -66,8 +67,14 @@ UGKWP_GAS_HD inline bool gasGeometryFaceFrame(const State& s,int f,Time dt,GasFa
     {
         (void)dt;
         if(f<0 || f>=s.nFaces || !s.gasGeometry.faceSweptVolume || !s.Sfx || !s.Sfy || !s.Sfz)return false;
+        using Geometry=std::remove_cv_t<std::remove_reference_t<decltype(s.Sfx[f])>>;
+        GasFaceFrame<Geometry> geometricFrame;
         const bool valid=makeGasFaceFrame(s.Sfx[f],s.Sfy[f],s.Sfz[f],
-            s.gasGeometry.faceSweptVolume[f],s.gasGeometry.interval,frame);
+            Geometry(s.gasGeometry.faceSweptVolume[f]),Geometry(s.gasGeometry.interval),geometricFrame);
+        frame.nx=Real(geometricFrame.nx);frame.ny=Real(geometricFrame.ny);frame.nz=Real(geometricFrame.nz);
+        frame.area=Real(geometricFrame.area);frame.wx=Real(geometricFrame.wx);
+        frame.wy=Real(geometricFrame.wy);frame.wz=Real(geometricFrame.wz);
+        frame.meshVolumeRate=Real(geometricFrame.meshVolumeRate);
         if(evaluated)*evaluated=true;
         return valid;
     }
@@ -82,7 +89,7 @@ UGKWP_GAS_HD inline bool gasGeometryCellVolumes(const State& s,int c,Time dt,Rea
         (void)dt;
         const auto& g=s.gasGeometry;
         if(c<0 || c>=s.nCells || !g.oldVolume || !g.newVolume)return false;
-        const Real oldValue=g.oldVolume[c],newValue=g.newVolume[c];
+        const auto oldValue=g.oldVolume[c],newValue=g.newVolume[c];
         oldVolume=oldValue;newVolume=newValue;
         if(evaluated)*evaluated=true;
         return gasGeometryDetail::finite(oldValue) && gasGeometryDetail::finite(newValue);

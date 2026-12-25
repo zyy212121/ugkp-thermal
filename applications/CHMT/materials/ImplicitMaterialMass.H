@@ -12,6 +12,7 @@ class ImplicitMaterialMass {
     std::vector<Amount> initial_,masses_;
     std::vector<std::array<PhysicalReal,Nr>> extents_;
     std::vector<Face> faces_;
+    std::vector<implicitMaterial::DenseSweep> sweeps_;
 
 public:
     bool begin(const HostState& base,const HostMesh& mesh,const MaterialWindowExchange& input,
@@ -19,7 +20,7 @@ public:
         const auto n=base.solid.size();
         if(input.cells.size()!=n||(!swept.empty()&&swept.size()!=mesh.owner.size())){error="material window exchange cell count mismatch";return false;}
         if(!validateMaterialTransportMesh(mesh,n,error))return false;
-        initial_.resize(n);extents_.resize(n);
+        initial_.resize(n);extents_.resize(n);sweeps_.assign(n,{});
         for(std::size_t i=0;i<n;++i){
             const auto& q=base.solid[i];const auto& received=input.cells[i];
             for(int k=0;k<Nc+Ns;++k){
@@ -68,7 +69,7 @@ public:
         std::vector<MaterialPrimitive>& primitive,std::string& error) const {
         for(std::size_t i=0;i<masses_.size();++i)
             if(const auto* failure=implicitMaterial::prepareCell(masses_[i],initial_[i],temperatures[i],
-                volumes[i],base.solidMesh.volumes[i],p,base.solid[i],state[i],caloric[i],primitive[i])){
+                volumes[i],base.solidMesh.volumes[i],p,base.solid[i],state[i],caloric[i],primitive[i],int(i),nullptr,nullptr,sweeps_[i])){
                 error=std::string(failure)+" in cell "+std::to_string(i);return false;
             }
         return true;
@@ -77,6 +78,7 @@ public:
     bool transport(const HostMesh& mesh,const std::vector<Real>& swept,const PhysicsConfig& p,
         const std::vector<MaterialPrimitive>& primitive,const MaterialTransportResult& transport,
         PhysicalReal dt,PhysicalReal& residual,std::string& error){
+        std::fill(sweeps_.begin(),sweeps_.end(),implicitMaterial::DenseSweep{});
         const bool darcy=p.permeability>0;
         const bool diffusion=std::any_of(std::begin(p.poreEffectiveDiffusivity),std::end(p.poreEffectiveDiffusivity),
             [](PhysicalReal value){return value>0;});
@@ -94,7 +96,8 @@ public:
             if(const auto* failure=implicitMaterial::updateMass(f,masses_[f.left],f.right>=0?&masses_[f.right]:nullptr,
                 mesh.volumes.data(),p,primitive.data(),transport.faceFlux[slot],transport.faceTransport[slot],
                 transport.faceLossLeft[slot]+transport.faceLossRight[slot],spacing,area,
-                swept.empty()?PhysicalReal(0):PhysicalReal(swept[slot]),dt,darcy,diffusion,residual)){
+                swept.empty()?Real(0):swept[slot],dt,darcy,diffusion,residual,
+                sweeps_[f.left],f.right>=0?&sweeps_[f.right]:nullptr)){
                 error=failure;return false;
             }
         }

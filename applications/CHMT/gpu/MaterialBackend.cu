@@ -31,7 +31,6 @@ namespace chmt {
 namespace {
 using namespace materialSourceDetail;
 
-
 template<class Current,class Volumes>
 __global__ void prepareConductionKernel(int count,const SolidQ* initial,const Real* initialVolumes,
     Current currentValue,Volumes volumesValue,const Real* nativeVolumes,const PhysicsConfig* physics,
@@ -48,17 +47,16 @@ __global__ void prepareConductionKernel(int count,const SolidQ* initial,const Re
     value.inventory=current[c];value.anchor=primitive.temperature;value.target=current[c].energy;
     value.nativeVolume=nativeVolumes[c];value.materialVolume=volumes[c];input[c]=value;
 }
-__global__ void conductionAnchorTemperature(int n,const MaterialThermalInput* input,Real* temperature){
+__global__ void conductionAnchorTemperature(int n,const MaterialThermalInput* input,PhysicalReal* temperature){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c<n)temperature[c]=input[c].anchor;
 }
 __global__ void conductionCoefficientsKernel(int count,const MaterialThermalInput* input,
-    const Real* temperature,Real dt,const PhysicsConfig* physics,MaterialThermalCoefficients* output,
-    Real* capacity,Real* source,Real* conductivity){
+    const PhysicalReal* temperature,PhysicalReal dt,const PhysicsConfig* physics,MaterialThermalCoefficients* output,
+    PhysicalReal* capacity,PhysicalReal* source,PhysicalReal* conductivity){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
     if(c<count){const auto value=materialThermalCoefficients(input[c],temperature[c],dt,*physics);
         output[c]=value;capacity[c]=value.capacity;source[c]=value.source;conductivity[c]=value.conductivity;}
 }
-
 
 __global__ void inspectConductionStartupKernel(int count,const MaterialThermalCoefficients* coefficients,
     const PhysicsConfig* physics,MaterialStepResult* status){
@@ -69,7 +67,7 @@ __global__ void inspectConductionStartupKernel(int count,const MaterialThermalCo
 }
 template<class Current,class Volumes,class Next>
 __global__ void finishConductionKernel(int count,Current currentValue,Volumes volumesValue,
-    const MaterialThermalInput* input,const Real* temperature,const PhysicsConfig* physics,
+    const MaterialThermalInput* input,const PhysicalReal* temperature,const PhysicsConfig* physics,
     Next nextValue,MaterialStepResult* status){
     const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=count)return;
     const SolidQ* current=currentValue;const Real* volumes=volumesValue;
@@ -89,21 +87,21 @@ __global__ void selectConductionFailure(const MaterialStepResult* status,int cou
 
 __device__ void mergeConductionAudit(MaterialConductionAudit& a,const MaterialConductionAudit& b){
     a.residualEnergy.merge(b.residualEnergy);a.inventory.merge(b.inventory);a.stableChange.merge(b.stableChange);a.boundaryEnergy.merge(b.boundaryEnergy);
-    a.change=fmax(a.change,b.change);if(!a.coefficientError)a.coefficientError=b.coefficientError;
+    a.change=std::fmax(a.change,b.change);if(!a.coefficientError)a.coefficientError=b.coefficientError;
     if(b.invalidCell>=0&&(a.invalidCell<0||b.invalidCell<a.invalidCell)){a.invalidCell=b.invalidCell;a.invalidTemperature=b.invalidTemperature;}
 }
 __global__ void conductionAuditParts(int cells,int boundary,const MaterialThermalInput* input,const MaterialThermalCoefficients* coefficients,
-    const Real* temperature,const Real* previous,const Real* residual,const Real* flux,const int* external,Real dt,MaterialConductionAudit* parts){
+    const PhysicalReal* temperature,const PhysicalReal* previous,const PhysicalReal* residual,const PhysicalReal* flux,const int* external,PhysicalReal dt,MaterialConductionAudit* parts){
     extern __shared__ __align__(16) unsigned char storage[];
     auto* values=reinterpret_cast<MaterialConductionAudit*>(storage);MaterialConductionAudit a;
     const int c=blockIdx.x*blockDim.x+threadIdx.x;
-    if(c<cells){const auto value=input[c];const Real T=temperature[c];a.coefficientError=coefficients[c].error;
-        a.inventory.add(absValue(value.target));a.inventory.add(absValue(value.caloric.energy<false>(T)));
-        if(residual)a.residualEnergy.product(dt,absValue(residual[c]));
+    if(c<cells){const auto value=input[c];const PhysicalReal T=temperature[c];a.coefficientError=coefficients[c].error;
+        a.inventory.add(std::fabs(value.target));a.inventory.add(std::fabs(value.caloric.energy<false>(T)));
+        if(residual)a.residualEnergy.product(dt,std::fabs(residual[c]));
         if(previous){if(!finite(T)||T<=0){a.invalidCell=c;a.invalidTemperature=T;}
             a.stableChange.product(value.caloric.secant<false>(T,value.anchor),T-value.anchor);
             a.stableChange.add(-value.target);a.stableChange.add(value.caloric.energy<false>(value.anchor));
-            a.change=absValue(T-previous[c])/maxValue(1,maxValue(absValue(T),absValue(previous[c])));}}
+            a.change=std::fabs(T-previous[c])/std::fmax(PhysicalReal(1),std::fmax(std::fabs(T),std::fabs(previous[c])));}}
     if(c<boundary&&flux&&external[c])a.boundaryEnergy.product(dt,flux[c]);
     values[threadIdx.x]=a;__syncthreads();
     for(int active=blockDim.x;active>1;active=(active+1)/2){const int step=(active+1)/2;if(threadIdx.x<active-step)mergeConductionAudit(values[threadIdx.x],values[threadIdx.x+step]);__syncthreads();}
@@ -121,7 +119,7 @@ struct MaterialConductionIteration {
     int continuationStage=0;
     int preconditionerFallbackBlocks=0;
     int iteration=0,failure=0;bool valid=true,converged=false,stalled=false;
-    Real residual=0,energyTolerance=0;
+    PhysicalReal residual=0,energyTolerance=0;
     MaterialConductionAudit audit;
     ugkp::gpu::ConjugateGradientControls linear;
 };
@@ -146,10 +144,10 @@ __global__ void prepareConductionLinearControls(MaterialConductionIteration* rep
     if(audit->coefficientError){report->valid=false;report->failure=1;cudaGraphSetConditional(permitted,0);return;}
     using ugkp::gpu::ScaledThermalSum;const auto initial=audit->residualEnergy;
     ScaledThermalSum scale;scale.add(1);if(scale.lessEqual(initial))scale=initial;
-    auto tolerance=scale.multiplied(controls.energyRelativeTolerance);tolerance.add(controls.energyAbsoluteTolerance);
-    tolerance.merge(audit->inventory.multiplied(64*std::numeric_limits<Real>::epsilon()));
-    const Real relative=initial.populated?fmin(1.,tolerance.ratioTo(initial)*controls.linearEnergyBudgetFraction):1.;
-    report->linear.tolerance=std::numeric_limits<Real>::min();report->linear.relativeTolerance=relative;
+    auto tolerance=scale.multiplied(PhysicalReal(controls.energyRelativeTolerance));tolerance.add(PhysicalReal(controls.energyAbsoluteTolerance));
+    tolerance.merge(audit->inventory.multiplied(PhysicalReal(64)*std::numeric_limits<PhysicalReal>::epsilon()));
+    const PhysicalReal relative=initial.populated?std::fmin(PhysicalReal(1),tolerance.ratioTo(initial)*PhysicalReal(controls.linearEnergyBudgetFraction)):PhysicalReal(1);
+    report->linear.tolerance=std::numeric_limits<PhysicalReal>::min();report->linear.relativeTolerance=relative;
     cudaGraphSetConditional(permitted,1);
 }
 __global__ void finishConductionIteration(MaterialConductionIteration* report,const MaterialConductionAudit* audit,
@@ -163,14 +161,14 @@ __global__ void finishConductionIteration(MaterialConductionIteration* report,co
             EntityKind::None,-1,-1,linear->preconditionerFallbackBlocks,0,0,Quantity::LinearSystem));
     if(linear->preconditionerFallbackBlocks>report->preconditionerFallbackBlocks)
         report->preconditionerFallbackBlocks=linear->preconditionerFallbackBlocks;
-    if(!finite(linear->finalResidual)){report->valid=false;report->failure=2;}
+    if(!std::isfinite(linear->finalResidual)){report->valid=false;report->failure=2;}
     else if(audit->invalidCell>=0){
         report->valid=false;report->failure=3;
         const Real temperature=audit->invalidTemperature;
         recordFatal(context,makeRecord(!finite(temperature)?Code::NonFinite:Code::NegativeTemperature,
             4103,4,0,EntityKind::Cell,audit->invalidCell,-1,temperature,0,0,Quantity::Temperature));
     }
-    else if(!finite(audit->change)){
+    else if(!std::isfinite(audit->change)){
         report->valid=false;report->failure=4;
         recordFatal(context,makeRecord(Code::NonFinite,4104,4,0,EntityKind::None,-1,-1,audit->change));
     }
@@ -180,12 +178,12 @@ __global__ void finishConductionIteration(MaterialConductionIteration* report,co
         recordWarning(context,makeRecord(Code::AccuracyResidual,site,4,linear->iterations,
             EntityKind::None,-1,-1,linear->finalResidual,linear->targetResidual,0,Quantity::LinearSystem));
     }
-    auto energy=audit->stableChange;energy.merge(audit->boundaryEnergy);report->residual=energy.binary64();
+    auto energy=audit->stableChange;energy.merge(audit->boundaryEnergy);report->residual=energy.native();
     auto scale=audit->stableChange.magnitude();const auto boundary=audit->boundaryEnergy.magnitude();if(scale.lessEqual(boundary))scale=boundary;
     ugkp::gpu::ScaledThermalSum unity;unity.add(1);if(scale.lessEqual(unity))scale=unity;
-    auto tolerance=scale.multiplied(controls.energyRelativeTolerance);tolerance.add(controls.energyAbsoluteTolerance);
-    tolerance.merge(audit->inventory.multiplied(64*std::numeric_limits<Real>::epsilon()));report->energyTolerance=tolerance.binary64();
-    const bool energyConverged=finite(report->residual)&&absValue(report->residual)<=report->energyTolerance;
+    auto tolerance=scale.multiplied(PhysicalReal(controls.energyRelativeTolerance));tolerance.add(PhysicalReal(controls.energyAbsoluteTolerance));
+    tolerance.merge(audit->inventory.multiplied(PhysicalReal(64)*std::numeric_limits<PhysicalReal>::epsilon()));report->energyTolerance=tolerance.native();
+    const bool energyConverged=finite(report->residual)&&std::fabs(report->residual)<=report->energyTolerance;
     report->stalled=audit->change==0&&linear->iterations==0;
     report->converged=audit->change<=controls.nonlinearRelativeTolerance&&energyConverged;
     const bool again=!report->converged&&!report->stalled&&report->iteration<controls.nonlinearMaxIterations;
@@ -234,8 +232,6 @@ struct MaterialBackend {
     Buffer<SolidQ> current,next,initial,gasChange,candidateGasChange,donor;
     ImplicitWindowStorage implicit;
 
-
-
     Buffer<int> observationCells;Buffer<SolidQ> observation;
     std::vector<int> cachedObservationCells;int observedInventorySize=-1;
     std::vector<SolidQ> publishedCurrent;
@@ -251,8 +247,9 @@ struct MaterialBackend {
         }
         return true;
     }
-    Buffer<Real> initialVolumes,conductionVolumes,conductionTemperature;
-    Buffer<Real> conductionCapacity,conductionSource,conductionConductivity;
+    Buffer<Real> initialVolumes,conductionVolumes;
+    Buffer<PhysicalReal> conductionTemperature;
+    Buffer<PhysicalReal> conductionCapacity,conductionSource,conductionConductivity;
     Buffer<MaterialThermalInput> conductionInput;
     Buffer<MaterialThermalCoefficients> conductionCoefficients;
     Buffer<MaterialConductionIteration> conductionReport;
@@ -300,8 +297,10 @@ struct MaterialBackend {
     std::shared_future<void> localCompletion;cudaEvent_t localReady=nullptr;
     bool localPrepared=false,localPending=false;Real localWindowEnd=0;
     Buffer<MaterialConductionAudit> conductionAuditParts,conductionAuditResult;Buffer<int> conductionExternal;std::vector<int> cachedConductionExternal;
-    Buffer<Real> volumes,nextVolumes,sweeps,gradientSensitivity,stabilityRate,lossLeft,lossRight,cellDt;
-    Buffer<Vec3> centres,areas,faceCentres,pressureGradient,poreVelocity;
+    Buffer<Real> volumes,nextVolumes,sweeps,cellDt;
+    Buffer<PhysicalReal> gradientSensitivity,stabilityRate,lossLeft,lossRight;
+    Buffer<Vec3> centres,areas,faceCentres;
+    Buffer<PhysicalVec3> pressureGradient,poreVelocity;
     Buffer<int> owner,neighbour,periodic,cellOffsets,cellFaces,cellSigns;
     Buffer<BoundaryKind> boundary;
     Buffer<int> diffusionOffsets,diffusionFaces,diffusionSides;
@@ -321,8 +320,8 @@ struct MaterialBackend {
     Buffer<ugkp::IntervalSliceCursor> sliceCursor;
     Buffer<ugkp::IntervalSlicePlan> slicePlan;
     Buffer<ExchangePacket> sliceUsedPackets,sliceCandidatePackets;
-    Buffer<Real> sliceUsedRadiation,sliceCandidateRadiation,sliceExternal;
-    Buffer<Real> sliceUsedExternal,sliceCandidateExternal;
+    Buffer<EnergyReal> sliceUsedRadiation,sliceCandidateRadiation,sliceExternal;
+    Buffer<EnergyReal> sliceUsedExternal,sliceCandidateExternal;
     MaterialSliceAccumulators currentSlice()const{return {sliceUsedPackets.data(),sliceUsedRadiation.data(),sliceUsedExternal.data()};}
     MaterialSliceAccumulators candidateSlice()const{return {sliceCandidatePackets.data(),sliceCandidateRadiation.data(),sliceCandidateExternal.data()};}
     ResidentMaterialSlice sourceSlice()const{
@@ -334,10 +333,10 @@ struct MaterialBackend {
     Buffer<int> packetOffsets,packetIndices,radiationOffsets,radiationFaces,radiationCells;
     MaterialRowStorage packetRows,radiationRows;Buffer<unsigned char> rowScratch;
     std::vector<int> radiationCellMap;
-    Buffer<Real> radiation;
+    Buffer<EnergyReal> radiation;
     Buffer<unsigned> radiationReceiver;
     MaterialSurfaceView surfacePrototype{};
-    bool surfacePrototypeValid=false,surfaceCooperative=false,localEndpoint=false;int surfaceDepth=1;
+    bool surfacePrototypeValid=false,surfaceCooperative=false,localEndpoint=false;
     MaterialEndpointBindings endpointBindings{};ugkp::gpu::ScalarWorkLaunch endpointLaunch{};
     Buffer<SurfacePhysicsInput> endpointInput;Buffer<MaterialSurfaceView> endpointOperation;
     Buffer<SurfacePhysicsResult> endpointPhysics;Buffer<WallFaceSample> endpointWall;
@@ -350,13 +349,12 @@ struct MaterialBackend {
     Buffer<SurfacePhysicsResult> surfacePhysics;
     Buffer<WallFaceSample> surfaceWall;
     Buffer<MaterialSurfaceStatus> surfaceStatus;
-    Buffer<ugkwp::gaswall::WallOutput<Real,Ns>> surfaceTeamOutput;
-    bool surfaceProbePlanReady=false;int surfaceProbeResident2=0,surfaceProbeResident3=0;
-    Buffer<Real> quadratureDistance,quadratureWeight,mechanismBasis;
-    Buffer<ugkwp::GasReactionData<Real>> mechanismReactions;
-    Buffer<ugkwp::GasStoichTerm<Real>> mechanismReactants,mechanismProducts;
-    Buffer<ugkwp::GasColliderEfficiency<Real>> mechanismEfficiencies;
-    ugkwp::GasMechanismView<Real,Ns> deviceMechanism{};
+    Buffer<ugkwp::gaswall::WallOutput<PhysicalReal,Ns>> surfaceTeamOutput;
+    Buffer<PhysicalReal> quadratureDistance,quadratureWeight,mechanismBasis;
+    Buffer<ugkwp::GasReactionData<PhysicalReal>> mechanismReactions;
+    Buffer<ugkwp::GasStoichTerm<PhysicalReal>> mechanismReactants,mechanismProducts;
+    Buffer<ugkwp::GasColliderEfficiency<PhysicalReal>> mechanismEfficiencies;
+    ugkwp::GasMechanismView<PhysicalReal,Ns> deviceMechanism{};
     bool mechanismReady=false;
     MeshGeometryCache meshGeometry;
     int cells=0,faces=0;
@@ -449,7 +447,7 @@ struct MaterialBackend {
             ||!allocate(cellErrors,cells)||!allocate(faceErrors,faces)||!allocate(transportResult,1))return failure(error);
         meshGeometry.remember(m);return true;
     }
-    bool configureMechanism(const ugkwp::GasMechanismView<Real,Ns>& m,std::string& error){
+    bool configureMechanism(const ugkwp::GasMechanismView<PhysicalReal,Ns>& m,std::string& error){
         if(mechanismReady&&deviceMechanism.mechanismHash==m.mechanismHash
             &&deviceMechanism.speciesOrderHash==m.speciesOrderHash)return true;
         if(!uploadRaw(mechanismReactions,m.reactions,m.reactionCount)
@@ -531,9 +529,10 @@ bool publishResidentMaterialConductionInput(MaterialBackend& b,std::vector<Mater
 }
 bool evaluateResidentMaterialConduction(MaterialBackend& b,const std::vector<Real>& temperature,
     Real dt,std::vector<MaterialThermalCoefficients>& coefficients,std::string& error,
-    const Real* deviceTemperature,void* temperatureStream,bool download,bool startupDiagnostics){
+    const PhysicalReal* deviceTemperature,void* temperatureStream,bool download,bool startupDiagnostics){
     if(deviceTemperature){if(!b.waitConduction(temperatureStream))return b.failure(error);}
-    else if(!b.upload(b.conductionTemperature,temperature))return b.failure(error);
+    else {const std::vector<PhysicalReal> encoded(temperature.begin(),temperature.end());
+        if(!b.upload(b.conductionTemperature,encoded))return b.failure(error);}
     b.operation(b.time);
     if(b.cells)conductionCoefficientsKernel<<<(b.cells+ugkp::gpu::workPlan().materialBlockThreads-1)/ugkp::gpu::workPlan().materialBlockThreads,ugkp::gpu::workPlan().materialBlockThreads,0,b.stream.get()>>>(b.cells,
         b.conductionInput.data(),deviceTemperature?deviceTemperature:b.conductionTemperature.data(),dt,b.devicePhysics.data(),b.conductionCoefficients.data(),
@@ -556,8 +555,8 @@ MaterialConductionDeviceFields residentMaterialConductionFields(MaterialBackend&
     return {b.conductionCapacity.data(),b.conductionSource.data(),b.conductionConductivity.data(),b.stream.get(),b.conductionTemperature.data(),b.current.size()};
 }
 namespace {
-const MaterialConductionAudit* enqueueConductionAudit(MaterialBackend& b,const Real* temperature,const Real* previous,
-    const Real* residual,const Real* flux,int boundary,Real dt,cudaStream_t stream){
+const MaterialConductionAudit* enqueueConductionAudit(MaterialBackend& b,const PhysicalReal* temperature,const PhysicalReal* previous,
+    const PhysicalReal* residual,const PhysicalReal* flux,int boundary,Real dt,cudaStream_t stream){
     const int blocks=(std::max(b.cells,boundary)+ugkp::gpu::workPlan().materialBlockThreads-1)/ugkp::gpu::workPlan().materialBlockThreads;
     if(blocks)conductionAuditParts<<<blocks,ugkp::gpu::workPlan().materialBlockThreads,ugkp::gpu::workPlan().materialBlockThreads*sizeof(MaterialConductionAudit),stream>>>(b.cells,boundary,b.conductionInput.data(),b.conductionCoefficients.data(),
         temperature,previous,residual,flux,b.conductionExternal.data(),dt,b.conductionAuditParts.data());
@@ -573,7 +572,7 @@ static ugkp::gpu::ExecutionGraphNode appendMaterialConductionLoop(MaterialBacken
     auto& report=b.conductionReport;
         cudaGraphConditionalHandle handle,permitted,assembleAllowed,finishAllowed;
         executionGraphDetail::checked(cudaGraphConditionalHandleCreate(&handle,parent,0,cudaGraphCondAssignDefault));
-        ConjugateGradientControls linear;linear.maximumIterations=controls.linearMaxIterations;linear.normalizationSmall=normalizationSmall;linear.singularSmall=singularSmall;
+        ConjugateGradientControls linear;linear.maximumIterations=controls.linearMaxIterations;linear.normalizationSmall=normalizationSmall;linear.singularSmall=std::max(PhysicalReal(singularSmall),std::numeric_limits<PhysicalReal>::min());
         const auto initialized=appendCaptured(parent,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},b.stream.get(),[&]{
             beginConductionLoop<<<1,1,0,b.stream.get()>>>(report.data(),linear,b.diagnostics.device(),handle);});
         cudaGraph_t body=nullptr;const auto done=executionGraphDetail::addWhile(parent,handle,{initialized},body);
@@ -618,8 +617,6 @@ bool solveResidentMaterialConduction(MaterialBackend& b,ugkp::gpu::ImplicitDiffu
     auto& report=b.conductionReport;
     if(!b.allocate(b.conductionAuditParts,blocks)||!b.allocate(b.conductionAuditResult,1)||!b.allocate(report,1))return b.failure(error);
 
-
-
     auto& graph=b.conductionGraph;
     auto signature=diffusion.residentExecutionSignature();
     signature.append(sparse.residentExecutionSignature());
@@ -658,8 +655,8 @@ bool solveResidentMaterialConduction(MaterialBackend& b,ugkp::gpu::ImplicitDiffu
         error.clear();return true;
     }catch(const std::exception& exception){graph.clear();error=exception.what();return false;}
 }
-bool auditResidentMaterialConduction(MaterialBackend& b,const Real* temperature,const Real* previous,
-    const Real* residual,const Real* flux,const std::vector<int>& external,Real dt,void* stream,
+bool auditResidentMaterialConduction(MaterialBackend& b,const PhysicalReal* temperature,const PhysicalReal* previous,
+    const PhysicalReal* residual,const PhysicalReal* flux,const std::vector<int>& external,Real dt,void* stream,
     MaterialConductionAudit& audit,std::string& error){
     if(!b.waitConduction(stream))return b.failure(error);
     if(b.cachedConductionExternal!=external){if(!b.upload(b.conductionExternal,external))return b.failure(error);b.cachedConductionExternal=external;}
@@ -673,10 +670,11 @@ bool auditResidentMaterialConduction(MaterialBackend& b,const Real* temperature,
     error.clear();return true;
 }
 bool finishResidentMaterialConduction(MaterialBackend& b,const std::vector<Real>& temperature,
-    std::vector<SolidQ>& hostMirror,std::string& error,bool& numerical,const Real* deviceTemperature,void* temperatureStream){
+    std::vector<SolidQ>& hostMirror,std::string& error,bool& numerical,const PhysicalReal* deviceTemperature,void* temperatureStream){
     numerical=true;
     if(deviceTemperature){if(!b.waitConduction(temperatureStream))return b.failure(error);}
-    else if(!b.upload(b.conductionTemperature,temperature))return b.failure(error);
+    else {const std::vector<PhysicalReal> encoded(temperature.begin(),temperature.end());
+        if(!b.upload(b.conductionTemperature,encoded))return b.failure(error);}
     b.operation(b.time);
     if(b.cells)finishConductionKernel<<<(b.cells+ugkp::gpu::workPlan().materialBlockThreads-1)/ugkp::gpu::workPlan().materialBlockThreads,ugkp::gpu::workPlan().materialBlockThreads,0,b.stream.get()>>>(b.cells,b.current.data(),
         b.volumes.data(),b.conductionInput.data(),deviceTemperature?deviceTemperature:b.conductionTemperature.data(),b.devicePhysics.data(),
@@ -693,7 +691,7 @@ bool finishResidentMaterialConduction(MaterialBackend& b,const std::vector<Real>
     error.clear();return true;
 }
 bool evaluateResidentMaterialTransport(MaterialBackend& b,const HostMesh& mesh,
-    const std::vector<Real>& swept,Real interval,Real cfl,Real& dtLimit,std::string& error,bool& numerical){
+    const std::vector<Real>& swept,Real interval,PhysicalReal cfl,Real& dtLimit,std::string& error,bool& numerical){
     numerical=true;
     if(!(interval>0)||!finite(interval)||!finite(cfl)||!(cfl>0)||(!swept.empty()&&swept.size()!=mesh.owner.size())){
         error="invalid material transport interval/control";return false;
@@ -728,14 +726,12 @@ bool beginResidentMaterialHistory(MaterialBackend& b,const ResidentMaterialDrive
     if(external.faces){
         if(!external.energy){error="missing device boundary radiation energy";return false;}
         if(!b.waitConduction(external.producerStream)||!b.allocate(b.sliceExternal,external.faces)
-            ||!b.fault.check(cudaMemcpyAsync(b.sliceExternal.data(),external.energy,external.faces*sizeof(Real),
+            ||!b.fault.check(cudaMemcpyAsync(b.sliceExternal.data(),external.energy,external.faces*sizeof(EnergyReal),
                 cudaMemcpyDeviceToDevice,b.stream.get()),"borrow device boundary radiation"))return b.failure(error);
         b.deviceRadiation=true;
     }else if(!b.upload(b.sliceExternal,host.externalRadiationEnergy()))return b.failure(error);
     if(!b.allocate(b.sliceUsedExternal,b.sliceExternal.size())||!b.allocate(b.sliceCandidateExternal,b.sliceExternal.size())
         ||!b.sliceUsedExternal.zero(b.stream.get()))return b.failure(error);
-
-
 
     if(!supplied||!supplied->surface||!supplied->interval||!supplied->faces
         ||supplied->frames!=host.records().size())return true;
@@ -1093,11 +1089,7 @@ static ugkp::gpu::ExecutionGraphNode appendMaterialEndpointSurface(MaterialBacke
         using DynamicSurface=DeviceValue<MaterialSurfaceView>;
         const DynamicSurface input{binding.operation};const auto& view=binding.prototype;
         if(view.count&&b.surfaceCooperative){
-            if(b.surfaceDepth==3){using Team=MaterialSurfaceRootTeam<3>;
-                evaluateMaterialSurfaceTeamKernel<DynamicSurface,Team><<<view.workers,Team::width,sizeof(Team::Storage<SurfacePhysicsResult>),stream>>>(input,b.devicePhysics.data());
-            }else if(b.surfaceDepth==2){using Team=MaterialSurfaceRootTeam<2>;
-                evaluateMaterialSurfaceTeamKernel<DynamicSurface,Team><<<view.workers,Team::width,sizeof(Team::Storage<SurfacePhysicsResult>),stream>>>(input,b.devicePhysics.data());
-            }else evaluateMaterialSurfaceTeamKernel<DynamicSurface><<<view.workers,ugkwp::gaswall::detail::wallWarpWidth,0,stream>>>(input,b.devicePhysics.data());
+            evaluateMaterialSurfaceTeamKernel<DynamicSurface><<<view.workers,ugkwp::gaswall::detail::wallWarpWidth,0,stream>>>(input,b.devicePhysics.data());
         }else if(view.count)evaluateMaterialSurfaceKernel<DynamicSurface><<<b.endpointLaunch.blocks,b.endpointLaunch.threads,0,stream>>>(input,b.devicePhysics.data());
         material_endpoint_detail::inspect<<<blocks,threads,0,stream>>>(binding);
         material_endpoint_detail::finish<<<1,1,0,stream>>>(binding);
@@ -1127,7 +1119,6 @@ __global__ void commitMaterialWindow(MaterialLocalBindings local,const int* cond
 }
 static ugkp::gpu::ExecutionGraphNode appendMaterialWindowCommit(MaterialBackend& b,
     ugkp::gpu::ExecutionGraph graph,ugkp::gpu::ExecutionGraphNode dependency){
-
 
     if((b.cells&&!b.localConduction)||!b.localEndpoint)return dependency;
     return ugkp::gpu::executionGraphDetail::appendRecorded(graph,{dependency},b.stream.get(),[&]{
@@ -1204,7 +1195,7 @@ static bool launchMaterialLocalGraph(MaterialBackend& b,std::string& error){
         signature.add(b.localHistoryPending);signature.add(b.localHistoryPrepared.data());signature.add(b.localExternalSource);
         signature.add(b.localConduction);signature.add(b.localEndpoint);signature.add(b.localCommit.data());
         if(b.localEndpoint){signature.add(b.endpointBindings);signature.add(b.surfaceCooperative);
-            signature.add(b.surfaceDepth);signature.add(b.endpointLaunch);}
+            signature.add(b.endpointLaunch);}
         if(b.localConduction){
             signature.append(b.localDiffusion->residentExecutionSignature());
             signature.append(b.localSparse->residentExecutionSignature());
@@ -1275,7 +1266,6 @@ bool completePendingMaterialHistory(MaterialBackend& b,const IntervalHistory& hi
     const auto dt=b.localConductionDt,normalization=b.localNormalizationSmall,singular=b.localSingularSmall;
     const auto* fraction=b.endpointBindings.gasFraction;
 
-
     if(!releaseUnusedMaterialLocalWindow(b,error)
         ||!prepareStreamedMaterialLocalWindow(b,pending->state,physics,history,archive,pending->program,pending->controls,error))return false;
     if(conduction&&!prepareMaterialLocalConduction(b,*diffusion,*sparse,external,dt,pending->controls,normalization,singular,error))return false;
@@ -1335,13 +1325,12 @@ bool collectResidentMaterialLocalAudit(MaterialBackend& b,std::vector<MaterialLo
 
 bool advanceResidentMaterialSources(MaterialBackend& b,const HostMesh& endpointMesh,
     const SurfaceMesh& surface,const std::vector<ExchangePacket>& packets,
-    const std::vector<Real>& radiation,const std::vector<unsigned>& receivers,
+    const std::vector<EnergyReal>& radiation,const std::vector<unsigned>& receivers,
     Real dt,const CpuMaterialControls& controls,bool finalStep,std::vector<SolidQ>& shadow,
     std::vector<SolidQ>& cumulative,std::string& error,bool& numerical,const std::vector<int>* observedCells,const IntervalSliceMetadata* selectedSlice){
     numerical=true;
     const int count=int(b.current.size());
     if(controls.retainDonorHistory&&!b.allocate(b.donor,count))return b.failure(error);
-
 
     for(const auto& packet:packets)if(requiredConsumers(packet.kind)&ConsumeSolid){
         if(packet.solidCell<0||packet.solidCell>=count){error="material packet owner invalid";return false;}
@@ -1359,7 +1348,6 @@ bool advanceResidentMaterialSources(MaterialBackend& b,const HostMesh& endpointM
     constexpr std::size_t packetBatchSize=65536;
     const bool streamPackets=!b.slicePending&&packets.size()>packetBatchSize;
     if(b.slicePending){
-
 
         b.pendingSlicePlan={};b.pendingSlicePlan.begin.record=selectedSlice->beginRecord;
         b.pendingSlicePlan.past=selectedSlice->beginRecord+selectedSlice->parts.size();
@@ -1466,7 +1454,6 @@ bool advanceResidentMaterialSources(MaterialBackend& b,const HostMesh& endpointM
 bool commitResidentMaterialStep(MaterialBackend& b,Real time,std::string& error){
     if(b.slicePending){
 
-
         if(!b.fault.check(commitResidentMaterialSlice(b.slicePlan.data(),b.candidateSlice(),b.currentSlice(),
             b.borrowedHistory.faces,b.sliceExternal.size(),b.sliceCursor.data(),nullptr,b.stream.get()),
             "commit borrowed material source slice"))return b.failure(error);
@@ -1474,7 +1461,7 @@ bool commitResidentMaterialStep(MaterialBackend& b,Real time,std::string& error)
     }
     if(b.externalSlicePending){
         if(!b.fault.check(cudaMemcpyAsync(b.sliceUsedExternal.data(),b.sliceCandidateExternal.data(),
-            b.sliceExternal.size()*sizeof(Real),cudaMemcpyDeviceToDevice,b.stream.get()),"commit DOM boundary slice"))return b.failure(error);
+            b.sliceExternal.size()*sizeof(EnergyReal),cudaMemcpyDeviceToDevice,b.stream.get()),"commit DOM boundary slice"))return b.failure(error);
         b.externalSlicePending=false;
     }
     b.current.swap(b.next);b.volumes.swap(b.nextVolumes);b.gasChange.swap(b.candidateGasChange);b.time=time;
@@ -1483,8 +1470,6 @@ bool commitResidentMaterialStep(MaterialBackend& b,Real time,std::string& error)
 }
 
 void commitResidentMaterialStep(MaterialBackend& b,Real time){
-
-
 
     std::string error;(void)commitResidentMaterialStep(b,time,error);
 }
@@ -1501,12 +1486,12 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
     const auto& p=b.physics;
     const bool boundaryLayer=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
     const std::size_t count=nf*requests.size();
-    std::vector<Real> donorShares;
+    std::vector<PhysicalReal> donorShares;
     if(!surfaceGasDonorShares(h,donorShares,error))return false;
     std::vector<SurfacePhysicsInput> inputs(count);
     std::vector<int> solidCells(count,-1),quadratureOffsets(count);
     std::vector<unsigned char> active(count);
-    std::vector<Real> distances,weights;
+    std::vector<PhysicalReal> distances,weights;
     for(std::size_t request=0;request<requests.size();++request){
         const auto& bulk=*requests[request].bulk;
         const auto& gradients=*requests[request].gradients;
@@ -1541,7 +1526,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
             const int gc=h.gasMesh.owner[gf];
             if(gc<0||std::size_t(gc)>=h.gasMesh.volumes.size()){error="CPU surface gas owner outside real mesh";return false;}
             auto& in=inputs[index];in.ablating=s.ablating.empty()||s.ablating.at(f);
-            setMaterialSurfaceGasDrive(in,bulk[f],gradients.empty()?nullptr:&gradients[f],gasPhaseVolume(h,gc),donorShares[f],
+            setMaterialSurfaceGasDrive(in,bulk[f],gradients.empty()?nullptr:&gradients[f],PhysicalReal(gasPhaseVolume(h,gc)),donorShares[f],
                 accepted&&!accepted->empty()?&(*accepted)[f]:nullptr,p);
             if(contexts){
                 setMaterialSurfaceMatching(in,(*contexts)[f]);
@@ -1552,7 +1537,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 for(int j=0;j<q.count;++j){distances.push_back(q.distance[j]);weights.push_back(q.volumeWeight[j]);}
             }
             setMaterialSurfaceGasGeometry(in,s.area[f],s.normal[f],h.gasMesh.areaVectors[gf],s.gasDistance[f],
-                s.baseVelocity.empty()?Vec3{}:s.baseVelocity[f],dt);
+                s.baseVelocity.empty()?PhysicalVec3{}:s.baseVelocity[f],dt);
             const int sc=s.solidCell.empty()?-1:s.solidCell[f];solidCells[index]=sc;in.hasSolid=sc>=0;
             if(in.hasSolid){
                 if(std::size_t(sc)>=b.current.size()||std::size_t(sc)>=h.solidMesh.volumes.size()
@@ -1562,7 +1547,9 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 }
                 const int sf=s.solidFace[f];
                 if(sf<0||std::size_t(sf)>=h.solidMesh.areaVectors.size()){error="CPU interface solid face invalid";return false;}
-                setMaterialSurfaceSolidGeometry(in,s.solidDistance[f],h.solidMesh.areaVectors[sf]);
+                const auto& mesh=h.solidMesh;
+                setMaterialSurfaceSolidGeometry(in,s.solidDistance[f],sc,sf,mesh.areaVectors.data(),
+                    mesh.cellFaceOffsets.data(),mesh.cellFaces.data(),mesh.boundaryKind.data(),p.material.enablePoreOutflow);
             }
             if(sideVolume){
                 if(sideVolume->size()!=nf){numerical=sideVolume->size()>=nf;error="surface side sweep layout mismatch";return false;}
@@ -1577,43 +1564,20 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
         q.volumeWeight=q.count?b.quadratureWeight.data()+quadratureOffsets[f]:nullptr;
     }
     MaterialSurfaceView view;view.count=int(count);view.workers=int(count);
-    int surfaceProbeDepth=1,surfaceProbes=1;
     const bool cooperativeWall=boundaryLayer&&p.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde;
     if(boundaryLayer&&p.wallModel.model!=ugkwp::gaswall::BoundaryLayerModel::ConstantTransport&&count){
         int device=0,sms=0;
         if(!b.fault.check(cudaGetDevice(&device),"query material wall device")
             ||!b.fault.check(cudaDeviceGetAttribute(&sms,cudaDevAttrMultiProcessorCount,device),"query material wall multiprocessors"))return b.failure(error);
         view.workspaceCapacity=ugkwp::gasBoundaryLayerWorkspaceCapacity(p.wallModel.nodes);
-        view.workspaceStride=ugkwp::gasBoundaryLayerWorkspaceBytes<Real,Ns>(p.wallModel.nodes);
-        auto sizing=ugkwp::resolveBoundaryLayerWorkspace(int(count),p.wallWorkspaceSlots,sms,0,view.workspaceStride);
+        view.workspaceStride=ugkwp::gasBoundaryLayerWorkspaceBytes<PhysicalReal,Ns>(p.wallModel.nodes);
+        const auto sizing=ugkwp::resolveBoundaryLayerWorkspace(int(count),p.wallWorkspaceSlots,sms,0,view.workspaceStride);
         if(!sizing.slots){error="boundaryLayer workspace has no compiled capacity or its byte count is not representable";return false;}
-        if(cooperativeWall){
-            if(!b.surfaceProbePlanReady){
-                using Two=MaterialSurfaceRootTeam<2>;using Three=MaterialSurfaceRootTeam<3>;
-                if(!b.fault.check(ugkp::gpu::residentProbeBlocks(
-                        evaluateMaterialSurfaceTeamKernel<MaterialSurfaceView,Two>,Two::width,
-                        sizeof(Two::Storage<SurfacePhysicsResult>),sms,b.surfaceProbeResident2),"query two-round root residency")
-                    ||!b.fault.check(ugkp::gpu::residentProbeBlocks(
-                        evaluateMaterialSurfaceTeamKernel<MaterialSurfaceView,Three>,Three::width,
-                        sizeof(Three::Storage<SurfacePhysicsResult>),sms,b.surfaceProbeResident3),"query three-round root residency"))return b.failure(error);
-                b.surfaceProbePlanReady=true;
-            }
-
-
-            if(sizing.slots<=b.surfaceProbeResident3)surfaceProbeDepth=3;
-            else if(sizing.slots<=b.surfaceProbeResident2)surfaceProbeDepth=2;
-            surfaceProbes=(1<<surfaceProbeDepth)-1;
-            if(view.workspaceStride>std::numeric_limits<std::size_t>::max()/std::size_t(surfaceProbes)){
-                error="boundaryLayer probe workspace byte count is not representable";return false;
-            }
-            sizing=ugkwp::resolveBoundaryLayerWorkspace(int(count),p.wallWorkspaceSlots,sms,0,view.workspaceStride*surfaceProbes);
-            if(!sizing.slots){error="boundaryLayer probe workspace byte count is not representable";return false;}
-        }
         if(!b.allocate(b.wallWorkspace,sizing.bytes))return b.failure(error);
         view.workers=sizing.slots;view.wallWorkspaces=b.wallWorkspace.data();
     }
     if(cooperativeWall){
-        if(!b.allocate(b.surfaceTeamOutput,std::size_t(view.workers)*surfaceProbes))return b.failure(error);
+        if(!b.allocate(b.surfaceTeamOutput,std::size_t(view.workers)))return b.failure(error);
         view.wallTeamOutput=b.surfaceTeamOutput.data();view.quietPhysics=b.quietSurfacePhysics.data();
     }
     if(!b.upload(b.surfaceInput,inputs)||!b.upload(b.surfaceCells,solidCells)||!b.upload(b.surfaceActive,active)
@@ -1629,13 +1593,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
     view.active=b.surfaceActive.data();view.physicsOut=b.surfacePhysics.data();view.wallOut=b.surfaceWall.data();view.status=b.surfaceStatus.data();
     b.operation(h.time);
     if(count&&cooperativeWall){
-        if(surfaceProbeDepth==3){
-            using Team=MaterialSurfaceRootTeam<3>;
-            evaluateMaterialSurfaceTeamKernel<MaterialSurfaceView,Team><<<view.workers,Team::width,sizeof(Team::Storage<SurfacePhysicsResult>),b.stream.get()>>>(view,b.devicePhysics.data());
-        }else if(surfaceProbeDepth==2){
-            using Team=MaterialSurfaceRootTeam<2>;
-            evaluateMaterialSurfaceTeamKernel<MaterialSurfaceView,Team><<<view.workers,Team::width,sizeof(Team::Storage<SurfacePhysicsResult>),b.stream.get()>>>(view,b.devicePhysics.data());
-        }else evaluateMaterialSurfaceTeamKernel<<<view.workers,ugkwp::gaswall::detail::wallWarpWidth,0,b.stream.get()>>>(view,b.devicePhysics.data());
+        evaluateMaterialSurfaceTeamKernel<<<view.workers,ugkwp::gaswall::detail::wallWarpWidth,0,b.stream.get()>>>(view,b.devicePhysics.data());
     }else if(count){
         ugkp::gpu::ScalarWorkLaunch launch;
         if(!b.fault.check(ugkp::gpu::scalarWorkLaunch(evaluateMaterialSurfaceKernel<MaterialSurfaceView>,view.workers,launch),
@@ -1663,7 +1621,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
         completed[i].wall.assign(result.wall.begin()+i*nf,result.wall.begin()+(i+1)*nf);
     }
     if(requests.size()==1&&localAudit<0&&!candidate){
-        b.surfacePrototype=view;b.surfacePrototypeValid=true;b.surfaceCooperative=cooperativeWall;b.surfaceDepth=surfaceProbeDepth;
+        b.surfacePrototype=view;b.surfacePrototypeValid=true;b.surfaceCooperative=cooperativeWall;
     }
     output=std::move(completed);error.clear();return true;
 }

@@ -92,7 +92,6 @@ __device__ void correctOnePoissonThermalizedParticle
         finalizeOneThermalizedParticlePath<StuckPath>
         (
             s, i,
-            targetUx, targetUy, targetUz,
             targetUx, targetUy, targetUz
         );
 #else
@@ -116,8 +115,7 @@ __device__ void correctOnePoissonThermalizedParticle
             finalizeOneThermalizedParticlePath<true>
             (
                 s, i,
-                s.pux[i], s.puy[i], s.puz[i],
-                targetUx, targetUy, targetUz
+                s.pux[i], s.puy[i], s.puz[i]
             );
         }
         else
@@ -159,8 +157,7 @@ __device__ void correctOnePoissonThermalizedParticle
     finalizeOneThermalizedParticlePath<StuckPath>
     (
         s, i,
-        correctedUx, correctedUy, correctedUz,
-        targetUx, targetUy, targetUz
+        correctedUx, correctedUy, correctedUz
     );
 #else
     s.pux[i] = correctedUx;

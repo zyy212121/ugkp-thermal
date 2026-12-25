@@ -1,4 +1,3 @@
-
 ugkp_cuda_stack_soft=$(ulimit -S -s)
 ugkp_cuda_stack_hard=$(ulimit -H -s)
 if [[ "$ugkp_cuda_stack_soft" != unlimited && "$ugkp_cuda_stack_soft" -lt 262144 ]]; then
@@ -10,38 +9,20 @@ if [[ "$ugkp_cuda_stack_soft" != unlimited && "$ugkp_cuda_stack_soft" -lt 262144
 fi
 unset ugkp_cuda_stack_soft ugkp_cuda_stack_hard ugkp_cuda_stack_target
 
-
-
-
-
-
-
-ugkp_cuda_stack_soft=$(ulimit -S -s)
-ugkp_cuda_stack_hard=$(ulimit -H -s)
-if [[ "$ugkp_cuda_stack_soft" != unlimited && "$ugkp_cuda_stack_soft" -lt 65536 ]]; then
-    ugkp_cuda_stack_target=65536
-    if [[ "$ugkp_cuda_stack_hard" != unlimited && "$ugkp_cuda_stack_hard" -lt 65536 ]]; then
-        ugkp_cuda_stack_target=$ugkp_cuda_stack_hard
+if [[ -z ${UGKWP_CUDA_FAST_COMPILE:-} ]]; then
+    if [[ ${UGKP_INTERNAL_PRECISION_BITS:-} == 32 ]]; then
+        UGKWP_CUDA_FAST_COMPILE=ptxas-min
+    else
+        UGKWP_CUDA_FAST_COMPILE=min
     fi
-    ulimit -S -s "$ugkp_cuda_stack_target"
 fi
-unset ugkp_cuda_stack_soft ugkp_cuda_stack_hard ugkp_cuda_stack_target
-ugkp_cuda_flags=()
-case "${UGKWP_CUDA_FAST_COMPILE:-min}" in
-    0|min|mid|max)
-        ugkp_cuda_flags+=(--Ofast-compile="${UGKWP_CUDA_FAST_COMPILE:-min}")
-        echo "[cuda-build] fast-compile=${UGKWP_CUDA_FAST_COMPILE:-min}; optimization level and FP flags preserved"
-        ;;
-    ptxas-min)
-        ugkp_cuda_flags+=(-Xptxas=--Ofast-compile=min)
-        echo "[cuda-build] fast-compile=ptxas-min; optimization level and FP flags preserved"
-        ;;
+export UGKWP_CUDA_FAST_COMPILE
+case "$UGKWP_CUDA_FAST_COMPILE" in
+    0|min|mid|max) ugkp_cuda_flags=(--Ofast-compile="$UGKWP_CUDA_FAST_COMPILE") ;;
+    ptxas-min) ugkp_cuda_flags=(-Xptxas=--Ofast-compile=min) ;;
     *) echo 'ERROR: UGKWP_CUDA_FAST_COMPILE must be 0, min, mid, max or ptxas-min' >&2; exit 2 ;;
 esac
-
-
-
-
+echo "[cuda-build] fast-compile=$UGKWP_CUDA_FAST_COMPILE; optimization level and FP flags preserved"
 
 # One command log per native build, including per-translation-unit overrides.
 ugkp_begin_build_record() {

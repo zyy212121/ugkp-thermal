@@ -10,6 +10,7 @@
 #include "core/ThermalBoundary.H"
 #include "materials/MaterialCaloric.H"
 #include "io/CoupledSurface.H"
+#include "io/SstBoundary.H"
 namespace chmt {
     namespace io {
         inline void initializeDryInterfaceAux(HostState& state) {
@@ -20,7 +21,7 @@ namespace chmt {
             for (std::size_t face = 0; face<surface.area.size(); ++face) {
                 auto& auxiliary = state.surfaceFront[face];
                 auxiliary.area = surface.area[face];
-                auxiliary.normal = surface.normal[face];
+                auxiliary.normal = toPhysical(surface.normal[face]);
                 auxiliary.baseVelocity = surface.baseVelocity[face];
             }
         }
@@ -50,7 +51,6 @@ namespace chmt {
                 }
             }
 
-
             ugkp::boundary::foam::initialiseStaticPatches(rho);ugkp::boundary::foam::initialiseStaticPatches(T);ugkp::boundary::foam::initialiseStaticPatches(U);
             for(int species=0;!single&&species<Ns;++species)Y[species].correctBoundaryConditions();
             state.gas.resize(mesh.nCells());
@@ -59,12 +59,12 @@ namespace chmt {
                 if (patch<0) {
                     w.rho = rho[cell];
                     w.temperature = T[cell];
-                    w.velocity = point(U[cell]);
+                    w.velocity = toPhysical(point(U[cell]));
                     for (int s = 0; s<Ns; ++s)w.Y[s] = single?(s==model.physics.singleGasSpecies?1:0):Y[s][cell];
                 } else {
                     w.rho = rho.boundaryField()[patch][face];
                     w.temperature = T.boundaryField()[patch][face];
-                    w.velocity = point(U.boundaryField()[patch][face]);
+                    w.velocity = toPhysical(point(U.boundaryField()[patch][face]));
                     for (int s = 0; s<Ns; ++s)w.Y[s] = single?(s==model.physics.singleGasSpecies?1:0):Y[s].boundaryField()[patch][face];
                 }
                 GasPrimitive recovered;
@@ -83,7 +83,6 @@ namespace chmt {
             for (int patch = 0; patch<mesh.boundaryMesh().size(); ++patch)for (int f = 0; f<mesh.boundaryMesh()[patch].size(); ++f) {
                 const int face=mesh.boundaryMesh()[patch].start()+f;
 
-
                 state.gasMesh.boundaryPrimitive[face]=state.gasMesh.boundaryKind[face]==BoundaryKind::Empty
                     ?primitive(state.gasMesh.owner[face],-1,-1):primitive(-1,patch,f);
             }
@@ -98,7 +97,6 @@ namespace chmt {
             auto boundary=ugkp::boundary::foam::read(mesh,rho,U,p,T,true);
             if(!single)ugkp::boundary::foam::readComposition(mesh,Y,boundary);
 
-
             for(std::size_t f=0;f<boundary.faces.size();++f)if(boundary.faces[f].wave)
                 state.gasMesh.boundaryPrimitive[f].pressure=boundary.faces[f].value[ugkp::boundary::Pressure];
             state.gasMesh.gasBoundary=std::make_shared<const ugkp::boundary::Definition>(std::move(boundary));
@@ -107,18 +105,9 @@ namespace chmt {
                 auto omega = scalarField(mesh, "omega", Foam::dimless/Foam::dimTime);
                 k.correctBoundaryConditions();omega.correctBoundaryConditions();
                 state.sst.resize(mesh.nCells());
-                for (int c = 0; c<mesh.nCells(); ++c)state.sst[c] = {state.gas[c].mass*k[c],
-                    state.gas[c].mass*omega[c]};
-                for (int p = 0; p<mesh.boundaryMesh().size(); ++p)for (int f = 0; f<mesh.boundaryMesh()[p].size(); ++f) {
-                    const int face=mesh.boundaryMesh()[p].start()+f;
-                    auto& w = state.gasMesh.boundarySst[face];
-                    if(state.gasMesh.boundaryKind[face]==BoundaryKind::Empty) {
-                        const int owner=state.gasMesh.owner[face];w.k=k[owner];w.omega=omega[owner];
-                    } else {
-                        w.k = k.boundaryField()[p][f];
-                        w.omega = omega.boundaryField()[p][f];
-                    }
-                }
+                for (int c = 0; c<mesh.nCells(); ++c)state.sst[c] = {state.gas[c].mass*PhysicalReal(k[c]),
+                    state.gas[c].mass*PhysicalReal(omega[c])};
+                importSstPatches(mesh,k,omega,state.gasMesh);
             }
         }
         inline void importParticles(const Foam::dictionary& d, const ModelConfig& model, HostState& state) {
@@ -130,7 +119,7 @@ namespace chmt {
             const auto& policy = d;
             require(text(policy,"volumeMode","Coupled")=="Coupled",
                 "CHMT uses the shared coupled gas/particle phase-volume convention");
-            std::vector<Real> fractions(state.gas.size(),1);
+            std::vector<PhysicalReal> fractions(state.gas.size(),1);
             std::vector<ParticleQ> particles;
             if (d.found("particles")) {
                 const auto& dictionary = d.subDict("particles");
@@ -142,34 +131,38 @@ namespace chmt {
                     p.face = value.lookupOrDefault<Foam::label>("face", -1);
                     p.state = value.lookupOrDefault<Foam::label>("state", 0);
                     p.position = readVector(value, "position");
-                    p.velocity = readVector(value, "velocity");
-                    p.mass = readNumber(value, "mass");
+                    p.velocity = readPhysicalVector(value, "velocity");
+                    p.mass = readPhysical(value, "mass");
                     p.energy=value.found("temperature")
-                        ?p.mass*ugkwp::ParticleCaloric{}.enthalpy(readNumber(value,"temperature"))
-                        :readNumber(value,"thermalEnergy");
-                    p.diameter = readNumber(value, "diameter");
+                        ?p.mass*ugkwp::ParticleCaloric{}.enthalpy(readPhysical(value,"temperature"))
+                        :readPhysical(value,"thermalEnergy");
+                    p.diameter = readPhysical(value, "diameter");
                     p.contactAge = readNumber(value, "contactAge", 0);
                     p.contactDuration = readNumber(value, "contactDuration", 0);
-                    p.contactArea = readNumber(value, "contactArea", 0);
-                    p.contactRelativeVelocity = readVector(value, "contactRelativeVelocity");
-                    p.contactMechanicalEnergy = readNumber(value, "contactMechanicalEnergy", 0);
+                    p.contactArea = readPhysical(value, "contactArea", 0);
+                    p.contactRelativeVelocity = readPhysicalVector(value, "contactRelativeVelocity");
+                    p.contactMechanicalEnergy = readPhysical(value, "contactMechanicalEnergy", 0);
                     p.rng = std::stoull(text(value, "rng", "1"));
                     if(value.found("thermalHistory")){
                         const auto& d=value.subDict("thermalHistory");auto& h=p.thermal;
                         h.status=d.lookupOrDefault<Foam::label>("status",1);
                         const double originalTemperature=readNumber(d,"temperature");
                         const double legacyCarry=readNumber(d,"specificEnthalpyResidual",0);
-                        h.temperature=originalTemperature;h.theta=readNumber(d,"theta",0);
+                        h.temperature=PhysicalReal(originalTemperature);h.theta=readPhysical(d,"theta",0);
                         array(d,"savedVelocity",h.savedVelocity);
-                        h.contactMaximumArea=readNumber(d,"contactMaximumArea");
-                        h.contactPeakFraction=readNumber(d,"contactPeakFraction");
-                        h.coldEnthalpyDatum=readNumber(d,"coldEnthalpyDatum",0);
-                        h.coldProfileRemainder=readNumber(d,"coldProfileRemainder",0);
-                        h.coldFrozenArea=readNumber(d,"coldFrozenArea",0);h.coldContactAge=readNumber(d,"coldContactAge",0);
+                        h.contactMaximumArea=readPhysical(d,"contactMaximumArea");
+                        h.contactPeakFraction=readPhysical(d,"contactPeakFraction");
+                        h.coldEnthalpyDatum=readPhysical(d,"coldEnthalpyDatum",0);
+                        h.coldProfileRemainder=readPhysical(d,"coldProfileRemainder",0);
+                        const double rebound=readNumber(d,"coldReboundEnergy",0);
+                        require(rebound>=0 && rebound<=1 && (rebound==0 || GpuReal(rebound)>0),
+                            "invalid coldWall1D rebound energy fraction");
+                        h.coldReboundEnergy=GpuReal(rebound);
+                        h.coldFrozenArea=readPhysical(d,"coldFrozenArea",0);h.coldContactAge=readNumber(d,"coldContactAge",0);
                         if(p.state&&model.particleContact.model==3){
                             const auto nodes=scalars(d,"coldNodeSpecificEnthalpy");
                             require(nodes.size()==8,"coldWall1D history requires 8 node enthalpies");
-                            for(int j=0;j<8;++j)h.coldNodeSpecificEnthalpy[j]=double(nodes[j]);
+                            for(int j=0;j<8;++j)h.coldNodeSpecificEnthalpy[j]=GpuReal(nodes[j]);
                             array(d,"coldRingSolidMass",h.coldRingSolidMass);
                             ugkwp::ParticleCaloric contactLaw;
                             contactLaw.meltingTemperature=model.particleContact.meltingTemperature;
@@ -198,13 +191,13 @@ namespace chmt {
                 }
             }
             if(policy.found("voidFractionValues")){
-                fractions=scalars(policy,"voidFractionValues");
+                fractions=scalars<PhysicalReal>(policy,"voidFractionValues");
                 require(fractions.size()==state.gas.size(),"particle void-fraction count must match imported gas cells");
             }else{
-                std::vector<Real> mass(fractions.size(),0);
+                std::vector<PhysicalReal> mass(fractions.size(),0);
                 for(const auto& p:particles)if(p.thermal.status)mass[p.cell]+=p.mass;
                 for(std::size_t c=0;c<mass.size();++c)
-                    fractions[c]=1-mass[c]/(model.particlePhase.rhoSolid*state.gasMesh.volumes[c]);
+                    fractions[c]=1-mass[c]/(model.particlePhase.rhoSolid*PhysicalReal(state.gasMesh.volumes[c]));
             }
             for(std::size_t c=0;c<fractions.size();++c){
                 require(finite(fractions[c])&&fractions[c]>0&&fractions[c]<=1,"invalid gas phase volume fraction");
@@ -220,31 +213,30 @@ namespace chmt {
             auto energy = scalarField(mesh, "solidEnergyDensity", Foam::dimEnergy/Foam::dimVolume);
             auto porosity = scalarField(mesh, "porosity", Foam::dimless);
 
-
             for(int patch=0;patch<mesh.boundaryMesh().size();++patch) {
                 const std::string type=energy.boundaryField()[patch].type();
                 require(type=="zeroGradient" || type=="calculated" || type=="cyclic" || type=="empty" || type=="wedge",
                     "solidEnergyDensity boundary operator "+type+" is unsupported; prescribe fixed temperature with solidTemperature [K]");
             }
             for (int c = 0; c<n; ++c) {
-                state.solid[c].energy = energy[c]*state.solidMesh.volumes[c];
+                state.solid[c].energy = PhysicalReal(energy[c])*PhysicalReal(state.solidMesh.volumes[c]);
                 state.solid[c].porosity = porosity[c];
             }
             for (int j = 0; j<Nc; ++j) {
                 auto rho = scalarField(mesh, "rho_"+model.condensedNames[j], Foam::dimDensity);
-                for (int c = 0; c<n; ++c)state.solid[c].condensed[j] = rho[c]*state.solidMesh.volumes[c];
+                for (int c = 0; c<n; ++c)state.solid[c].condensed[j] = PhysicalReal(rho[c])*PhysicalReal(state.solidMesh.volumes[c]);
             }
             for (int j = 0; j<Ns; ++j) {
                 auto rho = scalarField(mesh, "rhoPore_"+model.speciesNames[j], Foam::dimDensity);
-                for (int c = 0; c<n; ++c)state.solid[c].pore[j] = rho[c]*state.solidMesh.volumes[c];
+                for (int c = 0; c<n; ++c)state.solid[c].pore[j] = PhysicalReal(rho[c])*PhysicalReal(state.solidMesh.volumes[c]);
             }
             for (int r = 0; r<model.physics.nReactions; ++r) {
                 auto extent = scalarField(mesh, "reactionExtentDensity_"+std::to_string(r),
                     Foam::dimMoles/Foam::dimVolume);
-                for (int c = 0; c<n; ++c)state.solid[c].progress[r] = extent[c]*state.solidMesh.volumes[c];
+                for (int c = 0; c<n; ++c)state.solid[c].progress[r] = PhysicalReal(extent[c])*PhysicalReal(state.solidMesh.volumes[c]);
             }
             for (const auto& q:state.solid) {
-                Real T;
+                PhysicalReal T;
                 require(recoverSolid(q, model.physics, T),
                     "imported solid caloric expression unavailable");
             }
@@ -257,7 +249,7 @@ namespace chmt {
                     const int face=mesh.boundaryMesh()[patch].start()+f,owner=state.solidMesh.owner[face];
                     const auto policy=importedThermalBoundary(thermal.boundaryField()[patch].type(),state.solidMesh.boundaryKind[face],false);
                     state.solidMesh.thermalBoundary[face]=policy;
-                    Real T=0;require(recoverSolid(state.solid[owner],model.physics,T),"solid thermal owner caloric expression unavailable");
+                    PhysicalReal T=0;require(recoverSolid(state.solid[owner],model.physics,T),"solid thermal owner caloric expression unavailable");
                     if(policy==ThermalBoundaryKind::FixedValue) {
                         T=thermal.boundaryField()[patch][f];
                     }

@@ -7,6 +7,12 @@ __global__ void prepareDenseParticlePrefixKernel(DeviceState* sp)
     DeviceState& s = *sp;
     if (ugkp::diagnostics::hasFatal(s.diagnostics)) return;
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
+#if GPU_OPERATOR_THERMAL
+    if (i < s.nCells && s.csrHeavyReductionEnabled && s.collisionalPressureEnabled)
+        s.pressureCellHasContact[i]=0;
+#endif
+    if (i < s.nCells && s.particleCapacity)
+        s.cellParticleWrite[i] = s.cellParticleOffset[i];
     if (i <= s.nCells)
         s.preBaseCellOffset[i] = s.particleCapacity ? s.cellParticleOffset[i] : 0;
     if (i == 0)
@@ -18,36 +24,20 @@ __global__ void prepareDenseParticlePrefixKernel(DeviceState* sp)
     }
 }
 
-__global__ void indexDenseParticlePrefixKernel(DeviceState* sp)
+__device__ __forceinline__ void indexDenseParticleSlot(DeviceState& s,int i,int pos,int count)
 {
-    DeviceState& s = *sp;
-    if (ugkp::diagnostics::hasFatal(s.diagnostics)) return;
-    const int count = *s.preBaseParticleCountDevice;
-    const int oldCount = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for (unsigned pos = blockIdx.x*blockDim.x + threadIdx.x;
-         pos < static_cast<unsigned>(count); pos += gridDim.x*blockDim.x)
+    if (pos < 0)
     {
-        const int source = s.sortedParticleIndex[pos];
-        if (source < 0 || source >= oldCount) asm("trap;");
-        s.preBaseParticleIndex[pos] = source;
-
-        // Full-directory count left a negative rank for each rejected slot.
-        // The ranks read here are strictly below count; donor tickets use the tail.
-        if (oldCount != count && s.compactPCellId[pos] < 0)
-        {
-            const int hole = atomicAdd(s.compactCountDevice, 1);
-            s.compactPStatus[hole] = static_cast<int>(pos);
-        }
-        if (source < count)
-        {
-            ParticleFieldExtension::publish<true>(s, source);
-        }
-        else
-        {
-            const int donor = atomicAdd(s.compactCountDevice + 1, 1);
-            s.compactPCellId[count + donor] = static_cast<int>(pos);
-        }
+        if (i < count) ugkp::particleSlotScratch(s)[atomicAdd(s.compactCountDevice,1)] = i;
+        return;
     }
+    s.preBaseParticleIndex[pos] = i;
+#if GPU_OPERATOR_THERMAL
+    if (s.pStuck[i]!=0 && s.csrHeavyReductionEnabled && s.collisionalPressureEnabled)
+        atomicExch(s.pressureCellHasContact+s.pCellId[i],1);
+#endif
+    if (i < count) ParticleFieldExtension::publish<true>(s,i);
+    else ugkp::particleSlotScratch(s)[count + atomicAdd(s.compactCountDevice+1,1)] = pos;
 }
 
 __global__ void fillDenseParticleHolesKernel(DeviceState* sp)
@@ -61,8 +51,8 @@ __global__ void fillDenseParticleHolesKernel(DeviceState* sp)
     for (unsigned k = blockIdx.x*blockDim.x + threadIdx.x;
          k < static_cast<unsigned>(holes); k += gridDim.x*blockDim.x)
     {
-        const int dst = s.compactPStatus[k];
-        const int logical = s.compactPCellId[count + k];
+        const int dst = ugkp::particleSlotScratch(s)[k];
+        const int logical = ugkp::particleSlotScratch(s)[count + k];
         const int source = s.preBaseParticleIndex[logical];
         copyCellLocalParticle<true>(s, source, s.pCellId[source], dst);
         s.preBaseParticleIndex[logical] = dst;
@@ -81,8 +71,8 @@ int publishDenseParticlePrefix(DeviceState* s, const int block, cudaStream_t str
 {
     const int cells = s->nCells/block + 1;
     const int grid = s->particleWorkGrid > 0 ? s->particleWorkGrid : 1;
-    prepareDenseParticlePrefixKernel<<<cells, block, 0, stream>>>(s->deviceState);
-    indexDenseParticlePrefixKernel<<<grid, s->particleBlockThreads, 0, stream>>>(s->deviceState);
+    if (!s->particleWorkGrid)
+        prepareDenseParticlePrefixKernel<<<cells, block, 0, stream>>>(s->deviceState);
     fillDenseParticleHolesKernel<<<grid, s->particleBlockThreads, 0, stream>>>(s->deviceState);
     const cudaError_t error = cudaGetLastError();
     if (error != cudaSuccess) setLastError("publish dense particle prefix", error);

@@ -1,5 +1,6 @@
 #pragma once
 #include <cuda_runtime.h>
+#include "../GpuPrecisionTypes.H"
 #include <cstddef>
 #include "../gasTransport/GasResidentInterval.H"
 #include "../gpu/RadiationResidentView.H"
@@ -13,10 +14,10 @@ struct GpuWallEnergyState
     int nInternalFaces = 0;
     int nEnabledFaces = 0;
     int particleWallHeatTransferEnabled = 0;
-    double* gasWallEnergy = nullptr;
-    double* gasWallFlux = nullptr;
-    double* boundaryAreas = nullptr;
-    double* boundaryGasFlux = nullptr;
+    GpuWallEnergy* gasWallEnergy = nullptr;
+    GpuWallEnergy* gasWallFlux = nullptr;
+    GpuReal* boundaryAreas = nullptr;
+    GpuWallEnergy* boundaryGasFlux = nullptr;
     int* enabledFaceIds = nullptr;
     size_t enabledFaceCapacity = 0;
 
@@ -24,18 +25,18 @@ struct GpuWallEnergyState
     int nInterfaceSolidFaces = 0;
     int* interfaceRowOffsets = nullptr;
     int* interfaceSourceIndices = nullptr;
-    double* interfaceAreas = nullptr;
-    double* interfaceRadiationEnergy = nullptr;
-    double* interfaceCombinedEnergy = nullptr;
-    double* interfacePreview = nullptr;
+    GpuReal* interfaceAreas = nullptr;
+    GpuWallEnergy* interfaceRadiationEnergy = nullptr;
+    GpuWallEnergy* interfaceCombinedEnergy = nullptr;
+    GpuWallEnergy* interfacePreview = nullptr;
     double* interfaceInterval = nullptr;
-    double* interfaceEmissivityByFace = nullptr;
+    GpuReal* interfaceEmissivityByFace = nullptr;
     cudaEvent_t interfaceInputReady = nullptr;
 
     int* retiredFaceIds = nullptr;
-    double* particleWallDepositedEnergy = nullptr;
-    double* particleWallReflectedEnergy = nullptr;
-    double* particleContactOutput = nullptr;
+    GpuWallEnergy* particleWallDepositedEnergy = nullptr;
+    GpuWallEnergy* particleWallReflectedEnergy = nullptr;
+    GpuWallEnergy* particleContactOutput = nullptr;
 };
 
 extern "C" int ugkpInvalidateGasWallEnergyGraph(void*);

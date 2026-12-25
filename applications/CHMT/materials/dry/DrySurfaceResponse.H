@@ -8,41 +8,29 @@
 
 namespace chmt { namespace dry {
 
-
-
-
-
-
-
-
-
-
-
 template<std::size_t Nc, std::size_t Ns>
 struct SurfaceMassAction {
     Stoichiometry<Nc, Ns> stoichiometry{};
 
-
-
-    double prefactor = 0;
-    double temperaturePower = 0;
-    double activationEnergy = 0;
-    std::array<double, Nc> condensedOrder{};
-    std::array<double, Ns> gasOrder{};
+    PhysicalReal prefactor = 0;
+    PhysicalReal temperaturePower = 0;
+    PhysicalReal activationEnergy = 0;
+    std::array<PhysicalReal, Nc> condensedOrder{};
+    std::array<PhysicalReal, Ns> gasOrder{};
 };
 
 template<std::size_t Nc, std::size_t Ns>
-CHMT_DRY_HD double surfaceExtentRate
+CHMT_DRY_HD PhysicalReal surfaceExtentRate
 (
     const SurfaceMassAction<Nc, Ns>& reaction,
-    double temperature,
-    const std::array<double, Nc>& condensedConcentration,
-    const std::array<double, Ns>& gasPartialDensity
+    PhysicalReal temperature,
+    const std::array<PhysicalReal, Nc>& condensedConcentration,
+    const std::array<PhysicalReal, Ns>& gasPartialDensity
 )
 {
     if (reaction.prefactor == 0) return 0;
-    constexpr double Ru = 8.31446261815324;
-    double logRate = std::log(reaction.prefactor)
+    constexpr PhysicalReal Ru = PhysicalReal(8.31446261815324);
+    PhysicalReal logRate = std::log(reaction.prefactor)
         + reaction.temperaturePower*std::log(temperature)
         - reaction.activationEnergy/(Ru*temperature);
     for (std::size_t c=0; c<Nc; ++c) {
@@ -61,59 +49,53 @@ CHMT_DRY_HD double surfaceExtentRate
 
 template<std::size_t Nc, std::size_t Ns>
 struct SurfaceProduction {
-    std::array<double, Nc> condensed{};
-    std::array<double, Ns> gas{};
-    double massResidual = 0;
+    std::array<PhysicalReal, Nc> condensed{};
+    std::array<PhysicalReal, Ns> gas{};
+    PhysicalReal massResidual = 0;
 };
 
 template<std::size_t Nc, std::size_t Ns, std::size_t Nr>
 CHMT_DRY_HD SurfaceProduction<Nc, Ns> surfaceProduction
 (
     const std::array<SurfaceMassAction<Nc, Ns>, Nr>& reactions,
-    double temperature,
-    const std::array<double, Nc>& condensedConcentration,
-    const std::array<double, Ns>& gasPartialDensity
+    PhysicalReal temperature,
+    const std::array<PhysicalReal, Nc>& condensedConcentration,
+    const std::array<PhysicalReal, Ns>& gasPartialDensity
 )
 {
     SurfaceProduction<Nc, Ns> out;
 
-
     for (const auto& reaction : reactions) {
-        const double rate = surfaceExtentRate(reaction, temperature,
+        const PhysicalReal rate = surfaceExtentRate(reaction, temperature,
             condensedConcentration, gasPartialDensity);
         for (std::size_t c=0; c<Nc; ++c)
             out.condensed[c] += rate*reaction.stoichiometry.condensed[c];
         for (std::size_t s=0; s<Ns; ++s)
             out.gas[s] += rate*reaction.stoichiometry.gas[s];
     }
-    for (double source : out.condensed) out.massResidual += source;
-    for (double source : out.gas) out.massResidual += source;
+    for (PhysicalReal source : out.condensed) out.massResidual += source;
+    for (PhysicalReal source : out.gas) out.massResidual += source;
     return out;
 }
 
 template<std::size_t Ns>
 struct PoreSurfaceFlux {
 
+    std::array<PhysicalReal, Ns> transport{};
+    std::array<PhysicalReal, Ns> sweep{};
 
-
-    std::array<double, Ns> transport{};
-    std::array<double, Ns> sweep{};
-
-
-
-
-    std::array<double, Ns> transportEnergy{};
-    std::array<double, Ns> sweptEnergy{};
+    std::array<ThermalReal, Ns> transportEnergy{};
+    std::array<ThermalReal, Ns> sweptEnergy{};
 };
 
 template<std::size_t Nc, std::size_t Ns>
 struct DryInterfaceFlux {
-    std::array<double, Nc> condensedConsumption{};
-    std::array<double, Ns> gasSpecies{};
-    double gasMass = 0;
-    double recessionSpeed = 0;
-    double normalInterfaceSpeed = 0;
-    double reactionMassResidual = 0;
+    std::array<PhysicalReal, Nc> condensedConsumption{};
+    std::array<PhysicalReal, Ns> gasSpecies{};
+    PhysicalReal gasMass = 0;
+    PhysicalReal recessionSpeed = 0;
+    PhysicalReal normalInterfaceSpeed = 0;
+    PhysicalReal reactionMassResidual = 0;
 };
 
 template<std::size_t Nc, std::size_t Ns>
@@ -122,23 +104,16 @@ CHMT_DRY_HD DryInterfaceFlux<Nc, Ns> congruentDryInterfaceFlux
     const SurfaceProduction<Nc, Ns>& production,
     const PoreSurfaceFlux<Ns>& pore,
     const std::array<CondensedThermo, Nc>& condensedThermo,
-    double porosity
+    PhysicalReal porosity
 )
 {
     DryInterfaceFlux<Nc, Ns> out;
-    double consumedVolume = 0;
+    PhysicalReal consumedVolume = 0;
     for (std::size_t c=0; c<Nc; ++c) {
         out.condensedConsumption[c] = -production.condensed[c];
         if (out.condensedConsumption[c] != 0)
             consumedVolume += out.condensedConsumption[c]/condensedThermo[c].density;
     }
-
-
-
-
-
-
-
 
     out.recessionSpeed = consumedVolume == 0 ? 0 : consumedVolume/(1-porosity);
     out.normalInterfaceSpeed = -out.recessionSpeed;
@@ -151,15 +126,15 @@ CHMT_DRY_HD DryInterfaceFlux<Nc, Ns> congruentDryInterfaceFlux
 }
 
 template<std::size_t Ns>
-CHMT_DRY_HD std::array<double, Ns> surfaceSpeciesResidual
+CHMT_DRY_HD std::array<PhysicalReal, Ns> surfaceSpeciesResidual
 (
-    const std::array<double, Ns>& gasSpeciesFlux,
-    const std::array<double, Ns>& wallMassFraction,
-    const std::array<double, Ns>& gasDiffusiveFlux,
-    double gasMassFlux
+    const std::array<PhysicalReal, Ns>& gasSpeciesFlux,
+    const std::array<PhysicalReal, Ns>& wallMassFraction,
+    const std::array<PhysicalReal, Ns>& gasDiffusiveFlux,
+    PhysicalReal gasMassFlux
 )
 {
-    std::array<double, Ns> residual{};
+    std::array<PhysicalReal, Ns> residual{};
     for (std::size_t s=0; s<Ns; ++s)
         residual[s] = gasMassFlux*wallMassFraction[s]
             + gasDiffusiveFlux[s] - gasSpeciesFlux[s];
@@ -168,25 +143,25 @@ CHMT_DRY_HD std::array<double, Ns> surfaceSpeciesResidual
 }
 
 struct DryEnergyInput {
-    double wallTemperature = 0;
-    double gasPressure = 0;
-    double gasSpecificKineticEnergy = 0;
-    double gasConductiveFlux = 0;
-    double gasTractionPower = 0;
-    double solidConductiveFlux = 0;
-    double radiationIntoInterface = 0;
+    ThermalReal wallTemperature = 0;
+    ThermalReal gasPressure = 0;
+    ThermalReal gasSpecificKineticEnergy = 0;
+    ThermalReal gasConductiveFlux = 0;
+    ThermalReal gasTractionPower = 0;
+    ThermalReal solidConductiveFlux = 0;
+    ThermalReal radiationIntoInterface = 0;
 };
 
 struct DryEnergyBalance {
-    double gasThermochemical = 0;
-    double gasKinetic = 0;
-    double gasPressureWork = 0;
-    double gasEnergy = 0;
-    double solidDonorEnergy = 0;
-    double poreTransportEnergy = 0;
-    double poreSweptEnergy = 0;
-    double materialEnergy = 0;
-    double residual = 0;
+    ThermalReal gasThermochemical = 0;
+    ThermalReal gasKinetic = 0;
+    ThermalReal gasPressureWork = 0;
+    ThermalReal gasEnergy = 0;
+    ThermalReal solidDonorEnergy = 0;
+    ThermalReal poreTransportEnergy = 0;
+    ThermalReal poreSweptEnergy = 0;
+    ThermalReal materialEnergy = 0;
+    ThermalReal residual = 0;
 };
 
 template<std::size_t Nc, std::size_t Ns, class GasThermo>
@@ -201,24 +176,22 @@ CHMT_DRY_HD DryEnergyBalance dryEnergyBalance
 {
     DryEnergyBalance out;
     for (std::size_t s=0; s<Ns; ++s) {
-        out.gasThermochemical += flux.gasSpecies[s]
-            *gasThermo.enthalpy(s, in.wallTemperature);
+        out.gasThermochemical += ThermalReal(flux.gasSpecies[s])
+            *ThermalReal(gasThermo.enthalpy(s, in.wallTemperature));
         out.poreTransportEnergy += pore.transportEnergy[s];
         out.poreSweptEnergy += pore.sweptEnergy[s];
     }
     for (std::size_t c=0; c<Nc; ++c)
-        out.solidDonorEnergy += flux.condensedConsumption[c]
+        out.solidDonorEnergy += ThermalReal(flux.condensedConsumption[c])
             *condensedThermo[c].internalEnergy(in.wallTemperature);
-    out.gasKinetic = flux.gasMass*in.gasSpecificKineticEnergy;
+    out.gasKinetic = ThermalReal(flux.gasMass)*in.gasSpecificKineticEnergy;
 
-
-    out.gasPressureWork = in.gasPressure*flux.normalInterfaceSpeed;
+    out.gasPressureWork = in.gasPressure*ThermalReal(flux.normalInterfaceSpeed);
     out.gasEnergy = out.gasThermochemical + out.gasKinetic + out.gasPressureWork
         + in.gasConductiveFlux - in.gasTractionPower;
     out.materialEnergy = out.solidDonorEnergy + out.poreTransportEnergy
         + out.poreSweptEnergy + in.solidConductiveFlux;
     out.residual = out.gasEnergy - out.materialEnergy - in.radiationIntoInterface;
-
 
     return out;
 }

@@ -25,10 +25,8 @@ int publishUploadedDonorBounds(State* s,const UploadedDonorGeometry& geometry)
     if(!s->reception.mass || s->particleCapacity<=0 || s->nCells<=0) return 0;
     auto& storage=s->reception.donorStorage;
     size_t bytes=sizeof(Box)*size_t(s->nCells);
-#if GPU_OPERATOR_THERMAL
     if constexpr (sizeof(GPU_OPERATOR_REAL)==sizeof(float))
         bytes+=sizeof(ugkp::packingPreview::Plane)*(size_t(s->nCellPlanes)+1);
-#endif
     if(!storage)
     {
         int current=-1;cudaPointerAttributes owner{};
@@ -46,7 +44,6 @@ int publishUploadedDonorBounds(State* s,const UploadedDonorGeometry& geometry)
     catch(const std::length_error&){return 0;}
     for(int c=0;c<s->nCells;++c) bounds[c]=ugkp::particleTracking::buildInteriorBounds(geometry,c);
     if(copyToDevice(storage,bounds.data(),bounds.size(),"upload particle donor bounds")) return 1;
-#if GPU_OPERATOR_THERMAL
     if constexpr (sizeof(GPU_OPERATOR_REAL)==sizeof(float))
     {
         using Plane=ugkp::packingPreview::Plane;
@@ -58,6 +55,5 @@ int publishUploadedDonorBounds(State* s,const UploadedDonorGeometry& geometry)
         auto* target=ugkp::packingPreview::records(storage,s->nCells);
         if(copyToDevice(target,packed.data(),packed.size(),"upload packing preview planes")) return 1;
     }
-#endif
     return setUploadedDonorBounds(s,storage);
 }

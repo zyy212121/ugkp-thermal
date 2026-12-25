@@ -70,6 +70,40 @@ int main(){
     std::vector<MechanicalField> fields;solver->snapshot(state,model,fields);
     check(fields.at(0).shear.x/1e6,1);
     check(fields.at(0).vonMises/1e6,std::sqrt(3.));
+    {
+        const double dt=0.125,p=2.e6,tau=1.e6,e=.001;
+        const double E=o.youngModulus,v=o.poissonRatio;
+        const double lateral=-(E*e+v*p)/(1-v);
+        const double axial=e-(p+2*v*lateral)/E;
+        const double slip=2*(1+v)*tau/E;
+        o.boundaries.assign(6,MechanicalBoundary{});
+        o.boundaries[2].support=Support::Fixed;
+        o.boundaries[0].traction={0,0,-lateral};
+        o.boundaries[1].traction={0,0,lateral};
+        o.boundaries[4].traction={-lateral,-tau,0};
+        o.boundaries[5].traction={lateral,tau,0};
+        reset();
+        state.surface.solidFace={3};
+        const Offset offset{EnergyReal(e),EnergyReal(e-EnergyReal(e))};
+        if(!field.upload({offset},fault)||!force.upload({{tau*dt,-p*dt,0}},fault))
+            throw std::runtime_error(fault.message);
+        MechanicalInput w{stream.get(),field.data(),force.data(),sizeof(Vec3),1,1,300};
+        solver->enqueue(state,false,model,w,dt);
+        if(!solver->collect(next,nullptr,report,error))throw std::runtime_error(error);
+        for(int i=0;i<8;++i){
+            const auto q=m.points[i];
+            check(next[i].x,q.x+slip*q.y);
+            check(next[i].y,q.y*(1+axial));
+            check(next[i].z,q.z);
+        }
+        solver->snapshot(state,model,fields);
+        const auto& f=fields.at(0);
+        check(f.diagonal.x/E,lateral/E);
+        check(f.diagonal.y/E,-p/E);
+        check(f.diagonal.z/E,lateral/E);
+        check(f.shear.x/E,tau/E);
+        check(f.vonMises/E,std::sqrt((lateral+p)*(lateral+p)+3*tau*tau)/E);
+    }
     o.boundaries.assign(6,MechanicalBoundary{});
     m.boundaryKind.assign(6,BoundaryKind::NoSlip);m.boundaryKind[0]=m.boundaryKind[1]=BoundaryKind::Empty;
     m.areaVectors={{0,0,-1},{0,0,1},{0,-1,0},{0,1,0},{-1,0,0},{1,0,0}};
@@ -124,5 +158,5 @@ int main(){
     reset();if(!attempt({0.001,-0.0005},0))
         throw std::runtime_error(error);
     check(next[1].x,1.0015);check(next[8].x,2.00075);
-    std::cout<<"PASS shear, empty extrusion, nonuniform strain, free, unbalanced, uniaxial, Poisson, repeated solve, recession, cooling and clamp\n";
+    std::cout<<"PASS coupled gas impulse with thermal strain, shear, empty extrusion, nonuniform strain, free, unbalanced, uniaxial, Poisson, repeated solve, recession, cooling and clamp\n";
 }

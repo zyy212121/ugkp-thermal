@@ -1,5 +1,6 @@
 #pragma once
 #include "../gpu/WorkPlan.H"
+#include "../ParticleSplitDirectory.cuh"
 #include "../gpu/FrozenReadback.cuh"
 #include "ParticleStateApi.H"
 namespace {
@@ -8,6 +9,7 @@ __global__ void uploadParticleSnapshotKernel(DeviceState* sp,int begin,int count
     DeviceState& s=*sp;
     for(int k=blockIdx.x*blockDim.x+threadIdx.x;k<count;k+=blockDim.x*gridDim.x) {
         const int i=begin+k;const ParticleSnapshot& q=in[k];
+        s.particleDynamics.invalidateEddySample(i);
 #define UGKP_PARTICLE_FIELD(Field,Value) s.Field[i]=q.Value;
 #define UGKP_PARTICLE_OPTIONAL(Field,Value) if(s.Field)s.Field[Foam::gpuWall::coldWallFieldSlot(s,s.Field,i)]=q.Value;
 #define UGKP_PARTICLE_ARRAY(Field,Value,N) if(s.Field)for(int j=0;j<N;++j)s.Field[Foam::gpuWall::coldWallFieldSlot(s,s.Field,i)*N+j]=q.Value[j];
@@ -60,7 +62,9 @@ ParticleSnapshotShape particleSnapshotShape(void* owner,void* rawStream) {
     gpu::checkSnapshotCopy(cudaStreamSynchronize(stream),"collect accepted particle count");
     if(count<0 || count>s->particleCapacity || s->nBoundarySources<0)
         gpu::snapshotDataFailure("invalid accepted particle or source count");
-    return {count,s->nBoundarySources,s->sourceFace,s->sourceResidualMass};
+    const auto& k=s->particleDynamics;
+    return {count,s->nBoundarySources,s->sourceFace,s->sourceResidualMass,
+        k.dispersion?k.eddyClock:nullptr,k.injectionSerial};
 }
 void packParticleSnapshot(void* owner,int count,ParticleState<>* output,void* rawStream) {
     DeviceState* s=asState(owner);
@@ -73,7 +77,8 @@ void packParticleSnapshot(void* owner,int count,ParticleState<>* output,void* ra
         s->deviceState,0,count,output);
     gpu::checkSnapshotCopy(cudaGetLastError(),"freeze accepted particle history");
 }
-int uploadParticleState(void* owner,int count,const ParticleState<>* particles) {
+int uploadParticleState(void* owner,int count,const ParticleState<>* particles,
+    const ugkp::exchange::ParticleSamplingHistory& eddies) {
     DeviceState* s=asState(owner);
     if(validateState(s,"complete particle state upload"))return 1;
     if(count<0 || count>s->particleCapacity || (count && !particles)) {
@@ -82,6 +87,7 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles) 
     for(int i=0;i<count;++i) {
         const auto& p=particles[i];
         if(!p.thermal.initialized || p.state<0 || p.state>3 ||
+           static_cast<unsigned char>(p.thermal.status)!=p.thermal.status ||
            (p.thermal.status && (p.cell<0 || p.cell>=s->nCells)) ||
            (p.state && (p.face<0 || p.face>=s->nFaces))) {
             setLastErrorText("complete particle state requires initialized history and valid mesh association");return 1;
@@ -104,6 +110,17 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles) 
             s->coldFreeHandles,s->coldFreeCounts,s->particleCapacity};
         Foam::gpuWall::initialiseColdWall1DHandlesKernel<<<(s->particleCapacity+coldWallBlockThreads-1)/coldWallBlockThreads,coldWallBlockThreads>>>(pool,count);
     }
+    const auto& k=s->particleDynamics;
+    if(k.dispersion || s->nBoundarySources) {
+        if(!eddies.matches(k.dispersion ? count : 0,s->nBoundarySources)){
+            setLastErrorText("particle sampling history does not match the particle and source counts");return 1;
+        }
+        auto e=cudaSuccess;
+        if(!eddies.clocks.empty())e=cudaMemcpyAsync(k.eddyClock,eddies.clocks.data(),count*sizeof(double),cudaMemcpyHostToDevice);
+        if(e==cudaSuccess && s->nBoundarySources)e=cudaMemcpyAsync(k.injectionSerial,eddies.serials.data(),
+            eddies.serials.size()*sizeof(*k.injectionSerial),cudaMemcpyHostToDevice);
+        if(e!=cudaSuccess){setLastError("restore particle sampling history",e);return 1;}
+    }
     if(syncDeviceState(s,"particle state upload view"))return 1;
     cudaError_t err=cudaMemset(s->pStatus,0,size_t(s->particleCapacity)*sizeof(*s->pStatus));
     if(err!=cudaSuccess){setLastError("particle state status reset",err);return 1;}
@@ -115,7 +132,7 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles) 
         begin+=n;
     }
     if(publishRestartParticleCount(s,count))return 1;
-    s->preBaseDirectoryReady=0;s->splitPreDirectoryActive=0;
+    s->preBaseDirectoryReady=0;resetParticleSplitDirectory(*s);
     err=cudaMemset(s->wallBoundParticleCountDevice,0,sizeof(int));
     if(err!=cudaSuccess){setLastError("particle wall directory reset",err);return 1;}
     if(count)rebuildWallBoundParticleDirectoryKernel<<<s->particleWorkGrid,s->particleBlockThreads>>>(s->deviceState);
@@ -124,12 +141,24 @@ int uploadParticleState(void* owner,int count,const ParticleState<>* particles) 
     if(!code)s->particleGeometryDirty=false;
     return code;
 }
-int downloadParticleState(void* owner,std::vector<ParticleState<>>& particles) {
+int downloadParticleState(void* owner,std::vector<ParticleState<>>& particles,
+    ugkp::exchange::ParticleSamplingHistory& eddies) {
     DeviceState* s=asState(owner);
     if(validateState(s,"complete particle state download"))return 1;
     int count=0;if(copyToHost(&count,s->particleCountDevice,1,"particle state download count"))return 1;
     if(count<0 || count>s->particleCapacity){setLastErrorText("invalid resident particle count");return 1;}
     std::vector<ParticleState<>> candidate(count);
+    const auto& k=s->particleDynamics;
+    if(k.dispersion || s->nBoundarySources) {
+        eddies.clocks.resize(k.dispersion ? count : 0);
+        eddies.serials.resize(s->nBoundarySources);
+        if(!eddies.clocks.empty()) {
+            auto e=cudaMemcpyAsync(eddies.clocks.data(),k.eddyClock,count*sizeof(double),cudaMemcpyDeviceToHost);
+            if(e==cudaSuccess && s->nBoundarySources)e=cudaMemcpyAsync(eddies.serials.data(),k.injectionSerial,
+                eddies.serials.size()*sizeof(*k.injectionSerial),cudaMemcpyDeviceToHost);
+            if(e!=cudaSuccess){setLastError("download particle sampling history",e);return 1;}
+        } else if(copyToHost(eddies.serials.data(),k.injectionSerial,eddies.serials.size(),"download injection sequences"))return 1;
+    }
     ParticleSnapshotBuffer buffer;
     if(count && allocate(buffer.device,std::min(count,particleSnapshotChunk),"particle state staging"))return 1;
     for(int begin=0;begin<count;) {

@@ -15,33 +15,24 @@ template<class T> inline bool sameParticleGraphBindingValue(const T& a,const T& 
 struct ParticlePhaseGraph {
     cudaGraph_t graph=nullptr;cudaGraphExec_t executable=nullptr;
     cudaGraphNode_t intervalNode=nullptr;cudaKernelNodeParams intervalParameters{};
-    ugkwp::ParticleResidentInterval parameters{};bool advances=false,sequenceAdvances=false;
+    ugkwp::ParticleResidentInterval parameters{};bool advances=false;
     WorkPlan plan{};
     unsigned long long epoch=0;
-    int tasksReady=0,preparedKind=0,baseReady=0,splitActive=0,injectionActive=0;
+    int baseReady=0,splitActive=0,injectionActive=0;
 };
-template<class State,class=void>struct HasThermalSplitDirectory:std::false_type{};
-template<class State>struct HasThermalSplitDirectory<State,std::void_t<
-    decltype(std::declval<State>().splitPreDirectoryActive)>>:std::true_type{};
 template<class State>void saveParticleDirectoryMirror(const State& state,ParticlePhaseGraph& entry){
-    entry.tasksReady=state.csrTasksReady;entry.preparedKind=state.csrPreparedDirectoryKind;
     entry.baseReady=state.preBaseDirectoryReady;
-    if constexpr(HasThermalSplitDirectory<State>::value)entry.splitActive=state.splitPreDirectoryActive;
-    else{entry.splitActive=state.useSplitPreDirectory;entry.injectionActive=state.preInjectionSegmentActive;}
+    entry.splitActive=state.useSplitPreDirectory;entry.injectionActive=state.preInjectionSegmentActive;
 }
 template<class State>void restoreParticleDirectoryMirror(State& state,const ParticlePhaseGraph& entry){
-    state.csrTasksReady=entry.tasksReady;state.csrPreparedDirectoryKind=entry.preparedKind;
     state.preBaseDirectoryReady=entry.baseReady;
-    if constexpr(HasThermalSplitDirectory<State>::value)state.splitPreDirectoryActive=entry.splitActive;
-    else{state.useSplitPreDirectory=entry.splitActive;state.preInjectionSegmentActive=entry.injectionActive;}
+    state.useSplitPreDirectory=entry.splitActive;state.preInjectionSegmentActive=entry.injectionActive;
 }
 struct ParticlePhaseGraphs {
     ParticlePhaseGraph entry[4]{};
     ugkwp::ParticleResidentInterval* clock=nullptr;
     ugkwp::ParticleResidentInterval previous{};
-    bool submitted=false,positionSequenceEnabled=false;
-
-    unsigned long long positionSequence=0;
+    bool submitted=false;
 #if defined(UGKP_DEVELOPMENT_PROBES) && UGKP_DEVELOPMENT_PROBES
     unsigned long long captureCount=0,intervalUpdateCount=0,launchCount=0;
 #endif
@@ -62,18 +53,11 @@ inline bool sameParticlePhysicalInterval(const ugkwp::ParticleResidentInterval& 
     return std::memcmp(&a.dt,&b.dt,sizeof(double))==0
         &&std::memcmp(&a.end,&b.end,sizeof(double))==0&&a.active==b.active;
 }
-inline bool sameParticleInterval(const ugkwp::ParticleResidentInterval& a,
-    const ugkwp::ParticleResidentInterval& b){
-    return sameParticlePhysicalInterval(a,b)
-        &&a.positionSequenceEnabled==b.positionSequenceEnabled
-        &&a.positionSequence==b.positionSequence;
-}
 template<class State>
 __global__ void publishParticlePhaseInterval(State* state,ugkwp::ParticleResidentInterval* clock,
-    ugkwp::ParticleResidentInterval interval,bool advance,bool advanceSequence){
+    ugkwp::ParticleResidentInterval interval,bool advance){
     if(!threadIdx.x&&!blockIdx.x){
         if(advance)interval.end=__dadd_rn(clock->end,interval.dt);
-        if(advanceSequence)interval.positionSequence=clock->positionSequence+1;
         *clock=interval;state->particleResidentInterval=interval;
     }
 }
@@ -93,16 +77,10 @@ int launchParticlePhaseGraph(State* state,double dt,double end,Submit&& submit,A
     auto& entry=owner.entry[(state->preBaseDirectoryReady?1:0)+(dt==0?2:0)];
     auto failed=[&](const char* label,cudaError_t error){report(label,error);return 1;};
     ugkwp::ParticleResidentInterval requested{dt,end,true};
-    requested.positionSequenceEnabled=owner.positionSequenceEnabled;
-    if(requested.positionSequenceEnabled)requested.positionSequence=owner.positionSequence+1;
     auto next=owner.previous;next.end=next.end+next.dt;
     bool advance=owner.submitted&&sameParticlePhysicalInterval(next,requested);
-    bool advanceSequence=requested.positionSequenceEnabled&&owner.submitted
-        &&owner.previous.positionSequenceEnabled
-        &&owner.previous.positionSequence+1==requested.positionSequence;
     auto parameters=requested;
     if(advance)parameters.end=0;
-    if(advanceSequence)parameters.positionSequence=0;
     if(!owner.clock){
         const auto error=cudaMalloc(reinterpret_cast<void**>(&owner.clock),sizeof(*owner.clock));
         if(error!=cudaSuccess)return failed("allocate particle graph clock",error);
@@ -115,7 +93,7 @@ int launchParticlePhaseGraph(State* state,double dt,double end,Submit&& submit,A
         auto& kernel=entry.intervalParameters;
         kernel.func=reinterpret_cast<void*>(publishParticlePhaseInterval<State>);
         kernel.gridDim=dim3(1);kernel.blockDim=dim3(1);
-        void* arguments[]={&state->deviceState,&owner.clock,&parameters,&advance,&advanceSequence};
+        void* arguments[]={&state->deviceState,&owner.clock,&parameters,&advance};
         kernel.kernelParams=arguments;
         error=cudaGraphAddKernelNode(&entry.intervalNode,entry.graph,nullptr,0,&kernel);
         kernel.kernelParams=nullptr;
@@ -145,19 +123,18 @@ int launchParticlePhaseGraph(State* state,double dt,double end,Submit&& submit,A
     #if defined(UGKP_DEVELOPMENT_PROBES) && UGKP_DEVELOPMENT_PROBES
         ++owner.captureCount;
 #endif
-        entry.tasksReady=mirror.tasksReady;entry.preparedKind=mirror.preparedKind;
         entry.baseReady=mirror.baseReady;entry.splitActive=mirror.splitActive;entry.injectionActive=mirror.injectionActive;
-        entry.parameters=parameters;entry.advances=advance;entry.sequenceAdvances=advanceSequence;entry.epoch=state->particleGraphEpoch;entry.plan=workPlan();
-    }else if(entry.advances!=advance||entry.sequenceAdvances!=advanceSequence
-        ||!sameParticleInterval(entry.parameters,parameters)){
-        void* arguments[]={&state->deviceState,&owner.clock,&parameters,&advance,&advanceSequence};
+        entry.parameters=parameters;entry.advances=advance;entry.epoch=state->particleGraphEpoch;entry.plan=workPlan();
+    }else if(entry.advances!=advance
+        ||!sameParticlePhysicalInterval(entry.parameters,parameters)){
+        void* arguments[]={&state->deviceState,&owner.clock,&parameters,&advance};
         auto kernel=entry.intervalParameters;kernel.kernelParams=arguments;
         const auto error=cudaGraphExecKernelNodeSetParams(entry.executable,entry.intervalNode,&kernel);
         if(error!=cudaSuccess)return failed("update particle phase interval",error);
     #if defined(UGKP_DEVELOPMENT_PROBES) && UGKP_DEVELOPMENT_PROBES
         ++owner.intervalUpdateCount;
 #endif
-        entry.parameters=parameters;entry.advances=advance;entry.sequenceAdvances=advanceSequence;
+        entry.parameters=parameters;entry.advances=advance;
     }
     const auto error=cudaGraphLaunch(entry.executable,nullptr);
     if(error!=cudaSuccess)return failed("launch particle phase graph",error);
@@ -167,7 +144,6 @@ int launchParticlePhaseGraph(State* state,double dt,double end,Submit&& submit,A
     adapt();
     restoreParticleDirectoryMirror(*state,entry);
     owner.previous=requested;owner.submitted=true;
-    if(requested.positionSequenceEnabled)owner.positionSequence=requested.positionSequence;
     return 0;
 }
 }}

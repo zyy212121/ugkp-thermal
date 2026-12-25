@@ -1,5 +1,9 @@
+#include "ParticleDiameterSchedule.H"
+#include "ParticleGasDynamicsApi.H"
+#include "../wall/ShearDetachmentLaw.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
+#include "gasNumerics/SstConfiguration.H"
 #include "gasTransport/GasWallApi.H"
 #include "gasTransport/GasSpeciesApi.H"
 #ifndef UGKWP_GPU_BACKEND_API_H
@@ -54,34 +58,17 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     const double* planeD
 );
 
-extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
-(
-    void* handle, int count, int sources, double* clocks, unsigned long long* serials, int upload
-);
-extern "C" int ugkwpGpuResidentStrictConfigureParticleNearWallGas
-(
-    void* handle, int mode, int drag, int* source
-);
-
-extern "C" int ugkwpGpuResidentStrictConfigureParticleForces
-(
-    void* handle, int dispersion, double dispersionTimeScale, int lift, int* source
-);
-
 extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
 (
     void* handle, int nFaces, const unsigned char* candidateFaceMask,
-    double sommerfeldThreshold, int heatTransferEnabled,
-    double maximumCoverage, double acceptanceCoverage,
-    double depositionHeatTransferEfficiency,
-    double reflectionHeatTransferEfficiency,
-    double adhesionEnergyScale,
+    int heatTransferEnabled,
+    double acceptanceCoverage,
     double contactAngleDegree,
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmK,
-    double pinningThicknessFraction,
-    double interfaceResistanceM2KW
+    double interfaceResistanceM2KW,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 );
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleWallEffusivityPatch
@@ -100,7 +87,8 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const int* sourceFace, const double* sourcePx, const double* sourcePy,
     const double* sourcePz, const double* sourceUx, const double* sourceUy,
     const double* sourceUz, const double* sourceT, const double* sourceTheta,
-    const double* sourceD, const double* sourceMassRate
+    const double* sourceMassRate, const int* sourceThetaFunction=nullptr,
+    int diameterRows=0, const ugkwp::InjectionDiameterKnot* diameterTable=nullptr
 );
 
 
@@ -141,36 +129,6 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
     void* handle, double dt, double simulationTime
-);
-
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1,
-    double alphaK2,
-    double alphaOmega1,
-    double alphaOmega2,
-    double beta1,
-    double beta2,
-    double betaStar,
-    double gamma1,
-    double gamma2,
-    double a1,
-    double b1,
-    double c1,
-    double kMin,
-    double omegaMin,
-    int wallTreatment,
-    double wallKappa,
-    double wallE,
-    double wallCmu,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadSst
@@ -224,6 +182,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
+    const double* pColdReboundEnergy,
     const unsigned long long* pRng, const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
 );
@@ -242,6 +201,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
+    double* pColdReboundEnergy,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual

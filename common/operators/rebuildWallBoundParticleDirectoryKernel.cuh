@@ -39,8 +39,7 @@ __global__ void finalizeParticleWallContactAreaScaleKernel(DeviceState* sp)
     {
         scale = ugkp::wallContactAreaScale<GPU_OPERATOR_REAL>
         (
-            s.particleWallOccupiedContactArea[faceI], s.magSf[faceI],
-            s.particleWallMaximumCoverage
+            s.particleWallOccupiedContactArea[faceI], s.magSf[faceI]
         );
     }
 

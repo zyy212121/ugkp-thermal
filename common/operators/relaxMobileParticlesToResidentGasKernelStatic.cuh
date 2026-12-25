@@ -1,7 +1,7 @@
 #pragma once
 #include "ParticleResidentInterval.H"
 
-template<class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
+template<class DragModel, bool Cached = false>
 __global__ void relaxMobileParticlesToResidentGasKernelStatic
 (
     DeviceState* sp,
@@ -12,20 +12,25 @@ __global__ void relaxMobileParticlesToResidentGasKernelStatic
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
     DeviceState& s = *sp;
     const int nParticles = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for
-    (
-        int i = blockIdx.x*blockDim.x + threadIdx.x;
-        i < nParticles;
-        i += blockDim.x*gridDim.x
-    )
+    const PackingMomentPass pass(s,nParticles,dt);
+    const int last=nParticles>0 ? (nParticles-1)/int(blockDim.x) : -1;
+    const int begin=(last-int(blockIdx.x))*int(blockDim.x)+int(threadIdx.x);
+    for (int i=begin;i>=0;i-=int(gridDim.x*blockDim.x))
     {
+        if (i>=nParticles) continue;
         if
         (
             s.pStatus[i] != 0
          && exchangeParticleMobile(s,i)
         )
         {
-            relaxOneParticleToResidentGas<true, DragModel, Seen, SeenDrag>(s, i, dt, dragModel);
+            ParticleFlightVector sum{};
+            double3 from{};
+            if (particleFluxFlight(s) || (splitPackingFlightPreview && pass.compact))
+                from={__ldcs(s.px+i),__ldcs(s.py+i),__ldcs(s.pz+i)};
+            relaxOneParticleToResidentGas<true, DragModel, Cached>(s,i,dt,dragModel,sum,from);
+            if constexpr (splitPackingFlightPreview)
+                if (s.jammingPressureEnabled && requestedDt!=0) pass.add(s,i,dt,&sum,&from);
         }
     }
 }
@@ -42,6 +47,8 @@ __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
     const auto dt=ugkwp::particleResidentStepDt(*sp,requestedDt);
     DeviceState& s = *sp;
     const int nWallBound = Foam::gpuWall::wallBoundDirectoryCount(s);
+    const int count=clampRange(*s.particleCountDevice,0,s.particleCapacity);
+    const PackingMomentPass pass(s,count,dt);
     for
     (
         int entry = blockIdx.x*blockDim.x + threadIdx.x;
@@ -60,7 +67,10 @@ __global__ void relaxWallBoundParticlesToResidentGasKernelStatic
          && s.pStuck[i] != Foam::gpuThermal::particleWallMobile
         )
         {
-            relaxOneParticleToResidentGas<false>(s, i, dt, dragModel);
+            ParticleFlightVector sum{};
+            relaxOneParticleToResidentGas<false>(s, i, dt, dragModel, sum);
+            if constexpr (splitPackingFlightPreview)
+                if (s.jammingPressureEnabled && requestedDt!=0 && i<count) pass.add(s,i,dt);
         }
     }
 }

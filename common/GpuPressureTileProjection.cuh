@@ -15,7 +15,7 @@ struct PressureContactTileOperation
     {
         const CsrReductionTask t = *current;
         bool local = false;
-        for (int pos = t.begin + threadIdx.x; pos < t.end; pos += blockDim.x)
+        for (int pos = t.range.begin + threadIdx.x; pos < t.range.end; pos += blockDim.x)
         {
             const int i = csrTaskParticle<Compact>(s, t, pos);
             if (i>=0 && i<s.particleCapacity
@@ -53,7 +53,6 @@ template<bool FullMoments, bool Split, bool Compact>
 struct PressureProjectionTileOperation
 {
     CsrReductionTask* current;
-    PressureTime dt;
     __device__ bool prepare(DeviceState& s, const int task)
     {
         *current = s.csrReductionTasks[task];
@@ -62,14 +61,11 @@ struct PressureProjectionTileOperation
     __device__ void execute(DeviceState& s, const int task)
     {
         using Operation = ConstrainedPressureOperation<FullMoments>;
-        constexpr auto directory = Split ? PressureDirectory::Split : PressureDirectory::Full;
         const CsrReductionTask t = *current;
         const int c = t.cell;
-        typename Operation::Shared shared;
-        PressureParameters q;
-        Operation::template prepare<directory>(s, c, dt, shared, q);
+        const auto q = s.pressureProjectionCache[c];
         typename Operation::Accumulator accumulator{};
-        for (int pos = t.begin + threadIdx.x; pos < t.end; pos += blockDim.x)
+        for (int pos = t.range.begin + threadIdx.x; pos < t.range.end; pos += blockDim.x)
             Operation::template visit<Split,Compact>(s, c, csrTaskParticle<Compact>(s, t, pos),
                 q.active, q.ux0, q.uy0, q.uz0, q.ux1, q.uy1, q.uz1,
                 q.theta1, q.thermalScale, q.thetaScale, q.resolved, accumulator);
@@ -88,12 +84,11 @@ struct PressureProjectionTileOperation
 };
 
 template<bool FullMoments, bool Split, bool Compact>
-__global__ void projectPressureTilesKernel(DeviceState* sp, const PressureTime requestedDt)
+__global__ void projectPressureTilesKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     __shared__ CsrReductionTask descriptor;
-    PressureProjectionTileOperation<FullMoments,Split,Compact> operation
-        {&descriptor, ugkwp::particleResidentStepDt(s, requestedDt)};
+    PressureProjectionTileOperation<FullMoments,Split,Compact> operation{&descriptor};
     runCsrPersistentQueue(s, *s.csrHeavyTaskCount, operation);
 }
 
@@ -127,7 +122,7 @@ __global__ void foldPressureProjectionTilesKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     PressureProjectionFoldOperation<FullMoments> operation;
-    runCsrPersistentQueue(s, *s.csrHeavyCellCount, operation);
+    runCsrCellFolds(s,operation);
 }
 
 template<bool FullMoments, bool Split, bool Compact>
@@ -136,7 +131,7 @@ cudaError_t launchPressureProjectionTiles(DeviceState* s, const PressureTime dt,
     const auto stream = ugkp::gpu::particleRecordingStream(s);
     const size_t shared = (FullMoments?7u:4u)*static_cast<size_t>((block+31)/32)*sizeof(PressureReal);
     const int cellGrid = (s->nCells + block - 1)/block;
-    const int foldGrid = s->multiprocessorCount < s->nCells ? s->multiprocessorCount : s->nCells;
+    const int foldGrid = csrCellFoldGrid(*s);
     cudaError_t err;
     if constexpr (Compact)
     {
@@ -145,15 +140,19 @@ cudaError_t launchPressureProjectionTiles(DeviceState* s, const PressureTime dt,
         markPressureContactTilesKernel<true><<<s->csrHeavyWorkerGrid,block,0,stream>>>(s->deviceState);
         foldPressureContactTilesKernel<<<cellGrid,block,0,stream>>>(s->deviceState);
     }
-    else
+    else if constexpr (FullMoments)
     {
-        err = markPressureContactCells<!FullMoments>(s, stream);
+        err = markPressureContactCells<true>(s, stream);
         if (err != cudaSuccess) return err;
     }
+    preparePressureProjectionCacheKernel<PressureCacheMode::Segmented>
+        <<<cellGrid,block,0,stream>>>(s->deviceState,dt,s->pressureCellHasContact);
+    err = cudaGetLastError();
+    if (err != cudaSuccess) return err;
     err = resetCsrPersistentQueue(s, stream);
     if (err != cudaSuccess) return err;
-    projectPressureTilesKernel<FullMoments,Split,Compact><<<s->csrHeavyWorkerGrid,block,shared,stream>>>(s->deviceState, dt);
-    err = resetCsrPersistentQueue(s, stream);
+    projectPressureTilesKernel<FullMoments,Split,Compact><<<s->csrHeavyWorkerGrid,block,shared,stream>>>(s->deviceState);
+    err = cudaGetLastError();
     if (err != cudaSuccess) return err;
     foldPressureProjectionTilesKernel<FullMoments><<<foldGrid,block,shared,stream>>>(s->deviceState);
     return cudaGetLastError();

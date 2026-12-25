@@ -9,7 +9,6 @@ namespace chmt {
 namespace coupled_geometry_detail {
 using namespace ugkp::gpu::geometry;
 
-
 __global__ void consumeStageStatus(const StageGeometryStatus* status,int region,
     ugkp::diagnostics::DeviceContext* diagnostics){
     if(threadIdx.x||blockIdx.x||!ugkp::diagnostics::blockMayProceed(diagnostics)
@@ -39,10 +38,10 @@ __global__ void publishSurfaceInput(int count,const int* gasFace,const SurfaceFa
     if(!ugkp::diagnostics::blockMayProceed(diagnostics))return;
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=count)return;
     const auto& old=accepted[i];auto& out=inputs[i];
-    out.area=old.area;out.gasDistance=old.gasDistance;out.normal={old.normal.x,old.normal.y,old.normal.z};
+    out.area=old.area;out.gasDistance=old.gasDistance;out.normal={PhysicalReal(old.normal.x),PhysicalReal(old.normal.y),PhysicalReal(old.normal.z)};
     out.sweptVolume=-sweep[gasFace[i]];
-    const Vec3 base{support[i].x,support[i].y,support[i].z};
-    const auto velocity=endpoint[i].velocity;const Vec3 motion{velocity.x,velocity.y,velocity.z};
+    const PhysicalVec3 base{PhysicalReal(support[i].x),PhysicalReal(support[i].y),PhysicalReal(support[i].z)};
+    const auto velocity=endpoint[i].velocity;const PhysicalVec3 motion{PhysicalReal(velocity.x),PhysicalReal(velocity.y),PhysicalReal(velocity.z)};
     out.particleMaterialVelocity=base+out.normal*dot(motion-base,out.normal);
 }
 __global__ void acceptSurface(int count,const SurfaceFaceGeometry* endpoint,SurfaceFaceGeometry* accepted,
@@ -51,8 +50,6 @@ __global__ void acceptSurface(int count,const SurfaceFaceGeometry* endpoint,Surf
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count)accepted[i]=endpoint[i];
 }
 }
-
-
 
 class ResidentCoupledGeometry {
     using Point=ugkp::gpu::geometry::Point;
@@ -109,7 +106,6 @@ public:
         dirty_=false;return true;
     }
 
-
     void bind(SharedGasDeviceStorage& storage){
         auto& g=storage.hostView().gasGeometry;g.enabled=true;g.oldVolume=gas.view().oldVolume;
         g.newVolume=gas.view().newVolume;g.faceSweptVolume=gas.view().sweptVolume;
@@ -141,17 +137,18 @@ public:
         return {mesh.faces,gas.pointCount(),mesh.topology.faceOffsets,mesh.topology.facePoints,storage.hostView().faceOwner,
             endpoint?gas.endpoint():gas.previous()};
     }
-    bool finish(SharedGasDeviceStorage& storage,cudaStream_t stream,std::string& error){
+    bool finish(SharedGasDeviceStorage& storage,cudaStream_t stream,std::string& error,GpuReal* movingCarrier){
         using namespace coupled_geometry_detail;auto* state=storage.deviceView();auto& host=storage.hostView();auto* diagnostics=host.diagnostics;
         const auto mesh=gas.view().endpointGeometry;
         if(wall_){wall_->prepare(gas.endpoint(),mesh.cell,nullptr,nullptr,stream);const auto w=wall_->view();
             consumeWallStatus<<<1,1,0,stream>>>(w.rows,w.status,diagnostics);
             if(w.rows){auto& layer=host.gasBoundaryLayerModel;
                 ugkwp::gaswall::publishCellAverageWallGeometryKernel<<<(w.rows+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(w.rows,w.geometry,w.status,
-                    layer.input,const_cast<int*>(layer.matchingCells),const_cast<Real*>(layer.matchingWeights),diagnostics);
-                ugkwp::gaswall::resetWallGeometryFramesKernel<<<(w.rows+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,w.status);}}
+                    layer.input,const_cast<int*>(layer.matchingCells),const_cast<PhysicalReal*>(layer.matchingWeights),diagnostics);
+            }
+        }
         if(mesh.cells)ugkwp::publishGasCellGeometryKernel<<<(mesh.cells+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,mesh,gas.view().status);
-        if(mesh.faces)ugkwp::publishGasFaceGeometryKernel<<<(mesh.faces+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,mesh,gas.view().status);
+        if(mesh.faces)ugkwp::publishGasFaceGeometryKernel<<<(mesh.faces+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,movingCarrier,mesh,gas.view().status);
         const int count=surface_->view().faces;
         if(count)acceptSurface<<<(count+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(count,surface_->view().face,acceptedSurface_.data(),diagnostics);
         if(!gas.accept(diagnostics,stream,error)||!solid.accept(diagnostics,stream,error))return false;

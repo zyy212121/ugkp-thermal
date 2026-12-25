@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdlib>
 #include <new>
+#include "GasWallCast.H"
 #include "gasTransport/GasBoundaryLayerWorkspace.H"
 extern "C" int ugkwpGpuResidentStrictConfigureBoundaryLayerV1
 (void* handle,const ugkwpGpu::BoundaryLayerConfigV1* config,const int* faces,
@@ -42,7 +43,7 @@ try
     ugkwp::BoundaryLayerWorkspaceSizing sizing;
     if(a.model!=0)
     {
-        const auto workspaceBytes=ugkwp::gasBoundaryLayerWorkspaceBytes<double,ugkwp::compiledGasSpecies>(a.nodes);
+        const auto workspaceBytes=ugkwp::gasBoundaryLayerWorkspaceBytes<GpuReal,ugkwp::compiledGasSpecies>(a.nodes);
         if(!workspaceBytes)
         {setLastErrorText("boundaryLayer nodes have no compiled workspace/equation storage");return 1;}
         int device=0,multiprocessors=0;
@@ -55,7 +56,7 @@ try
     }
 
 
-    std::vector<ugkwp::gaswall::WallInput<double,ugkwp::compiledGasSpecies>> inputs(a.wallCount);
+    std::vector<ugkwp::gaswall::WallInput<GpuReal,ugkwp::compiledGasSpecies>> inputs(a.wallCount);
     BoundaryLayerAllocation candidate;auto& w=candidate.gasBoundaryLayer;auto& model=candidate.gasBoundaryLayerModel;
     w.count=a.wallCount;int rc=0;
     if(singleOde&&!ugkwp::configureSingleGasWallThermo(*s,model)){
@@ -104,7 +105,7 @@ try
         in.ownerDistance=g[3];in.matchingDistance=g[4];
         in.quadrature={a.quadratureCount?candidate.gasWallQuadratureDistance+qOffsets[slot]:nullptr,
             a.quadratureCount?candidate.gasWallQuadratureWeight+qOffsets[slot]:nullptr,
-            qOffsets[slot+1]-qOffsets[slot],g[5],g[6]};
+            qOffsets[slot+1]-qOffsets[slot],GpuReal(g[5]),GpuReal(g[6])};
         for(int species=0;species<ugkwp::compiledGasSpecies;++species)
         {
             in.massFlux[species]=speciesFlux[std::size_t(species)*a.wallCount+slot];
@@ -125,6 +126,7 @@ try
     model.config.turbulentSchmidt=a.turbulentSchmidt;
 
     model.config.enableSst=s->hostTurbulenceModel==3;
+    model.config=ugkwp::castWallModelConfig<GpuReal>(model.config);
     ugkwp::configureEquilibriumOdeMacroSst(w,model);
 
 
@@ -154,9 +156,9 @@ extern "C" int ugkwpGpuResidentStrictDownloadBoundaryLayerV1
     if(!walls&&!s->gasBoundaryLayer.count)return 0;
     if(!diagnostics || !s->gasBoundaryLayer.exchange || !s->gasBoundaryLayerModel.input || !s->gasBoundaryLayerModel.output)
     {setLastErrorText("invalid boundaryLayer diagnostic dimensions");return 1;}
-    std::vector<ugkwp::gaswall::WallInput<double,ugkwp::compiledGasSpecies>> input(walls);
-    std::vector<ugkwp::gaswall::WallResidentOutput<double,ugkwp::compiledGasSpecies>> output(walls);
-    std::vector<ugkwp::GasBoundaryLayerExchange<double>> exchange(walls);
+    std::vector<ugkwp::gaswall::WallInput<GpuReal,ugkwp::compiledGasSpecies>> input(walls);
+    std::vector<ugkwp::gaswall::WallResidentOutput<GpuReal,ugkwp::compiledGasSpecies>> output(walls);
+    std::vector<ugkwp::GasBoundaryLayerExchange<GpuReal>> exchange(walls);
     std::vector<int> faces(walls),owners(s->nFaces);
     if(copyToHost(input.data(),s->gasBoundaryLayerModel.input,walls,"read wall input")
         || copyToHost(output.data(),s->gasBoundaryLayerModel.output,walls,"read wall output")

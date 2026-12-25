@@ -104,6 +104,15 @@ UGKWP_GAS_HD inline bool mixtureGasActive(const State& state)
     return false;
 }
 
+enum class FaceThermo { Resident, Single, Mixture };
+
+template<FaceThermo Mode,class State>
+UGKWP_GAS_HD inline bool faceMixture(const State& state)
+{
+    if constexpr(Mode==FaceThermo::Resident)return mixtureGasActive(state);
+    return Mode==FaceThermo::Mixture && GasStateTraits<State>::speciesCount>0;
+}
+
 template<class State,class=void> struct GasViscosityCapability : std::false_type {};
 template<class State> struct GasViscosityCapability<State,
     std::void_t<decltype(std::declval<State>().gasViscosity)>> : std::true_type {};
@@ -263,6 +272,19 @@ UGKWP_GAS_HD inline bool gasMovingGeometry(const State& state)
     return false;
 }
 
+template<class State>
+UGKWP_GAS_HD inline bool gasSlipSweepResolved(const State& state,int face,int owner)
+{
+    if constexpr(GasGeometryCapability<State>::value){
+        const auto& g=state.gasGeometry;
+        if(!g.enabled)return false;
+        if(!g.faceSweptVolume || !g.oldVolume)return true;
+        using Geometry=std::decay_t<decltype(g.faceSweptVolume[face])>;
+        return !(std::fabs(g.faceSweptVolume[face])<=std::numeric_limits<Geometry>::epsilon()*g.oldVolume[owner]);
+    }
+    return false;
+}
+
 
 
 
@@ -309,5 +331,3 @@ inline auto makeGasStateView(const State& state)
 }
 
 }
-
-#include "GasConservativeWallAccess.H"

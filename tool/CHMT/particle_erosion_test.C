@@ -20,7 +20,26 @@ static void coverage()
     };
     check(accept(0,false),1,"bare liquid");
     check(accept(0,true),1,"bare solid");
-    check(accept(limit/2,false),0.5,"liquid half capacity");
+    check(accept(limit/2,false),0.1875675234375,"liquid half capacity",1e-6);
+    check(accept(Real(0.5),false),0.00083903,"disc insertion at 50 percent",1e-5);
+    check(accept(Real(0.1),false),0.634,"disc insertion at 10 percent",0.03);
+    check(accept(Real(0.4),false),0.03084,"disc insertion at 40 percent",0.03);
+    check(accept(Real(-0.1),false),1,"negative roundoff");
+    check(accept(Real(0.8),false),0,"liquid overfull");
+    check(ugkp::wallContactAreaScale(Real(0.8),Real(1)),1,"spreading past RSA limit");
+    check(ugkp::wallContactAreaScale(Real(1),Real(1)),1,"full contact area");
+    check(ugkp::wallContactAreaScale(Real(2.5),Real(2)),0.8,"overlapping contacts",1e-6);
+    check(ugkp::wallLensAreaScale(Real(0.8),Real(2),Real(1)),0.1,"lens on bare area",1e-6);
+    Real previous=Real(1);
+    for (int j=0; j<=10000; ++j)
+    {
+        const Real occupied=Real(j)/Real(10000);
+        const Real value=accept(occupied,false);
+        if (!(value>=Real(0) && value<=previous))
+            throw std::runtime_error("liquid acceptance bounds or monotonicity");
+        previous=value;
+        check(accept(occupied,true),Real(1)-occupied,"solid uses bare fraction");
+    }
     check(accept(limit,false),0,"liquid saturation");
     check(accept(limit,true),0.453,"solid at liquid saturation",1e-6);
     check(accept(Real(0.75),true),0.25,"solid above liquid saturation");

@@ -1,4 +1,5 @@
 #pragma once
+#include "HeavyDirectoryKind.H"
 #include "ParticleBaseSlot.H"
 #include "CsrPersistentQueue.cuh"
 #include "GpuCollisionCellCentralReduction.cuh"
@@ -11,9 +12,7 @@ __device__ __forceinline__ void publishPoissonSampleMoments
     s.poolThermalSumUz[c]=q[3];s.poolThermalSumU2[c]=q[4];
 }
 struct PoissonSamplePolicy {
-#if GPU_OPERATOR_THERMAL
     bool skipEmpty = false;
-#endif
     __device__ void visit(DeviceState& s,int,int i,GpuReal (&q)[5]) const {
         sampleOnePoissonPoolParticle<false>(s,i,false,q);
     }
@@ -24,7 +23,7 @@ struct PoissonSamplePolicy {
 __global__ void samplePoissonPoolCellsCentralKernel(DeviceState* sp,int directory,int thetaDrag)
 {
     DeviceState& s=*sp;const int c=blockIdx.x;GpuReal q[5]={};
-    const int count=collisionDirectoryCount(s,c,directory);
+    const int count=ugkp::particleDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
     {
         const int i=collisionDirectoryParticle(s,c,pos,directory);
@@ -43,14 +42,12 @@ int launchPoissonPoolSampling(DeviceState* s,int block,int particleGrid,int dire
         if(error!=cudaSuccess){setLastError("sample Poisson particles",error);return 1;}
         return 0;
     }
-    return launchCsrConditional(s,8+directory,block,directory,0,[&](cudaStream_t queue,bool heavy){
+    return launchCsrConditional(s,[&](cudaStream_t queue,bool heavy){
         cudaError_t error=cudaSuccess;
         if (heavy)
         {
             PoissonSamplePolicy policy{};
-#if GPU_OPERATOR_THERMAL
-            policy.skipEmpty = directory==1;
-#endif
+            policy.skipEmpty = directory==static_cast<int>(HeavyDirectoryKind::splitBaseAndInjection);
             error=launchCollisionMomentTasks(s,block,policy,queue);
         }
         else {

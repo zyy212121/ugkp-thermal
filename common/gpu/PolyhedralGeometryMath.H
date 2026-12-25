@@ -19,6 +19,24 @@ UGKP_GEOMETRY_HD inline Point cross(Point a,Point b){return {a.y*b.z-a.z*b.y,a.z
 UGKP_GEOMETRY_HD inline double magnitude(Point a){return ::sqrt(dot(a,a));}
 UGKP_GEOMETRY_HD inline bool finite(Point a){return std::isfinite(a.x)&&std::isfinite(a.y)&&std::isfinite(a.z);}
 UGKP_GEOMETRY_HD inline Point triangleArea(Point a,Point b,Point c){return cross(b-a,c-a)*.5;}
+template<class T> struct TriangleWeights {T b,c;};
+template<class T> UGKP_GEOMETRY_HD inline TriangleWeights<T> closestTriangleWeights(
+    T d1,T d2,T d3,T d4,T d5,T d6) {
+    if(d1<=0&&d2<=0)return {0,0};
+    if(d3>=0&&d4<=d3)return {1,0};
+    const T vc=d1*d4-d3*d2;
+    if(vc<=0&&d1>=0&&d3<=0)return {d1/(d1-d3),0};
+    if(d6>=0&&d5<=d6)return {0,1};
+    const T vb=d5*d2-d1*d6;
+    if(vb<=0&&d2>=0&&d6<=0)return {0,d2/(d2-d6)};
+    const T va=d3*d6-d5*d4;
+    if(va<=0&&d4-d3>=0&&d5-d6>=0){
+        const T w=(d4-d3)/((d4-d3)+(d5-d6));
+        return {T(1)-w,w};
+    }
+    const T sum=va+vb+vc;
+    return {vb/sum,vc/sum};
+}
 struct TopologyView {
     const int *faceOffsets,*facePoints,*cellOffsets,*cellFaces,*cellSigns,*vertexOffsets,*vertices;
 };

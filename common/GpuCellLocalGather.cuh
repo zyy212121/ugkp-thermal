@@ -15,7 +15,7 @@ __device__ void gatherCellLocalRangeImpl
         for (int pos = start + threadIdx.x; pos < end; pos += BlockThreads)
         {
             if constexpr (IndexOnly)
-                s.compactPStatus[outputStart + pos - start] = s.sortedParticleIndex[pos];
+                ugkp::particleSlotScratch(s)[outputStart + pos - start] = s.sortedParticleIndex[pos];
             else
                 copyCellLocalParticle(s, s.sortedParticleIndex[pos], c,
                     outputStart + pos - start);
@@ -49,7 +49,7 @@ __device__ void gatherCellLocalRangeImpl
         if (keep != 0)
         {
             const int dst = outputStart + tileOutputOffset + localOffset;
-            if constexpr (IndexOnly) s.compactPStatus[dst] = i;
+            if constexpr (IndexOnly) ugkp::particleSlotScratch(s)[dst] = i;
             else copyCellLocalParticle(s, i, c, dst);
         }
 

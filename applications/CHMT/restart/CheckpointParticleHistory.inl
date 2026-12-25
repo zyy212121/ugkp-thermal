@@ -10,7 +10,7 @@ void encodeParticleHistory(Archive& a,const ugkp::thermal::ParticleThermalHistor
         }else a(double(node));
     }
     a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);
-    a(double(h.coldEnthalpyDatum));a(double(h.coldProfileRemainder));
+    a(double(h.coldEnthalpyDatum));a(double(h.coldProfileRemainder));a(double(h.coldReboundEnergy));
 }
 void decodeParticleHistory(Decoder& a,ParticleQ& p,int contactModel,bool fp32Nodes)
 {
@@ -25,6 +25,11 @@ void decodeParticleHistory(Decoder& a,ParticleQ& p,int contactModel,bool fp32Nod
         }else{double value;a(value);node=GpuReal(value);}
     }
     a(h.coldRingSolidMass);a(h.coldFrozenArea);a(h.coldContactAge);a(datum);a(remainder);
+    double energy=0;
+    a(energy);
+    if(!(energy>=0 && energy<=1) || (energy>0 && !(GpuReal(energy)>0)))
+        throw std::runtime_error("invalid cold-wall rebound energy fraction in checkpoint");
+    h.coldReboundEnergy=GpuReal(energy);
     h.coldEnthalpyDatum=GpuReal(datum);h.coldProfileRemainder=GpuReal(remainder);
     if(!std::isfinite(h.coldEnthalpyDatum)||!std::isfinite(h.coldProfileRemainder)||!std::isfinite(carry))
         throw std::runtime_error("non-finite particle enthalpy datum or remainder in checkpoint");

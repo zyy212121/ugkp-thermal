@@ -23,10 +23,16 @@ UGKP_RADIATION_PROFILE_HD inline const int* radiationDirectoryIndices(
     return view.cellOffsets ? view.preBaseParticleIndex : fallback;
 }
 
-UGKP_RADIATION_PROFILE_HD inline bool radiationParticleEligible(int status, unsigned char wallState)
+UGKP_RADIATION_PROFILE_HD inline bool radiationWallBound(unsigned char wallState)
 {
     using namespace Foam::gpuThermal;
-    return status == 1 && (wallState == particleWallMobile || wallState == particleWallDeposited);
+    return wallState == particleWallDeposited || wallState == particleWallTransientRebound
+        || wallState == particleWallTransientDeposit;
+}
+
+UGKP_RADIATION_PROFILE_HD inline bool radiationParticleEligible(int status, unsigned char wallState)
+{
+    return status == 1 && (wallState == Foam::gpuThermal::particleWallMobile || radiationWallBound(wallState));
 }
 
 template<class Real>
@@ -72,7 +78,7 @@ struct ParticleRadiationColdProfiles
     UGKP_RADIATION_PROFILE_HD ColdRadiationProfile profile(int particle, unsigned char wallState) const
     {
         using namespace Foam::gpuThermal;
-        if (wallState != particleWallDeposited || !interaction || !face) return {};
+        if (!radiationWallBound(wallState) || !interaction || !face) return {};
         const int wallFace = face[particle];
         if (wallFace < 0 || wallFace >= faces) return {};
         if (interaction[wallFace] == particleWallSolidifyingDeposition)

@@ -1,4 +1,4 @@
-#include "../GpuGasCourantReduction.cuh"
+#include "../gpu/MaximumReduction.cuh"
 #include "../GpuGasCourant.cuh"
 
 extern "C" int ugkwpGpuResidentStrictComputeGasCourant
@@ -16,17 +16,18 @@ extern "C" int ugkwpGpuResidentStrictComputeGasCourant
 #endif
         && publishStartupWorkPlan(state,dt,scheduleTime))return 1;
 
-    const auto maximum=[](const GpuReal* acoustic,int count,cudaStream_t stream,double& value){
-        try{value=ugkwp::reduceGasAcousticCourant(acoustic,count,stream);}
-        catch(const std::exception& error){setLastErrorText(error.what());return 1;}
-        const auto error=cudaGetLastError();
-        if(error!=cudaSuccess){setLastError("gas Courant maximum reduction",error);return 1;}
-        return 0;
-    };
-    GasCourantMaxima result;
     const auto stream=state->gasCaptureStream;
-    int status=computeGasCurrentCourant(state,dt,scheduleTime,state->fixedCellBlockThreads,
-        state->fixedFaceBlockThreads,stream,result,maximum);
+    int status=computeGasCurrentCourantField(state,dt,scheduleTime,state->fixedCellBlockThreads,
+        state->fixedFaceBlockThreads,stream);
+    GpuReal maximum{};
+    if(!status){
+        const int block=state->reductionBlockThreads;
+        const int parts=std::min(ugkp::gpu::maximumParts(state->nCells,block),state->nFaces);
+        auto code=ugkp::gpu::reduceMaximumInto(state->gasFluxPositivityScale,state->nCells,1,
+            block,parts,state->gasPhiRhoUx,state->gasPhiRhoE,stream);
+        if(code==cudaSuccess)code=cudaMemcpyAsync(&maximum,state->gasPhiRhoE,sizeof(maximum),cudaMemcpyDeviceToHost,stream);
+        if(code!=cudaSuccess){setLastError("gas Courant maximum readback",code);status=1;}
+    }
     if(status&&!mixture)return 1;
     if(mixture&&!status)status=ResidentCourantTrialPolicy::validate(state);
     const auto error=state->diagnosticOwner?state->diagnosticOwner->observeCompletedWork(stream)
@@ -34,6 +35,6 @@ extern "C" int ugkwpGpuResidentStrictComputeGasCourant
     if(error!=cudaSuccess){setLastError("diagnostics at Courant readback",error);return 1;}
     if(state->diagnosticOwner&&state->diagnosticOwner->dispatchPending())return 1;
     if(status||(mixture&&state->gasModelPoisoned))return 1;
-    *maxCo=result.maximum;
+    *maxCo=maximum;
     return 0;
 }

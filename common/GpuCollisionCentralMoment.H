@@ -8,6 +8,10 @@
 #else
 #define UGKP_CENTRAL_HD
 #endif
+struct CollisionStepRates
+{
+    GpuReal probability, velocityLoss;
+};
 struct CollisionCentralMoment
 {
     GpuReal mass, ux, uy, uz, q;

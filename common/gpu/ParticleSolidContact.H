@@ -1,5 +1,6 @@
 #pragma once
 #include "SolidThermalMath.H"
+#include "../wall/ParticleContactBudget.H"
 
 namespace ugkp::gpu {
 
@@ -10,6 +11,7 @@ struct ParticleSolidContactPort {
     const GpuReal* knots=nullptr;
     int knotCount=0;
     const int* boundaryFaces=nullptr;
+    const ThermalPropertyResult* interfaceProperties=nullptr;
     int groups=0;
     const int* groupOffsets=nullptr;
     const int* groupRows=nullptr;
@@ -17,6 +19,10 @@ struct ParticleSolidContactPort {
     const GpuReal* cellTemperature=nullptr;
     const GpuReal* cellRemainder=nullptr;
     const GpuReal* volume=nullptr;
+    const GpuReal* area=nullptr;
+    const GpuReal* valueDelta=nullptr;
+    ugkp::contact::LensMaterial lensMaterial;
+    int maxRowsPerOwner=1;
     int maximumIterations=0;
     GpuReal temperatureTolerance=0,absoluteEnergyTolerance=0,relativeEnergyTolerance=0;
 };
@@ -40,10 +46,10 @@ struct ParticleSolidContactWorkspace {
     int rows=0;
     int* rowCount=nullptr;
     int* rowOffset=nullptr;
-    int* stagedCount=nullptr;
+    int stagedCount=0,directLensCount=0,coldCount=0;
     ContactParcelStage* staged=nullptr;
     int* parcelIndex=nullptr;
-    int rowCountCapacity=0,rowOffsetCapacity=0,stagedCountCapacity=0,
+    int rowCountCapacity=0,rowOffsetCapacity=0,
         stagedCapacity=0,parcelIndexCapacity=0;
     GpuReal* explicitWall=nullptr;
     int* explicitRowState=nullptr;

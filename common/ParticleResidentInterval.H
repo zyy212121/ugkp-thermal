@@ -10,8 +10,8 @@ namespace ugkwp {
 
 struct ParticleResidentInterval {
     double dt=0,end=0;
-    bool active=false,positionSequenceEnabled=false;
-    unsigned long long positionSequence=0;
+    bool active=false;
+    unsigned packingSalt=0;
 };
 template<class State,class=void>struct HasParticleResidentInterval:std::false_type{};
 template<class State>struct HasParticleResidentInterval<State,std::void_t<

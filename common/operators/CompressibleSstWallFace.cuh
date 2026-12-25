@@ -231,3 +231,22 @@ SstWallTransport evaluateCompressibleSstWallFace(const GasState& s, int f, int o
         {failure(Code::NonFinite,2662,outputs[component],Quantity::Unspecified,component);return {};}
     return {density,wall.momentum.nut,outputs[0],outputs[2],outputs[1],true,wallConductivity,wall.recoveryRise};
 }
+
+template<class GasState>
+__device__ __forceinline__ bool sstWallMomentumFromGasFlux
+(
+    const GasState& s, int f, int owner, GpuReal viscosity, GpuReal& density, GpuReal& nut
+)
+{
+    if (s.sstPhiRhoK[f]>0)
+    {
+        density=s.sstPhiRhoK[f];
+        nut=s.sstPhiRhoOmega[f];
+        return true;
+    }
+    const auto wall=evaluateCompressibleSstWallFace(s,f,owner,viscosity);
+    if (!wall.valid) return false;
+    density=wall.density;
+    nut=wall.nut;
+    return true;
+}

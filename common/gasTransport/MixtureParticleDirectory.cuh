@@ -25,21 +25,15 @@ template<class State>
 __device__ int count(const State&s,int c,bool useCsr,bool useSplit)
 {
     if constexpr(HasSplitDirectory<State>::value)
-        if(useSplit)return s.preBaseCellOffset[c+1]-s.preBaseCellOffset[c]
-            +s.cellParticleOffset[c+1]-s.cellParticleOffset[c];
-    return useCsr?s.cellParticleOffset[c+1]-s.cellParticleOffset[c]:activeCount(s);
+        if (useSplit) return ugkp::particleBaseCount(s, c) + ugkp::particleCellCount(s, c);
+    return useCsr ? ugkp::particleCellCount(s, c) : activeCount(s);
 }
 template<class State>
 __device__ int parcel(const State&s,int c,int position,bool useCsr,bool useSplit)
 {
     if constexpr(HasSplitDirectory<State>::value)
-        if(useSplit)
-        {
-            const int baseCount=s.preBaseCellOffset[c+1]-s.preBaseCellOffset[c];
-            return position<baseCount?ugkp::particleBaseSlot(s,s.preBaseCellOffset[c]+position)
-                :s.sortedParticleIndex[s.cellParticleOffset[c]+position-baseCount];
-        }
-    return useCsr?s.sortedParticleIndex[s.cellParticleOffset[c]+position]:position;
+        if (useSplit) return ugkp::particleSplitSlot(s, c, position);
+    return useCsr ? ugkp::particleCellSlot(s, c, position) : position;
 }
 
 }

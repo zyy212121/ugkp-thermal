@@ -32,11 +32,19 @@ int main(int argc,char** argv) {
         Foam::IOdictionary properties(Foam::IOobject("chmtProperties",time.constant(),time,
             Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE));
         chmt::io::CoupledCaseInput input;chmt::io::readCoupledCase(time,properties,input);
+        ugkp::solverControls::resolveGasTransport(time,input.gasMesh->name(),input.gasTime,
+            input.model.physics.enableSst,
+            input.model.physics.wallModel.family);
         std::cout<<"CHMT gas wall treatment="
             <<(input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":"lowRe")
             <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
                 input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde?"equilibriumOde":"reactingSst")
             <<" equilibrium stress="<<(input.model.physics.wallModel.localStressCorrection?"localStress":"wallStress")<<'\n';
+        const auto& dynamics=input.model.particlePhase.dynamics;
+        if(input.model.physics.enableParticles)
+            std::cout<<"Particle near-wall gas: model="<<dynamics.wallName()<<" drag="<<dynamics.wallDrag
+                <<" turbulentDispersion="<<dynamics.dispersionName()
+                <<" timeScaleConstant="<<dynamics.dispersionTimeScale<<" lift="<<dynamics.liftName()<<'\n';
         if(args.optionFound("check-input")) {
             std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
         }
@@ -46,12 +54,14 @@ int main(int argc,char** argv) {
             restart=chmt::io::text(time.controlDict(),"restartDirectory");
             if(!restart.isAbsolute())restart=time.path()/restart;
             chmt::io::require(chmt::readCheckpoint(restart,input.model,input.state,error),error);
+            chmt::io::require(chmt::validateRuntimeState(input.model,input.state,error),error);
 
             for(auto& particle:input.state.particles)
                 ugkp::thermal::normalizeParticleContactMechanicalEnergy(particle);
         }
         chmt::GasExecutionOptions options;
         options.adjustTimeStep=input.gasTime.adjustTimeStep;
+        options.transport=input.gasTime.transport;
         options.fixedDeltaT=time.controlDict().lookup<Foam::scalar>("deltaT");
         options.fluxScheme=input.gasNumerics.gasFluxScheme;options.reconstruction=input.gasNumerics.gasReconstruction;
         options.limiter=input.gasNumerics.gasLimiter;options.timeIntegrator=input.gasNumerics.gasTimeIntegrator;
@@ -63,7 +73,11 @@ int main(int argc,char** argv) {
         std::unique_ptr<chmt::Backend,void(*)(chmt::Backend*)> backend(
             chmt::createBackend(input.model,input.gasModel,input.gasMechanism,options,input.state,error),chmt::destroyBackend);
         chmt::io::require(bool(backend),error);
-        chmt::setDiagnosticsSink(*backend,ugkp::diagnostics::makeFoamSink());
+        auto backendSink=ugkp::diagnostics::makeFoamSink();
+        backendSink.fatal=[](void*,const ugkp::diagnostics::Record& record,const ugkp::diagnostics::SourceDescriptor* site) {
+            throw std::runtime_error(ugkp::diagnostics::formatRecord(record,site));
+        };
+        chmt::setDiagnosticsSink(*backend,backendSink);
 
 
         const auto& erosion=input.model.physics.meshMotion.particleErosion;
@@ -181,6 +195,12 @@ int main(int argc,char** argv) {
             throw;
         }
         output.finish();
+        if(options.transport.limitSstOutflow) {
+            unsigned long long counts[2]{};
+            chmt::io::require(chmt::readSstOutflowCounts(*backend,counts,error),error);
+            std::cout<<"CHMT_SST_OUTFLOW_LIMIT kCellUpdates="<<counts[0]
+                     <<" omegaCellUpdates="<<counts[1]<<std::endl;
+        }
         return 0;
     } catch(const Foam::error& error) {
         Foam::SeriousError<<"CHMT OpenFOAM input failure: "<<error<<Foam::endl;return 2;

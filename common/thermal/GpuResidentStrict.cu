@@ -1,7 +1,10 @@
+#include <memory>
+#include <bitset>
 #include "../gpu/ParticleSolidContact.H"
 #define UGKP_COUPLED_PARTICLE_SOLID_PORT 1
 #include "../gpu/AdvanceApi.H"
 #include "../gpu/AdvanceState.cuh"
+#include "../ParticleSplitDirectory.cuh"
 #include "ThermalEventApi.H"
 #include "../gpu/ExecutionGraph.cuh"
 #ifdef UGKP_RADIATION_PUBLICATION_OBSERVE
@@ -13,20 +16,23 @@
 #include "ParticleBaseSlot.H"
 #include "gasNumerics/GasScalarSolverControlsApi.H"
 #include "GpuParticlePhaseGraph.cuh"
+#include "gpu/KernelResources.cuh"
 #include "gpu/ParticleRestartHistory.H"
 #include "ParticleResidentInterval.H"
 #include "GpuParticleDirectoryGraph.H"
 #include "GpuParticleExecutionContext.H"
 #include "gasTransport/GasResidentInterval.H"
+#include "gasNumerics/ResidentSstArrays.cuh"
 #include "ParticleRadiationApi.H"
 #include "wall/GpuColdWall1DHandles.cuh"
 #include "GpuParticleThermalCarryStorage.cuh"
-#include "GpuFrozenParticleRelease.cuh"
+#include "wall/GpuColdWallEnthalpyDatum.cuh"
 #include "ParticleGasBinding.H"
 #include "ParticleNumericalControls.H"
 #include "gasTransport/MixturePorosity.H"
 #define GPU_GAS_POROSITY_SPECIES(s,c,scale) scaleMixturePorositySpecies(s,c,scale)
 #include "operators/ParticleExchangeModel.H"
+#include "operators/ParticleGasFlow.H"
 #include "gasTransport/MixtureHeatExchange.H"
 #include "gasTransport/ParticleHeatReservoir.H"
 #include "../ParticleCaloricHeatResponse.H"
@@ -42,7 +48,6 @@
 #include "gasTransport/MolecularTransportDevice.cuh"
 #include "gasTransport/GasMeshUploadValidation.H"
 #include "../GpuDiagnosticsOwner.cuh"
-#include "ContactCapabilityValidation.h"
 #include "ParticleWallCoverage.H"
 #define GPU_CONTACT_SEPARATE_AGE 1
 #define GPU_PAIRED_PARTICLE_HEAT 1
@@ -50,18 +55,6 @@
 #define GPU_POOL_THETA_AFTER_REJECTION 1
 #define GPU_POOL_PARTICLE_THETA(s, i) particleMomentThetaDevice(s, i)
 #define GPU_POOL_MASS_FALLBACK s.injectionParcelMass
-#define GPU_POOL_SPLIT_REDUCTION_TOPOLOGY PoolReductionTopology::warpComponents
-#define GPU_POOL_STATIC_DIRECTORY 0
-#define GPU_POOL_SPLIT_DIRECTORY (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitLogical))
-#define GPU_POOL_DIRECT_PARTICLE_INDEX (descriptor.source == static_cast<int>(CsrReductionTaskSource::splitBaseDirect))
-#define GPU_POOL_SAMPLING_READY(s, c)
-#define GPU_POOL_END_TASK(s, c, first) s.csrCellTaskOffset[c + 1]
-#define GPU_DIRECTORY_PARAMETER_TYPE bool
-#define GPU_DIRECTORY_ARGUMENT (splitDirectory ? 1 : 0)
-#define GPU_DIRECTORY_HAS_BASE_ONLY 0
-#define GPU_DIRECTORY_OWNS_TILE_POLICY 0
-#define GPU_DIRECTORY_SELECTOR splitDirectory
-#define GPU_DIRECTORY_FULL 0
 #define GPU_CONTACT_AGE(s, i) s.pContactAge[i]
 #define GPU_CONTACT_TIME_ZERO GpuTime(0)
 #define GPU_OPERATOR_TINY(x) GPU_TINY(x)
@@ -117,10 +110,9 @@ using ParticleFaceKinds = ugkp::particleTracking::ThermalFaceKinds;
 #include "../gpu/GpuCouplingMath.H"
 #include "GpuParticleRadiationMath.H"
 #include "../wall/GpuParticleWallContactHeat.H"
-#include "../wall/GpuCapillaryDetachment.H"
-#include "../wall/GpuSommerfeldSticking.H"
 #include "../wall/GpuFiniteWallContact.H"
 #include "../wall/GpuColdWallSolidification.H"
+#include "../wall/GpuOwnerWallHeat.H"
 #include "../wall/GpuColdWallThermalCarry.cuh"
 #include "../wall/GpuWallContactDirectory.cuh"
 
@@ -158,25 +150,17 @@ static constexpr GpuReal OfVSmall = GPU_REAL_MIN;
 static constexpr GpuReal OfGreat = GPU_R(1.0)/OfSmall;
 static constexpr GpuReal OfPi = GPU_R(3.141592653589793238462643383279502884);
 
-enum class CsrReductionTaskSource : int
-{
-    fullIndexed = 0,
-    splitBaseDirect = 1,
-    splitInjectionIndexed = 2,
-    splitLogical = 3
-};
-
-struct CsrReductionTask
-{
-    int cell;
-    int begin;
-    int end;
-    int source;
-};
-
+#include "GpuParticleTasks.cuh"
 
 #include "GpuPressureProjectionTypes.H"
 
+#include "operators/ParticleGasDynamicsState.cuh"
+enum ParticleGasFieldIndex {
+#define UGKP_PARTICLE_GAS_FIELD(Type,Name) particleGasField_##Name,
+#include "ParticleGasFields.inc"
+#undef UGKP_PARTICLE_GAS_FIELD
+    particleGasFieldCount
+};
 struct DeviceState;
 void releaseAdvanceSequence(DeviceState*);
 template<bool Capture> int launchBoundaryLayer(DeviceState*);
@@ -186,26 +170,14 @@ struct DeviceState
     GpuWallEnergyState wallEnergy;
     ugkp::gpu::ParticleSolidContactWorkspace particleSolidContact;
     const void* particleTrackingKernel = nullptr;
-    struct
-    {
-        int mode = 0, drag = 1, source = 0, dispersion = 0, lift = 0;
-        GpuReal dispersionTimeScale = GpuReal(0.15);
-        const void* faces = nullptr;
-        const void* pairedMobile = nullptr;
-        const void* pairedStuck = nullptr;
-    } particleNearWall;
-    GpuReal* particleNearWallFace = nullptr;
+    ParticleGasDynamicsState particleDynamics;
     ugkp::exchange::Kernels exchangeKernels;
     GpuReal* particleExchange = nullptr;
-    GpuReal* mobileExchangeScratch = nullptr;
     GpuEnergy* particleExchangeEnergy = nullptr;
-    double* particleEddyClock = nullptr;
-    double2* particleEddySample = nullptr;
-    struct alignas(4*sizeof(GpuReal)) CellSpin { GpuReal x, y, z, magnitude; };
-    CellSpin* couplingSpin = nullptr;
-    double2* particleCellEddy = nullptr;
-    double* compactParticleEddyClock = nullptr;
-    unsigned long long* particleEddySerial = nullptr;
+    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
+    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
+    const void* pairedMobile = nullptr;
+    const void* pairedStuck = nullptr;
     ugkp::boundary::View gasBoundaryProgram;
     ugkp::boundary::Resident* gasBoundaryOwner=nullptr;
     ugkwp::GasSpeciesState<GpuReal,ugkwp::compiledGasSpecies,GpuReal> gasSpecies,gasRejectedView;
@@ -226,7 +198,7 @@ struct DeviceState
     ugkp::diagnostics::GpuOwner* diagnosticOwner = nullptr;
 #include "GpuCsrScheduleFields.inl"
     DeviceState* deviceState = nullptr;
-    std::uint64_t borrowedGasFields=0;
+    std::bitset<particleGasFieldCount> borrowedGasFields{};
     bool particleGeometryDirty=false;
     bool borrowedGasSpecies=false;
     cudaEvent_t particleGasReady=nullptr,particleGasDone=nullptr;
@@ -272,6 +244,8 @@ struct DeviceState
 
 
     int hostGasFluxScheme = 2;
+    ugkwp::transport::Policy transportPolicy;
+    unsigned long long* transportCounts = nullptr;
     int hostGasTimeIntegrator = 1;
     int hostTurbulenceModel = 0;
     GpuReal lesDeltaCoeff = GPU_R(1.0);
@@ -302,7 +276,7 @@ struct DeviceState
     GpuReal TpMin = GPU_R(1.0e-12);
     GpuReal TpMax = GPU_R(1.0e30);
     int collisionalPressureEnabled = 0;
-    GpuReal collisionalRestitution = GPU_R(0.9);
+    GpuReal collisionalRestitution = GPU_R(0.98);
     GpuReal pressureKickFraction = GPU_R(0.25);
     int jammingPressureEnabled = 0;
     GpuReal packingFraction = GPU_R(0.63);
@@ -334,8 +308,13 @@ struct DeviceState
     int particleBlockThreads = 128;
     int reductionBlockThreads = 128;
     int multiprocessorCount = 1;
-    int lightResidentBlocksPerSm = 1;
-    int heavyResidentBlocksPerSm = 1;
+    int lightBlocksPerSm = 1;
+    int heavyBlocksPerSm = 1;
+    int hardwareMaxThreadsPerBlock = 0;
+    int hardwareMaxBlocksPerSm = 0;
+    int particleBlocksPerSm = 1;
+    int csrHeavyCellThreshold = 0;
+    int csrSplitPreDirectoryEnabled = 1;
     int csrHeavyTileParticles = 256;
     int csrHeavyTaskCapacity = 0;
     int csrHeavyWorkerGrid = 0;
@@ -368,7 +347,6 @@ struct DeviceState
     GpuGeometry* cellLength = nullptr;
     int* cellPlaneStart = nullptr;
     int* cellPlaneCount = nullptr;
-    int2* particleWallPlanes = nullptr;
     int* cellFaceId = nullptr;
     int* cellFaceNeighbor = nullptr;
     int* cellFaceKind = nullptr;
@@ -395,11 +373,16 @@ struct DeviceState
     GpuReal* gasPhiRhoUz = nullptr;
     GpuReal* gasPhiRhoE = nullptr;
     GpuReal* boundaryHeatPower = nullptr;
+    GpuReal* boundaryShear = nullptr;
+    ugkp::thermal::ShearDetachmentStep* ownedStripping = nullptr;
+    ugkp::thermal::ShearDetachmentLaw shearLaw{};
     GpuReal* gasFluxPositivityScale = nullptr;
     GpuReal* gasHllcAdcSensor = nullptr;
     unsigned char* particleStuckCandidateMask = nullptr;
     GpuWallEnergy* particleWallDepositedEnergy = nullptr;
     GpuWallEnergy* particleWallReflectedEnergy = nullptr;
+    static constexpr int heldOffset=9, carryOffset=heldOffset+5;
+    static constexpr int wallTotalsCount=carryOffset+4;
     double* rejectedImpactTotals = nullptr;
     GpuReal* particleWallLensArea = nullptr;
     GpuReal* particleWallOccupiedContactArea = nullptr;
@@ -408,13 +391,8 @@ struct DeviceState
     GpuReal* particleWallEffusivityByFace = nullptr;
     int particleStuckModelConfigured = 0;
     int particleWallHeatTransferEnabled = 0;
-    GpuReal sommerfeldThreshold = GPU_R(20.0);
-    GpuReal particleWallMaximumCoverage = GPU_R(ugkp::defaultWallMaximumCoverage);
     GpuReal particleWallAcceptanceCoverage = GPU_R(ugkp::defaultWallAcceptanceCoverage);
-    GpuReal particleWallDepositionHeatTransferEfficiency = GPU_R(1.0);
-    GpuReal particleWallReflectionHeatTransferEfficiency = GPU_R(1.0);
-    GpuReal particleWallAdhesionEnergyScale = GPU_R(1.0);
-    int particleWallAdhesionDetachment = 1;
+    GpuReal particleWallCapEnergy = 0;
     GpuReal particleWallContactAngleCosine =
         std::cos(GPU_R(145.0)*OfPi/GPU_R(180.0));
     GpuReal particleWallDensityKgM3 = GPU_R(1800.0);
@@ -423,40 +401,11 @@ struct DeviceState
     int coldWallSolidificationEnabled = 0;
     Foam::gpuThermal::ColdWallSolidificationParameters
         coldWallSolidificationParameters{};
-    GpuReal* finiteContactRateTable = nullptr;
-    int* gasBoundaryKind = nullptr;
-    int* gasBoundaryRhoFix = nullptr;
-    int* gasBoundaryUFix = nullptr;
-    int* gasBoundaryPFix = nullptr;
-    int* gasBoundaryTFix = nullptr;
-    int* gasBoundaryPWave = nullptr;
-    GpuReal* gasBoundaryPWaveGamma = nullptr;
-    GpuReal* gasBoundaryPWaveFieldInf = nullptr;
-    GpuReal* gasBoundaryPWaveLInf = nullptr;
-    GpuReal* gasBoundaryRho = nullptr;
-    GpuReal* gasBoundaryUx = nullptr;
-    GpuReal* gasBoundaryUy = nullptr;
-    GpuReal* gasBoundaryUz = nullptr;
-    GpuReal* gasBoundaryP = nullptr;
-    GpuReal* gasBoundaryT = nullptr;
-
-
-
-    int* riemannBoundaryKind = nullptr;
-    int* riemannBoundaryRhoFix = nullptr;
-    int* riemannBoundaryUFix = nullptr;
-    int* riemannBoundaryPFix = nullptr;
-    int* riemannBoundaryTFix = nullptr;
-    int* riemannBoundaryPWave = nullptr;
-    GpuReal* riemannBoundaryPWaveGamma = nullptr;
-    GpuReal* riemannBoundaryPWaveFieldInf = nullptr;
-    GpuReal* riemannBoundaryPWaveLInf = nullptr;
-    GpuReal* riemannBoundaryRho = nullptr;
-    GpuReal* riemannBoundaryUx = nullptr;
-    GpuReal* riemannBoundaryUy = nullptr;
-    GpuReal* riemannBoundaryUz = nullptr;
-    GpuReal* riemannBoundaryP = nullptr;
-    GpuReal* riemannBoundaryT = nullptr;
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    Type* gasBoundary##Member=nullptr; \
+    Type* riemannBoundary##Member=nullptr;
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     GpuReal* gradPx = nullptr;
     GpuReal* gradPy = nullptr;
     GpuReal* gradPz = nullptr;
@@ -512,8 +461,6 @@ struct DeviceState
     GpuReal* Uz = nullptr;
     GpuReal* p = nullptr;
     GpuReal* Tgas = nullptr;
-    ugkp::exchange::PrimitiveSnapshot<GpuReal>* couplingPrimitive = nullptr;
-    ugkp::exchange::TransportSnapshot<GpuReal>* couplingTransport = nullptr;
     GpuEnergy* particleHeatCoefficient = nullptr;
     GpuEnergy* particleHeatBudget = nullptr;
     GpuEnergy* particleContactHeatCandidate = nullptr;
@@ -558,7 +505,7 @@ struct DeviceState
     PackingParcelKick<GpuReal>* packingParcelKicks = nullptr;
     GpuReal* packingFaceResponse = nullptr;
     int* packingDirectorySize = nullptr;
-    CsrReductionTask* packingTasks = nullptr;
+    PackingTileTask* packingTasks = nullptr;
     GpuReal* packingSectionMass = nullptr;
     int* packingTaskFlag = nullptr;
     PackingFaceWork<GpuReal>* packingFaceWork = nullptr;
@@ -598,7 +545,7 @@ struct DeviceState
     CollisionCentralMoment* collisionCellMoments = nullptr;
     GpuReal* csrCollisionPartials = nullptr;
     int* poissonPoolSampleTargetCount = nullptr;
-    GpuReal* poissonCellCollisionProbability = nullptr;
+    CollisionStepRates* collisionStepRates = nullptr;
     GpuReal* poissonPoolMass = nullptr;
 
     GpuReal* poissonPoolMomX = nullptr;
@@ -625,7 +572,7 @@ struct DeviceState
     GpuReal* pd = nullptr;
     GpuReal* pm = nullptr;
     int* pCellId = nullptr;
-    int* pStatus = nullptr;
+    unsigned char* pStatus = nullptr;
     unsigned char* pStuck = nullptr;
     int* pStuckFaceId = nullptr;
     GpuReal* pDepositionArea = nullptr;
@@ -640,6 +587,7 @@ struct DeviceState
     double* pColdContactAge = nullptr;
     GpuReal* pColdEnthalpyDatum = nullptr;
     GpuReal* pColdProfileRemainder = nullptr; // borrowed second plane of the cold enthalpy allocation
+    GpuReal* pColdReboundEnergy = nullptr; // borrowed third plane: isothermal rebound energy fraction of the contact
     unsigned long long* pRng = nullptr;
     unsigned long long* pOrigId = nullptr;
     Foam::gpuThermal::RadiationAffineTemperatureUpdate*
@@ -659,7 +607,9 @@ struct DeviceState
     int preBaseDirectoryReady = 0;
     bool particleLayoutDue = false;
     std::uint64_t lastParticleLayoutStep = 0;
-    int splitPreDirectoryActive = 0;
+    std::uint64_t boundParticleLayoutStep = 0;
+    int useSplitPreDirectory = 0;
+    int preInjectionSegmentActive = 0;
     unsigned char* cellScanTempStorage = nullptr;
     size_t cellScanTempBytes = 0;
     int* compactCountDevice = nullptr;
@@ -701,7 +651,9 @@ struct DeviceState
     GpuReal* sourceUz = nullptr;
     GpuReal* sourceT = nullptr;
     GpuReal* sourceTheta = nullptr;
-    GpuReal* sourceD = nullptr;
+    int* sourceThetaFunction = nullptr;
+    int diameterRows = 0;
+    ugkwp::InjectionDiameterKnot* diameterTable = nullptr;
     GpuReal* sourceMassRate = nullptr;
     GpuReal* sourceResidualMass = nullptr;
 
@@ -721,7 +673,8 @@ struct DeviceState
     GpuReal* compactPd = nullptr;
     GpuReal* compactPm = nullptr;
     int* compactPCellId = nullptr;
-    int* compactPStatus = nullptr;
+    unsigned char* compactPStatus = nullptr;
+    int* particleSlotScratch = nullptr;
     unsigned char* compactPStuck = nullptr;
     int* compactPStuckFaceId = nullptr;
     GpuReal* compactPDepositionArea = nullptr;
@@ -743,32 +696,6 @@ struct DeviceState
 #include "GpuContactAgeStorage.cuh"
 
 
-struct ActiveParticleIndexPredicate
-{
-    DeviceState* state;
-
-    __device__ bool operator()(const int i) const
-    {
-        const DeviceState& s = *state;
-        const int activeCount = *s.particleCountDevice;
-        if
-        (
-            i < 0
-         || i >= activeCount
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
-        )
-        {
-            if(i>=0 && i<activeCount && i<s.particleCapacity)
-                Foam::gpuWall::releaseColdWall1DHandle(s,i);
-            return false;
-        }
-        const int c = s.pCellId[i];
-        const bool keep=c>=0 && c<s.nCells;
-        if(!keep)Foam::gpuWall::releaseColdWall1DHandle(s,i);
-        return keep;
-    }
-};
 
 #ifdef UGKP_DEVELOPMENT_PROBES
 
@@ -965,27 +892,6 @@ int syncDeviceState(DeviceState* s, const char* name, bool invalidateParticleGra
 
 
 
-int syncSstConfiguration(DeviceState* s, const char* name)
-{
-    const size_t first = offsetof(DeviceState, sstConfigured);
-    const size_t last =
-        offsetof(DeviceState, sstThermalYPlus)
-      + sizeof(s->sstThermalYPlus);
-    const cudaError_t err = cudaMemcpy
-    (
-        reinterpret_cast<unsigned char*>(s->deviceState) + first,
-        reinterpret_cast<const unsigned char*>(s) + first,
-        last - first,
-        cudaMemcpyHostToDevice
-    );
-    if (err != cudaSuccess)
-    {
-        setLastError(name, err);
-        return 1;
-    }
-    return 0;
-}
-
 int prepareSstOwners(DeviceState* s)
 {
 
@@ -997,30 +903,11 @@ int prepareSstOwners(DeviceState* s)
         if (owner != nullptr) s->particleStuckInitialisationPending |= publicationPending;
         return 0;
     };
-    const size_t nc = static_cast<size_t>(s->nCells);
-    const size_t nf = static_cast<size_t>(s->nFaces);
-    int rc = 0;
-    rc |= acquire(s->rhoK, nc, "cudaMalloc SST rhoK");
-    rc |= acquire(s->rhoOmega, nc, "cudaMalloc SST rhoOmega");
-    rc |= acquire(s->rhoKInitial, nc, "cudaMalloc SST rhoKInitial");
-    rc |= acquire(s->rhoOmegaInitial, nc, "cudaMalloc SST rhoOmegaInitial");
-    rc |= acquire(s->k, nc, "cudaMalloc SST k");
-    rc |= acquire(s->omega, nc, "cudaMalloc SST omega");
-    rc |= acquire(s->sstWallDistance, nc, "cudaMalloc SST wallDistance");
-    rc |= acquire(s->sstF1, nc, "cudaMalloc SST F1");
-    rc |= acquire(s->sstF2, nc, "cudaMalloc SST F2");
-    rc |= acquire(s->gradKX, nc, "cudaMalloc SST gradKX");
-    rc |= acquire(s->gradKY, nc, "cudaMalloc SST gradKY");
-    rc |= acquire(s->gradKZ, nc, "cudaMalloc SST gradKZ");
-    rc |= acquire(s->gradOmegaX, nc, "cudaMalloc SST gradOmegaX");
-    rc |= acquire(s->gradOmegaY, nc, "cudaMalloc SST gradOmegaY");
-    rc |= acquire(s->gradOmegaZ, nc, "cudaMalloc SST gradOmegaZ");
-    rc |= acquire(s->sstPhiRhoK, nf, "cudaMalloc SST phiRhoK");
-    rc |= acquire(s->sstPhiRhoOmega, nf, "cudaMalloc SST phiRhoOmega");
-    rc |= acquire(s->sstBoundaryKMode, nf, "cudaMalloc SST boundaryKMode");
-    rc |= acquire(s->sstBoundaryOmegaMode, nf, "cudaMalloc SST boundaryOmegaMode");
-    rc |= acquire(s->sstBoundaryK, nf, "cudaMalloc SST boundaryK");
-    rc |= acquire(s->sstBoundaryOmega, nf, "cudaMalloc SST boundaryOmega");
+    int rc=0;
+    ugkwp::visitSstArrays(*s,[&](auto*& field,size_t count,const char* name)
+    {
+        rc |= acquire(field,count,name);
+    });
     if (rc != 0) return 1;
     if ((s->particleStuckInitialisationPending & publicationPending) != 0)
     {
@@ -1070,15 +957,10 @@ int validateState(DeviceState* s, const char* action)
 #include "gasTransport/ResidentSpeciesStorage.cuh"
 #include "gasTransport/ResidentWallStorage.cuh"
 
-enum ParticleGasFieldIndex {
-#define UGKP_PARTICLE_GAS_FIELD(Type,Name) particleGasField_##Name,
-#include "ParticleGasFields.inc"
-#undef UGKP_PARTICLE_GAS_FIELD
-    particleGasFieldCount
-};
-static_assert(particleGasFieldCount<=64,"particle gas ownership mask capacity");
-
 #include "GpuBoundaryInjectionStorage.cuh"
+
+#include "operators/releaseParticleGasExchange.cuh"
+#include "../GpuActiveParticlePredicate.cuh"
 
 void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=nullptr)
 {
@@ -1091,7 +973,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
 
     releaseAdvanceSequence(s);
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    if(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name))s->Name=nullptr;
+    if(s->borrowedGasFields.test(particleGasField_##Name))s->Name=nullptr;
 #include "ParticleGasFields.inc"
 #undef UGKP_PARTICLE_GAS_FIELD
     if(s->borrowedGasSpecies)s->gasSpecies={};
@@ -1130,7 +1012,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->cellLength);
     release(s->cellPlaneStart);
     release(s->cellPlaneCount);
-    release(s->particleWallPlanes);
     release(s->cellFaceId);
     release(s->cellFaceNeighbor);
     release(s->cellFaceKind);
@@ -1157,11 +1038,25 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasPhiRhoUz);
     release(s->gasPhiRhoE);
     release(s->boundaryHeatPower);
+    release(s->boundaryShear);
+    if (s->ownedStripping)
+    {
+        using Step=ugkp::thermal::ShearDetachmentStep;
+        const int count=s->nFaces-s->nInternalFaces;
+        std::unique_ptr<Step[]> faces(new(std::nothrow) Step[count]);
+        if (faces && cudaMemcpy(faces.get(),s->ownedStripping,count*sizeof(Step),cudaMemcpyDeviceToHost)==cudaSuccess)
+        {
+            double kg=0;
+            for (int b=0;b<count;++b) kg+=faces[b].releasedKg;
+            std::fprintf(stderr,"WALL_SHEAR_DETACHMENT released_kg=%.12g\n",kg);
+        }
+        else std::fprintf(stderr,"WALL_SHEAR_DETACHMENT released mass unavailable\n");
+        release(s->ownedStripping);
+    }
     ugkpReleaseGasWallEnergy64(&s->wallEnergy);
     release(s->gasFluxPositivityScale);
     release(s->gasHllcAdcSensor);
     release(s->particleStuckCandidateMask);
-    release(s->finiteContactRateTable);
     release(s->pColdHandle); release(s->compactPColdHandle);
     release(s->coldFreeHandles); release(s->coldFreeCounts);
     release(s->pColdNodeSpecificEnthalpy);
@@ -1173,46 +1068,34 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleWallReflectedEnergy);
     if (s->rejectedImpactTotals)
     {
-        double totals[7]{};
+        double totals[DeviceState::wallTotalsCount]{};
         if (cudaMemcpy(totals,s->rejectedImpactTotals,sizeof(totals),cudaMemcpyDeviceToHost)==cudaSuccess)
+        {
             std::fprintf(stderr,"WALL_REJECTION first=%.0f repeated=%.0f impulse_Ns=(%.12g %.12g %.12g) dissipated_J=%.12g wall_work_J=%.12g\n",
                 totals[0],totals[1],totals[2],totals[3],totals[4],totals[5],totals[6]);
+            if (totals[7] != 0 || totals[8] != 0)
+                std::fprintf(stderr,"COLD_WALL_CONTACT wall_work_J=%.12g entrained_J=%.12g\n",totals[7],totals[8]);
+            {
+                const auto* q=totals+DeviceState::heldOffset;
+                if(q[0]!=0 || q[1]!=0 || q[2]!=0 || q[3]!=0 || q[4]!=0)
+                    std::fprintf(stderr,"WALL_COLLISION state=held support_impulse_Ns=(%.12g %.12g %.12g) particle_heat_J=%.12g wall_work_J=%.12g\n",
+                        q[0],q[1],q[2],q[3],q[4]);
+            }
+            const auto* carry=totals+DeviceState::carryOffset;
+            if(carry[3]!=0)std::fprintf(stderr,"WALL_COLLISION entrained_Ns=(%.12g %.12g %.12g) entrained_J=%.12g\n",
+                carry[0],carry[1],carry[2],carry[3]);
+        }
         release(s->rejectedImpactTotals);
     }
     release(s->particleWallLensArea);
     release(s->particleWallOccupiedContactArea);
     release(s->particleWallContactAreaScale);
     release(s->particleWallEffusivityByFace);
-    release(s->gasBoundaryKind);
-    release(s->gasBoundaryRhoFix);
-    release(s->gasBoundaryUFix);
-    release(s->gasBoundaryPFix);
-    release(s->gasBoundaryTFix);
-    release(s->gasBoundaryPWave);
-    release(s->gasBoundaryPWaveGamma);
-    release(s->gasBoundaryPWaveFieldInf);
-    release(s->gasBoundaryPWaveLInf);
-    release(s->gasBoundaryRho);
-    release(s->gasBoundaryUx);
-    release(s->gasBoundaryUy);
-    release(s->gasBoundaryUz);
-    release(s->gasBoundaryP);
-    release(s->gasBoundaryT);
-    release(s->riemannBoundaryKind);
-    release(s->riemannBoundaryRhoFix);
-    release(s->riemannBoundaryUFix);
-    release(s->riemannBoundaryPFix);
-    release(s->riemannBoundaryTFix);
-    release(s->riemannBoundaryPWave);
-    release(s->riemannBoundaryPWaveGamma);
-    release(s->riemannBoundaryPWaveFieldInf);
-    release(s->riemannBoundaryPWaveLInf);
-    release(s->riemannBoundaryRho);
-    release(s->riemannBoundaryUx);
-    release(s->riemannBoundaryUy);
-    release(s->riemannBoundaryUz);
-    release(s->riemannBoundaryP);
-    release(s->riemannBoundaryT);
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    release(s->gasBoundary##Member); \
+    release(s->riemannBoundary##Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     release(s->gradPx);
     release(s->gradPy);
     release(s->gradPz);
@@ -1238,46 +1121,15 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->gasGradientLimiterP);
     release(s->gasGradientLimiterT);
     release(s->nut);
-    release(s->rhoK);
-    release(s->rhoOmega);
-    release(s->rhoKInitial);
-    release(s->rhoOmegaInitial);
-    release(s->k);
-    release(s->omega);
-    release(s->sstWallDistance);
-    release(s->sstF1);
-    release(s->sstF2);
-    release(s->gradKX);
-    release(s->gradKY);
-    release(s->gradKZ);
-    release(s->gradOmegaX);
-    release(s->gradOmegaY);
-    release(s->gradOmegaZ);
-    release(s->sstPhiRhoK);
-    release(s->sstPhiRhoOmega);
-    release(s->sstBoundaryKMode);
-    release(s->sstBoundaryOmegaMode);
-    release(s->sstBoundaryK);
-    release(s->sstBoundaryOmega);
+    ugkwp::visitSstArrays(*s,[](auto*& field,size_t,const char*){release(field);});
     release(s->Ux);
     release(s->Uy);
     release(s->Uz);
     release(s->p);
     release(s->Tgas);
-    release(s->couplingPrimitive);
-    release(s->couplingTransport);
+    releaseParticleGasExchange(s);
     release(s->particleHeatCoefficient);
     release(s->particleHeatBudget);
-    release(s->particleExchangeEnergy);
-    release(s->particleNearWallFace);
-    release(s->mobileExchangeScratch);
-    release(s->particleExchange);
-    release(s->particleEddyClock);
-    release(s->particleEddySample);
-    release(s->couplingSpin);
-    release(s->particleCellEddy);
-    release(s->compactParticleEddyClock);
-    release(s->particleEddySerial);
     release(s->particleContactHeatCandidate);
     release(s->particleContactHeatEpoch);
 
@@ -1362,7 +1214,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->collisionCellMoments);
     release(s->csrCollisionPartials);
     release(s->poissonPoolSampleTargetCount);
-    release(s->poissonCellCollisionProbability);
+    release(s->collisionStepRates);
     release(s->poissonPoolMass);
     release(s->poissonPoolMomX);
     release(s->poissonPoolMomY);
@@ -1403,7 +1255,6 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->particleSolidContact.links);
     release(s->particleSolidContact.rowCount);
     release(s->particleSolidContact.rowOffset);
-    release(s->particleSolidContact.stagedCount);
     release(s->particleSolidContact.staged);
     release(s->particleSolidContact.parcelIndex);
     release(s->particleSolidContact.explicitWall);
@@ -1444,20 +1295,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->csrHeavyInjectionCellTaskCount);
     release(s->csrHeavyInjectionPartials);
 
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceD);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
+    releaseBoundarySources(s);
 
     release(s->compactPx);
     release(s->compactPy);
@@ -1473,6 +1311,7 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     release(s->compactPm);
     release(s->compactPCellId);
     release(s->compactPStatus);
+    release(s->particleSlotScratch);
     release(s->compactPStuck);
     release(s->compactPStuckFaceId);
     release(s->compactPDepositionArea);
@@ -1503,8 +1342,15 @@ void releaseState(DeviceState* s,ugkp::diagnostics::Snapshot* finalDiagnostics=n
     delete s;
 }
 
+#include "GpuParticleWorkStorage.cuh"
+
 int allocateFields(DeviceState* s)
 {
+    if (configureParticleWorkStorage(s))
+    {
+        releaseState(s);
+        return 1;
+    }
     const size_t nc = static_cast<size_t>(s->nCells);
     const size_t nf = static_cast<size_t>(s->nFaces);
     const size_t nPlanes = static_cast<size_t>(s->nCellPlanes);
@@ -1526,13 +1372,15 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->faceCy, nf, "cudaMalloc strict faceCy");
     rc |= allocate(s->faceCz, nf, "cudaMalloc strict faceCz");
     rc |= allocate(s->Sfx, nf, "cudaMalloc strict Sfx");
-    rc |= allocate(s->trackingSfx, nf, "cudaMalloc tracking Sfx");
     rc |= allocate(s->Sfy, nf, "cudaMalloc strict Sfy");
-    rc |= allocate(s->trackingSfy, nf, "cudaMalloc tracking Sfy");
     rc |= allocate(s->Sfz, nf, "cudaMalloc strict Sfz");
-    rc |= allocate(s->trackingSfz, nf, "cudaMalloc tracking Sfz");
     rc |= allocate(s->magSf, nf, "cudaMalloc strict magSf");
-    rc |= allocate(s->trackingMagSf, nf, "cudaMalloc tracking magSf");
+    if(s->particleCapacity>0&&!std::is_same_v<GpuReal,GpuGeometry>){
+        rc |= allocate(s->trackingSfx, nf, "cudaMalloc tracking Sfx");
+        rc |= allocate(s->trackingSfy, nf, "cudaMalloc tracking Sfy");
+        rc |= allocate(s->trackingSfz, nf, "cudaMalloc tracking Sfz");
+        rc |= allocate(s->trackingMagSf, nf, "cudaMalloc tracking magSf");
+    }
     rc |= allocate(s->deltaCoeffs, nf, "cudaMalloc strict deltaCoeffs");
     rc |= allocate(s->faceWeight, nf, "cudaMalloc strict faceWeight");
     rc |= allocate(s->cellLength, nc, "cudaMalloc strict cellLength");
@@ -1565,36 +1413,11 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->boundaryHeatPower, nf - s->nInternalFaces, "cudaMalloc boundary heat power");
     rc |= allocate(s->gasFluxPositivityScale, nc, "cudaMalloc strict gasFluxPositivityScale");
     rc |= allocate(s->gasHllcAdcSensor, nc, "cudaMalloc strict gasHllcAdcSensor");
-    rc |= allocate(s->gasBoundaryKind, nf, "cudaMalloc strict gasBoundaryKind");
-    rc |= allocate(s->gasBoundaryRhoFix, nf, "cudaMalloc strict gasBoundaryRhoFix");
-    rc |= allocate(s->gasBoundaryUFix, nf, "cudaMalloc strict gasBoundaryUFix");
-    rc |= allocate(s->gasBoundaryPFix, nf, "cudaMalloc strict gasBoundaryPFix");
-    rc |= allocate(s->gasBoundaryTFix, nf, "cudaMalloc strict gasBoundaryTFix");
-    rc |= allocate(s->gasBoundaryPWave, nf, "cudaMalloc strict gasBoundaryPWave");
-    rc |= allocate(s->gasBoundaryPWaveGamma, nf, "cudaMalloc strict gasBoundaryPWaveGamma");
-    rc |= allocate(s->gasBoundaryPWaveFieldInf, nf, "cudaMalloc strict gasBoundaryPWaveFieldInf");
-    rc |= allocate(s->gasBoundaryPWaveLInf, nf, "cudaMalloc strict gasBoundaryPWaveLInf");
-    rc |= allocate(s->gasBoundaryRho, nf, "cudaMalloc strict gasBoundaryRho");
-    rc |= allocate(s->gasBoundaryUx, nf, "cudaMalloc strict gasBoundaryUx");
-    rc |= allocate(s->gasBoundaryUy, nf, "cudaMalloc strict gasBoundaryUy");
-    rc |= allocate(s->gasBoundaryUz, nf, "cudaMalloc strict gasBoundaryUz");
-    rc |= allocate(s->gasBoundaryP, nf, "cudaMalloc strict gasBoundaryP");
-    rc |= allocate(s->gasBoundaryT, nf, "cudaMalloc strict gasBoundaryT");
-    rc |= allocate(s->riemannBoundaryKind, nf, "cudaMalloc strict riemannBoundaryKind");
-    rc |= allocate(s->riemannBoundaryRhoFix, nf, "cudaMalloc strict riemannBoundaryRhoFix");
-    rc |= allocate(s->riemannBoundaryUFix, nf, "cudaMalloc strict riemannBoundaryUFix");
-    rc |= allocate(s->riemannBoundaryPFix, nf, "cudaMalloc strict riemannBoundaryPFix");
-    rc |= allocate(s->riemannBoundaryTFix, nf, "cudaMalloc strict riemannBoundaryTFix");
-    rc |= allocate(s->riemannBoundaryPWave, nf, "cudaMalloc strict riemannBoundaryPWave");
-    rc |= allocate(s->riemannBoundaryPWaveGamma, nf, "cudaMalloc strict riemannBoundaryPWaveGamma");
-    rc |= allocate(s->riemannBoundaryPWaveFieldInf, nf, "cudaMalloc strict riemannBoundaryPWaveFieldInf");
-    rc |= allocate(s->riemannBoundaryPWaveLInf, nf, "cudaMalloc strict riemannBoundaryPWaveLInf");
-    rc |= allocate(s->riemannBoundaryRho, nf, "cudaMalloc strict riemannBoundaryRho");
-    rc |= allocate(s->riemannBoundaryUx, nf, "cudaMalloc strict riemannBoundaryUx");
-    rc |= allocate(s->riemannBoundaryUy, nf, "cudaMalloc strict riemannBoundaryUy");
-    rc |= allocate(s->riemannBoundaryUz, nf, "cudaMalloc strict riemannBoundaryUz");
-    rc |= allocate(s->riemannBoundaryP, nf, "cudaMalloc strict riemannBoundaryP");
-    rc |= allocate(s->riemannBoundaryT, nf, "cudaMalloc strict riemannBoundaryT");
+#define UGKP_BOUNDARY_MIRROR(Type,Member) \
+    rc|=allocate(s->gasBoundary##Member,nf,"allocate boundary mirror " #Member); \
+    rc|=allocate(s->riemannBoundary##Member,nf,"allocate boundary mirror " #Member);
+#include "gasBoundary/MirrorFields.inc"
+#undef UGKP_BOUNDARY_MIRROR
     rc |= allocate(s->gradPx, nc, "cudaMalloc strict gradPx");
     rc |= allocate(s->gradPy, nc, "cudaMalloc strict gradPy");
     rc |= allocate(s->gradPz, nc, "cudaMalloc strict gradPz");
@@ -1622,38 +1445,20 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->nut, nc, "cudaMalloc strict nut");
     if (s->hostTurbulenceModel == 3)
     {
-        rc |= allocate(s->rhoK, nc, "cudaMalloc SST rhoK");
-        rc |= allocate(s->rhoOmega, nc, "cudaMalloc SST rhoOmega");
-        rc |= allocate(s->rhoKInitial, nc, "cudaMalloc SST rhoKInitial");
-        rc |= allocate(s->rhoOmegaInitial, nc, "cudaMalloc SST rhoOmegaInitial");
-        rc |= allocate(s->k, nc, "cudaMalloc SST k");
-        rc |= allocate(s->omega, nc, "cudaMalloc SST omega");
-        rc |= allocate(s->sstWallDistance, nc, "cudaMalloc SST wallDistance");
-        rc |= allocate(s->sstF1, nc, "cudaMalloc SST F1");
-        rc |= allocate(s->sstF2, nc, "cudaMalloc SST F2");
-        rc |= allocate(s->gradKX, nc, "cudaMalloc SST gradKX");
-        rc |= allocate(s->gradKY, nc, "cudaMalloc SST gradKY");
-        rc |= allocate(s->gradKZ, nc, "cudaMalloc SST gradKZ");
-        rc |= allocate(s->gradOmegaX, nc, "cudaMalloc SST gradOmegaX");
-        rc |= allocate(s->gradOmegaY, nc, "cudaMalloc SST gradOmegaY");
-        rc |= allocate(s->gradOmegaZ, nc, "cudaMalloc SST gradOmegaZ");
-        rc |= allocate(s->sstPhiRhoK, nf, "cudaMalloc SST phiRhoK");
-        rc |= allocate(s->sstPhiRhoOmega, nf, "cudaMalloc SST phiRhoOmega");
-        rc |= allocate(s->sstBoundaryKMode, nf, "cudaMalloc SST boundaryKMode");
-        rc |= allocate(s->sstBoundaryOmegaMode, nf, "cudaMalloc SST boundaryOmegaMode");
-        rc |= allocate(s->sstBoundaryK, nf, "cudaMalloc SST boundaryK");
-        rc |= allocate(s->sstBoundaryOmega, nf, "cudaMalloc SST boundaryOmega");
+        ugkwp::visitSstArrays(*s,[&](auto*& field,size_t count,const char* name)
+        {
+            rc |= allocate(field,count,name);
+        });
     }
     rc |= allocate(s->Ux, nc, "cudaMalloc strict Ux");
     rc |= allocate(s->Uy, nc, "cudaMalloc strict Uy");
     rc |= allocate(s->Uz, nc, "cudaMalloc strict Uz");
     rc |= allocate(s->p, nc, "cudaMalloc strict p");
     rc |= allocate(s->Tgas, nc, "cudaMalloc strict Tgas");
-    rc |= allocate(s->particleWallPlanes,nc,"cudaMalloc cell wall planes");
+    rc |= allocate(s->particleDynamics.wallPlanes,nc,"cudaMalloc cell wall planes");
     rc |= allocate(s->particleExchange, ugkp::exchange::stride*nc, "cudaMalloc particle exchange coefficients");
     rc |= allocate(s->particleExchangeEnergy, nc, "cudaMalloc particle exchange energy");
-    rc |= allocate(s->couplingPrimitive, nc, "cudaMalloc particle coupling primitives");
-    rc |= allocate(s->couplingTransport, nc, "cudaMalloc particle coupling transport");
+    rc |= allocateParticleGasSnapshot(s);
     if (s->solveParticleTemperature != 0 && s->particleGasHeatTransferModelId != 0)
     {
         rc |= allocate(s->particleHeatCoefficient, nc, "cudaMalloc strict particleHeatCoefficient");
@@ -1701,7 +1506,7 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->reception.queue, 2*nc+1, "cudaMalloc oversubscribed receivers");
         rc |= allocate(s->reception.crossings, np+1, "cudaMalloc crossing parcels");
         rc |= allocate(s->reception.bucket, np+1, "cudaMalloc arrivals by receiver");
-        rc |= allocate(s->reception.credit, nc, "cudaMalloc returned parcel units");
+        rc |= allocate(s->reception.credit, std::max(nc,size_t(ugkp::PackingReception::selectBins)), "cudaMalloc returned parcel units");
         rc |= allocate(s->reception.bed, nc, "cudaMalloc packed-bed state");
         rc |= allocate(s->reception.bedRemaining, np, "cudaMalloc packed-bed remaining time");
         rc |= allocate(s->reception.bedWallImpulse, 3*nc, "cudaMalloc packed-bed support impulse");
@@ -1723,29 +1528,11 @@ int allocateFields(DeviceState* s)
         rc |= allocate(s->packingParcelKicks, np, "cudaMalloc packing parcel kicks");
         rc |= allocate(s->packingFaceResponse, nf, "cudaMalloc packing face response");
         rc |= allocate(s->packingDirectorySize, 1, "cudaMalloc packing directory size");
-        int device = 0, multiprocessors = 0, residentThreads = 0;
-        cudaError_t attribute = cudaGetDevice(&device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&multiprocessors, cudaDevAttrMultiProcessorCount, device);
-        if (attribute == cudaSuccess)
-            attribute = cudaDeviceGetAttribute(&residentThreads, cudaDevAttrMaxThreadsPerMultiProcessor, device);
-        const size_t residentGrid = static_cast<size_t>(multiprocessors)
-            *static_cast<size_t>(residentThreads/s->reductionBlockThreads);
-        const size_t sectionCapacity = residentGrid + 2u*nf;
-        const size_t taskCapacity = residentGrid + nc + sectionCapacity;
-        if (attribute != cudaSuccess || residentGrid == 0 || taskCapacity > 2147483647u)
+        if (allocatePackingTasks(s, nc, nf) != 0)
         {
-            setLastError("packing tile capacity", attribute != cudaSuccess ? attribute : cudaErrorInvalidValue);
             releaseState(s);
             return 1;
         }
-        s->packingTaskCapacity = static_cast<int>(taskCapacity);
-        s->packingSectionCapacity = static_cast<int>(sectionCapacity);
-        rc |= allocate(s->packingTasks, taskCapacity, "cudaMalloc packing tile tasks");
-        rc |= allocate(s->packingSectionMass, packingSectionNodes*sectionCapacity, "cudaMalloc packing section mass");
-        rc |= allocate(s->packingTaskFlag, taskCapacity, "cudaMalloc packing tile flags");
-        rc |= allocate(s->packingFaceWork, nf, "cudaMalloc packing face work");
-        rc |= allocate(s->packingWorkCounts, 8, "cudaMalloc packing work counts");
     }
     rc |= allocate(s->mobilePackingActiveCellMask, nc, "cudaMalloc mobile packing active-cell mask");
     rc |= allocate(s->mobilePackingCorrectionCellMask, nc, "cudaMalloc mobile packing correction-cell mask");
@@ -1773,7 +1560,7 @@ int allocateFields(DeviceState* s)
     rc |= allocate(s->poolThermalMass, nc, "cudaMalloc central sample mass");
     rc |= allocate(s->collisionCellMoments, nc, "cudaMalloc collision central cells");
     rc |= allocate(s->poissonPoolSampleTargetCount, nc, "cudaMalloc strict poissonPoolSampleTargetCount");
-    rc |= allocate(s->poissonCellCollisionProbability, nc, "cudaMalloc poisson cell collision probability");
+    rc |= allocate(s->collisionStepRates, nc, "cudaMalloc collision step rates");
     rc |= allocate(s->poissonPoolMass, nc, "cudaMalloc strict poissonPoolMass");
     rc |= allocate(s->poissonPoolMomX, nc, "cudaMalloc strict poissonPoolMomX");
     rc |= allocate(s->poissonPoolMomY, nc, "cudaMalloc strict poissonPoolMomY");
@@ -1841,6 +1628,7 @@ int allocateFields(DeviceState* s)
     }
     rc |= allocate(s->compactPCellId, np, "cudaMalloc strict compact particle cellId");
     rc |= allocate(s->compactPStatus, np, "cudaMalloc strict compact particle status");
+    rc |= allocate(s->particleSlotScratch, np, "cudaMalloc particle slot scratch");
     if (s->csrCellLocalPathEnabled != 0)
     {
         rc |= allocate(s->preBaseParticleIndex, np, "cudaMalloc persistent base particle indices");
@@ -1880,93 +1668,10 @@ int allocateFields(DeviceState* s)
         return 1;
     }
 
-    int multiprocessorCount = 1;
-    cudaError_t attrErr = cudaDeviceGetAttribute
-    (
-        &multiprocessorCount,
-        cudaDevAttrMultiProcessorCount,
-        0
-    );
-    if (attrErr != cudaSuccess)
-    {
-        setLastError("cudaDeviceGetAttribute multiprocessor count", attrErr);
-        releaseState(s);
-        return 1;
-    }
-
-
-
-
-    const int capacityGrid =
-        (s->particleCapacity + s->particleBlockThreads - 1)
-       /s->particleBlockThreads;
-    const int saturatedGrid = multiprocessorCount;
-    s->particleWorkGrid = capacityGrid < saturatedGrid
-      ? capacityGrid
-      : saturatedGrid;
-    s->multiprocessorCount = multiprocessorCount;
-    s->csrHeavyWorkerGrid = multiprocessorCount;
-
-    cudaError_t scanErr = cub::DeviceScan::ExclusiveSum
-    (
-        nullptr,
-        s->cellScanTempBytes,
-        s->cellParticleCount,
-        s->cellParticleOffset,
-        s->nCells + 1
-    );
-    if (scanErr != cudaSuccess)
-    {
-        setLastError("query cell scan temporary storage", scanErr);
-        releaseState(s);
-        return 1;
-    }
-    if
-    (
-        allocate
-        (
-            s->cellScanTempStorage,
-            s->cellScanTempBytes,
-            "cudaMalloc strict cellScanTempStorage"
-        ) != 0
-    )
+    if (allocateParticleDirectoryScratch(s))
     {
         releaseState(s);
         return 1;
-    }
-    if (s->particleCapacity > 0)
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        cudaError_t selectErr = cub::DeviceSelect::If
-        (
-            nullptr,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate
-        );
-        if (selectErr != cudaSuccess)
-        {
-            setLastError("query particle DeviceSelect temporary storage", selectErr);
-            releaseState(s);
-            return 1;
-        }
-        if
-        (
-            allocate
-            (
-                s->compactSelectTempStorage,
-                s->compactSelectTempBytes,
-                "cudaMalloc strict compactSelectTempStorage"
-            ) != 0
-        )
-        {
-            releaseState(s);
-            return 1;
-        }
     }
     cudaError_t err =
         cudaMemset(s->particleCountDevice, 0, sizeof(int));
@@ -2241,12 +1946,7 @@ struct GasPrimDevice
 #include "operators/snapshotParticleGasCouplingStateKernel.cuh"
 #include "../GpuPairedParticleHeat.cuh"
 
-__device__ GpuReal uniform01Device(unsigned long long& state)
-{
-    state = mixSeed(state + 0x9e3779b97f4a7c15ULL);
-    return static_cast<GpuReal>(state >> 11)*(GPU_R(1.0)/GPU_R(9007199254740992.0));
-}
-
+#include "operators/uniform01Device.cuh"
 #include "operators/normalDevice.cuh"
 
 #include "operators/solidPressureFromMomentsDevice.cuh"
@@ -2278,7 +1978,7 @@ int applyCollisionalPressureKick(DeviceState* s,const GpuTime dt,const int block
     const bool compact=false)
 {
     return launchCommonPressureKick<ContactAwarePressureLaunch<FullMoments>>
-        (s,dt,block,128,s->splitPreDirectoryActive!=0,compact);
+        (s,dt,block,128,s->useSplitPreDirectory!=0,compact);
 }
 
 
@@ -2301,7 +2001,6 @@ constexpr GpuReal mobilePackingJacobiOmega = GPU_R(0.8);
 #include "../gasNumerics/GpuPackingProjectionCooperative.cuh"
 
 #include "operators/evaluateGasBoundaryLayerKernel.cuh"
-#include "gasTransport/ResidentWallProjection.cuh"
 #include "../GpuGasHostPolicy.cuh"
 #include "gasTransport/ResidentWallLaunch.inl"
 
@@ -2334,11 +2033,11 @@ __device__ void initialiseColdWallParticleState(DeviceState&, int, GpuReal);
 
 #include "operators/atomicAddParticleWallEnergyByFace.cuh"
 
+#include "../wall/ColdWallKinetics.cuh"
 #include "operators/clearColdWallParticleState.cuh"
 
 #include "../wall/GpuColdWall1DDevice.cuh"
 #include "../wall/GpuParticleWallGapConduction.cuh"
-#include "../wall/ParticleNearWallGas.cuh"
 #include "../wall/GpuParticleSolidContact.cuh"
 
 #include "operators/accumulateParticleWallRepresentedContactAreaKernel.cuh"
@@ -2409,6 +2108,27 @@ __global__ void accumulateMobileParticleRadiationSumsAtomicKernel
     }
 }
 
+template<class Visit>
+__device__ __forceinline__ void forEachPackedParticleSlot
+(
+    const DeviceState& s,
+    const int begin,
+    const int end,
+    Visit visit
+)
+{
+    const unsigned int limit = static_cast<unsigned int>(end);
+    const unsigned int first = begin + threadIdx.x;
+    int next = first < limit ? ugkp::particleBaseSlot(s, first) : -1;
+    for (unsigned int pos = first; pos < limit; pos += blockDim.x)
+    {
+        const int i = next;
+        const unsigned int following = pos + blockDim.x;
+        next = following < limit ? ugkp::particleBaseSlot(s, following) : -1;
+        if (i >= 0 && i < s.particleCapacity) visit(i);
+    }
+}
+
 __global__ void accumulatePackedMobileParticleRadiationSumsKernel
 (
     DeviceState* sp
@@ -2425,27 +2145,24 @@ __global__ void accumulatePackedMobileParticleRadiationSumsKernel
     GpuEnergy diameterMass = GPU_R(0.0);
     const int begin = s.preBaseCellOffset[c];
     const int end = s.preBaseCellOffset[c + 1];
-    for (int pos = begin + threadIdx.x; pos < end; pos += blockDim.x)
+    forEachPackedParticleSlot(s, begin, end, [&](int i)
     {
-        const int i = ugkp::particleBaseSlot(s, pos);
         if
         (
-            i < 0
-         || i >= s.particleCapacity
-         || s.pCellId[i] != c
-         || !ugkp::gpu::radiationParticleEligible(s.pStatus[i],s.pStuck[i])
+            s.pCellId[i] != c
+         || !ugkp::gpu::radiationParticleEligible(s.pStatus[i], s.pStuck[i])
         )
         {
-            continue;
+            return;
         }
         const auto contribution = particleRadiationContribution(s, i);
         mass += contribution.mass;
         temperatureMass += contribution.temperatureMass;
         diameterMass += contribution.diameterMass;
-    }
+    });
     GpuEnergy sums[3] = {mass, temperatureMass, diameterMass};
     extern __shared__ GpuEnergy energyWarpPartials[];
-    blockReduceComponentSums<3>(sums, energyWarpPartials);
+    blockReduceRowComponentSums(sums, energyWarpPartials, end - begin);
     if (threadIdx.x == 0)
     {
         s.radiationMobileMass[c] = sums[0];
@@ -2515,24 +2232,21 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
     GpuEnergy heat = GPU_R(0.0);
     const int begin = s.preBaseCellOffset[c];
     const int end = s.preBaseCellOffset[c + 1];
-    for (int pos = begin + threadIdx.x; pos < end; pos += blockDim.x)
+    forEachPackedParticleSlot(s, begin, end, [&](int i)
     {
-        const int i = ugkp::particleBaseSlot(s, pos);
         if
         (
-            i < 0
-         || i >= s.particleCapacity
-         || s.pStatus[i] != 1
+            s.pStatus[i] != 1
          || s.pCellId[i] != c
         )
         {
-            continue;
+            return;
         }
         heat += particleMaterialEnthalpyContribution(s, i);
-    }
+    });
     GpuEnergy sums[1] = {heat};
     extern __shared__ GpuEnergy energyWarpPartials[];
-    blockReduceComponentSums<1>(sums, energyWarpPartials);
+    blockReduceRowComponentSums(sums, energyWarpPartials, end - begin);
     if (threadIdx.x == 0)
     {
         const GpuEnergy heatDensity =
@@ -2544,50 +2258,15 @@ __global__ void refreshPackedParticleEnthalpyKernel(DeviceState* sp)
 #define UGKP_PRESELECT_POISSON_POOL 1
 #include "operators/accumulatePoissonPoolParticlesByCellKernel.cuh"
 
-__global__ void selectResidentPoissonPoolKernel(DeviceState* sp)
-{
-    DeviceState& s = *sp;
-    const int count = clampRange(*s.particleCountDevice, 0, s.particleCapacity);
-    for (unsigned int i = blockIdx.x*blockDim.x + threadIdx.x; i < static_cast<unsigned>(count); i += blockDim.x*gridDim.x)
-    {
-        const int c = s.pCellId[i];
-        int selected = -1;
-        if (s.pStatus[i] != 0 && c >= 0 && c < s.nCells)
-        {
-            const GpuReal probability = s.poissonCellCollisionProbability[c];
-            unsigned long long rng;
-            if (probability > GpuReal(0) && selectPoissonPoolParticle<false>(s, i, probability, rng))
-            {
-                selected = c;
-                atomicExch(s.poissonPoolSampleTargetCount + c, 1);
-            }
-        }
-        s.compactPStatus[i] = selected;
-    }
-}
+#include "../GpuPoissonPoolPreselect.cuh"
 
 #include "operators/accumulateCsrSplitLogicalPoolTask.cuh"
 
 
 
 
-#include "../../gpu/thermal/CsrSegmentedPoolWorkers.cuh"
+#include "../GpuSegmentedPoolWorkers.cuh"
 #undef UGKP_PRESELECT_POISSON_POOL
-
-int launchCsrHeavyPoolReduction
-(
-    DeviceState* s,
-    const GpuTime dt,
-    const bool poissonMode,
-    const int block,
-    cudaStream_t stream=nullptr
-)
-{
-    return launchCsrSegmentedPoolReduction(s, dt, poissonMode, block,stream);
-}
-
-
-
 
 #include "operators/preparePoissonPoolSamplingKernel.cuh"
 #include "operators/appendSelectedStuckParticleIndex.cuh"
@@ -2639,15 +2318,6 @@ __device__ void finalizeOneThermalizedMobileParticle
 #include "GpuParticleBufferCommit.cuh"
 #include "GpuDenseParticlePrefix.cuh"
 
-
-
-
-
-void swapParticleBufferPointersHost(DeviceState* s)
-{
-    swapParticleBuffersDevice(*s);
-}
-
 #include "operators/clearParticleMomentsAndCountsAtomicKernel.cuh"
 
 #include "operators/accumulateParticleMomentsAtomicKernel.cuh"
@@ -2676,7 +2346,7 @@ __global__ void solidRecoveryFromParticleMomentsKernel(DeviceState* sp);
 
 #include "operators/clearParticleCellBinsKernel.cuh"
 
-#include "operators/clearSplitPreInjectionBinsKernel.cuh"
+#include "../GpuInjectionDirectory.cuh"
 
 #include "operators/countParticlesByCellKernel.cuh"
 
@@ -2709,35 +2379,10 @@ inline int configureAdditionalLaunchWorkGrids(DeviceState* s)
         return 1;
     }
     const int groupsPerBlock = coldWallBlockThreads/8;
-    const int capacityGrid = s->particleCapacity/groupsPerBlock
-        + (s->particleCapacity % groupsPerBlock != 0);
-    s->coldWallWorkGrid = std::min(capacityGrid, s->multiprocessorCount*residentBlocks);
+    s->coldWallWorkGrid = particleWorkBlocks(s->particleCapacity, groupsPerBlock,
+        s->multiprocessorCount*residentBlocks);
     std::fprintf(stderr, "Cold-wall launch geometry: threads=%d blocksPerSM=%d grid=%d\n",
         coldWallBlockThreads, residentBlocks, s->coldWallWorkGrid);
-    return 0;
-}
-
-#include "GpuThermalLaunchOccupancy.cuh"
-
-#include "operators/updateDynamicHeavyPolicyKernel.cuh"
-
-int updateDynamicHeavyPolicy(DeviceState* s)
-{
-    if (s->csrHeavyReductionMode == 0)
-    {
-        return 0;
-    }
-    updateDynamicHeavyPolicyKernel<<<1,1,0,ugkp::gpu::particleRecordingStream(s)>>>
-    (
-        s->deviceState,
-        s->splitPreDirectoryActive
-    );
-    const cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("update dynamic heavy policy launch", err);
-        return 1;
-    }
     return 0;
 }
 
@@ -3203,42 +2848,19 @@ extern "C" const char* ugkwpGpuResidentStrictLastError
 }
 
 #include "../GpuGasAdvance.cuh"
-#include "gasTransport/ResidentWallHistory.inl"
-struct ChtSpeciesTrialPolicy {
-    static int beginInterval(DeviceState* s){return s->gasModelPoisoned||!s->gasSpeciesUploaded;}
-    static int begin(DeviceState* s){return s->gasModelPoisoned;}
-    static int commit(DeviceState* s){return s->gasModelPoisoned;}
-    static int commitInterval(DeviceState* s){
-        if(s->gasBoundaryLayer.enabled&&s->gasBoundaryLayerModel.acceptedHistory){
-            commitAcceptedWallHistory<<<(s->gasBoundaryLayer.count+s->fixedFaceBlockThreads-1)/s->fixedFaceBlockThreads,s->fixedFaceBlockThreads,0,s->gasCaptureStream>>>(s->deviceState);
-            const auto e=cudaGetLastError();if(e!=cudaSuccess){setLastError("commit CHT wall history",e);return 1;}}
-        return s->gasModelPoisoned;
-    }
-    static const GpuReal* stageVolumes(DeviceState* s,bool){return s->V;}
-    static int applySources(DeviceState* s,double dt){
-        if(s->gravityEnabled){const int b=s->fixedCellBlockThreads;
-            applyGasGravityKernel<<<(s->nCells+b-1)/b,b,0,s->gasCaptureStream>>>(s->deviceState,dt);
-            const auto e=cudaGetLastError();if(e!=cudaSuccess){setLastError("mixture gravity",e);return 1;}}
-        return 0;
-    }
-    static int validate(DeviceState* s){
-        const auto e=ugkwp::enqueueGasStatusCheck(s->gasSpecies.cellStatus,s->nCells,s->gasSpecies.faceStatus,s->nFaces,
-            s->diagnostics,s->gasStatusFirstUnavailable,2630,26,s->gasCaptureStream);
-        if(e!=cudaSuccess){setLastError("CHT species stage",e);return 1;}return 0;
-    }
-};
-
-
-int advanceChtSharedGas(DeviceState* s,double dt,double simulationTime){
-    if(s->particlesMayBePresent){setLastErrorText("mixture particle inventory coupling is not implemented");return 1;}
-
-
-    const int rc=advanceGasRequestedInterval<ChtSpeciesTrialPolicy>(s,dt,simulationTime-dt,GasRequestedIntervalControls<double>{});
-    if(s->advanceRecording)return rc;
-    const auto e=s->diagnosticOwner->observeCompletedWork(s->gasCaptureStream);
-    if(e!=cudaSuccess){setLastError("complete CHT species transport",e);return 1;}
-    return s->diagnosticOwner->dispatchPending()||rc;
+#include "GpuLaunchOccupancy.cuh"
+inline bool residentSourceRecoveryRequired(const DeviceState* s){return s->gravityEnabled!=0;}
+inline int applyResidentGasBodyForce(DeviceState* s,double dt,bool)
+{
+    if(!s->gravityEnabled)return 0;
+    const int b=s->fixedCellBlockThreads;
+    applyGasGravityKernel<<<(s->nCells+b-1)/b,b,0,s->gasCaptureStream>>>(s->deviceState,dt);
+    const auto e=cudaGetLastError();
+    if(e!=cudaSuccess){setLastError("mixture gravity",e);return 1;}
+    return 0;
 }
+#include "gasTransport/ResidentGasTrial.cuh"
+
 
 extern "C" int ugkwpGpuResidentStrictCreate
 (
@@ -3378,7 +3000,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         return 1;
     }
     DeviceState* s = new DeviceState;
-    s->particleTrackingKernel = reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel<true>);
+    s->particleTrackingKernel = reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel);
     s->diagnosticOwner = new ugkp::diagnostics::GpuOwner;
     const auto diagnosticAllocation=s->diagnosticOwner->initialise();
     if(diagnosticAllocation!=cudaSuccess) {
@@ -3437,9 +3059,7 @@ extern "C" int ugkwpGpuResidentStrictCreate
         setLastError("csrHeavyReductionMode must be 0 (L0/L1) or 1 (L2); the automatic mode was retired",cudaErrorInvalidValue);
         releaseState(s);return 1;
     }
-    s->csrHeavyReductionMode = csrHeavyReductionMode;
     s->csrHeavyReductionEnabled = csrHeavyReductionMode != 0 ? 1 : 0;
-    s->csrHeavyReductionActive = csrHeavyReductionMode == 1 ? 1 : 0;
     s->csrWarpAggregatedBinning = csrWarpAggregatedBinning;
     s->fixedCellBlockThreads=ugkp::gpu::workPlan().cellBlockThreads;
     s->fixedFaceBlockThreads=ugkp::gpu::workPlan().faceBlockThreads;
@@ -3594,13 +3214,15 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     rc |= copyToDevice(s->faceCy, faceCy, nf, "cudaMemcpy strict faceCy");
     rc |= copyToDevice(s->faceCz, faceCz, nf, "cudaMemcpy strict faceCz");
     rc |= copyToDevice(s->Sfx, Sfx, nf, "cudaMemcpy strict Sfx");
-    rc |= copyToDevice(s->trackingSfx, Sfx, nf, "cudaMemcpy tracking Sfx");
     rc |= copyToDevice(s->Sfy, Sfy, nf, "cudaMemcpy strict Sfy");
-    rc |= copyToDevice(s->trackingSfy, Sfy, nf, "cudaMemcpy tracking Sfy");
     rc |= copyToDevice(s->Sfz, Sfz, nf, "cudaMemcpy strict Sfz");
-    rc |= copyToDevice(s->trackingSfz, Sfz, nf, "cudaMemcpy tracking Sfz");
     rc |= copyToDevice(s->magSf, magSf, nf, "cudaMemcpy strict magSf");
-    rc |= copyToDevice(s->trackingMagSf, magSf, nf, "cudaMemcpy tracking magSf");
+    if(s->trackingSfx){
+        rc |= copyToDevice(s->trackingSfx, Sfx, nf, "cudaMemcpy tracking Sfx");
+        rc |= copyToDevice(s->trackingSfy, Sfy, nf, "cudaMemcpy tracking Sfy");
+        rc |= copyToDevice(s->trackingSfz, Sfz, nf, "cudaMemcpy tracking Sfz");
+        rc |= copyToDevice(s->trackingMagSf, magSf, nf, "cudaMemcpy tracking magSf");
+    }
     rc |= copyToDevice(s->deltaCoeffs, deltaCoeffs, nf, "cudaMemcpy strict deltaCoeffs");
     rc |= copyToDevice(s->faceWeight, faceWeight, nf, "cudaMemcpy strict faceWeight");
     rc |= copyToDevice(s->cellLength, cellLength, nc, "cudaMemcpy strict cellLength");
@@ -3616,202 +3238,14 @@ extern "C" int ugkwpGpuResidentStrictUploadMesh
     rc |= copyToDevice(s->planeNz, planeNz, nPlanes, "cudaMemcpy strict planeNz");
     rc |= copyToDevice(s->planeD, planeD, nPlanes, "cudaMemcpy strict planeD");
     if(rc) return 1;
-    if(s->borrowedGasFields) return 0;
+    if(s->borrowedGasFields.any()) return 0;
     return publishUploadedDonorBounds(s,{cellPlaneStart,cellPlaneCount,Cx,Cy,Cz,cellLength,planeNx,planeNy,planeNz,planeD});
 }
 
 #include "GpuParticleInjectionVelocityConfiguration.cuh"
+#include "GpuParticleGasDynamicsConfiguration.cuh"
 
-extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
-(
-    void* handle,
-    int nBoundarySources,
-    const int* sourceCell,
-    const int* sourceFace,
-    const double* sourcePx,
-    const double* sourcePy,
-    const double* sourcePz,
-    const double* sourceUx,
-    const double* sourceUy,
-    const double* sourceUz,
-    const double* sourceT,
-    const double* sourceTheta,
-    const double* sourceD,
-    const double* sourceMassRate
-)
-{
-
-    DeviceState* s = asState(handle);
-    if (validateState(s, "boundary source upload") != 0)
-    {
-        return 1;
-    }
-
-
-
-    releaseBoundaryInjection(s->boundaryInjection);
-    release(s->sourceCell);
-    release(s->sourceFace);
-    release(s->sourcePx);
-    release(s->sourcePy);
-    release(s->sourcePz);
-    release(s->sourceUx);
-    release(s->sourceUy);
-    release(s->sourceUz);
-    release(s->sourceT);
-    release(s->sourceTheta);
-    release(s->sourceD);
-    release(s->sourceMassRate);
-    release(s->sourceResidualMass);
-    s->nBoundarySources = 0;
-
-
-    const size_t n = static_cast<size_t>(nBoundarySources);
-    if (n == 0)
-    {
-        return syncDeviceState(s, "cudaMemcpy strict deviceState after empty boundary source upload");
-    }
-
-    if
-    (
-        sourceCell == nullptr
-     || sourceFace == nullptr
-     || sourcePx == nullptr
-     || sourcePy == nullptr
-     || sourcePz == nullptr
-     || sourceUx == nullptr
-     || sourceUy == nullptr
-     || sourceUz == nullptr
-     || sourceT == nullptr
-     || sourceTheta == nullptr
-     || sourceD == nullptr
-     || sourceMassRate == nullptr
-    )
-    {
-        setLastErrorText("null GPU resident boundary source array");
-        return 1;
-    }
-
-    int rc = 0;
-    rc |= allocate(s->sourceCell, n, "cudaMalloc strict sourceCell");
-    rc |= allocate(s->sourceFace, n, "cudaMalloc strict sourceFace");
-    rc |= allocate(s->sourcePx, n, "cudaMalloc strict sourcePx");
-    rc |= allocate(s->sourcePy, n, "cudaMalloc strict sourcePy");
-    rc |= allocate(s->sourcePz, n, "cudaMalloc strict sourcePz");
-    rc |= allocate(s->sourceUx, n, "cudaMalloc strict sourceUx");
-    rc |= allocate(s->sourceUy, n, "cudaMalloc strict sourceUy");
-    rc |= allocate(s->sourceUz, n, "cudaMalloc strict sourceUz");
-    rc |= allocate(s->sourceT, n, "cudaMalloc strict sourceT");
-    rc |= allocate(s->sourceTheta, n, "cudaMalloc strict sourceTheta");
-    rc |= allocate(s->sourceD, n, "cudaMalloc strict sourceD");
-    rc |= allocate(s->sourceMassRate, n, "cudaMalloc strict sourceMassRate");
-    rc |= allocate(s->sourceResidualMass, n, "cudaMalloc strict sourceResidualMass");
-    if (rc != 0)
-    {
-        return 1;
-    }
-
-    rc |= copyToDevice(s->sourceCell, sourceCell, n, "cudaMemcpy strict sourceCell");
-    rc |= copyToDevice(s->sourceFace, sourceFace, n, "cudaMemcpy strict sourceFace");
-    rc |= copyToDevice(s->sourcePx, sourcePx, n, "cudaMemcpy strict sourcePx");
-    rc |= copyToDevice(s->sourcePy, sourcePy, n, "cudaMemcpy strict sourcePy");
-    rc |= copyToDevice(s->sourcePz, sourcePz, n, "cudaMemcpy strict sourcePz");
-    rc |= copyToDevice(s->sourceUx, sourceUx, n, "cudaMemcpy strict sourceUx");
-    rc |= copyToDevice(s->sourceUy, sourceUy, n, "cudaMemcpy strict sourceUy");
-    rc |= copyToDevice(s->sourceUz, sourceUz, n, "cudaMemcpy strict sourceUz");
-    rc |= copyToDevice(s->sourceT, sourceT, n, "cudaMemcpy strict sourceT");
-    rc |= copyToDevice(s->sourceTheta, sourceTheta, n, "cudaMemcpy strict sourceTheta");
-    rc |= copyToDevice(s->sourceD, sourceD, n, "cudaMemcpy strict sourceD");
-    rc |= copyToDevice(s->sourceMassRate, sourceMassRate, n, "cudaMemcpy strict sourceMassRate");
-    if (rc != 0)
-    {
-        return 1;
-    }
-    for (int i = 0; i < nBoundarySources; ++i)
-    {
-        if (std::isfinite(sourceMassRate[i]) && sourceMassRate[i] > GPU_R(0.0))
-        {
-            s->particlesMayBePresent = true;
-            break;
-        }
-    }
-
-    cudaError_t err = cudaMemset(s->sourceResidualMass, 0, n*sizeof(*s->sourceResidualMass));
-    if (err != cudaSuccess)
-    {
-        setLastError("cudaMemset strict sourceResidualMass", err);
-        return 1;
-    }
-
-    s->nBoundarySources = nBoundarySources;
-
-
-    if(s->nBoundarySources>0)s->particlesMayBePresent=true;
-    return syncDeviceState(s, "cudaMemcpy strict deviceState after boundary source upload");
-}
-
-
-
-extern "C" int ugkwpGpuResidentStrictDownloadSourceResidualMass
-(
-    void* handle,
-    int* nSources,
-    int maxSources,
-    int* sourceFace,
-    double* residualMass
-)
-{
-
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual download") != 0) return 1;
-    const auto invalid=[&](const char* reason){
-        using namespace ugkp::diagnostics;
-        if(s->diagnosticOwner)s->diagnosticOwner->recordHostFatal(makeRecord(
-            Code::InputData,42004,42,0,EntityKind::None,-1,-1,maxSources,s->nBoundarySources,0,Quantity::Index));
-        setLastErrorText(reason);
-        return 1;
-    };
-    if(!nSources || maxSources<0 || s->nBoundarySources<0)
-        return invalid("invalid source residual count or destination capacity");
-    *nSources=s->nBoundarySources;
-    if(maxSources==0 || s->nBoundarySources==0)return 0;
-    if(maxSources<s->nBoundarySources || !sourceFace || !residualMass)
-        return invalid("insufficient source residual download buffers");
-    const size_t n = static_cast<size_t>(s->nBoundarySources);
-    int rc = 0;
-    rc |= copyToHost(sourceFace, s->sourceFace, n, "cudaMemcpy strict sourceFace restart");
-    rc |= copyToHost(residualMass, s->sourceResidualMass, n, "cudaMemcpy strict source residual restart");
-    return s->diagnosticOwner->completeReadback(rc == 0 ? 0 : 1, n != 0);
-}
-
-extern "C" int ugkwpGpuResidentStrictUploadSourceResidualMass
-(
-    void* handle,
-    int nSources,
-    const int* sourceFace,
-    const double* residualMass
-)
-{
-
-    DeviceState* s = asState(handle);
-    if (validateState(s, "source residual upload") != 0)
-    {
-        return 1;
-    }
-    (void)sourceFace;
-    if (nSources > 0 && residualMass == nullptr)
-    {
-        setLastErrorText("missing source residual input");
-        return 1;
-    }
-    return copyToDevice
-    (
-        s->sourceResidualMass,
-        residualMass,
-        static_cast<size_t>(nSources),
-        "cudaMemcpy strict source residual upload"
-    );
-}
+#include "GpuBoundarySourceApi.cuh"
 
 #include "gasBoundary/BackendApi.inl"
 
@@ -3966,86 +3400,6 @@ extern "C" int ugkwpGpuResidentStrictUpdateSolidInterfaceState
     if(error==cudaSuccess)error=cudaStreamWaitEvent(static_cast<cudaStream_t>(view->producerStream),wall.interfaceInputReady,0);
     if(error!=cudaSuccess){setLastError("publish resident solid interface state",error);return 1;}
     return 0;
-}
-
-__global__ void initialiseLegacyParticleEddyIdentity(unsigned long long* ids, int n)
-{
-    const int i = blockIdx.x*blockDim.x + threadIdx.x;
-    if (i < n) ids[i] = (ids[i] & 0xffffff0000000000ULL) | static_cast<unsigned long long>(i);
-}
-
-extern "C" int ugkwpGpuResidentStrictParticleEddyHistory
-(
-    void* handle, int count, int sources, double* clocks, unsigned long long* serials, int upload
-)
-{
-    auto* s=asState(handle);
-    if (!s || !s->particleEddyClock || count<0 || count>s->particleCapacity ||
-        sources!=s->nBoundarySources || (sources && !s->particleEddySerial))
-    {
-        setLastErrorText("invalid particle eddy history extent");
-        return 1;
-    }
-    if (upload==2)
-    {
-        if (!count) return 0;
-        initialiseLegacyParticleEddyIdentity<<<(count+255)/256,256>>>(s->pOrigId,count);
-        const auto err=cudaGetLastError();
-        if (err!=cudaSuccess) { setLastError("initialise legacy eddy identities",err); return 1; }
-        return 0;
-    }
-    if (upload)
-        return copyToDevice(s->particleEddyClock,clocks,count,"restore particle eddy clocks")
-            || copyToDevice(s->particleEddySerial,serials,sources,"restore injection sequences");
-    return copyToHost(clocks,s->particleEddyClock,count,"download particle eddy clocks")
-        || copyToHost(serials,s->particleEddySerial,sources,"download injection sequences");
-}
-
-extern "C" int ugkwpGpuResidentStrictConfigureParticleNearWallGas
-(
-    void* handle, int mode, int drag, int* source
-)
-{
-    DeviceState* s = asState(handle);
-    if (s == nullptr || s->deviceState == nullptr)
-    {
-        setLastErrorText("missing particle near-wall gas resident state");
-        return 1;
-    }
-    if (mode < 0 || mode > 1)
-    {
-        setLastErrorText("particle near-wall gas model must be cellMean or wallProfile");
-        return 1;
-    }
-    s->particleNearWall.mode = mode;
-    s->particleNearWall.drag = drag != 0 ? 1 : 0;
-    if (resolveParticleNearWallGasKernels(s)) return 1;
-    if (source) *source = s->particleNearWall.source;
-    return syncDeviceState(s, "cudaMemcpy configure particle near-wall gas");
-}
-
-extern "C" int ugkwpGpuResidentStrictConfigureParticleForces
-(
-    void* handle, int dispersion, double dispersionTimeScale, int lift, int* source
-)
-{
-    DeviceState* s = asState(handle);
-    if (s == nullptr || s->deviceState == nullptr)
-    {
-        setLastErrorText("missing particle force resident state");
-        return 1;
-    }
-    if (dispersion < 0 || dispersion > 1 || lift < 0 || lift > 1)
-    {
-        setLastErrorText("particle force models must be none, eddyInteraction or saffmanMei");
-        return 1;
-    }
-    s->particleNearWall.dispersion = dispersion;
-    s->particleNearWall.dispersionTimeScale = GpuReal(dispersionTimeScale);
-    s->particleNearWall.lift = lift;
-    if (resolveParticleNearWallGasKernels(s)) return 1;
-    if (source) *source = s->particleNearWall.source;
-    return syncDeviceState(s, "cudaMemcpy configure particle forces");
 }
 
 extern "C" int ugkwpGpuResidentStrictUploadParticleWallEffusivityPatch
@@ -4213,181 +3567,16 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasScalarSolvers(
     return 0;
 }
 
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1Wire,
-    double alphaK2Wire,
-    double alphaOmega1Wire,
-    double alphaOmega2Wire,
-    double beta1Wire,
-    double beta2Wire,
-    double betaStarWire,
-    double gamma1Wire,
-    double gamma2Wire,
-    double a1Wire,
-    double b1Wire,
-    double c1Wire,
-    double kMinWire,
-    double omegaMinWire,
-    int wallTreatment,
-    double wallKappaWire,
-    double wallEWire,
-    double wallCmuWire,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
-)
-{
-    wallTreatment = ugkwp::gaswall::canonicalWallTreatment(wallTreatment);
-    const GpuReal alphaK1 = static_cast<GpuReal>(alphaK1Wire);
-    const GpuReal alphaK2 = static_cast<GpuReal>(alphaK2Wire);
-    const GpuReal alphaOmega1 = static_cast<GpuReal>(alphaOmega1Wire);
-    const GpuReal alphaOmega2 = static_cast<GpuReal>(alphaOmega2Wire);
-    const GpuReal beta1 = static_cast<GpuReal>(beta1Wire);
-    const GpuReal beta2 = static_cast<GpuReal>(beta2Wire);
-    const GpuReal betaStar = static_cast<GpuReal>(betaStarWire);
-    const GpuReal gamma1 = static_cast<GpuReal>(gamma1Wire);
-    const GpuReal gamma2 = static_cast<GpuReal>(gamma2Wire);
-    const GpuReal a1 = static_cast<GpuReal>(a1Wire);
-    const GpuReal b1 = static_cast<GpuReal>(b1Wire);
-    const GpuReal c1 = static_cast<GpuReal>(c1Wire);
-    const GpuReal kMin = static_cast<GpuReal>(kMinWire);
-    const GpuReal omegaMin = static_cast<GpuReal>(omegaMinWire);
-    const GpuReal wallKappa = static_cast<GpuReal>(wallKappaWire);
-    const GpuReal wallE = static_cast<GpuReal>(wallEWire);
-    const GpuReal wallCmu = static_cast<GpuReal>(wallCmuWire);
-    DeviceState* s = asState(handle);
-    if (validateState(s, "configure SST") != 0)
-    {
-        return 1;
-    }
-    if
-    (
-        k == nullptr
-     || omega == nullptr
-     || wallDistance == nullptr
-     || boundaryKMode == nullptr
-     || boundaryOmegaMode == nullptr
-     || boundaryK == nullptr
-     || boundaryOmega == nullptr
-    )
-    {
-        setLastErrorText("null SST configuration array");
-        return 1;
-    }
-    if (prepareSstOwners(s) != 0) return 1;
-
-    s->sstCoefficients = ugkwp::SstCoefficients
-    {
-        alphaK1,
-        alphaK2,
-        alphaOmega1,
-        alphaOmega2,
-        beta1,
-        beta2,
-        betaStar,
-        gamma1,
-        gamma2,
-        a1,
-        b1,
-        c1
-    };
-    s->sstKMin = kMin;
-    s->sstOmegaMin = omegaMin;
-    s->sstWallTreatment = wallTreatment;
-    s->sstWallKappa = wallKappa;
-    s->sstWallE = wallE;
-    s->sstWallCmu = wallCmu;
-    s->sstConfigured = 1;
-
-    int rc = 0;
-    const size_t nc = static_cast<size_t>(s->nCells);
-    const size_t nf = static_cast<size_t>(s->nFaces);
-    rc |= copyToDevice(s->k, k, nc, "cudaMemcpy SST k");
-    rc |= copyToDevice(s->omega, omega, nc, "cudaMemcpy SST omega");
-    rc |= copyToDevice
-    (
-        s->sstWallDistance,
-        wallDistance,
-        nc,
-        "cudaMemcpy SST wallDistance"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryKMode,
-        boundaryKMode,
-        nf,
-        "cudaMemcpy SST boundaryKMode"
-    );
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmegaMode,
-        boundaryOmegaMode,
-        nf,
-        "cudaMemcpy SST boundaryOmegaMode"
-    );
-    rc |= copyToDevice(s->sstBoundaryK, boundaryK, nf, "cudaMemcpy SST boundaryK");
-    rc |= copyToDevice
-    (
-        s->sstBoundaryOmega,
-        boundaryOmega,
-        nf,
-        "cudaMemcpy SST boundaryOmega"
-    );
-    if (rc != 0 || syncSstConfiguration(s, "cudaMemcpy SST configuration") != 0)
-    {
-        return 1;
-    }
-
-    const int block = s->fixedCellBlockThreads;
-    const int grid = (s->nCells + block - 1)/block;
-    initialiseSstConservativeStateKernel<<<grid, block>>>(s->deviceState);
-    cudaError_t err = cudaGetLastError();
-    if (err == cudaSuccess)
-    {
-        err = cudaDeviceSynchronize();
-
-    if(err==cudaSuccess) {
-        err=s->diagnosticOwner->observeCompletedWork();
-        if(s->diagnosticOwner->dispatchPending())return 1;
-    }
-    }
-
-
-
-    if (err == cudaSuccess)
-    {
-        const size_t first = offsetof(DeviceState, sstJayatillekeP);
-        const size_t last = offsetof(DeviceState, sstThermalYPlus)
-            + sizeof(s->sstThermalYPlus);
-        err = cudaMemcpy
-        (
-            reinterpret_cast<unsigned char*>(s) + first,
-            reinterpret_cast<const unsigned char*>(s->deviceState) + first,
-            last - first,
-            cudaMemcpyDeviceToHost
-        );
-    }
-    if (err != cudaSuccess)
-    {
-        setLastError("initialiseSstConservativeStateKernel", err);
-        return 1;
-    }
-    return 0;
-}
-
-using ResidentCourantTrialPolicy=ChtSpeciesTrialPolicy;
+using ResidentCourantTrialPolicy=SharedGasTrialPolicy;
 #include "gasTransport/ResidentCourant.inl"
 
 namespace { int refreshParticleGeometryMoments(DeviceState*); }
 
 
 
+
+#include "../GpuCollisionStep.cuh"
+#include "../GpuParticleCompaction.cuh"
 
 int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTime
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -4430,8 +3619,8 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         return 1;
     }
 
-    if (launchParticleNearWallPreparation(s, stream, GpuTime(dt))) return 1;
-    if (prepareParticleGasExchange(s,grid,block,stream)) return 1;
+    ParticleWallProfileLaunch wallProfile;
+    if (prepareParticleGasExchange(s,grid,block,stream,wallProfile)) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeEulerianCoupling);
 
     UGKP_DEV_PROBE_ENTER(ProbeInjection);
@@ -4439,11 +3628,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     {
         err=preparePackingReception<false>(s,dt,stream);
         if (err!=cudaSuccess) {setLastError("packing inlet inventory",err); return 1;}
-        const int sourceGrid =
-            (s->nBoundarySources + s->particleBlockThreads - 1)
-           /s->particleBlockThreads;
-        injectBoundaryParticlesKernel
-            <<<sourceGrid, s->particleBlockThreads,0,stream>>>(s->deviceState, dt, simulationTime);
+        launchBoundaryInjection(s,dt,simulationTime,stream);
         err = cudaGetLastError();
         if (err != cudaSuccess)
         {
@@ -4462,6 +3647,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     }
     UGKP_DEV_PROBE_LEAVE(ProbeBinPre);
 
+    if (wallProfile.join(stream)) return 1;
     UGKP_DEV_PROBE_ENTER(ProbePressurePre);
     if (applyCollisionalPressureKick<true>(s, GPU_R(0.5)*dt, block) != 0)
     {
@@ -4485,67 +3671,21 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
 
 
 
-    if(!s->csrCellLocalPathEnabled && binParticlesByCell(s,block)!=0)return 1;
-    const int centralDirectory=s->csrCellLocalPathEnabled ? (s->splitPreDirectoryActive?1:0) : 0;
-    const size_t centralSharedBytes=6u*size_t((block+31)/32)*sizeof(GpuReal);
-    if(launchCollisionCellCentral(s,block,centralDirectory,stream))return 1;
-    clearPoissonThermalPoolKernel<<<grid, block,0,stream>>>(s->deviceState, dt);
-    err = cudaGetLastError();
-    if (err != cudaSuccess)
-    {
-        setLastError("clearPoissonThermalPoolKernel launch", err);
-        return 1;
-    }
-    const size_t poolReduceSharedBytes =
-        6u*static_cast<size_t>((block+31)/32)*sizeof(GpuReal);
+    if(launchResidentCollisionPool(s,grid,block,particleGrid,dt,stream,[&](cudaStream_t queue){
+        const cudaError_t error=cudaMemsetAsync(s->compactCountDevice,0,sizeof(int),queue);
+        if(error!=cudaSuccess){setLastError("clear selected stuck collision count",error);return 1;}
+        return 0;
+    }))return 1;
 
     if (particleGrid > 0)
     {
-        if(s->csrCellLocalPathEnabled!=0) {
-            const int directory=s->splitPreDirectoryActive?1:0;
-            const GpuTime poolInterval=dt;
-            selectResidentPoissonPoolKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("select resident Poisson pool",err);return 1;}
-            if(launchCsrConditional(s,5+directory,block,directory,s->nBoundarySources>0,[&](cudaStream_t stream,bool heavy){
-                if(heavy)return launchCsrHeavyPoolReduction(s,poolInterval,true,block,stream);
-                if(s->splitPreDirectoryActive) {
-                    const size_t sharedBytes=6u*static_cast<size_t>((block+31)/32)*sizeof(GpuEnergy);
-                    accumulatePoissonPoolSplitSegmentKernel<true,false><<<s->nCells,block,sharedBytes,stream>>>(s->deviceState,poolInterval);
-                    if(s->nBoundarySources>0)
-                        accumulatePoissonPoolSplitSegmentKernel<false,true><<<s->nCells,block,sharedBytes,stream>>>(s->deviceState,poolInterval);
-                }else accumulatePoissonPoolParticlesByCellKernel<<<s->nCells,block,poolReduceSharedBytes,stream>>>(s->deviceState,poolInterval);
-                const auto error=cudaGetLastError();if(error!=cudaSuccess){setLastError("accumulate split/full Poisson pool by cell launch",error);return 1;}
-                return 0;
-            }))return 1;
-        }else{
-            accumulateParticlePoolAtomicKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
-            err=cudaGetLastError();if(err!=cudaSuccess){setLastError("accumulateParticlePoolAtomicKernel<true> launch",err);return 1;}
-            reduceCollisionCellCentralKernel<true><<<s->nCells,block,centralSharedBytes,stream>>>
-                (s->deviceState,0);
-            err=cudaGetLastError();
-            if(err!=cudaSuccess){setLastError("selected pool central reduction",err);return 1;}
-        }
-        preparePoissonPoolSamplingKernel<<<grid, block,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
+        if (s->particleWallHeatTransferEnabled)
         {
-            setLastError("preparePoissonPoolSamplingKernel launch", err);
-            return 1;
+            err = cudaMemsetAsync(s->particleWallLensArea,0,std::size_t(s->nFaces)*sizeof(GpuReal),stream);
+            if (err != cudaSuccess) { setLastError("clear particle lens area",err); return 1; }
         }
-
-        err = cudaMemsetAsync(s->compactCountDevice, 0, sizeof(int),stream);
-        if (err != cudaSuccess)
-        {
-            setLastError("clear selected stuck collision count", err);
-            return 1;
-        }
-
-        if(launchPoissonPoolSampling(s,block,particleGrid,
-            s->splitPreDirectoryActive?1:0,stream))return 1;
-
         if (pairedHeatActive)
-            err = launchParticleKernel(s->particleNearWall.pairedMobile, particleGrid,
+            err = launchParticleKernel(s->pairedMobile, particleStreamingBlocks(s,particleGrid),
                 s->particleBlockThreads, stream, s->deviceState, 0, GpuTime(dt));
         else
             correctPoissonThermalizedMobileParticlesKernel<false>
@@ -4562,7 +3702,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         }
 
         if (pairedHeatActive)
-            err = launchParticleKernel(s->particleNearWall.pairedStuck, particleGrid,
+            err = launchParticleKernel(s->pairedStuck, particleGrid,
                 s->particleBlockThreads, stream, s->deviceState, 0, GpuTime(dt));
         else
             correctPoissonThermalizedStuckParticlesKernel<false>
@@ -4593,13 +3733,10 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     {
         if (s->particleWallHeatTransferEnabled != 0)
         {
-            err = cudaMemsetAsync(s->particleWallLensArea,0,std::size_t(s->nFaces)*sizeof(GpuReal),stream);
-            if (err != cudaSuccess) { setLastError("clear particle lens area",err); return 1; }
-            accumulateParticleWallLensAreaKernel<<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState);
-            err = cudaGetLastError();
-            if (err != cudaSuccess) { setLastError("accumulate particle lens area",err); return 1; }
-            registerParticleWallLensKernel
-                <<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState, dt);
+            const bool stage=s->coldWallSolidificationEnabled && s->particleSolidContact.rows>0
+                && s->particleSolidContact.directoryLevel==1;
+            if (stage) registerParticleWallLensKernel<true><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
+            else registerParticleWallLensKernel<false><<<particleGrid,s->particleBlockThreads,0,stream>>>(s->deviceState,dt);
             err = cudaGetLastError();
             if (err != cudaSuccess)
             {
@@ -4622,7 +3759,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
                 return 1;
             }
             if(s->particleSolidContact.rows){
-                if(s->particleSolidContact.directoryLevel==1){
+                if(s->particleSolidContact.directoryLevel==1 && !s->particleSolidContact.explicitFlat){
                     buildContactParcelDirectoryKernel<<<1,contactDirectoryBlockThreads,0,stream>>>(s->deviceState);
                     err=cudaGetLastError();
                     if(err!=cudaSuccess){setLastError("particle and solid contact directory",err);return 1;}
@@ -4737,59 +3874,7 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
     UGKP_DEV_PROBE_LEAVE(ProbePressurePost);
 
     UGKP_DEV_PROBE_ENTER(ProbeCompaction);
-    if (s->csrCellLocalPathEnabled == 0)
-    {
-    err = cudaMemsetAsync(s->wallBoundParticleCountDevice, 0, sizeof(int),stream);
-    if (err != cudaSuccess)
-    {
-        setLastError("reset wall-bound particle directory count", err);
-        return 1;
-    }
-    }
-    if (s->csrCellLocalPathEnabled != 0)
-    {
-        if (publishDenseParticlePrefix(s, block, stream) != 0) return 1;
-        s->preBaseDirectoryReady = 1;
-    }
-    else
-    {
-        const thrust::counting_iterator<int> particleIndices(0);
-        const ActiveParticleIndexPredicate predicate{s->deviceState};
-        err = cub::DeviceSelect::If
-        (
-            s->compactSelectTempStorage,
-            s->compactSelectTempBytes,
-            particleIndices,
-            s->sortedParticleIndex,
-            s->compactCountDevice,
-            s->particleCapacity,
-            predicate,stream
-        );
-        if (err != cudaSuccess)
-        {
-            setLastError("CUB DeviceSelect active particle indices", err);
-            return 1;
-        }
-
-        gatherSelectedParticlesKernel<<<particleGrid, s->particleBlockThreads,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("gatherSelectedParticlesKernel launch", err);
-            return 1;
-        }
-
-        commitSelectedParticleBuffersKernel<<<1, 1,0,stream>>>(s->deviceState);
-        err = cudaGetLastError();
-        if (err != cudaSuccess)
-        {
-            setLastError("commitSelectedParticleBuffersKernel launch", err);
-            return 1;
-        }
-        s->preBaseDirectoryReady = 0;
-    }
-    if (s->csrCellLocalPathEnabled == 0) swapParticleBufferPointersHost(s);
-    s->splitPreDirectoryActive = 0;
+    if (compactResidentParticles(s, block, particleGrid, stream) != 0) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeCompaction);
     }
     else
@@ -4870,14 +3955,22 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
         gas.cellPlaneStart,gas.cellPlaneCount};
     const void* faces[]={gas.faceOwner,gas.faceNeighbour,gas.facePeriodicPair,
         gas.faceCx,gas.faceCy,gas.faceCz,gas.Sfx,gas.Sfy,gas.Sfz,gas.magSf,
-        gas.faceWeight,gas.deltaCoeffs,gas.gasBoundaryP,gas.gasBoundaryT};
+        gas.faceWeight,gas.deltaCoeffs,gas.gasBoundaryP,gas.gasBoundaryT,gas.gasPhiRho};
     for(const void* field:cells)if(s->nCells && !field){setLastErrorText("missing particle gas cell field");return 1;}
     for(const void* field:faces)if(s->nFaces && !field){setLastErrorText("missing particle gas face field");return 1;}
+    if constexpr(!std::is_same_v<GpuReal,GpuGeometry>){
+        if(s->nFaces&&(!gas.trackingSfx||!gas.trackingSfy||!gas.trackingSfz||!gas.trackingMagSf)){
+            setLastErrorText("missing particle tracking metrics from gas owner");return 1;
+        }
+    }
     if(s->nCellPlanes && !gas.cellFaceId){setLastErrorText("missing particle gas cell face addressing");return 1;}
     if(gas.sstConfigured && (!gas.rhoK||!gas.rhoOmega||!gas.k||!gas.omega||!gas.nut)) {
         setLastErrorText("missing particle gas SST fields");return 1;
     }
-    if(!s->borrowedGasFields && gas.rho==s->rho) {
+    if(bool(gas.flow.movingMesh)!=bool(gas.flow.movingCarrierNormal)) {
+        setLastErrorText("incomplete particle moving face binding");return 1;
+    }
+    if(s->borrowedGasFields.none() && gas.rho==s->rho) {
         setLastErrorText("particle gas binding must be externally owned");return 1;
     }
     if(!s->particleGasReady) {
@@ -4891,12 +3984,28 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
 
 
 
-    bool changed=!s->borrowedGasFields||!s->borrowedGasSpecies||s->reception.donorBounds;
+    const auto& in=gas.boundary;
+    if(in.count!=s->nFaces||(in.count&&!in.faces)){
+        setLastErrorText("particle gas boundary view does not match the bound mesh");return 1;
+    }
+    const auto& old=s->gasBoundaryProgram;
+    bool changed=s->borrowedGasFields.none()||!s->borrowedGasSpecies||s->reception.donorBounds
+        ||old.faces!=in.faces||old.functions!=in.functions||old.terms!=in.terms||old.count!=in.count
+        ||old.wedges!=in.wedges||old.wedgeCount!=in.wedgeCount||old.noSwirl!=in.noSwirl;
     s->reception.donorBounds=nullptr;
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    changed=changed||(s->Name!=gas.Name)||!(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name));
+    changed=changed||(s->Name!=gas.Name)||!s->borrowedGasFields.test(particleGasField_##Name);
 #include "ParticleGasFields.inc"
 #undef UGKP_PARTICLE_GAS_FIELD
+    auto& dynamics=s->particleDynamics;
+    if (dynamics.faces && (dynamics.flow.layerProfile()!=gas.flow.layerProfile()
+        || dynamics.flow.wallTreatment!=gas.flow.wallTreatment
+        || (dynamics.lift && !gas.flow.gradients()) || (s->nFaces>s->nInternalFaces && !gas.flow.boundary())
+        || (dynamics.dispersion && !gas.sstConfigured))) {
+        setLastErrorText("particle gas dynamics fields changed during gas rebinding");return 1;
+    }
+    changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(dynamics.flow,gas.flow);
+    dynamics.flow=gas.flow;
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->gasSpecies,gas.species);
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->gasViscosity,gas.viscosity);
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->diagnostics,gas.diagnostics);
@@ -4912,9 +4021,9 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->gasThermalConductivity,gas.gasThermalConductivity);
     changed=changed||!ugkp::gpu::sameParticleGraphBindingValue(s->sstConfigured,gas.sstConfigured);
 #define UGKP_PARTICLE_GAS_FIELD(Type,Name) \
-    if(!(s->borrowedGasFields&(std::uint64_t(1)<<particleGasField_##Name))) { \
+    if(!s->borrowedGasFields.test(particleGasField_##Name)) { \
         if(releaseSharedGasPointer(s->Name))return 1; \
-        s->borrowedGasFields|=std::uint64_t(1)<<particleGasField_##Name; \
+        s->borrowedGasFields.set(particleGasField_##Name); \
     } \
     s->Name=gas.Name;
 #include "ParticleGasFields.inc"
@@ -4923,6 +4032,7 @@ int bindParticleGas(void* handle,const ParticleGasBinding& gas) {
         if(releaseSharedGasSpecies(s->gasSpecies))return 1;
         s->borrowedGasSpecies=true;
     }
+    s->gasBoundaryProgram=gas.boundary;
     s->gasSpecies=gas.species;s->gasViscosity=gas.viscosity;s->diagnostics=gas.diagnostics;
     s->gammaGas=gas.gammaGas;s->Rgas=gas.Rgas;s->gasCp=gas.gasCp;s->gasMu=gas.gasMu;
     s->gasPrClamped=gas.gasPrClamped;s->gasPrOneThird=gas.gasPrOneThird;
@@ -4961,11 +4071,9 @@ int createBoundParticlePhase(const ParticlePhaseConfiguration& p,
         for(int f=0;f<gas.nFaces;++f)contactModels[f]=contactFaces[f]?wall.model:0;
     }
     if(bindParticleGas(handle,gas) || (contactFaces&&ugkwpGpuResidentStrictConfigureParticleStuckModel(handle,
-        gas.nFaces,contactModels.data(),wall.sommerfeldThreshold,wall.heatTransfer,wall.maximumCoverage,
-        wall.acceptanceCoverage,
-        wall.depositionHeatTransferEfficiency,wall.reflectionHeatTransferEfficiency,wall.adhesionEnergyScale,
+        gas.nFaces,contactModels.data(),wall.heatTransfer,wall.acceptanceCoverage,
         wall.contactAngleDegree,wall.wallTransientResistance,wall.nonlinearIterations,
-        wall.solidThermalConductivity,wall.pinningThicknessFraction,wall.interfaceResistance))) {
+        wall.solidThermalConductivity,wall.interfaceResistance,nullptr))) {
         ugkwpGpuResidentStrictRelease(handle);return 1;
     }
     if(bindPrescribedParticleContact(asState(handle),contactFaces)){
@@ -5040,7 +4148,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
     s->restartHistory.finishRestore();
 
 
-    if(ugkwp::mixtureGasActive(*s))return advanceChtSharedGas(s,dt,simulationTime);
+    if(ugkwp::mixtureGasActive(*s))return advanceGasRequestedInterval<SharedGasTrialPolicy>(s,dt,simulationTime);
     if (publishStartupWorkPlan(s, dt, simulationTime-dt) != 0)
     {
         return 1;
@@ -5048,7 +4156,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
 
 
 
-    if (advanceGasFluxScheduled(s, dt, simulationTime-dt) != 0)
+    if (advanceGasFluxScheduled(s,dt,simulationTime-dt,false,pureGasStageInputs(*s)) != 0)
     {
         return 1;
     }
@@ -5076,7 +4184,7 @@ extern "C" int ugkwpGpuResidentStrictAdvanceGasOnly
         }
     }
     if(finaliseGasBoundaryStage(s,dt,simulationTime))return 1;
-    return ChtSpeciesTrialPolicy::commitInterval(s);
+    return SharedGasTrialPolicy::commitInterval(s);
 }
 
 extern "C" int ugkwpGpuResidentStrictDownloadFields
@@ -5297,10 +4405,10 @@ extern "C" int ugkwpGpuResidentStrictApplyParticleRadiationDeviceEnergy(void* ha
         if(observed==cudaSuccess)observed=cudaMemcpy(actual.data(),s->radiationMobileTemperatureMass,s->nCells*sizeof(GpuReal),cudaMemcpyDeviceToHost);
         if(observed==cudaSuccess)observed=cudaMemcpy(request.data(),s->particleRadiationAffineUpdate,s->nCells*sizeof(request[0]),cudaMemcpyDeviceToHost);
         if(observed==cudaSuccess && count>=0) {
-            std::vector<int> status(count),cell(count),eligible(s->nCells,0);
-            std::vector<unsigned char> wall(count);
+            std::vector<int> cell(count),eligible(s->nCells,0);
+            std::vector<unsigned char> status(count),wall(count);
             if(count) {
-                observed=cudaMemcpy(status.data(),s->pStatus,count*sizeof(int),cudaMemcpyDeviceToHost);
+                observed=cudaMemcpy(status.data(),s->pStatus,count*sizeof(*s->pStatus),cudaMemcpyDeviceToHost);
                 if(observed==cudaSuccess)observed=cudaMemcpy(cell.data(),s->pCellId,count*sizeof(int),cudaMemcpyDeviceToHost);
                 if(observed==cudaSuccess)observed=cudaMemcpy(wall.data(),s->pStuck,count*sizeof(unsigned char),cudaMemcpyDeviceToHost);
             }
@@ -5685,36 +4793,32 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     void* handle,
     int nFaces,
     const unsigned char* candidateFaceMask,
-    double sommerfeldThresholdWire,
     int heatTransferEnabled,
-    double maximumCoverageWire,
     double acceptanceCoverageWire,
-    double depositionHeatTransferEfficiencyWire,
-    double reflectionHeatTransferEfficiencyWire,
-    double adhesionEnergyScaleWire,
     double contactAngleDegreeWire,
     int wallTransientResistance,
     int nonlinearIterations,
     double solidThermalConductivityWmKWire,
-    double pinningThicknessFractionWire,
-    double interfaceResistanceM2KWWire
+    double interfaceResistanceM2KWWire,
+    const ugkp::thermal::ShearDetachmentLaw* shear
 )
 {
-    const GpuReal sommerfeldThreshold = static_cast<GpuReal>(sommerfeldThresholdWire);
-    const GpuReal maximumCoverage = static_cast<GpuReal>(maximumCoverageWire);
     const GpuReal acceptanceCoverage = static_cast<GpuReal>(acceptanceCoverageWire);
-    if (!(maximumCoverage > 0 && maximumCoverageWire <= 1
-       && acceptanceCoverage > 0 && acceptanceCoverageWire <= 1))
+    if (!(acceptanceCoverage > 0 && acceptanceCoverageWire <= 1))
     {
-        setLastErrorText("maximumCoverage and acceptanceCoverage must both be in (0, 1]");
+        setLastErrorText("acceptanceCoverage must be in (0, 1]");
         return 1;
     }
-    const GpuReal depositionHeatTransferEfficiency = static_cast<GpuReal>(depositionHeatTransferEfficiencyWire);
-    const GpuReal reflectionHeatTransferEfficiency = static_cast<GpuReal>(reflectionHeatTransferEfficiencyWire);
-    const GpuReal adhesionEnergyScale = static_cast<GpuReal>(adhesionEnergyScaleWire);
-    const GpuReal contactAngleDegree = static_cast<GpuReal>(contactAngleDegreeWire);
+    const double radians = contactAngleDegreeWire*(3.14159265358979323846/180.0);
+    const double cosine = std::cos(radians);
+    const GpuReal contactCosine = GpuReal(cosine);
+    if (!(contactAngleDegreeWire > 0 && contactAngleDegreeWire < 180
+       && contactCosine > -1 && contactCosine < 1))
+    {
+        setLastErrorText("contactAngleDegree must be between 0 and 180 with a resolvable contact footprint");
+        return 1;
+    }
     const GpuReal solidThermalConductivityWmK = static_cast<GpuReal>(solidThermalConductivityWmKWire);
-    const GpuReal pinningThicknessFraction = static_cast<GpuReal>(pinningThicknessFractionWire);
     const GpuReal interfaceResistanceM2KW = static_cast<GpuReal>(interfaceResistanceM2KWWire);
     DeviceState* s = asState(handle);
     if(s)++s->particleGraphEpoch;
@@ -5732,12 +4836,12 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         material.density,
         material.caloric.solidCp,
         solidThermalConductivityWmK,
-        pinningThicknessFraction,
+        GPU_R(0.0),
         interfaceResistanceM2KW,
         wallTransientResistance,
         nonlinearIterations
     };
-    if (candidateFaceMask == nullptr)
+    if (candidateFaceMask == nullptr || nFaces!=s->nFaces)
     {
         setLastErrorText("missing particle stuck candidate mask");
         return 1;
@@ -5756,6 +4860,27 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         coldWall1DEnabled|=model==Foam::gpuThermal::particleWallSolidifyingDeposition;
     }
 
+    if (shear)
+    {
+        const int count=nFaces-s->nInternalFaces;
+        if (!shear->valid() || !coldWall1DEnabled || count<=0)
+        {
+            setLastErrorText("shearDetachment requires a coldWall1D interface and positive parameters");
+            return 1;
+        }
+        if (!s->boundaryShear && allocate(s->boundaryShear,count,"allocate boundary shear")) return 1;
+        if (!s->ownedStripping)
+        {
+            if (allocate(s->ownedStripping,count,"allocate shear exposure")) return 1;
+            const auto error=cudaMemset(s->ownedStripping,0,count*sizeof(*s->ownedStripping));
+            if (error!=cudaSuccess)
+            {
+                release(s->ownedStripping);
+                setLastError("initialise shear exposure",error);
+                return 1;
+            }
+        }
+    }
     if (s->particleWallEnergyRestoreProgress != 0
         && ugkpPrepareParticleWallEnergyRestore(handle) != 0) return 1;
 
@@ -5764,7 +4889,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     constexpr unsigned short representedAreaInit = 1;
     constexpr unsigned short areaScaleInit = 2;
     constexpr unsigned short rejectedImpactInit = 0x200;
-    constexpr unsigned short finiteContactTableInit = 8;
     constexpr unsigned short coldNodeSpecificEnthalpyInit = 16;
     constexpr unsigned short coldRingSolidMassInit = 32;
     constexpr unsigned short coldFrozenAreaInit = 64;
@@ -5816,7 +4940,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     GpuReal*& representedArea = s->particleWallOccupiedContactArea;
     GpuReal*& areaScale = s->particleWallContactAreaScale;
     GpuReal*& wallEffusivityByFace = s->particleWallEffusivityByFace;
-    GpuReal*& finiteContactTable = s->finiteContactRateTable;
     GpuReal*& coldNodeSpecificEnthalpy = s->pColdNodeSpecificEnthalpy;
     GpuReal*& coldRingSolidMass = s->pColdRingSolidMass;
     GpuReal*& coldFrozenArea = s->pColdFrozenArea;
@@ -5835,8 +4958,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         acquire(candidateMask, static_cast<size_t>(nFaces), "cudaMalloc particle stuck candidate mask", 0) != 0
      || acquire(representedArea, static_cast<size_t>(nFaces), "cudaMalloc particle wall represented contact area", representedAreaInit) != 0
      || (heatTransferEnabled && acquire(s->particleWallLensArea, static_cast<size_t>(nFaces), "cudaMalloc particle lens area", 0) != 0)
-     || acquire(s->rejectedImpactTotals, 7, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
-     || initialise(s->rejectedImpactTotals,7*sizeof(double),rejectedImpactInit) != cudaSuccess
+     || acquire(s->rejectedImpactTotals, DeviceState::wallTotalsCount, "cudaMalloc rejected impact totals", rejectedImpactInit) != 0
+     || initialise(s->rejectedImpactTotals,DeviceState::wallTotalsCount*sizeof(double),rejectedImpactInit) != cudaSuccess
      || acquire(areaScale, static_cast<size_t>(nFaces), "cudaMalloc particle wall contact area scale", areaScaleInit) != 0
      || (
             heatTransferEnabled != 0
@@ -5844,12 +4967,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
                 acquire(depositedWallEnergy, 2*static_cast<size_t>(nFaces), "cudaMalloc deposited-particle wall energy ledger", depositedWallEnergyInit) != 0
              || acquire(reflectedWallEnergy, 2*static_cast<size_t>(nFaces), "cudaMalloc reflected-particle wall energy ledger", reflectedWallEnergyInit) != 0
              || acquireParticleWallEffusivity(s, static_cast<size_t>(nFaces)) != 0
-             || acquire(finiteContactTable, static_cast<size_t>
-                    (
-                        Foam::gpuThermal::finiteContactTimeTableSize
-                       *Foam::gpuThermal::finiteContactDamageTableSize
-                       *Foam::gpuThermal::finiteContactPeakTableSize
-                    ), "cudaMalloc finite-contact rate table", finiteContactTableInit) != 0
             )
         )
     )
@@ -5882,7 +4999,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
             acquire(coldNodeSpecificEnthalpy, coldNodeStorage, "cudaMalloc cold-wall axial enthalpy", coldNodeSpecificEnthalpyInit) != 0
          || acquire(coldRingSolidMass, coldRingStorage, "cudaMalloc cold-wall radial solid mass", coldRingSolidMassInit) != 0
          || acquire(coldFrozenArea, particleCapacity, "cudaMalloc cold-wall frozen footprint", coldFrozenAreaInit) != 0
-         || acquire(s->pColdEnthalpyDatum, 2*particleCapacity, "cudaMalloc particle caloric datum", coldEnthalpyDatumInit) != 0
+         || acquire(s->pColdEnthalpyDatum, 3*particleCapacity, "cudaMalloc particle caloric datum", coldEnthalpyDatumInit) != 0
          || acquire(s->compactPColdEnthalpyDatum, particleCapacity, "cudaMalloc particle datum readback", 0) != 0
          || acquire(coldContactAge, particleCapacity, "cudaMalloc cold-wall profile contact age", coldContactAgeInit) != 0
          || acquire(compactColdNodeSpecificEnthalpy, coldNodeStorage, "cudaMalloc compact cold-wall axial enthalpy", 0) != 0
@@ -5909,8 +5026,9 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
         const cudaError_t e1 = initialise(coldRingSolidMass, coldRingStorage*sizeof(*coldRingSolidMass), coldRingSolidMassInit);
         const cudaError_t e2 = initialise(coldFrozenArea, particleCapacity*sizeof(*coldFrozenArea), coldFrozenAreaInit);
         const cudaError_t e3 = initialise(coldContactAge, particleCapacity*sizeof(*coldContactAge), coldContactAgeInit);
-        const cudaError_t datumError = initialise(s->pColdEnthalpyDatum, 2*particleCapacity*sizeof(GpuReal), coldEnthalpyDatumInit);
+        const cudaError_t datumError = initialise(s->pColdEnthalpyDatum, 3*particleCapacity*sizeof(GpuReal), coldEnthalpyDatumInit);
         s->pColdProfileRemainder=s->pColdEnthalpyDatum+particleCapacity;
+        s->pColdReboundEnergy=s->pColdEnthalpyDatum+2*particleCapacity;
         if (datumError != cudaSuccess || e0 != cudaSuccess || e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess)
         {
             setLastErrorText("cudaMemset cold-wall particle state");
@@ -5919,30 +5037,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     }
     if (heatTransferEnabled != 0)
     {
-        if (pending(finiteContactTableInit))
-        {
-            std::vector<GpuReal> hostFiniteContactTable
-            (
-                static_cast<size_t>
-                (
-                    Foam::gpuThermal::finiteContactTimeTableSize
-                   *Foam::gpuThermal::finiteContactDamageTableSize
-                   *Foam::gpuThermal::finiteContactPeakTableSize
-                )
-            );
-            Foam::gpuThermal::buildFiniteContactRateTable
-            (
-                hostFiniteContactTable.data()
-            );
-            if
-            (
-                initialiseCopy(finiteContactTable, hostFiniteContactTable.data(), hostFiniteContactTable.size(), "cudaMemcpy finite-contact rate table", finiteContactTableInit) != 0
-            )
-            {
-
-                return 1;
-            }
-        }
         const cudaError_t depositedEnergyErr = initialise(depositedWallEnergy, 2*static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), depositedWallEnergyInit);
         const cudaError_t reflectedEnergyErr = initialise(reflectedWallEnergy, 2*static_cast<size_t>(nFaces)*sizeof(GpuWallEnergy), reflectedWallEnergyInit);
         const cudaError_t areaErr = initialise(representedArea, static_cast<size_t>(nFaces)*sizeof(*representedArea), representedAreaInit);
@@ -5988,7 +5082,6 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->particleWallOccupiedContactArea = representedArea;
     s->particleWallContactAreaScale = areaScale;
     s->particleWallEffusivityByFace = wallEffusivityByFace;
-    s->finiteContactRateTable = finiteContactTable;
     s->pColdNodeSpecificEnthalpy = coldNodeSpecificEnthalpy;
     s->pColdRingSolidMass = coldRingSolidMass;
     s->pColdFrozenArea = coldFrozenArea;
@@ -5999,24 +5092,19 @@ extern "C" int ugkwpGpuResidentStrictConfigureParticleStuckModel
     s->compactPColdContactAge = compactColdContactAge;
     s->coldWallSolidificationEnabled = coldWall1DEnabled ? 1 : 0;
     s->coldWallSolidificationParameters = coldWallParameters;
+    s->shearLaw=shear ? *shear : ugkp::thermal::ShearDetachmentLaw{};
+    if (shear || s->ownedStripping)
+    {
+        s->particleSurface.stripping=shear ? s->ownedStripping : nullptr;
+        s->particleSurface.strippingFirstFace=s->nInternalFaces;
+        s->particleSurface.shearTimeScale=s->shearLaw.timeScale;
+    }
     s->particleStuckModelConfigured = 1;
     s->particleWallHeatTransferEnabled = heatTransferEnabled;
-    s->sommerfeldThreshold = sommerfeldThreshold;
-    s->particleTrackingKernel = std::isinf(sommerfeldThreshold) && sommerfeldThreshold > 0
-        ? reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel<false>)
-        : reinterpret_cast<const void*>(trackParticlesLocalFaceWalkKernel<true>);
     if (configureTrackingWorkGrid(s) != 0) return 1;
-    s->particleWallMaximumCoverage = maximumCoverage;
     s->particleWallAcceptanceCoverage = acceptanceCoverage;
-    s->particleWallDepositionHeatTransferEfficiency =
-        depositionHeatTransferEfficiency;
-    s->particleWallReflectionHeatTransferEfficiency =
-        reflectionHeatTransferEfficiency;
-    s->particleWallAdhesionDetachment = std::isfinite(adhesionEnergyScale) ? 1 : 0;
-    s->particleWallAdhesionEnergyScale =
-        s->particleWallAdhesionDetachment ? adhesionEnergyScale : GPU_R(1.0);
-    s->particleWallContactAngleCosine =
-        std::cos(contactAngleDegree*OfPi/GPU_R(180.0));
+    s->particleWallContactAngleCosine = contactCosine;
+    s->particleWallCapEnergy = GpuReal(Foam::gpuThermal::coldWallCapEnergy(cosine));
     if
     (
         syncDeviceState
@@ -6099,6 +5187,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     const double* pColdContactAge,
     const double* pColdEnthalpyDatum,
     const double* pColdProfileRemainder,
+    const double* pColdReboundEnergy,
     const unsigned long long* pRng,
     const unsigned long long* pOrigId,
     const double* pThermalEnthalpyResidual
@@ -6131,7 +5220,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
      || (s->coldWallSolidificationEnabled != 0
       && (pColdNodeSpecificEnthalpy == nullptr
        || pColdRingSolidMass == nullptr || pColdEnthalpyDatum == nullptr || pColdProfileRemainder == nullptr
-       || pColdFrozenArea == nullptr || pColdContactAge == nullptr))
+       || pColdReboundEnergy == nullptr || pColdFrozenArea == nullptr || pColdContactAge == nullptr))
      || pRng == nullptr || pOrigId == nullptr
         )
     )
@@ -6139,6 +5228,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         setLastErrorText("null particle restart mirror upload array");
         return 1;
     }
+    if (validateParticleStatus(pStatus, nParticles)) return 1;
 
 
 
@@ -6159,7 +5249,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     }
 
     cudaError_t err =
-        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(int));
+        cudaMemset(s->pStatus, 0, static_cast<size_t>(s->particleCapacity)*sizeof(*s->pStatus));
     if (err != cudaSuccess)
     {
         setLastError("cudaMemset strict particle restart status", err);
@@ -6235,7 +5325,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     int rc = 0;
     rc |= publishRestartParticleCount(s, nParticles);
     s->preBaseDirectoryReady = 0;
-    s->splitPreDirectoryActive = 0;
+    resetParticleSplitDirectory(*s);
 
     if (rc != 0)
     {
@@ -6333,6 +5423,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
         );
         rc |= copyToDevice(s->pColdEnthalpyDatum, pColdEnthalpyDatum, n, "restore particle caloric datum");
         rc |= copyToDevice(s->pColdProfileRemainder, pColdProfileRemainder, n, "restore cold profile mean remainder");
+        rc |= copyToDevice(s->pColdReboundEnergy, pColdReboundEnergy, n, "restore cold contact rebound energy");
         rc |= copyToDevice
         (
             s->pColdContactAge,
@@ -6343,6 +5434,7 @@ extern "C" int ugkwpGpuResidentStrictUploadParticleRestartMirror
     }
     rc |= copyToDevice(s->pRng, pRng, n, "cudaMemcpy strict restart pRng");
     rc |= copyToDevice(s->pOrigId, pOrigId, n, "cudaMemcpy strict restart pOrigId");
+    rc |= clearParticleEddySamples(s,n);
 
     if (rc != 0)
     {
@@ -6404,6 +5496,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
     double* pColdContactAge,
     double* pColdEnthalpyDatum,
     double* pColdProfileRemainder,
+    double* pColdReboundEnergy,
     unsigned long long* pRng,
     unsigned long long* pOrigId,
     double* pThermalEnthalpyResidual
@@ -6455,6 +5548,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
      || pColdNodeSpecificEnthalpy == nullptr
      || pColdRingSolidMass == nullptr
      || pColdFrozenArea == nullptr || pColdContactAge == nullptr || pColdEnthalpyDatum == nullptr || pColdProfileRemainder == nullptr
+     || pColdReboundEnergy == nullptr
      || pRng == nullptr || pOrigId == nullptr
     )
     {
@@ -6517,6 +5611,8 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
         rc |= copyToHost(pColdEnthalpyDatum, s->compactPColdEnthalpyDatum, n, "download particle caloric datum");
         Foam::gpuWall::gatherColdWall1DStateKernel<GpuReal,1><<<(n+coldWallBlockThreads-1)/coldWallBlockThreads,coldWallBlockThreads>>>(s->deviceState,s->pColdProfileRemainder,s->compactPColdEnthalpyDatum,n);
         rc |= copyToHost(pColdProfileRemainder, s->compactPColdEnthalpyDatum, n, "download cold profile mean remainder");
+        Foam::gpuWall::gatherColdWall1DStateKernel<GpuReal,1><<<(n+coldWallBlockThreads-1)/coldWallBlockThreads,coldWallBlockThreads>>>(s->deviceState,s->pColdReboundEnergy,s->compactPColdEnthalpyDatum,n);
+        rc |= copyToHost(pColdReboundEnergy, s->compactPColdEnthalpyDatum, n, "download cold contact rebound energy");
         rc |= copyToHost
         (
             pColdContactAge,
@@ -6543,6 +5639,7 @@ extern "C" int ugkwpGpuResidentStrictDownloadParticleRestartMirror
         std::fill_n(pColdContactAge, n, 0.0);
         std::fill_n(pColdEnthalpyDatum, n, 0.0);
         std::fill_n(pColdProfileRemainder, n, 0.0);
+        std::fill_n(pColdReboundEnergy, n, 0.0);
     }
     rc |= copyToHost(pRng, s->pRng, n, "cudaMemcpy strict restart pRng");
     rc |= copyToHost(pOrigId, s->pOrigId, n, "cudaMemcpy strict restart pOrigId");
@@ -6612,6 +5709,7 @@ extern "C" int ugkwpGpuResidentStrictSetDiagnosticOperation(void* handle,std::ui
 #include "gasTransport/MolecularTransportResident.inl"
 
 #include "gasTransport/ResidentSpeciesAdapter.cuh"
+#include "gasNumerics/ResidentSst.inl"
 
 #include "gasTransport/ResidentWallAdapter.cuh"
 #include "gasTransport/ResidentWallProfileAdapter.cuh"
@@ -6729,5 +5827,4 @@ gpu::ExecutionGraphNode appendThermalParticleMoments(void* handle,gpu::Execution
 }
 }}
 
-#define UGKP_ADVANCE_TRIAL_POLICY ChtSpeciesTrialPolicy
 #include "../GpuAdvanceSequence.cuh"

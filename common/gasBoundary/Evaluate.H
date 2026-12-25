@@ -8,6 +8,29 @@ template<class R> struct PrimitiveT {
 };
 using Primitive=PrimitiveT<double>;
 
+template<int N,class Real>
+UGKP_RESIDENT_BOUNDARY_HD inline bool evaluateComposition(
+    const View& program,int first,GpuTime time,int face,int stride,
+    Real* fractions,diagnostics::DeviceContext* context)
+{
+    using namespace diagnostics;
+    const auto fail=[&](int species,Real value){
+        const auto code=std::isfinite(value)?Code::InvalidPhysicalState:Code::NonFinite;
+        recordFatal(context,makeRecord(code,2677,26,0,EntityKind::Face,face,species,
+            value,species<0?1:0,1,Quantity::MassFraction));
+        return false;
+    };
+    Real sum=0;
+    for(int k=0;k<N;++k){
+        Real& y=fractions[k*stride+face];
+        y=Real(evaluate(program,first+k,time,y));
+        if(!(y>=Real(0)&&y<=Real(1)))return fail(k,y);
+        sum+=y;
+    }
+    return std::abs(sum-Real(1))<=Real(16*N)*std::numeric_limits<Real>::epsilon()
+        ||fail(-1,sum);
+}
+
 
 
 template<class R>

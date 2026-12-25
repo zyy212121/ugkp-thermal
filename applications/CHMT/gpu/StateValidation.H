@@ -10,7 +10,7 @@ inline bool validateRuntimeState(const ModelConfig& model,HostState& h,std::stri
     const std::size_t nf=h.surface.area.size(),ne=h.surface.edgeOwner.size();
     if(nf){
         if(h.surfaceFront.empty()){
-            h.surfaceFront.resize(nf);for(std::size_t f=0;f<nf;++f){h.surfaceFront[f].area=h.surface.area[f];h.surfaceFront[f].normal=h.surface.normal[f];}
+            h.surfaceFront.resize(nf);for(std::size_t f=0;f<nf;++f){h.surfaceFront[f].area=h.surface.area[f];h.surfaceFront[f].normal=toPhysical(h.surface.normal[f]);}
         }
         if(h.surface.oldArea.empty())h.surface.oldArea=h.surface.area;
         if(h.surface.sweptEdgeArea.empty())h.surface.sweptEdgeArea.assign(ne,0);

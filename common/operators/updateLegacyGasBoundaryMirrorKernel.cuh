@@ -40,7 +40,7 @@ __device__ void updateGasBoundaryMirrors(GasState* sp,GPU_OPERATOR_TIME requeste
     {
         // A scheduled component can have a different mirror flag in each view.
         // Restore its prescribed value after updating the legacy view, as in two launches.
-        if(scheduled)evaluateResidentBoundary(*sp,face,time);
+        if(scheduled)evaluateResidentBoundary<false>(*sp,face,time);
     }
     if constexpr(riemann)mirrorGasBoundaryFace<true>(*sp,face);
 }
@@ -65,8 +65,8 @@ __global__ void updateBothGasBoundaryMirrorsKernel(GasState* sp,GPU_OPERATOR_TIM
 
 #include "reconstructGasMixtureFace.cuh"
 
-template<class GasState>
-__device__ GasPrimDevice reconstructGasCellToFace
+template<ugkwp::FaceThermo Mode,bool Upwind,class GasState>
+__device__ __forceinline__ GasPrimDevice reconstructGasCellToFace
 (
     const GasState& s,
     const int c,
@@ -77,18 +77,18 @@ __device__ GasPrimDevice reconstructGasCellToFace
 )
 {
     if(evaluated)*evaluated=false;
-    if(!gasReconstructionStorageAvailable(s,c,f))
+    if(!gasReconstructionStorageAvailable<Upwind>(s,c,f))
     {
         if(!ugkwp::gasRecordFaceFailure(s,f,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
         return GasPrimDevice{};
     }
     if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
-        if (ugkwp::mixtureGasActive(s))
+        if (ugkwp::faceMixture<Mode>(s))
         {
             GasPrimDevice face=gasCellPrimitive(s,c);
             GPU_OPERATOR_REAL y[ugkwp::GasStateTraits<GasState>::speciesCount];
             bool complete=false;
-            if(!reconstructGasMixtureFace(s,c,f,face,
+            if(!reconstructGasMixtureFace<Upwind>(s,c,f,face,
                 reconstructedMassFractions?reconstructedMassFractions:y,
                 nativeRefinement,&complete,reconstructedGasConstant))
                 ugkwp::gasRecordFaceFailure(s,f,!nativeRefinement&&!complete
@@ -97,7 +97,7 @@ __device__ GasPrimDevice reconstructGasCellToFace
             return face;
         }
     if(evaluated)*evaluated=true;
-    if (s.gasReconstruction != 1)
+    if (Upwind || s.gasReconstruction != 1)
     {
         return makeGasPrimDevice
         (

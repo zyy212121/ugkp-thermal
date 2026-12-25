@@ -4,7 +4,7 @@
 #include "gasTransport/MixtureThermo.H"
 #include "gasTransport/GasGeometryValidation.H"
 
-template<class GasState>
+template<bool Internal,class GasState>
 __device__ void gasFaceSubgridTransportProperties
 (
     const GasState& s,
@@ -51,7 +51,7 @@ __device__ void gasFaceSubgridTransportProperties
         if(evaluated)*evaluated=true;
         return;
     }
-    if(nei>=0)
+    if(Internal || nei>=0)
     {
         GPU_OPERATOR_REAL cpOwner=s.gasCp,cpNeighbour=s.gasCp;
         if constexpr (ugkwp::GasStateTraits<GasState>::speciesCount > 0)
@@ -73,9 +73,9 @@ __device__ void gasFaceSubgridTransportProperties
 
         const GPU_OPERATOR_REAL muOwner=clampMin(s.rho[own],s.rhoMin)*fmax(s.nut[own],GPU_OPERATOR_R(0.0));
         const GPU_OPERATOR_REAL muNeighbour=clampMin(s.rho[nei],s.rhoMin)*fmax(s.nut[nei],GPU_OPERATOR_R(0.0));
-        publishTransport(w*muOwner+(GPU_OPERATOR_R(1)-w)*muNeighbour,
-            (w*cpOwner*muOwner+(GPU_OPERATOR_R(1)-w)*cpNeighbour*muNeighbour)
-            /clampMin(s.turbulentPrandtl,OfSmall));
+        const auto eddy=ugkwp::transport::interpolateEddy(w,muOwner,muNeighbour,
+            cpOwner,cpNeighbour,clampMin(s.turbulentPrandtl,OfSmall));
+        publishTransport(eddy.viscosity,eddy.conductivity);
         return;
     }
     GPU_OPERATOR_REAL turbulentCp=s.gasCp;
@@ -101,6 +101,8 @@ __device__ void gasFaceSubgridTransportProperties
             {
                 const auto wall = evaluateCompressibleSstWallFace(s, f, own, muWall);
                 if (!wall.valid) return;
+                s.sstPhiRhoK[f]=wall.density;
+                s.sstPhiRhoOmega[f]=wall.nut;
                 muTurbulent = wall.dynamicViscosity;
                 kTurbulent = wall.excessConductivity;
                 directWallHeatFlux = wall.heatFlux;

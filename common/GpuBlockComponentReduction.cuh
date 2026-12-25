@@ -1,23 +1,10 @@
 #pragma once
 
-
 template<int NumComponents, class ReductionReal>
-__device__ void blockReduceComponentSums
-(
-    ReductionReal (&sums)[NumComponents],
-    ReductionReal* warpPartials
-)
+__device__ __forceinline__ void warpReduceComponentSums(ReductionReal (&sums)[NumComponents])
 {
     const int lane = threadIdx.x & 31;
-    const int warp = threadIdx.x >> 5;
-    const int warpCount = (blockDim.x + 31)/32;
     constexpr unsigned int fullWarpMask = 0xffffffffu;
-
-
-    if ((blockDim.x & 31) != 0)
-    {
-        asm("trap;");
-    }
     __syncwarp(fullWarpMask);
 
     for (int offset = 16; offset > 0; offset >>= 1)
@@ -37,6 +24,25 @@ __device__ void blockReduceComponentSums
             }
         }
     }
+}
+
+template<int NumComponents, class ReductionReal>
+__device__ void blockReduceComponentSums
+(
+    ReductionReal (&sums)[NumComponents],
+    ReductionReal* warpPartials
+)
+{
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int warpCount = (blockDim.x + 31)/32;
+    constexpr unsigned int fullWarpMask = 0xffffffffu;
+
+    if ((blockDim.x & 31) != 0)
+    {
+        asm("trap;");
+    }
+    warpReduceComponentSums(sums);
 
     if (warpCount == 1)
     {
@@ -107,5 +113,23 @@ __device__ void blockReduceComponentSums
         #pragma unroll
         for (int component = 0; component < NumComponents; ++component)
             sums[component] = warpPartials[component*warpCount];
+    }
+}
+
+template<int NumComponents, class ReductionReal>
+__device__ __forceinline__ void blockReduceRowComponentSums
+(
+    ReductionReal (&sums)[NumComponents],
+    ReductionReal* warpPartials,
+    const int count
+)
+{
+    if (count > warpSize)
+    {
+        blockReduceComponentSums(sums, warpPartials);
+    }
+    else if (count > 1 && threadIdx.x < warpSize)
+    {
+        warpReduceComponentSums(sums);
     }
 }

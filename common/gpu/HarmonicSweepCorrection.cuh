@@ -21,8 +21,9 @@ __global__ void copyHarmonicSweepCoordinates(int count,const HarmonicSweepDevice
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i<count)old[i]=state->error?Point{}:input->old[i];
 }
 __global__ void initializeHarmonicPass(HarmonicSweepStatus* state,const HarmonicSweepDeviceProblem* input,
-    int firstMode,cudaGraphConditionalHandle handle){
-    state->mode=state->error?0:min(firstMode,input->columns);
+    int firstMode,const int* acceptedSteps,cudaGraphConditionalHandle handle){
+    const bool usePrefix=!acceptedSteps||*acceptedSteps>0;
+    state->mode=state->error||!usePrefix?0:min(firstMode,input->columns);
     cudaGraphSetConditional(handle,!state->error&&state->mode<input->columns);
 }
 __global__ void clearHarmonicBoundary(int count,Point* boundary){
@@ -34,7 +35,7 @@ __global__ void seedHarmonicBoundary(int count,const HarmonicSweepDeviceProblem*
     if(mode.point<0||mode.point>=count||mode.partner< -1||mode.partner>=count
         ||!isfinite(mode.displacement.x)||!isfinite(mode.displacement.y)||!isfinite(mode.displacement.z)){
         state->error=1;state->failedMode=state->mode;state->errorPoint=mode.point;return;}
-    boundary[mode.point]=mode.displacement;if(mode.partner>=0)boundary[mode.partner]=mode.displacement;
+    if(boundary){boundary[mode.point]=mode.displacement;if(mode.partner>=0)boundary[mode.partner]=mode.displacement;}
     ++state->modeSolves;
 }
 __global__ void acceptHarmonicMode(int pass,const HarmonicSweepDeviceProblem* input,
@@ -63,6 +64,19 @@ __global__ void storeHarmonicColumn(const HarmonicSweepDeviceProblem* input,
     if(i<points&&current<retainedColumns)
         retained[std::size_t(current)*points+i]=mode[i];
 }
+__global__ void relinearizeHarmonicModes(const HarmonicSweepDeviceProblem* input,
+    const HarmonicSweepStatus* state,int points,int faceCount,TopologyView topology,
+    const int* faces,const Point* old,const Point* retained,double* matrix){
+    const int count=state->mode;
+    if(blockIdx.y>=count)return;
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    const auto layout=qrLayout<true>(state->rows,input->columns);
+    for(int j=blockIdx.y;j<count;j+=gridDim.y){
+        const auto* mode=retained+std::size_t(j)*points;
+        SweepLinearizationDeviceInput p{old,input->endpoint,mode,input->scales,input->planar,0,true,input->planarCount};
+        linearizeSweepRow(i,faceCount,input->planarCount,topology,p,faces,matrix+layout.index(0,j),layout.rowStride);
+    }
+}
 __global__ void applyRetainedHarmonicModes(const HarmonicSweepDeviceProblem* input,
     const HarmonicSweepStatus* state,int points,int retainedColumns,
     const Point* modes,const double* coefficients,Point* correction){
@@ -83,11 +97,19 @@ __global__ void bindHarmonicQr(int rows,const HarmonicSweepDeviceProblem* input,
 __global__ void acceptHarmonicQr(const HarmonicSweepDeviceProblem* input,HarmonicSweepStatus* state,
     MinimumNormDeviceView qr){
     // A failed factorization has not started the correction pass.
-    state->mode=0;
-    if(state->error)return;state->rank=qr.status->rank;state->linearInitialized=qr.status->error!=1;
-    if(qr.status->error){state->error=3;return;}
-    for(int r=state->rank;r<state->rows;++r)if(!isfinite(qr.rhs[r])){state->error=3;return;}
-    for(int c=0;c<input->columns;++c)if(!isfinite(qr.delta[c])){state->error=3;return;}
+    if(state->error){if(!threadIdx.x)state->mode=0;return;}
+    const int rank=qr.status->rank,error=qr.status->error;
+    bool invalid=error!=0;
+    if(!invalid){
+        for(std::size_t r=std::size_t(rank)+threadIdx.x;r<std::size_t(state->rows);r+=blockDim.x)
+            invalid|=!isfinite(qr.rhs[r]);
+        for(std::size_t c=threadIdx.x;c<std::size_t(input->columns);c+=blockDim.x)
+            invalid|=!isfinite(qr.delta[c]);
+    }
+    const bool rejected=__syncthreads_or(invalid);
+    if(threadIdx.x)return;
+    state->rank=rank;state->linearInitialized=error!=1;
+    if(rejected){state->error=3;state->mode=0;return;}
     state->linearValid=1;state->mode=input->columns;
 }
 __global__ void bindBorrowedHarmonicProblem(HarmonicSweepDeviceProblem definition,const Point* endpoint,
@@ -127,14 +149,14 @@ struct HarmonicSweepCorrection::Implementation {
         points=definition.points.size();columns=definition.modes.size();planarCount=capacity;hostRows=definition.faces.size()+3*definition.planar.size();
         sweep.reset(new ResidentSweepLinearization(definition.topology,points,definition.faces,planarCount));
         rows=definition.faces.size()+3*std::size_t(planarCount);
-        harmonic.reset(new HarmonicPointMotion(definition.points,definition.offsets,definition.neighbours,
-            definition.fixed,definition.harmonicTolerance,definition.harmonicMaximumIterations,definition.slide));
+        harmonic.reset(new HarmonicPointMotion(definition));
         qr.reset(new ResidentDenseMinimumNorm(rows,columns));
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);
         PinnedTransferQueue::Operation pending(transfer);
         scales.upload(definition.scales,transfer);
         planar.upload(definition.planar,transfer);modes.upload(definition.modes,transfer);
-        old.reserve(points);endpoint.reserve(points);boundary.reserve(points);rhs.reserve(rows);
+        old.reserve(points);endpoint.reserve(points);rhs.reserve(rows);
+        if(harmonic->data_->width==1)boundary.reserve(points);
         if(!definition.recessionGroups.empty())
             projection.reset(new RecessionWorkspace(definition,columns,rhs.pointer,transfer));
         // Reuse at most the space formerly needed by the row-major Jacobian.
@@ -167,6 +189,10 @@ HarmonicSweepDeviceView HarmonicSweepCorrection::view()const{
 }
 ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,ExecutionGraphNode dependency,
     const HarmonicSweepDeviceProblem* problem,bool snapshotRequest){
+    return appendFit(graph,dependency,problem,snapshotRequest,nullptr);
+}
+ExecutionGraphNode HarmonicSweepCorrection::appendFit(ExecutionGraph graph,ExecutionGraphNode dependency,
+    const HarmonicSweepDeviceProblem* problem,bool snapshotRequest,const int* acceptedSteps){
     auto& d=*data_;using executionGraphDetail::appendCaptured;using executionGraphDetail::addWhile;
     auto* matrix=d.qr->assemblyMatrix();
     auto* solution=d.projection?d.projection->solution.pointer:d.qr->view().delta;
@@ -202,7 +228,7 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
                     solveRecessionFit<<<1,width,0,d.stream>>>(work,d.operation.pointer,d.state.pointer,d.qr->view(),fit->dual->view());
                     publishRecessionFit<<<work.bodies,width,0,d.stream>>>(work,d.operation.pointer,d.state.pointer);
                 }
-                acceptHarmonicQr<<<1,1,0,d.stream>>>(d.operation.pointer,d.state.pointer,d.qr->view());
+                acceptHarmonicQr<<<1,workPlan().reductionBlockThreads,0,d.stream>>>(d.operation.pointer,d.state.pointer,d.qr->view());
                 if(d.retainedColumns){
                     const int block=workPlan().faceBlockThreads;
                     applyRetainedHarmonicModes<<<(d.points-1)/block+1,block,0,d.stream>>>(
@@ -214,13 +240,26 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
         }
         cudaGraphConditionalHandle handle;checked(cudaGraphConditionalHandleCreate(&handle,graph,0,cudaGraphCondAssignDefault));
         previous=appendCaptured(graph,{previous},d.stream,[&]{
-            initializeHarmonicPass<<<1,1,0,d.stream>>>(d.state.pointer,d.operation.pointer,pass?d.retainedColumns:0,handle);
+            const int batch=d.harmonic->data_->width;
+            const int reusable=d.columns==d.retainedColumns?d.columns:d.retainedColumns/batch*batch;
+            const int first=pass?d.retainedColumns:(acceptedSteps?reusable:0);
+            initializeHarmonicPass<<<1,1,0,d.stream>>>(d.state.pointer,d.operation.pointer,first,pass?nullptr:acceptedSteps,handle);
+            if(!pass&&first){
+                const auto& sweep=*d.sweep->data_;
+                const int threads=workPlan().faceBlockThreads;
+                const int work=sweep.faceCount+sweep.planarCount;
+                const dim3 shape((work-1)/threads+1,std::min(first,65535));
+                relinearizeHarmonicModes<<<shape,threads,0,d.stream>>>(d.operation.pointer,d.state.pointer,
+                    d.points,sweep.faceCount,sweep.view(),sweep.faces.pointer,d.old.pointer,d.retainedModes.pointer,matrix);
+            }
         });
         cudaGraph_t body=nullptr;previous=addWhile(graph,handle,{previous},body);
         appendCaptured(body,{},d.stream,[&]{
-            if(d.points)clearHarmonicBoundary<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,d.boundary.pointer);
-            seedHarmonicBoundary<<<1,1,0,d.stream>>>(d.points,d.operation.pointer,d.state.pointer,d.boundary.pointer);
-            const auto mode=d.harmonic->solvePreparedDevice(d.old.pointer,d.boundary.pointer,
+            const bool batched=d.harmonic->data_->width>1;
+            if(!batched&&d.points)clearHarmonicBoundary<<<(d.points-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,d.stream>>>(d.points,d.boundary.pointer);
+            seedHarmonicBoundary<<<1,1,0,d.stream>>>(d.points,d.operation.pointer,d.state.pointer,batched?nullptr:d.boundary.pointer);
+            const auto mode=batched?d.harmonic->data_->batchModes(d.operation.pointer,d.state.pointer,d.old.pointer,pass?d.retainedColumns:0,d.stream)
+                :d.harmonic->solvePreparedDevice(d.old.pointer,d.boundary.pointer,
                 &d.operation.pointer->harmonicTolerance,true,d.stream);
             acceptHarmonicMode<<<1,1,0,d.stream>>>(pass,d.operation.pointer,d.state.pointer,mode.status,d.reports.pointer,
                 d.old.pointer,mode.points,solution,d.sweepInput.pointer,handle);
@@ -238,10 +277,15 @@ ExecutionGraphNode HarmonicSweepCorrection::appendTo(ExecutionGraph graph,Execut
 }
 ExecutionGraphNode HarmonicSweepCorrection::appendBorrowed(ExecutionGraph graph,ExecutionGraphNode dependency,
     const Point* endpoint,const double* rhs,const double* consistency,double rankTolerance,SweepPlanarityView layout){
+    return appendNewtonStep(graph,dependency,endpoint,rhs,consistency,rankTolerance,layout,nullptr);
+}
+ExecutionGraphNode HarmonicSweepCorrection::appendNewtonStep(ExecutionGraph graph,ExecutionGraphNode dependency,
+    const Point* endpoint,const double* rhs,const double* consistency,double rankTolerance,
+    SweepPlanarityView layout,const int* acceptedSteps){
     auto& d=*data_;
     auto bound=executionGraphDetail::appendCaptured(graph,dependency?std::vector<cudaGraphNode_t>{dependency}:std::vector<cudaGraphNode_t>{},
         d.stream,[&]{bindBorrowedHarmonicProblem<<<1,1,0,d.stream>>>(d.hostInput,endpoint,rhs,consistency,rankTolerance,layout,d.input.pointer);});
-    return appendTo(graph,bound,d.input.pointer,false);
+    return appendFit(graph,bound,d.input.pointer,false,acceptedSteps);
 }
 void HarmonicSweepCorrection::solveDevice(const HarmonicSweepDeviceProblem* problem,void* rawStream){
     auto& d=*data_;const auto stream=static_cast<cudaStream_t>(rawStream);

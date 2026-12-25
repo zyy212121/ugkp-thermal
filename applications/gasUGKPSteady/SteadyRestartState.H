@@ -4,14 +4,10 @@
 #include <iomanip>
 #include <string>
 
-
-
 struct SteadyRestartState
 {
     double boundaryTime=0;
-    double samplingTime=0;
-    std::uint64_t sampleCount=0;
-    double samplingDeltaT=0;
+    std::uint64_t iterations=0;
 };
 inline bool readSteadyRestartState(const std::string& path,SteadyRestartState& state)
 {
@@ -21,9 +17,7 @@ inline bool readSteadyRestartState(const std::string& path,SteadyRestartState& s
     while(input>>key)
     {
         if(key=="boundaryTime")input>>candidate.boundaryTime;
-        else if(key=="samplingTime")input>>candidate.samplingTime;
-        else if(key=="sampleCount")input>>candidate.sampleCount;
-        else if(key=="samplingDeltaT")input>>candidate.samplingDeltaT;
+        else if(key=="iterations")input>>candidate.iterations;
         else {std::string rest;std::getline(input,rest);}
         if(!input)return false;
     }
@@ -33,8 +27,6 @@ inline bool writeSteadyRestartState(const std::string& path,const SteadyRestartS
 {
     std::ofstream output(path);output<<std::setprecision(17)
         <<"boundaryTime "<<state.boundaryTime<<'\n'
-        <<"samplingTime "<<state.samplingTime<<'\n'
-        <<"sampleCount "<<state.sampleCount<<'\n'
-        <<"samplingDeltaT "<<state.samplingDeltaT<<'\n';
+        <<"iterations "<<state.iterations<<'\n';
     return bool(output);
 }

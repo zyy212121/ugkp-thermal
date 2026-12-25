@@ -6,6 +6,16 @@ namespace ugkwp
 {
 
 
+template<class State>
+UGKWP_GAS_HD inline bool speciesDiffusionActive(const State& s,int f,int neighbour,
+    int boundaryKind,bool includeTurbulence)
+{
+    if constexpr(GasStateTraits<State>::speciesCount<2)return false;
+    else return mixtureGasActive(s) && (s.gasSpecies.diffusivity || gasVariableDiffusivity(s)
+        || (includeTurbulence && s.turbulenceModel!=0))
+        && (neighbour>=0 || (boundaryKind==0 && s.gasSpecies.compositionBoundaryFixed[f]!=0));
+}
+
 template<class State,class Primitive,class R>
 UGKWP_GAS_HD inline void gasFaceSpeciesTransportProperties(const State& s,int f,int own,int nei,
     const Primitive& left,const Primitive& right,bool includeTurbulence,
@@ -21,55 +31,65 @@ UGKWP_GAS_HD inline void gasFaceSpeciesTransportProperties(const State& s,int f,
         diffusion[k]=gasLocalMolecularDiffusivity(s,k,temperature,pressure);
 }
 
-template<class Real, int Ns, class TableReal>
+template<bool WithEnthalpy=true,class Real, int Ns, class TableReal>
 UGKWP_GAS_HD inline bool correctedSpeciesDiffusion
 (
     const Real (&massFraction)[Ns], const Real (&gradNormalArea)[Ns],
     Real density, const Real* molecularD, Real eddyViscosity, Real schmidt,
     Real temperature, const SpeciesThermoView<TableReal,Ns>& thermo,
-    Real (&flux)[Ns], Real& enthalpyFlux, const bool trialEligibility=false, bool* evaluated=nullptr
+    Real (&flux)[Ns], Real& enthalpyFlux, Real* componentMobility=nullptr
 )
 {
     using namespace ugkp::diagnostics;
-    (void)trialEligibility;
-    if(evaluated)*evaluated=false;
     if(!gasFinite(density)||!gasFinite(eddyViscosity)||!gasFinite(schmidt)||schmidt==Real(0)) {
         gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,(!gasFinite(density)||!gasFinite(eddyViscosity)||!gasFinite(schmidt))?Code::NonFinite:Code::ZeroDenominator,-1,!gasFinite(density)?density:(!gasFinite(eddyViscosity)?eddyViscosity:schmidt),!gasFinite(density)?Quantity::Density:(!gasFinite(eddyViscosity)?Quantity::Unspecified:Quantity::Denominator));
         return false;
     }
-    Real raw[Ns],corrected[Ns],Y[Ns],sumRaw=0,sumY=0;
+    const Real turbulentD=eddyViscosity/schmidt;
+    Real raw[Ns],sumRaw=0,sumY=0;
     for(int k=0;k<Ns;++k) {
         const Real D=molecularD?molecularD[k]:Real(0);
         if(!gasFinite(D)||!gasFinite(massFraction[k])||!gasFinite(gradNormalArea[k])) {
             gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,!gasFinite(massFraction[k])?massFraction[k]:(!gasFinite(D)?D:gradNormalArea[k]));
             return false;
         }
-        Y[k]=gasThermoDetail::maxValue(Real(0),gasThermoDetail::minValue(Real(1),massFraction[k]));
-        if(Y[k]!=massFraction[k])recordWarning(thermo.diagnostics,makeRecord(Code::FiniteYClip,2305,0,0,EntityKind::Species,k,k,massFraction[k],0,Y[k],Quantity::MassFraction));
-        sumY+=Y[k];raw[k]=-density*(D+eddyViscosity/schmidt)*gradNormalArea[k];sumRaw+=raw[k];
+        if(massFraction[k]<Real(0)||D<Real(0)||turbulentD<Real(0)||density<=Real(0)){
+            if(thermo.diagnostics)recordFatal(thermo.diagnostics,makeRecord(Code::InvalidPhysicalState,2305,0,0,
+                EntityKind::Species,k,k,massFraction[k]<Real(0)?massFraction[k]:(D<Real(0)?D:(density<=0?density:turbulentD))));
+            return false;
+        }
+        sumY+=massFraction[k];
+        const Real mobility=density*(D+turbulentD);
+        if(componentMobility)componentMobility[k]=mobility;
+        raw[k]=-mobility*gradNormalArea[k];
+        sumRaw+=raw[k];
     }
     const Real tolerance=Real(64*Ns)*std::numeric_limits<Real>::epsilon();
-    if(gasThermoDetail::absValue(sumY-Real(1))>tolerance)
-        recordWarning(thermo.diagnostics,makeRecord(Code::ConservationResidual,10005,0,0,EntityKind::None,-1,-1,sumY,1,sumY,Quantity::Conservation));
-
-
-
-
-    int dependent=0;
-    for(int k=1;k<Ns;++k)if(Y[k]>Y[dependent])dependent=k;
-    Real sumCorrected=0,energy=0;
-    for(int k=0;k<Ns;++k){corrected[k]=raw[k]-Y[k]*sumRaw;if(k!=dependent)sumCorrected+=corrected[k];}
-
-    corrected[dependent]=-sumCorrected;
+    if(!gasFinite(sumY)||std::fabs(sumY-Real(1))>tolerance){
+        if(thermo.diagnostics)recordFatal(thermo.diagnostics,makeRecord(Code::InvalidPhysicalState,10005,0,0,
+            EntityKind::None,-1,-1,sumY,1,sumY,Quantity::Conservation));
+        return false;
+    }
+    projectDiffusiveFlux(massFraction,raw,sumRaw,flux);
+    if constexpr(!WithEnthalpy){
+        for(int k=0;k<Ns;++k)if(!gasFinite(flux[k])){
+            gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,flux[k]);
+            return false;
+        }
+        enthalpyFlux=0;
+        return true;
+    }
+    Real energy=0,reference=0;
     for(int k=0;k<Ns;++k) {
         gasThermoDetail::SpeciesValues<Real> values;
         const auto status=gasThermoDetail::evaluateSpecies<Real,Ns,TableReal,false,true>(k,temperature,thermo,values);
         if(status!=ThermoStatus::Success)return false;
-        if(!gasFinite(corrected[k])){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,corrected[k]);return false;}
-        energy+=values.h*corrected[k];
+        if(!gasFinite(flux[k])){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,k,flux[k]);return false;}
+        if(k==0)reference=values.h;
+        else energy=std::fma(values.h-reference,flux[k],energy);
     }
     if(!gasFinite(energy)){gasThermoDetail::failure(thermo.diagnostics,ThermoStatus::NonFiniteInput,Code::NonFinite,-1,energy);return false;}
-    for(int k=0;k<Ns;++k)flux[k]=corrected[k];
-    enthalpyFlux=energy;if(evaluated)*evaluated=true;return true;
+    enthalpyFlux=energy;
+    return true;
 }
 }

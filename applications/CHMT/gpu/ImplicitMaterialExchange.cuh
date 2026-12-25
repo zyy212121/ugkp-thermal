@@ -2,9 +2,9 @@ namespace implicitWindowGpu {
 using ugkp::diagnostics::DeviceContext;
 using ugkp::diagnostics::EntityKind;
 
-__device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,int index,Real value=0){
+__device__ void fail(DeviceContext* diagnostics,unsigned site,EntityKind kind,int index,Real value=0,int component=-1){
     using namespace ugkp::diagnostics;
-    recordFatal(diagnostics,makeRecord(Code::InvalidPhysicalState,site,4,0,kind,index,-1,value));
+    recordFatal(diagnostics,makeRecord(Code::InvalidPhysicalState,site,4,0,kind,index,component,value));
 }
 
 __global__ void accumulateExchange(ResidentMaterialDriveHistory history,const GasWindowProgress* progress,
@@ -149,7 +149,7 @@ bool beginImplicitMaterialExchange(MaterialBackend& b,const HostState& base,cons
     }
     const auto& motion=b.physics.meshMotion;
     if constexpr(sizeof(PhysicalReal)<sizeof(Real)){
-        if(motion.hasMechanicalRemoval()&&s.committedCarry.size()!=std::size_t(cells)){
+        if(s.committedCarry.size()!=std::size_t(cells)){
             if(!base.checkpointCarry.empty()&&base.checkpointCarry.size()!=base.solid.size()){
                 error="checkpoint carry does not match the material inventory";return false;
             }
@@ -215,9 +215,9 @@ ugkp::gpu::ExecutionGraphNode appendImplicitMaterialExchange(MaterialBackend& b,
 }
 
 void enqueueImplicitMaterialFrame(MaterialBackend& b,const CoupledSurfaceDownload* surface,std::size_t faces,
-    std::uint64_t acceptedFrame,bool particles,void* stream){
+    std::uint64_t acceptedFrame,bool particles,void* stream,WallHeatIntegral* heat){
     implicitWindowGpu::enqueueExchange(b,{surface,nullptr,nullptr,1,faces,stream},nullptr,acceptedFrame,particles,
-        static_cast<cudaStream_t>(stream),nullptr);
+        static_cast<cudaStream_t>(stream),heat);
 }
 
 void orderImplicitWindow(MaterialBackend& b,void* destination){

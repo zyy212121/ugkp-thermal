@@ -1,3 +1,31 @@
+extern "C" int ugkwpGpuResidentStrictConfigureBoundaryProgram
+(
+    void* handle,const ugkp::boundary::Definition* definition
+)
+{
+    DeviceState* s=asState(handle);
+    if(validateState(s,"shared boundary configuration"))return 1;
+#if GPU_OPERATOR_THERMAL
+    if(s->borrowedGasFields.any()){
+        setLastErrorText("cannot overwrite boundary history through a bound particle phase");return 1;
+    }
+#endif
+    if(!definition || definition->faces.size()!=std::size_t(s->nFaces)) {
+        setLastErrorText("invalid shared boundary program");return 1;
+    }
+    const auto& input=*definition;
+    if(!s->gasBoundaryOwner)s->gasBoundaryOwner=new ugkp::boundary::Resident;
+    std::string error;
+    if(!s->gasBoundaryOwner->configure(input,s->gasCaptureStream,error)) {
+        setLastErrorText(error.c_str());return 1;
+    }
+    s->gasBoundaryProgram=s->gasBoundaryOwner->view();
+    if(!ugkp::boundary::publish(input,*s,[&](auto* dst,const auto& values) {
+        return copyToDevice(dst,values.data(),values.size(),"shared gas boundary definition")==0;
+    }))return 1;
+    return syncDeviceState(s,"publish shared boundary view");
+}
+
 extern "C" int ugkwpGpuResidentStrictConfigureBoundary
 (
     void* handle,int count,const ugkp::boundary::Face* faces,
@@ -15,16 +43,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureBoundary
     if(count)input.faces.assign(faces,faces+count);
     if(functionCount)input.functions.assign(functions,functions+functionCount);
     if(termCount)input.terms.assign(terms,terms+termCount);
-    if(!s->gasBoundaryOwner)s->gasBoundaryOwner=new ugkp::boundary::Resident;
-    std::string error;
-    if(!s->gasBoundaryOwner->configure(input,s->gasCaptureStream,error)) {
-        setLastErrorText(error.c_str());return 1;
-    }
-    s->gasBoundaryProgram=s->gasBoundaryOwner->view();
-    if(!ugkp::boundary::publish(input,*s,[&](auto* dst,const auto& values) {
-        return copyToDevice(dst,values.data(),values.size(),"shared gas boundary definition")==0;
-    }))return 1;
-    return syncDeviceState(s,"publish shared boundary view");
+    return ugkwpGpuResidentStrictConfigureBoundaryProgram(handle,&input);
 }
 
 extern "C" int ugkwpGpuResidentStrictUploadGasBoundaryFields

@@ -19,15 +19,13 @@ struct MaterialSurfaceInputBinding {
     const ugkp::gpu::geometry::SurfaceFaceGeometry* surface=nullptr;
     const int *gasFaces=nullptr,*solidFaces=nullptr,*solidCells=nullptr;
     const unsigned char* ablating=nullptr;
-    const Vec3* baseVelocity=nullptr;
+    const PhysicalVec3* baseVelocity=nullptr;
 
-
-
-    const Real* baseGasVoidFraction=nullptr;
-    const Real* donorArea=nullptr;
+    const PhysicalReal* baseGasVoidFraction=nullptr;
+    const PhysicalReal* donorArea=nullptr;
     const Real* sideVolume=nullptr;
     const ugkwp::gaswall::WallMatchingGeometry* matchingGeometry=nullptr;
-    ugkwp::GasMechanismView<Real,Ns> mechanism{};
+    ugkwp::GasMechanismView<PhysicalReal,Ns> mechanism{};
     bool matching=false,acceptedFlux=false,candidate=false,useRates=false;
     const SolidQ* rates=nullptr;
     SurfacePhysicsInput* inputs=nullptr;
@@ -36,10 +34,8 @@ struct MaterialSurfaceInputBinding {
 struct MaterialSurfaceGasArea {
     const MaterialMeshView* mesh=nullptr;
     const int* faces=nullptr;
-    __device__ Real operator()(int i)const{return mag(mesh->areaVectors[faces[i]]);}
+    __device__ PhysicalReal operator()(int i)const{return mag(toPhysical(mesh->areaVectors[faces[i]]));}
 };
-
-
 
 __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding binding,
     const ResidentMaterialStep* step,const PhysicsConfig* physics,
@@ -68,19 +64,20 @@ __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding 
         if(gf>=gas.faces){error=MaterialSurfaceInputError::GasFace;continue;}
         const int gc=gas.owner[gf];if(gc<0||gc>=gas.cells){error=MaterialSurfaceInputError::GasCell;continue;}
         in.ablating=!binding.ablating||binding.ablating[f];
-        const Real phaseVolume=gas.volumes[gc]*(binding.baseGasVoidFraction?binding.baseGasVoidFraction[gc]:Real(1));
-        const Real share=ugkwp::gaswall::faceAreaShare(mag(gas.areaVectors[gf]),binding.donorArea[gc]);
+        const PhysicalReal phaseVolume=PhysicalReal(gas.volumes[gc])*(binding.baseGasVoidFraction?binding.baseGasVoidFraction[gc]:PhysicalReal(1));
+        const PhysicalReal share=ugkwp::gaswall::faceAreaShare(mag(toPhysical(gas.areaVectors[gf])),binding.donorArea[gc]);
         setMaterialSurfaceGasDrive(in,record.bulk(f),&record.gradient(f),phaseVolume,share,
             binding.acceptedFlux?&record.surface[f].acceptedWall:nullptr,*physics);
         if(binding.matching)setMaterialSurfaceMatching(in,context);
         const auto metric=binding.surface[f];
         setMaterialSurfaceGasGeometry(in,metric.area,{metric.normal.x,metric.normal.y,metric.normal.z},gas.areaVectors[gf],metric.gasDistance,
-            binding.baseVelocity?binding.baseVelocity[f]:Vec3{},step->dt);
+            binding.baseVelocity?binding.baseVelocity[f]:PhysicalVec3{},step->dt);
         const int sc=binding.solidCells?binding.solidCells[f]:-1;in.hasSolid=sc>=0;
         if(in.hasSolid){
             if(sc>=solid.cells){error=MaterialSurfaceInputError::SolidCell;continue;}
             const int sf=binding.solidFaces[f];if(sf<0||sf>=solid.faces){error=MaterialSurfaceInputError::SolidFace;continue;}
-            setMaterialSurfaceSolidGeometry(in,metric.solidDistance,solid.areaVectors[sf]);
+            setMaterialSurfaceSolidGeometry(in,metric.solidDistance,sc,sf,solid.areaVectors,
+                solid.cellFaceOffsets,solid.cellFaces,solid.boundaryKind,physics->material.enablePoreOutflow);
         }
         if(binding.sideVolume)in.sideMeshVolumeRate=binding.sideVolume[f];
         binding.inputs[i]=in;

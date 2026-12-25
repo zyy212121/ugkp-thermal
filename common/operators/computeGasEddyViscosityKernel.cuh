@@ -39,7 +39,7 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
             return;
         }
         const GPU_OPERATOR_REAL inputs[] = {s.rho[c],s.rhoMin,ugkwp::gasCellMolecularViscosity(s,c),s.k[c],s.omega[c],
-            s.sstWallDistance[c],s.sstCoefficients.betaStar,s.sstCoefficients.a1,s.sstCoefficients.b1};
+            GPU_OPERATOR_R(s.sstWallDistance[c]),s.sstCoefficients.betaStar,s.sstCoefficients.a1,s.sstCoefficients.b1};
         for(int i=0;i<9;++i) if(!gasEddyFinite(s,c,inputs[i],30302,i)) return;
         GPU_OPERATOR_REAL divU = GPU_OPERATOR_R(0.0);
         GPU_OPERATOR_REAL s2 = GPU_OPERATOR_R(0.0);
@@ -58,8 +58,8 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
         const GPU_OPERATOR_REAL nu = ugkwp::gasCellMolecularViscosity(s,c)/rhoSafe;
         if(!gasEddyFinite(s,c,nu,30305)) return;
 
-        const auto omegaSafe=ugkwp::sstPositive(s.omega[c],GPU_OPERATOR_R(1e-300));
-        const auto ySafe=ugkwp::sstPositive(s.sstWallDistance[c],GPU_OPERATOR_R(1e-300));
+        const auto omegaSafe=ugkwp::sstPositive(s.omega[c],GPU_OPERATOR_TINY(1e-300));
+        const auto ySafe=ugkwp::sstPositive(GPU_OPERATOR_R(s.sstWallDistance[c]),GPU_OPERATOR_TINY(1e-300));
         const GPU_OPERATOR_REAL denominators[] = {s.sstCoefficients.betaStar*omegaSafe*ySafe,ySafe*ySafe*omegaSafe};
         for(int i=0;i<2;++i)
         {
@@ -79,7 +79,7 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
             s.k[c],
             s.omega[c],
             nu,
-            s.sstWallDistance[c],
+            GPU_OPERATOR_R(s.sstWallDistance[c]),
             s.sstCoefficients
         );
         if(!gasEddyFinite(s,c,f2,30309)) return;
@@ -113,6 +113,18 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
         {s.gradUyX[c], s.gradUyY[c], s.gradUyZ[c]},
         {s.gradUzX[c], s.gradUzY[c], s.gradUzZ[c]}
     };
+    GPU_OPERATOR_REAL gradientScale = GPU_OPERATOR_R(0.0);
+    if (s.turbulenceModel != 2)
+    {
+
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+                gradientScale = std::fmax(gradientScale, std::fabs(g[i][j]));
+        if (gradientScale != GPU_OPERATOR_R(0.0))
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j)
+                    g[i][j] /= gradientScale;
+    }
     const GPU_OPERATOR_REAL tr = g[0][0] + g[1][1] + g[2][2];
     GPU_OPERATOR_REAL ss = GPU_OPERATOR_R(0.0);
     GPU_OPERATOR_REAL symmetricGradientSquared = GPU_OPERATOR_R(0.0);
@@ -133,7 +145,7 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
         || !gasEddyFinite(s,c,s.lesDeltaCoeff,30314,0)
         || !gasEddyFinite(s,c,s.cellLength[c],30325,1)
         || !gasEddyFinite(s,c,s.turbulenceModel==2?s.smagorinskyCs:s.waleCw,30326,2)) return;
-    const GPU_OPERATOR_REAL delta = s.lesDeltaCoeff*clampMin(s.cellLength[c], OfSmall);
+    const GPU_OPERATOR_REAL delta = s.lesDeltaCoeff*clampMin(GPU_OPERATOR_R(s.cellLength[c]), OfSmall);
     if(!gasEddyFinite(s,c,delta,30315)) return;
     GPU_OPERATOR_REAL nuT = GPU_OPERATOR_R(0.0);
     if (s.turbulenceModel == 2)
@@ -166,20 +178,18 @@ __global__ void computeGasEddyViscosityKernel(GasState* sp)
             }
         }
         if(!gasEddyFinite(s,c,trG2,30316,0) || !gasEddyFinite(s,c,sd2,30327,1)) return;
-        const auto numerator=pow(fmax(sd2,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(1.5));
-        const auto denominator=pow(fmax(symmetricGradientSquared,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(2.5))
-            +pow(fmax(sd2,GPU_OPERATOR_R(0.0)),GPU_OPERATOR_R(1.25));
-        if(!gasEddyFinite(s,c,numerator,30318,0) || !gasEddyFinite(s,c,denominator,30328,1)) return;
-        nuT = ugkwp::waleNut
+        const auto terms = ugkwp::waleTerms(symmetricGradientSquared, sd2);
+        if(!gasEddyFinite(s,c,terms.numerator,30318,0)
+            || !gasEddyFinite(s,c,terms.denominator,30328,1)) return;
+        nuT = ugkwp::waleNutFromTerms
         (
             s.waleCw,
             delta,
-            symmetricGradientSquared,
-            sd2,
+            gradientScale,
+            terms,
             OfSmall
         );
-                                                                        
-                                                                          
+
     }
     if(!gasEddyFinite(s,c,nuT,30317)) return;
     s.nut[c] = nuT > GPU_OPERATOR_R(0.0) ? nuT : GPU_OPERATOR_R(0.0);

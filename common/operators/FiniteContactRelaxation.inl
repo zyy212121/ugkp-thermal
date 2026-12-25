@@ -7,7 +7,6 @@
         const GPU_OPERATOR_REAL maximumArea = static_cast<GPU_OPERATOR_REAL>(s.pContactMaximumArea[i]);
         const GPU_OPERATOR_REAL peakTimeFraction =
             static_cast<GPU_OPERATOR_REAL>(s.pContactPeakFraction[i]);
-        const GPU_OPERATOR_REAL damageArea = static_cast<GPU_OPERATOR_REAL>(s.pDepositionArea[i]);
         const GPU_OPERATOR_TIME age0 = clampRange(finiteOr(GPU_CONTACT_AGE(s, i), GPU_CONTACT_TIME_ZERO), GPU_CONTACT_TIME_ZERO, duration);
         if
         (
@@ -32,8 +31,7 @@
                *Foam::gpuThermal::normalizedKinematicArea
                 (
                     thetaMid, peakTimeFraction
-                )
-              - damageArea,
+                ),
                 GPU_OPERATOR_R(0.0)
             );
             const GPU_OPERATOR_REAL wallEffusivity =
@@ -56,8 +54,7 @@
                     peakTimeFraction,
                     age0,
                     activeDt,
-                    s.particleWallReflectionHeatTransferEfficiency
-                   *s.particleWallContactAreaScale[faceI],
+                    s.particleWallContactAreaScale[faceI],
                     s.coldWallSolidificationParameters
                      .interfaceResistanceM2KW,
                     GPU_OPERATOR_R(0.0),
@@ -93,6 +90,8 @@
         bool enterLongDeposit = false;
         bool releaseAtRest = false;
         GPU_OPERATOR_REAL longDepositArea = GPU_OPERATOR_R(0.0);
+        GPU_OPERATOR_REAL coldReboundEnergy = GPU_OPERATOR_R(0.0);
+        GPU_OPERATOR_REAL coldSolidFraction = GPU_OPERATOR_R(0.0);
         const GPU_OPERATOR_REAL theta1 = age1/duration;
         const GPU_OPERATOR_REAL kinematicArea =
             maximumArea
@@ -104,33 +103,47 @@
           ? static_cast<GPU_OPERATOR_REAL>(s.pColdFrozenArea[Foam::gpuWall::coldWallSlot(s,i)])
           : GPU_OPERATOR_R(0.0);
         const GPU_OPERATOR_REAL effectiveContactArea =
-            fmax(kinematicArea, frozenArea) - damageArea;
+            fmax(kinematicArea, frozenArea);
         if
         (
             wallStateAtStepStart
          == Foam::gpuThermal::particleWallTransientRebound
         )
         {
-            const auto release = Foam::gpuThermal::reboundContactRelease
-                (kinematicArea, frozenArea, damageArea);
-            detach = release.detach;
-            releaseAtRest = release.atRest;
+            detach = !(kinematicArea > GPU_OPERATOR_R(0.0));
+            if (detach && coldWallContact)
+            {
+                // coldWall1D contact end: a deposit when pinned or without rebound energy, else a rebound.
+                const GPU_OPERATOR_REAL mass = ugkwp::ParticleMaterial{s.rhoSolid}.sphereMass(s.pd[i]);
+                coldSolidFraction = mass > GPU_OPERATOR_R(0.0)
+                  ? static_cast<GPU_OPERATOR_REAL>
+                    (
+                        s.pColdRingSolidMass
+                        [
+                            Foam::gpuWall::coldWallSlot(s,i)*Foam::gpuThermal::coldWallRadialRingCount
+                        ]
+                    )/mass
+                  : GPU_OPERATOR_R(0.0);
+                coldReboundEnergy = Foam::gpuWall::coldReboundEnergy<GPU_OPERATOR_REAL>(s, i);
+                if (Foam::gpuThermal::coldWallContactDeposits(frozenArea, coldReboundEnergy, coldSolidFraction))
+                {
+                    longDepositArea = frozenArea > GPU_OPERATOR_R(0.0) ? frozenArea
+                        : fmin(Foam::gpuThermal::sphericalCapContactArea(s.pd[i], s.particleWallContactAngleCosine), maximumArea);
+                    enterLongDeposit = longDepositArea > GPU_OPERATOR_R(0.0);
+                    detach = !enterLongDeposit;
+                    releaseAtRest = detach;
+                }
+            }
         }
         else
         {
-            const Foam::gpuThermal::CapillaryDetachmentState capillary =
-                Foam::gpuThermal::evaluateCapillaryDetachmentState
-                (
-                    ugkwp::ParticleMaterial{s.rhoSolid},
-                    s.pT[i], s.pd[i], s.particleWallAdhesionEnergyScale,
-                    s.particleWallContactAngleCosine
-                );
             const GPU_OPERATOR_REAL equilibriumArea =
-                capillary.equilibriumContactAreaM2;
+                Foam::gpuThermal::sphericalCapContactArea(s.pd[i], s.particleWallContactAngleCosine);
             const GPU_OPERATOR_REAL targetContactArea = fmin(equilibriumArea, maximumArea);
             longDepositArea =
-                fmax(targetContactArea, frozenArea) - damageArea;
+                fmax(targetContactArea, frozenArea);
             detach = !(effectiveContactArea > GPU_OPERATOR_R(0.0));
+            releaseAtRest = detach;
             enterLongDeposit =
                 !detach
              && theta1 >= peakTimeFraction
@@ -145,19 +158,13 @@
         if (detach)
         {
             if (coldWallContact)
-                ugkp::finishColdWallEnthalpy(s,i,releaseAtRest,
-                    frozenReleaseKineticHeat(GPU_OPERATOR_REAL(s.puxOld[i]),
-                        GPU_OPERATOR_REAL(s.puyOld[i]),GPU_OPERATOR_REAL(s.puzOld[i])));
-            if (releaseAtRest) {
-                s.puxOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
-                s.puyOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
-                s.puzOld[i] *= Foam::gpuThermal::frozenContactReleaseFraction;
-            }
+                ugkp::finishColdWallEnthalpy(s,i,dissipateColdRebound
+                    (s,i,faceI,releaseAtRest,coldReboundEnergy,coldSolidFraction));
             s.pux[i] = s.puxOld[i];
             s.puy[i] = s.puyOld[i];
             s.puz[i] = s.puzOld[i];
             s.pStuck[i] = Foam::gpuThermal::particleWallMobile;
-            s.pStuckFaceId[i] = -1;
+            s.pStuckFaceId[i] = coldWallContact ? ugkp::spreadBlockedFace(faceI) : -1;
             s.pTheta[i] = GPU_OPERATOR_R(0.0);
             GPU_RESET_CONTACT_AGE(s, i)
             s.pDepositionArea[i] = 0.0;
@@ -168,6 +175,9 @@
         }
         else if (enterLongDeposit)
         {
+            // The saved release velocity is dropped: its kinetic energy heats the deposited drop.
+            if (coldWallContact)
+                addColdWallProfileHeat(s,i,ContactWallVelocity(s,faceI).cancel(s,i,true));
             s.pStuck[i] = Foam::gpuThermal::particleWallDeposited;
             s.pTheta[i] = GPU_OPERATOR_R(0.0);
             GPU_RESET_CONTACT_AGE(s, i)

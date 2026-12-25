@@ -1,26 +1,35 @@
 #pragma once
 #include "gpu/ExecutionGraph.cuh"
+#include "ParticleSplitDirectory.cuh"
+#include "GpuParticleCellLayout.cuh"
 
 namespace ugkp { namespace thermal {
 namespace bound_particle_detail {
+struct LayoutClock {
+    __device__ bool operator()(const DeviceState& state,std::uint64_t& step)const{
+        step=state.boundParticleLayoutStep;
+        return true;
+    }
+};
 __global__ void prepare(DeviceState* state,const ugkwp::ParticleResidentInterval* interval,
     cudaGraphConditionalHandle initial,cudaGraphConditionalHandle retained){
     if(threadIdx.x||blockIdx.x)return;
     state->particleResidentInterval=*interval;
     const bool run=!diagnostics::hasFatal(state->diagnostics);
+    if(run)++state->boundParticleLayoutStep;
     cudaGraphSetConditional(initial,run&&!state->preBaseDirectoryReady);
     cudaGraphSetConditional(retained,run&&state->preBaseDirectoryReady);
 }
 __global__ void publishMirror(const DeviceState* state,BoundParticleMirror* mirror){
     if(threadIdx.x||blockIdx.x)return;
-    *mirror={state->pCellId,state->preBaseDirectoryReady};
+    *mirror={state->pux,state->preBaseDirectoryReady};
 }
 }
 
 cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGraphNode_t dependency,
     const ugkwp::ParticleResidentInterval* interval,cudaStream_t stream){
     auto* state=asState(handle);
-    if(!state||!interval||!state->borrowedGasFields)
+    if(!state||!interval||!state->borrowedGasFields.all())
         throw std::invalid_argument("bound particle graph requires its owner, gas fields and device clock");
     state->restartHistory.finishRestore();
     using namespace gpu;using namespace executionGraphDetail;
@@ -42,12 +51,7 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
         try{
             state->particleCaptureStream=stream;state->particleCaptureRoot=graph;
             state->preBaseDirectoryReady=base;
-#if GPU_DIRECTORY_HAS_BASE_ONLY
-            state->csrTasksReady=base;state->csrPreparedDirectoryKind=base?int(HeavyDirectoryKind::baseOnly):-1;
-#else
-            state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
-#endif
-            state->splitPreDirectoryActive=0;
+            resetParticleSplitDirectory(*state);
             appendRecorded(physical,{},stream,[&]{
                 if(submitResidentThermalParticles(state,1.,1.))throw std::runtime_error(lastError);
                 finishParticlePhaseInterval<<<1,1,0,stream>>>(state->deviceState);
@@ -56,7 +60,9 @@ cudaGraphNode_t appendBoundParticlePhase(void* handle,cudaGraph_t graph,cudaGrap
         *state=saved;
     }
     cudaGraphNode_t completed=nullptr;
-    checked(cudaGraphAddEmptyNode(&completed,graph,branches.data(),branches.size()));return completed;
+    checked(cudaGraphAddEmptyNode(&completed,graph,branches.data(),branches.size()));
+    if(!state->csrCellLocalPathEnabled)return completed;
+    return appendParticleCellLayout(state,stream,bound_particle_detail::LayoutClock{},graph,completed);
 }
 int enqueueBoundParticleMirror(void* handle,BoundParticleMirror* output,cudaStream_t stream){
     auto* state=asState(handle);
@@ -68,17 +74,9 @@ int enqueueBoundParticleMirror(void* handle,BoundParticleMirror* output,cudaStre
 int acceptBoundParticleMirror(void* handle,const BoundParticleMirror& mirror){
     auto* state=asState(handle);
     if(!state){setLastErrorText("missing bound particle mirror owner");return 1;}
-    if(mirror.activeCells!=state->pCellId)swapParticleBufferPointersHost(state);
+    if(mirror.activeVelocity!=state->pux)swapParticleBufferPointersHost(state);
     state->preBaseDirectoryReady=mirror.baseReady;
-    state->splitPreDirectoryActive=0;
-
-
-#if GPU_DIRECTORY_HAS_BASE_ONLY
-    state->csrTasksReady=mirror.baseReady;
-    state->csrPreparedDirectoryKind=mirror.baseReady?int(HeavyDirectoryKind::baseOnly):-1;
-#else
-    state->csrTasksReady=0;state->csrPreparedDirectoryKind=-1;
-#endif
+    resetParticleSplitDirectory(*state);
     state->particleGeometryDirty=false;state->particlePhaseGraphs.submitted=false;return 0;
 }
 }}

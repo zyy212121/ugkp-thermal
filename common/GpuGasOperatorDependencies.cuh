@@ -2,6 +2,7 @@
 
 
 
+#include "gpu/ParabolicStorage.cuh"
 #include "gasTransport/GasStateView.H"
 #include "gasTransport/GasPoreGeometry.H"
 #include "gasTransport/WallHeatExposure.H"
@@ -9,7 +10,7 @@
 #include "gasTransport/GasPseudoTime.H"
 #include "gasTransport/MixtureCaloricPrimitive.H"
 #include "gasTransport/GasBoundaryLayerHost.H"
-#include "gasTransport/GasConservativeMatching.H"
+#include "gasTransport/GasFaceInterpolation.H"
 #include "gasTransport/GasCapabilities.H"
 #include "gasTransport/GasGeometryValidation.H"
 #include "gasTransport/SpeciesDiffusion.H"

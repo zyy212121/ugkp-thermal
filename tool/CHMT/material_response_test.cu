@@ -1,5 +1,6 @@
 // Compile against the materialized CHMT tree for each precision.
 #include "materials/ImplicitMaterialBalance.H"
+#include "materials/Thermodynamics.H"
 #include "materials/MaterialFaceTransport.H"
 #include "materials/GasShearErosion.H"
 #include "gpu/Buffer.H"
@@ -10,6 +11,44 @@
 using namespace chmt;
 using namespace chmt::implicitMaterial;
 namespace {
+bool checkGeometryTolerance(){
+    using P=PhysicalReal;
+    const P eps=std::numeric_limits<P>::epsilon();
+    const P floor=sizeof(P)<sizeof(Real)?32*eps:0;
+    P residual=0,limit=0;
+    if(closeEnough(P(1),P(1)-64*eps,0,0,&residual,&limit))return false;
+    if(residual!=64*eps||limit!=floor)return false;
+    if(!closeEnough(P(1)-floor,P(1),0,0,&residual,&limit))return false;
+    if(residual!=-floor||limit!=floor)return false;
+    if(!closeEnough(P(2),P(2.25),P(.125),P(.125),&residual,&limit))return false;
+    return residual==P(-.25)&&limit==P(.40625);
+}
+bool checkDenseSweep(){
+    PhysicsConfig p{};
+    p.meshMotion.policy=MeshMotionPolicy::CoupledRecessionThermalExpansion;
+    p.enableReactions=false;
+    p.condensed[0].rho=1000;
+    const Real volumes[]{1.,1.};
+    MaterialPrimitive phases[2]{};
+    for(Real ale:{-.125,.125}){
+        const Real rho=ale<0?800:900;
+        const PhysicalReal dt=.25;
+        SolidQ flux{};flux.condensed[0]=PhysicalReal(-rho*ale/dt);
+        Face f{0,1,0};
+        f.transfer[0]=dt*flux.condensed[0];
+        Amount left{},right{};left[0]=800-f.transfer[0];right[0]=900+f.transfer[0];
+        DenseSweep a,b;
+        PhysicalReal residual=0;
+        if(updateMass(f,left,&right,volumes,p,phases,flux,MaterialFaceTransport{},
+            0,0,0,ale,dt,false,false,residual,a,&b))return false;
+        if(residual!=0||a.current!=ale||a.current!=-b.current||a.reference!=-b.reference)return false;
+        if(transportedPorosity(0,.8,(left[0]-800)/1000.,1,1+ale,true,1e-10,a)!=0)return false;
+        if(transportedPorosity(0,.9,(right[0]-900)/1000.,1,1-ale,true,1e-10,b)!=0)return false;
+        if(transportedPorosity(0,.9,(right[0]-900)/1000.,1,1-ale*.9,true,1e-10,b)==0)return false;
+    }
+    return true;
+}
+
 struct Sample {
     Real x,retained,temperature,mass,porosity,energy,darcy,erosion,stress,strain;
 };
@@ -27,7 +66,7 @@ __global__ void advance(const PhysicsConfig* configs,Sample* samples){
         const PhysicalReal t=it?w.temperature:600;
         PhysicalReal residual=0;
         if(!updateReactions(m,progress,volume,t,p,dt,residual)
-            ||prepareCell(m,initial,t,volume,volume,p,base,q,cal,w))return;
+            ||prepareCell(m,initial,t,volume,volume,p,base,q,cal,w,i))return;
         q.energy=base.energy;
         if(!recoverMaterial(q,volume,p,w))return;
     }
@@ -41,6 +80,8 @@ __global__ void advance(const PhysicsConfig* configs,Sample* samples){
 }
 }
 int main(){
+    if(!checkGeometryTolerance()){std::cerr<<"geometry tolerance failure\n";return 1;}
+    if(!checkDenseSweep()){std::cerr<<"dense donor-volume failure\n";return 1;}
     std::vector<PhysicsConfig> host(6);
     for(int i=0;i<6;++i){
         auto& p=host[i];p.enableReactions=true;p.nReactions=1;p.gasConductivity=.05;

@@ -27,4 +27,31 @@ GPU_TILE_HD int hardwareReductionTile(const long long population, const int bloc
     const long long tile = shares*blockThreads;
     return tile > 2147483647LL ? 2147483647 : static_cast<int>(tile);
 }
+GPU_TILE_HD int particleReductionTile(const long long population, const int blockThreads,
+    const int multiprocessors, const int residentBlocksPerSm)
+{
+    const int tile=hardwareReductionTile(population,blockThreads,multiprocessors,residentBlocksPerSm);
+    if (tile<=blockThreads || !tile) return tile;
+    int rounds=2;
+    while (static_cast<long long>(rounds)*(rounds+1)<residentBlocksPerSm) ++rounds;
+    const long long bound=static_cast<long long>(rounds)*blockThreads;
+    return bound<tile ? static_cast<int>(bound) : tile;
+}
+
+struct ReductionTileRange
+{
+    int begin, end;
+};
+
+GPU_TILE_HD int reductionTileCount(int count, int tile)
+{
+    return count > 0 ? 1 + (count - 1)/tile : 0;
+}
+
+GPU_TILE_HD ReductionTileRange reductionTileRange(int start, int end, int index, int tile)
+{
+    const int begin = start + index*tile;
+    return {begin, begin + (tile < end - begin ? tile : end - begin)};
+}
+
 #undef GPU_TILE_HD

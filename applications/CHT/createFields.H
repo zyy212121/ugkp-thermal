@@ -38,7 +38,6 @@ dimensionedScalar TpMin("TpMin",dimTemperature,phaseInput.minTemperature);
 dimensionedScalar TpMax("TpMax",dimTemperature,phaseInput.maxTemperature);
 dimensionedScalar rhoS("rhoS",dimDensity,phaseInput.density);
 dimensionedScalar dS("dS",dimLength,phaseInput.diameter);
-dimensionedScalar parcelMass("parcelMass",dimMass,phaseInput.parcelMass);
 dimensionedScalar injectionParcelMass("injectionParcelMass",dimMass,phaseInput.injectionMass);
 
 volVectorField U
@@ -166,70 +165,7 @@ volScalarField omega
     zeroGradientFvPatchScalarField::typeName
 );
 
-volVectorField rhoU
-(
-    IOobject("rhoU", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    rho*U
-);
-
-volScalarField rhoE
-(
-    IOobject("rhoE", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    p/(gammaG - 1.0) + rho*(0.5*magSqr(U))
-);
-
-sharedGasModel.initialiseFields(runTime,mesh,rho,rhoU,rhoE,U,p,Tgas);
-
-volVectorField rhoUs
-(
-    IOobject("rhoUs", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    epsS*rhoS*Us
-);
-
-volScalarField rhoEs
-(
-    IOobject("rhoEs", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    epsS*rhoS*(0.5*magSqr(Us) + 1.5*theta)
-);
-
-volScalarField rhoDs
-(
-    IOobject("rhoDs", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    epsS*rhoS*dS
-);
-
-volScalarField dMeanCell
-(
-    IOobject("dMeanCell", runTime.timeName(), mesh, IOobject::READ_IF_PRESENT, IOobject::AUTO_WRITE),
-    rhoDs/(epsS*rhoS + dimensionedScalar("smallRhoForD", dimDensity, SMALL))
-);
-
-autoPtr<volScalarField> TpPtr;
-if (solveParticleTemperature)
-{
-    TpPtr.reset
-    (
-        new volScalarField
-        (
-            IOobject("Tp", runTime.timeName(), mesh, IOobject::MUST_READ, IOobject::AUTO_WRITE),
-            mesh
-        )
-    );
-}
-else
-{
-    TpPtr.reset
-    (
-        new volScalarField
-        (
-            IOobject("Tp", runTime.timeName(), mesh, IOobject::NO_READ, IOobject::NO_WRITE),
-            Tgas
-        )
-    );
-}
-
-volScalarField& Tp = TpPtr();
-
-#include "FoamParticleEnthalpyField.inc"
+#include "../gasShared/initialiseConservativeGas.H"
+#include "../gasShared/initialiseConservativeParticles.H"
 
 #endif

@@ -19,7 +19,7 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
 {
     DeviceState& s = *sp;
     const int n=clampRange(*s.particleCountDevice,0,s.particleCapacity);
-    measurePackingMassGrid(s.pm,s.pStatus,n,&s.reception.massGridLow,&s.reception.massGridHigh);
+    measurePackingMassGrid(s,n);
     const int c = blockIdx.x*blockDim.x + threadIdx.x;
     if (c >= s.nCells)
     {
@@ -28,6 +28,9 @@ __global__ void clearMobilePackingMomentsKernel(DeviceState* sp)
     if (c == 0)
     {
         s.reception.freeFlightsReady = s.reception.next != nullptr;
+        if constexpr (splitPackingFlightPreview)
+            s.reception.deferInteriorFlight=s.reception.flightInventoryRequired!=0;
+        s.reception.flightInventoryRequired = 0;
         if constexpr (splitPackingFlightPreview)
         {
             if (s.reception.crossings) s.reception.crossings[0] = 0;

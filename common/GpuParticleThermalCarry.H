@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuPrecisionTypes.H"
 #include <cmath>
 #include <limits>
 
@@ -25,7 +26,7 @@ struct ParticleThermalPublication
 };
 UGKWP_THERMAL_CARRY_HD inline bool finiteThermalCarry(const GpuReal x)
 {
-    return x==x && x<=3.4028234663852886e38f && x>=-3.4028234663852886e38f;
+    return x==x && x<=GPU_REAL_MAX && x>=-GPU_REAL_MAX;
 }
 
 template<class Storage,class Caloric>

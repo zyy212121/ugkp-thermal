@@ -8,14 +8,12 @@ template<int N,bool PoolCount=false>
 __device__ __forceinline__ void reduceCollisionWarp(GpuReal (&q)[N], int inputs, unsigned mask)
 {
     const int lane=threadIdx.x&31;
-#if GPU_OPERATOR_THERMAL
     if constexpr (PoolCount && N==6 && sizeof(GpuReal)==sizeof(float))
     {
         if (inputs<=1) return;
         const unsigned live=__ballot_sync(mask, lane<inputs && collisionCountFromWord(q[5])!=0);
         if (!live) return;
     }
-#endif
     for (int offset=16;offset;offset>>=1)
     {
         if (offset>=inputs) continue;
@@ -27,10 +25,7 @@ __device__ __forceinline__ void reduceCollisionWarp(GpuReal (&q)[N], int inputs,
 }
 
 template<int N,bool PoolCount=false>
-__device__
-#if GPU_OPERATOR_THERMAL
-__forceinline__
-#endif
+__device__ __forceinline__
 void blockReduceCollisionMoments(GpuReal (&q)[N], GpuReal* scratch, int length=INT_MAX)
 {
     const int lanes=min(int(blockDim.x),length);

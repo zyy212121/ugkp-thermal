@@ -1,4 +1,4 @@
-#include "FoamSommerfeldConfiguration.H"
+#include "FoamWallInteractionConfiguration.H"
 #include "FoamParticleDiameterDistribution.H"
 #ifndef CHMT_CONFIGURATION_MODELIO_H
 #define CHMT_CONFIGURATION_MODELIO_H
@@ -15,22 +15,22 @@ namespace chmt {
     namespace io {
         inline CondensedThermo condensed(const Foam::dictionary& d, int ne) {
             CondensedThermo t;
-            t.rho = readNumber(d, "rho");
-            t.cp0 = readNumber(d, "cp0");
-            t.cp1 = readNumber(d, "cp1");
-            t.e0 = readNumber(d, "e0");
-            t.conductivity = readNumber(d, "conductivity");
-            t.Tmin = readNumber(d, "Tmin");
-            t.Tmax = readNumber(d, "Tmax");
+            t.rho = readPhysical(d, "rho");
+            t.cp0 = readPhysical(d, "cp0");
+            t.cp1 = readPhysical(d, "cp1");
+            t.e0 = readPhysical(d, "e0");
+            t.conductivity = readPhysical(d, "conductivity");
+            t.Tmin = readPhysical(d, "Tmin");
+            t.Tmax = readPhysical(d, "Tmax");
             elements(d, t.element, ne);
 
             return t;
         }
         inline Reaction reaction(const Foam::dictionary& d) {
             Reaction r;
-            r.A = readNumber(d, "A");
-            r.temperaturePower = readNumber(d, "temperaturePower");
-            r.activationEnergy = readNumber(d, "activationEnergy");
+            r.A = readPhysical(d, "A");
+            r.temperaturePower = readPhysical(d, "temperaturePower");
+            r.activationEnergy = readPhysical(d, "activationEnergy");
             array(d, "condensedNu", r.condensedNu);
             array(d, "gasNu", r.gasNu);
             array(d, "order", r.order);
@@ -55,9 +55,10 @@ namespace chmt {
             p.enableGas = flag(d, "enableGas", true);
 
             p.enableReactions = flag(d, "enableReactions");
+            p.gravity = readPhysicalVector(d, "gravity");
 
-            p.permeability = readNumber(d, "permeability", 0);
-            p.poreViscosity = readNumber(d, "poreViscosity", 0);
+            p.permeability = readPhysical(d, "permeability", 0);
+            p.poreViscosity = readPhysical(d, "poreViscosity", 0);
             array(d, "poreEffectiveDiffusivity", p.poreEffectiveDiffusivity, true);
             if (d.found("condensedThermo"))for (int c = 0; c<Nc; ++c)p.condensed[c] = condensed(d.subDict("condensedThermo").subDict(m.condensedNames[c]), p.nElements);
             if (d.found("reactions")) {
@@ -72,13 +73,13 @@ namespace chmt {
                 const auto& a = d.subDict("material");
                 auto& t = p.material;
                 if(a.found("constitutive"))readConstitutive(a.subDict("constitutive"),m);
-                t.minimumPorosity = readNumber(a, "minimumPorosity", 0);
-                t.maximumPorosity = readNumber(a, "maximumPorosity", 1);
+                t.minimumPorosity = readPhysical(a, "minimumPorosity", 0);
+                t.maximumPorosity = readPhysical(a, "maximumPorosity", 1);
                 require(!a.found("phaseCondensed"), "material.phaseCondensed belongs to the removed melting model");
                 t.enableSurfaceReactions = flag(a, "enableSurfaceReactions");
                 t.enablePoreOutflow = flag(a, "enablePoreOutflow");
-                t.gasContactResistance = readNumber(a, "gasContactResistance", 0);
-                t.solidContactResistance = readNumber(a, "solidContactResistance", 0);
+                t.gasContactResistance = readPhysical(a, "gasContactResistance", 0);
+                t.solidContactResistance = readPhysical(a, "solidContactResistance", 0);
                 if (a.found("surfaceReactions")) {
                     const auto& r = a.subDict("surfaceReactions");
                     const Foam::wordList keys = r.toc();

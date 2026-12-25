@@ -20,6 +20,12 @@ __global__ void clearParticleMomentsKernel(DeviceState* sp)
         return;
     }
 
+    if (!c)
+    {
+        s.reception.massMismatch=0;
+        s.reception.injectionMassOnly=false;
+        s.reception.massPatternChecked=false;
+    }
     clearParticleMomentsCell(s, c);
 }
 

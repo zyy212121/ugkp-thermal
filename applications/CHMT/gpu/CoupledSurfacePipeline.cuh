@@ -11,12 +11,11 @@
 #include "coupling/IntervalContracts.H"
 namespace chmt {
 
-
 struct CoupledSurfaceInput {
     SurfacePacketIdentity identity{};
     bool ablating=false;
-    Real area=0,gasDistance=0,sweptVolume=0;
-    Vec3 normal{},particleMaterialVelocity{};
+    PhysicalReal area=0,gasDistance=0;Real sweptVolume=0;
+    PhysicalVec3 normal{},particleMaterialVelocity{};
 };
 __global__ void archiveMaterialDriveInterval(const CoupledGasInterval* current,ResidentMaterialDriveInterval* output){
     if(!threadIdx.x&&!blockIdx.x)*output={current->localBegin,current->localEnd,current->actualDt};
@@ -24,75 +23,24 @@ __global__ void archiveMaterialDriveInterval(const CoupledGasInterval* current,R
 #include "gpu/CoupledSurfaceArchive.inc"
 __global__ void publishParticleMaterialSurfaceKernel(int count,const int* faces,
     const CoupledSurfaceInput* geometry,const WallFaceSample* program,GasWallProgramPosition position,
-    double* temperature,double* ux,double* uy,double* uz,double* effusivity,const CoupledGasInterval* interval=nullptr){
+    GpuReal* temperature,GpuReal* ux,GpuReal* uy,GpuReal* uz,GpuReal* effusivity,const CoupledGasInterval* interval=nullptr){
     const int slot=blockIdx.x*blockDim.x+threadIdx.x;if(slot>=count)return;
     if(interval)position=interval->endpoint;
     const int f=faces[slot];const auto wall=sampleResidentGasWallFace(program,count,position,slot);
     temperature[f]=wall.temperature;effusivity[f]=wall.materialEffusivity;const auto velocity=geometry[slot].particleMaterialVelocity;
     ux[f]=velocity.x;uy[f]=velocity.y;uz[f]=velocity.z;
 }
-
-
-
-
-__global__ void boundSurfaceProgressKernel(const SharedGasDeviceView* state,
-    const int* cells,int cellCount,const int* faceSlot,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
-    int count,GasWallProgramPosition position,Real dt,bool transportReady,Real* progress,
-    const CoupledGasInterval* interval=nullptr,int stage=0){
-    if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-    position=coupledGasPosition(interval,stage,position);
-    dt=ugkwp::gasResidentStepDt(*state,dt);
-    const auto& v=*state;const int index=blockIdx.x*blockDim.x+threadIdx.x;
-    if(index>=cellCount)return;const int cell=cells[index];
-    Real demand[Ns]{},other[Ns]{},demandMass=0,otherMass=0;
-    const Real phase=v.gasVolumeFraction?v.gasVolumeFraction[cell]:1;
-    const Real volume=v.gasGeometry.enabled?v.gasGeometry.oldVolume[cell]:v.V[cell];
-    for(int j=0;j<v.cellPlaneCount[cell];++j){
-        const int f=v.cellFaceId[v.cellPlaneStart[cell]+j];const int slot=faceSlot[f];
-        if(slot>=0){
-            const auto w=sampleResidentGasWallFace(program,count,position,slot);
-            Real primaryMass=0,darcyMass=0,sweepMass=0;
-            for(int k=0;k<Ns;++k){
-                primaryMass+=w.speciesRate[k];darcyMass+=w.poreRate[k]-w.poreSweepRate[k];sweepMass+=w.poreSweepRate[k];
-
-
-                demand[k]+=geometry[slot].area*(maxValue(0,-w.speciesRate[k])
-                    +maxValue(0,-(w.poreRate[k]-w.poreSweepRate[k])));
-                other[k]+=geometry[slot].area*maxValue(0,-w.poreSweepRate[k]);
-            }
-            demandMass+=geometry[slot].area*(maxValue(0,-primaryMass)+maxValue(0,-darcyMass));
-            otherMass+=geometry[slot].area*maxValue(0,-sweepMass);
-        }else if(transportReady){
-            const Real sign=v.faceOwner[f]==cell?1:-1;
-            const Real opening=ugkwp::gasFaceAperture(v,f);
-            otherMass+=opening*maxValue(0,sign*v.gasPhiRho[f]);
-            for(int k=0;k<Ns;++k)other[k]+=opening*maxValue(0,sign*v.gasSpecies.flux[k*v.nFaces+f]);
-        }
-    }
-    Real factor=1;
-    for(int k=0;k<Ns;++k)if(demand[k]>0&&dt>0){
-        const Real inventory=phase*v.gasSpecies.rho[k*v.nCells+cell]*volume;
-
-        const Real available=maxValue(0,inventory*(1-64*2.2204460492503131e-16)-dt*other[k]);
-        factor=minValue(factor,maxValue(0,minValue(1,available/(dt*demand[k]))));
-    }
-    if(demandMass>0&&dt>0){
-        const Real inventory=phase*maxValue(0,v.rho[cell]-v.rhoMin)*volume;
-        const Real available=maxValue(0,inventory*(1-64*2.2204460492503131e-16)-dt*otherMass);
-        factor=minValue(factor,maxValue(0,minValue(1,available/(dt*demandMass))));
-    }
-    progress[cell]=factor;
-}
+#include "gpu/CoupledSurfaceProgress.inc"
 __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const int* faces,
     int count,const CoupledSurfaceInput* geometry,const WallFaceSample* program,
-    GasWallProgramPosition position,const Real* progress,WallFaceSample* bounded,unsigned char* changed=nullptr,
+    GasWallProgramPosition position,SurfaceProgress* progress,WallFaceSample* bounded,unsigned char* changed=nullptr,
     const CoupledGasInterval* interval=nullptr,int stage=0){
     if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
     position=coupledGasPosition(interval,stage,position);
     const int slot=blockIdx.x*blockDim.x+threadIdx.x;if(slot>=count)return;
     auto& v=*state;const int face=faces[slot];
     auto w=sampleResidentGasWallFace(program,count,position,slot);
-    Real factor=progress?progress[v.faceOwner[face]]:1;
+    PhysicalReal factor=progress?progress[slot].factor:1;
     if(v.gasBoundaryLayer.enabled&&v.gasSpecies.mechanism.reactionCount==0){
         const auto& model=v.gasBoundaryLayerModel;const int wallSlot=v.gasBoundaryLayer.faceSlot[face];
         if(wallSlot>=0&&model.matchingOffsets){
@@ -115,14 +63,18 @@ __global__ void prepareResidentSurfaceKernel(SharedGasDeviceView* state,const in
         auto& in=v.gasBoundaryLayerModel.input[wallSlot];
         bool dirty=in.temperature!=w.temperature||in.prescribedTemperatureLow!=w.temperatureLow;
         in.prescribedTemperatureLow=w.temperatureLow;
-        in.temperature=w.temperature;const Vec3 n={in.normal[0],in.normal[1],in.normal[2]};
+        in.temperature=w.temperature;const PhysicalVec3 n={in.normal[0],in.normal[1],in.normal[2]};
         const auto velocity=w.velocity-n*dot(w.velocity,n)+n*w.normalVelocity;
         dirty=dirty||in.velocity[0]!=velocity.x||in.velocity[1]!=velocity.y||in.velocity[2]!=velocity.z;
         in.velocity[0]=velocity.x;in.velocity[1]=velocity.y;in.velocity[2]=velocity.z;
         const Real ratio=geometry[slot].area/v.magSf[face];
-        for(int k=0;k<Ns;++k){const Real flux=(w.speciesRate[k]+w.poreRate[k])*ratio;
+        for(int k=0;k<Ns;++k){const PhysicalReal flux=PhysicalReal((w.speciesRate[k]+w.poreRate[k])*ratio);
             dirty=dirty||in.massFlux[k]!=flux;in.massFlux[k]=flux;}
-        if(changed)changed[wallSlot]=dirty;
+        const bool responseChanged=preparePoreResponse(in,progress?progress+slot:nullptr,w,ratio,
+            v.gasBoundaryLayerModel.config.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde,
+            changed&&!dirty&&v.gasBoundaryLayer.exchange[wallSlot].ready
+                ?&v.gasBoundaryLayerModel.output[wallSlot]:nullptr);
+        if(changed)changed[wallSlot]=dirty||responseChanged;
     }
 }
 __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* faces,int count,
@@ -157,7 +109,7 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
 
     record.bareFraction=input.exposedGasHeatFraction;
     input.primaryKind=w.primaryKind;input.normalSpeed=w.normalVelocity;input.sweptVolume=geometry.sweptVolume;
-    Real massFlux=0;
+    PhysicalReal massFlux=0;
     for(int s=0;s<Ns;++s){input.speciesRate[s]=w.speciesRate[s];input.poreRate[s]=w.poreRate[s];input.poreSweepRate[s]=w.poreSweepRate[s];
         massFlux+=(w.speciesRate[s]+w.poreRate[s])*(input.area/input.gasArea);}
     if(v.gasBoundaryLayer.enabled){
@@ -173,9 +125,10 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
         input.preparedTemperatureLow=prepared.prescribedTemperatureLow;
         input.wallContext.matchingPressure=prepared.pressure;input.wallContext.matching=prepared.matching;
         input.preparedMatching=&prepared.matching;input.preparedMatchingPressure=&prepared.pressure;
-        const auto& layer=*input.preparedLayer;const Vec3 outward=-input.normal;
-        const Vec3 traceVelocity={layer.traceVelocity[0],layer.traceVelocity[1],layer.traceVelocity[2]};
-        const Vec3 traction={layer.traction[0],layer.traction[1],layer.traction[2]};
+        const auto& layer=*input.preparedLayer;const PhysicalVec3 outward=-input.normal;
+        const PhysicalVec3 traceVelocity={layer.traceVelocity[0],layer.traceVelocity[1],layer.traceVelocity[2]};
+        const PhysicalVec3 traction={layer.traction[0],layer.traction[1],layer.traction[2]};
+        if(prepared.suctionCapacity)acceptPoreResponse(input,record.acceptedWall,prepared,layer);
         input.wallContext.mechanicalPressure=dot(record.sample.flux.momentum,outward)/input.gasArea
             +massFlux*dot(traceVelocity,outward)-dot(traction,outward);
         record.matching.pressure=prepared.pressure;record.matching.state=prepared.matching;
@@ -185,11 +138,12 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     auto identity=geometry.identity;identity.step=sequence;identity.geometry=geometryVersion;
     if(!evaluateGasWall(input,identity,p,record.rates)){record.failed=1;return;}
     const auto a=packetDelta(record.rates.primary).gas,c=packetDelta(record.rates.pore).gas;
-    record.raw=(a+c)*(-1/dt);
+    record.raw=(a+c)*(-PhysicalReal(1)/PhysicalReal(dt));
+    record.raw.energy=-(a.energy+c.energy)/EnergyReal(dt);
 
-
-    const Real phase=v.gasVolumeFraction?v.gasVolumeFraction[v.faceOwner[face]]:1;
-    const auto flux=record.raw*(1/phase);
+    const PhysicalReal phase=ugkwp::gasCellAperture(v,v.faceOwner[face]);
+    auto flux=record.raw*(PhysicalReal(1)/phase);
+    flux.energy=record.raw.energy/EnergyReal(phase);
     v.gasPhiRho[face]=flux.mass;v.gasPhiRhoUx[face]=flux.momentum.x;v.gasPhiRhoUy[face]=flux.momentum.y;
     v.gasPhiRhoUz[face]=flux.momentum.z;v.gasPhiRhoE[face]=flux.energy;
     if(v.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy)
@@ -210,16 +164,17 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
     const int slot=blockIdx.x*blockDim.x+threadIdx.x;if(slot>=count)return;
     auto& record=records[slot];if(record.failed)return;
     const auto& raw=record.raw;const auto now=readCoupledFaceFlux(*state,faces[slot],physics->singleGasSpecies);
-    Real denominator=raw.energy,numerator=now.energy;
+    EnergyReal denominator=raw.energy,numerator=now.energy;
     if(absValue(raw.mass)>absValue(denominator)){denominator=raw.mass;numerator=now.mass;}
     for(int s=0;s<Ns;++s)if(absValue(raw.species[s])>absValue(denominator)){denominator=raw.species[s];numerator=now.species[s];}
-    const Real phase=state->gasVolumeFraction?state->gasVolumeFraction[state->faceOwner[faces[slot]]]:1;
-    const Real scale=denominator==0?1:numerator*phase/denominator;
-    auto primary=scaledIntervalPacket(record.rates.primary,(ledgerDt/stageDt)*scale);primary.consumerMask=ConsumeGas;
-    auto pore=scaledIntervalPacket(record.rates.pore,(ledgerDt/stageDt)*scale);pore.consumerMask=ConsumeGas;
+    const PhysicalReal phase=ugkwp::gasCellAperture(*state,state->faceOwner[faces[slot]]);
+    const EnergyReal scale=denominator==0?EnergyReal(1):numerator*EnergyReal(phase)/denominator;
+    auto primary=scaledIntervalPacket(record.rates.primary,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);primary.consumerMask=ConsumeGas;
+    auto pore=scaledIntervalPacket(record.rates.pore,EnergyReal(ledgerDt)/EnergyReal(stageDt)*scale);pore.consumerMask=ConsumeGas;
     addIntervalPacket(record.primary,primary);addIntervalPacket(record.pore,pore);
     const auto& motion=physics->meshMotion;
     const int f=faces[slot];
+    ugkwp::balanceFullAreaWallPressure(*state,f,phase);
     const PhysicalVec3 sf={state->Sfx[f],state->Sfy[f],state->Sfz[f]};
     const PhysicalReal area=state->magSf[f];
     const bool erode=motion.gasShear.rate>0&&record.ablating;
@@ -252,7 +207,7 @@ __global__ void accountCoupledSurfaceKernel(const SharedGasDeviceView* state,con
         record.acceptedWall.poreRate[s]*=scale;record.acceptedWall.poreSweepRate[s]*=scale;}
     for(int c=0;c<Nc;++c)record.acceptedWall.condensedRate[c]*=scale;
     const auto& in=supplied[slot];const auto wall=sampleResidentGasWallFace(wallProgram,count,position,slot);
-    record.radiationEnergy+=ledgerDt*wall.radiationFlux*in.area;
+    record.radiationEnergy+=EnergyReal(ledgerDt)*EnergyReal(wall.radiationFlux)*EnergyReal(in.area);
     record.radiationReceiver=ConsumeSolid;
 }
 }

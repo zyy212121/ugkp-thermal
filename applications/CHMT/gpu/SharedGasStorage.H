@@ -4,15 +4,12 @@
 #include "../../../common/gasTransport/GasStateView.H"
 #include "../../../common/gasNumerics/GpuSstAlgebra.cuh"
 #include <climits>
+#include <algorithm>
 namespace chmt {
-using CommonGasView=ugkwp::GasStateView<Real,Real,ugkwp::SstCoefficients>;
-
-
-
-
+using CommonGasView=ugkwp::GasStateView<PhysicalReal,Real,ugkwp::SstCoefficients,EnergyReal,Real,PhysicalReal>;
 
 class SharedGasDensityStorage {
-    std::vector<Real> rho_,px_,py_,pz_,energy_,volume_;
+    std::vector<PhysicalReal> rho_,px_,py_,pz_,energy_,volume_;
 public:
     bool importSingleSpecies(const HostState& source,int activeSpecies,std::string& error) {
         if(activeSpecies<0||activeSpecies>=Ns||source.gas.empty()
@@ -20,9 +17,9 @@ public:
             error="invalid single-species staging dimensions";return false;}
         SharedGasDensityStorage candidate;const auto count=source.gas.size();
         candidate.rho_.resize(count);candidate.px_.resize(count);candidate.py_.resize(count);
-        candidate.pz_.resize(count);candidate.energy_.resize(count);candidate.volume_=source.gasMesh.volumes;
+        candidate.pz_.resize(count);candidate.energy_.resize(count);candidate.volume_.assign(source.gasMesh.volumes.begin(),source.gasMesh.volumes.end());
         for(std::size_t c=0;c<count;++c){
-            const auto& q=source.gas[c];const Real volume=candidate.volume_[c];
+            const auto& q=source.gas[c];const PhysicalReal volume=candidate.volume_[c];
             if(!finite(volume)||volume<=0||!finite(q.mass)||q.mass<=0||!finite(q.momentum)||!finite(q.energy)){
                 error="nonfinite/invalid integral gas state or volume";return false;}
             for(int s=0;s<Ns;++s)if(q.species[s]!=(s==activeSpecies?q.mass:0)){
@@ -45,10 +42,10 @@ public:
         if(activeSpecies<0||activeSpecies>=Ns||endpointVolume.size()!=rho_.size()){
             error="invalid density-to-integral staging dimensions";return false;}
 
-
-        if(endpointVolume!=volume_){error="ALE stage-volume policy is not wired to the shared gas view";return false;}
+        if(!std::equal(endpointVolume.begin(),endpointVolume.end(),volume_.begin(),
+            [](Real a,PhysicalReal b){return static_cast<PhysicalReal>(a)==b;})){error="ALE stage-volume policy is not wired to the shared gas view";return false;}
         std::vector<GasQ> candidate(rho_.size());
-        for(std::size_t c=0;c<candidate.size();++c){auto& q=candidate[c];const Real v=endpointVolume[c];
+        for(std::size_t c=0;c<candidate.size();++c){auto& q=candidate[c];const PhysicalReal v=static_cast<PhysicalReal>(endpointVolume[c]);
             q.mass=rho_[c]*v;q.momentum={px_[c]*v,py_[c]*v,pz_[c]*v};q.energy=energy_[c]*v;q.species[activeSpecies]=q.mass;
             if(!finite(v)||v<=0||!finite(q.mass)||q.mass<=0||!finite(q.momentum)||!finite(q.energy)){
                 error="invalid density candidate; accepted integral state unchanged";return false;}

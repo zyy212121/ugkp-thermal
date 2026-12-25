@@ -1,6 +1,8 @@
 #pragma once
 #include "../gpu/CompensatedArithmetic.H"
+#include "../gasNumerics/TransportStability.H"
 #include <cstddef>
+#include "PositiveInventory.H"
 #include <type_traits>
 #include <utility>
 
@@ -40,7 +42,7 @@ public:
         return rounded;
     }
     template<class Value>
-    __device__ Value blend(int k,Value initial,Value stage,Value weight,Value rounded) {
+    __device__ Value blend(int k,Value initial,Value stage,Value weight) {
         if constexpr(HasSteadyFluxRoundoff<State>::value) if(carry_) {
             const auto i=slot(k);
             ugkp::gpu::CompensatedValue<Value> a{initial,Value(initial_[i])};
@@ -51,7 +53,7 @@ public:
             pending_[k]=Real(a.low);
             return a.high;
         }
-        return rounded;
+        return transport::stageBlend(initial,stage,weight);
     }
     // A validated closure projection replaces this trial species value.
     // Carry the rounding of the accepted subtraction into the next stage.

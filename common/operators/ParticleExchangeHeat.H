@@ -1,5 +1,5 @@
 #pragma once
-#include <cmath>
+#include "Relaxation.H"
 
 #if defined(__CUDACC__)
 #define UGKP_EXCHANGE_HEAT_HD __host__ __device__
@@ -9,6 +9,15 @@
 
 namespace ugkwp
 {
+template<class Real>
+UGKP_EXCHANGE_HEAT_HD inline Real relaxedSpecificEnthalpy
+(
+    Real equilibriumDifference, Real conductanceIntegral, Real mass, Real secantCp
+)
+{
+    return equilibriumDifference*relaxationFraction(conductanceIntegral/mass/secantCp);
+}
+
 
 template<class Real, class Caloric>
 UGKP_EXCHANGE_HEAT_HD inline Real boundedParticleExchangeHeat
@@ -42,7 +51,7 @@ UGKP_EXCHANGE_HEAT_HD inline Real particleExchangeHeatCoefficient
     if (!(conductancePerMassDt > Real(0))) return Real(0);
     const Real cp = Real(law.specificHeat(temperature));
     if (!(cp > Real(0))) return Real(0);
-    const Real coefficient = -cp*std::expm1(-conductancePerMassDt/cp);
+    const Real coefficient = cp*relaxationFraction(conductancePerMassDt/cp);
     if (seen == temperature || (coefficient <= Real(law.solidCp)
         && seen >= minimum && seen <= maximum)) return coefficient;
     const Real heat = boundedParticleExchangeHeat

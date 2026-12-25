@@ -9,13 +9,14 @@
 #endif
 #endif
 
-template<bool Mobile, class DragModel, class Seen = ParticleCellMeanGas, bool SeenDrag = false>
+template<bool Mobile, class DragModel, bool Cached = false>
 __device__ void relaxOneParticleToResidentGas
 (
     DeviceState& s,
     const int i,
     const GPU_OPERATOR_TIME dt,
-    const DragModel dragModel
+    const DragModel dragModel,
+    ParticleFlightVector& sum, double3 from={}
 )
 {
     if (i >= s.particleCapacity || s.pStatus[i] == 0)
@@ -40,11 +41,12 @@ __device__ void relaxOneParticleToResidentGas
 #endif
     if constexpr (Mobile)
     {
-        advanceMobileExchange<DragModel,Seen>(s,i,c,dt,dragModel);
+        sum=advanceMobileExchange<DragModel,Cached>(s,i,c,dt,dragModel,from);
         return;
     }
 #if GPU_OPERATOR_THERMAL
-    advanceParticleEddyClock(s,i,c,dt);
+    if (particleFluxFlight(s)) saveFlightShift(s,i,{});
+    if (s.particleDynamics.dispersion) advanceParticleEddyClock(s,i,c);
     const unsigned char wallStateAtStepStart = Mobile
         ? Foam::gpuThermal::particleWallMobile : s.pStuck[i];
     const bool stuck = !Mobile;
@@ -69,6 +71,12 @@ __device__ void relaxOneParticleToResidentGas
         s.puzOld[i] = uz;
     }
 
+    else if (s.csrCellLocalPathEnabled)
+    {
+        s.puxOld[i]=s.pux[i];
+        s.puyOld[i]=s.puy[i];
+        s.puzOld[i]=s.puz[i];
+    }
     s.pux[i]=s.puy[i]=s.puz[i]=GpuReal(0);
     if (finiteContact)
     {
@@ -83,7 +91,9 @@ __device__ void relaxOneParticleToResidentGas
         {
             // Only the wall-bound directory visits this branch. This particle
             // was attached at stage entry. A just-formed deposit starts next step.
-            auto& step=s.particleSurface.stripping[stuckFaceId];
+            const int slot=stuckFaceId-s.particleSurface.strippingFirstFace;
+            if (slot<0){asm("trap;");return;}
+            const auto& step=s.particleSurface.stripping[slot];
             s.pContactAge[i]+=step.exposureSeconds;
             if (s.pContactAge[i]>=s.particleSurface.shearTimeScale)
                 releaseShearedDeposit(s,i,stuckFaceId,coldWallContact);

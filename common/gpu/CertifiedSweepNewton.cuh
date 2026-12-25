@@ -106,8 +106,8 @@ SweepNewtonReport SweepResidualEvaluation::refine(HarmonicSweepCorrection& harmo
     const auto outer=condition(graph.graph);
     auto start=appendCaptured(graph.graph,{},d.stream,[&]{startSweepNewton<<<1,1,0,d.stream>>>(state,residual.status,outer);});
     cudaGraph_t step=nullptr;addWhile(graph.graph,outer,{start},step);
-    auto stepNode=harmonic.appendBorrowed(step,nullptr,d.endpoint.pointer,residual.rhs,
-        &state->retained.consistencyTolerance,rankTolerance,planarity());
+    auto stepNode=harmonic.appendNewtonStep(step,nullptr,d.endpoint.pointer,residual.rhs,
+        &state->retained.consistencyTolerance,rankTolerance,planarity(),&state->result.iterations);
     const auto trial=condition(step);
     stepNode=appendCaptured(step,{stepNode},d.stream,[&]{
         if(projected){

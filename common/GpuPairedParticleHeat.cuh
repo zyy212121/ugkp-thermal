@@ -24,8 +24,7 @@ __device__ __forceinline__ PairedParticleHeatCandidate pairedParticleHeatCandida
  if(!(cp>0.f)||!ugkwp::finiteThermalCarry(oldH)||!ugkwp::finiteThermalCarry(Ti))return {0.f,0.f,0.f};
  const bool stuck=s.pStuck[i]!=Foam::gpuThermal::particleWallMobile;
  const GpuReal ux=stuck?0.f:GpuReal(s.pux[i]),uy=stuck?0.f:GpuReal(s.puy[i]),uz=stuck?0.f:GpuReal(s.puz[i]);
- const ParticleSeenGas cell{GpuReal(clampMin(s.couplingPrimitive[c].temperature,s.TgasMin)),
-  GpuReal(s.couplingPrimitive[c].ux),GpuReal(s.couplingPrimitive[c].uy),GpuReal(s.couplingPrimitive[c].uz)};
+ const auto cell=particleCouplingGas(s,c);
  const ParticleSeenGas gas=Seen::template seen<SeenDrag>(s,i,c,cell);
  const GpuReal dx=gas.ux-ux,dy=gas.uy-uy,dz=gas.uz-uz;
  const GpuReal d=GpuReal(clampMin(finiteOr(s.pd[i],s.particleDiameterFallback),GPU_R(1e-12f)));
@@ -41,7 +40,7 @@ __device__ __forceinline__ PairedParticleHeatCandidate pairedParticleHeatCandida
   if(secant>0.f)cp=secant;
  }
  const GpuReal rate=conductancePerMass/cp;
- const GpuReal a=-std::expm1(-(rate>0.f?rate:0.f)*GpuReal(dt));
+ const GpuReal a=ugkwp::relaxationFraction((rate>0.f?rate:0.f)*GpuReal(dt));
  GpuReal deltaT=a*(Tg-Ti);
  const GpuReal lowerT=GpuReal(s.TpMin)-Ti;
  const GpuReal upperT=GpuReal(s.TpMax)-Ti;

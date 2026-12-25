@@ -28,6 +28,35 @@ template<class R> struct WallTemperatureCoordinate {
     }
 };
 
+template<class R,class Workspace,class Team>
+UGKWP_GAS_HD inline bool recenterTemperatureDeparture(
+    WallTemperatureCoordinate<R>& coordinate,int nodes,Workspace& w,R edgeOffset,
+    R tolerance,const Team& team){
+    R shift=0;
+    const R distance=w.y[nodes-1];
+    team.sync();
+    if(team.leader()){
+        R worst=tolerance;
+        for(int i=1;i<nodes-1;++i){
+            const R error=std::fabs(w.residual[i][2]);
+            if(error>worst){
+                worst=error;
+                shift=w.state[i][2]/(w.y[i]+distance);
+            }
+        }
+    }
+    const R old=coordinate.slope;
+    const R next=old+team.broadcast(shift);
+    if(old==next||!gasFinite(next)||!gasFinite(std::fma(-next,distance,edgeOffset)))return false;
+    coordinate.slope=next;
+    for(int i=team.rank();i<nodes;i+=team.size()){
+        if(i==nodes-1)w.state[i][2]=coordinate.departure(distance,edgeOffset);
+        else w.state[i][2]=std::fma(old-next,w.y[i],w.state[i][2]);
+    }
+    team.sync();
+    return true;
+}
+
 // The accepted history and public profile store physical temperature offsets.
 // Compute and publish all fluxes in solver coordinates before this conversion.
 template<class R,class Workspace,class Team>

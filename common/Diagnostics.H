@@ -48,7 +48,53 @@ struct WarningSlot {
     std::uint32_t sampleClaim, count, overflow;
     Record sample;
 };
-constexpr std::uint32_t warningCategoryCount = 5;
+enum class WarningBucket : std::uint32_t {
+    Conservation, Accuracy, MassFraction, Restart, Fallback,
+    Source, Material, Transport, Phase, Direction, Intensity, Increment,
+    Properties, LinearBudget, LinearStagnation, LinearSingular, LinearOther,
+    Energy, Update, RepeatedEnergy, RepeatedUpdate, Temperature, EnergyTolerance,
+    WallLayer,
+    SstAdvanceKNegative, SstAdvanceKFloor, SstAdvanceOmegaNegative, SstAdvanceOmegaFloor,
+    SstRecoverKNegative, SstRecoverKFloor, SstRecoverOmegaNegative, SstRecoverOmegaFloor,
+    Count
+};
+constexpr std::uint32_t warningCategoryCount = static_cast<std::uint32_t>(WarningBucket::Count);
+
+UGKP_DIAGNOSTIC_HD inline std::uint32_t warningIndex(const Record& record) {
+    using B = WarningBucket;
+    B bucket;
+    switch (record.sourceSiteId) {
+        case 2623:
+            bucket=record.component==0
+                ? (record.observed<0?B::SstAdvanceKNegative:B::SstAdvanceKFloor)
+                : (record.observed<0?B::SstAdvanceOmegaNegative:B::SstAdvanceOmegaFloor);
+            break;
+        case 2624:
+            bucket=record.component==0
+                ? (record.observed<0?B::SstRecoverKNegative:B::SstRecoverKFloor)
+                : (record.observed<0?B::SstRecoverOmegaNegative:B::SstRecoverOmegaFloor);
+            break;
+        case 2433: bucket = B::WallLayer; break;
+        case 34001: bucket = record.component == 1 ? B::Material : record.component == 2 ? B::Transport : B::Source; break;
+        case 34002: bucket = B::Phase; break;
+        case 34003: bucket = B::Direction; break;
+        case 34004: bucket = B::Intensity; break;
+        case 34006: bucket = B::Increment; break;
+        case 34011: bucket = B::Properties; break;
+        case 34013: bucket = B::LinearBudget; break;
+        case 34014: bucket = B::Energy; break;
+        case 34015: bucket = B::Update; break;
+        case 34016: bucket = B::Temperature; break;
+        case 34017: bucket = B::EnergyTolerance; break;
+        case 34018: bucket = B::LinearStagnation; break;
+        case 34019: bucket = B::LinearSingular; break;
+        case 34024: bucket = B::LinearOther; break;
+        case 34028: bucket = B::RepeatedEnergy; break;
+        case 34029: bucket = B::RepeatedUpdate; break;
+        default: return static_cast<std::uint32_t>(record.code) - static_cast<std::uint32_t>(Code::ConservationResidual);
+    }
+    return static_cast<std::uint32_t>(bucket);
+}
 struct DeviceContext {
     std::uint32_t fatalClaim;
     Record firstFatal;
@@ -103,12 +149,16 @@ UGKP_DIAGNOSTIC_HD inline std::uint32_t compareExchange(std::uint32_t* p, std::u
     return old;
 #endif
 }
-UGKP_DIAGNOSTIC_HD inline void saturatingIncrement(WarningSlot& slot) {
+UGKP_DIAGNOSTIC_HD inline void saturatingIncrement(WarningSlot& slot,std::uint32_t amount=1) {
     std::uint32_t old = read(&slot.count);
     for (;;) {
-        if (old == 0xffffffffu) { compareExchange(&slot.overflow, 0u, 1u); return; }
-        const std::uint32_t seen = compareExchange(&slot.count, old, old + 1u);
-        if (seen == old) return;
+        const bool overflow=amount>0xffffffffu-old;
+        const auto next=overflow?0xffffffffu:old+amount;
+        const auto seen=compareExchange(&slot.count,old,next);
+        if(seen==old) {
+            if(overflow) compareExchange(&slot.overflow,0u,1u);
+            return;
+        }
         old = seen;
     }
 }
@@ -135,10 +185,17 @@ UGKP_DIAGNOSTIC_HD inline bool hasFatal(const DeviceContext* context) {
 namespace detail {
 UGKP_DIAGNOSTIC_HD inline void storeWarning(DeviceContext* context, const Record& input) {
     if (!context) return;
-    const std::uint32_t index = static_cast<std::uint32_t>(input.code) - 101u;
+    const std::uint32_t index = warningIndex(input);
     WarningSlot& slot = context->warnings[index];
-    detail::saturatingIncrement(slot);
-    if (detail::compareExchange(&slot.sampleClaim, 0u, 1u) == 0u) {
+    std::uint32_t amount=1;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    const auto mask=__match_any_sync(__activemask(),reinterpret_cast<unsigned long long>(&slot));
+    const unsigned lane=(threadIdx.x+blockDim.x*(threadIdx.y+blockDim.y*threadIdx.z))&31u;
+    if(lane!=unsigned(__ffs(mask)-1))return;
+    amount=__popc(mask);
+#endif
+    detail::saturatingIncrement(slot,amount);
+    if (!detail::read(&slot.sampleClaim) && detail::compareExchange(&slot.sampleClaim, 0u, 1u) == 0u) {
         Record record = input; record.severity = Severity::Warning;
         record.instanceId = context->instanceId;
         if (!(record.metadata & explicitOperationMetadata)) {

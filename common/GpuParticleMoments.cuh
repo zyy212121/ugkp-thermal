@@ -30,6 +30,7 @@ __global__ void accumulateParticleMomentsSegmentedKernel(DeviceState* sp)
     DeviceState& s = *sp;
     const int c = blockIdx.x;
     if (c >= s.nCells) return;
+    constexpr bool IndexedSurvivors=false;
     const int start = s.cellParticleOffset[c];
     const int end = s.cellParticleOffset[c + 1];
 #if GPU_MOMENT_THERMAL
@@ -69,7 +70,7 @@ __global__ void accumulateParticleMomentsSegmentedKernel(DeviceState* sp)
     }
 }
 
-template<bool GatherSurvivors = false>
+template<bool GatherSurvivors=false,bool IndexedSurvivors=false>
 __device__ void accumulateCsrHeavyMomentTask
 (
     DeviceState& s, const int c, const int begin, const int end,

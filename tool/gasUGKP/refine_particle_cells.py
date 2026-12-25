@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ugkp_particle_restart import (
     iter_restart_chunks,
+    read_eddy_history,
     restart_precision,
     write_ugkp_restart,
 )
@@ -34,11 +35,14 @@ def refine_restart(
     tolerance: float = 5.0e-13,
 ) -> dict[str, object]:
     precision = restart_precision(source)
+    _, serials = read_eddy_history(source)
     return _refine_restart(
         source, output, cells, factor, seed,
         chunk_particles, manifest_path, properties_path,
         capacity_reserve_fraction, capacity_reserve_minimum, tolerance,
-        reader=iter_restart_chunks, writer=partial(write_ugkp_restart, precision=precision),
+        reader=iter_restart_chunks,
+        writer=partial(write_ugkp_restart, precision=precision, eddy_serials=serials),
+        injection_id_base=2**31 if serials is not None else None,
         output_marker=precision,
     )
 

@@ -6,6 +6,7 @@
 #include "EquilibriumOdeMath.H"
 #include "WallIntervalConduction.H"
 #include "../gasTransport/SpeciesDiffusion.H"
+#include "../gasNumerics/TransportStability.H"
 
 
 #if defined(__CUDA_ARCH__)
@@ -16,43 +17,56 @@
 namespace ugkwp { namespace gaswall { namespace detail {
 
 
-template<class R,int N> struct LayerContext {
+template<class R,int N,bool AllowSst=true> struct LayerContext {
+    UGKWP_GAS_HD bool useSst(const WallModelConfig<R>& config)const{
+        return AllowSst&&config.enableSst;
+    }
     R tangent[2][3]{},wallU[2]{},edgeU[2]{},mass=0,wallNormal=0,energyReference=0,wallEnthalpy[N]{},enthalpyJump[N]{},scale[N+4]{};
     int dependent=0,independent[N]{};
+    R fractionOrigin[AllowSst?1:N]{};
+    UGKWP_GAS_HD R fraction(int j,R coordinate)const{
+        if constexpr(AllowSst)return coordinate;
+        else return fractionOrigin[j]+coordinate;
+    }
+    UGKWP_GAS_HD R coordinate(int j,R y)const{
+        if constexpr(AllowSst)return y;
+        else return y-fractionOrigin[j];
+    }
     bool trialStorageComplete=false;
     R equilibriumWallTraction[2]{};
     R equilibriumWallStress=0;
     WallTemperatureCoordinate<R> temperatureCoordinate;
 };
 template<class R,int N> struct LayerPoint {
-    R mu=0,T=0,theta=0,normalCoefficient=0,Y[N]{},rho=0,cp=0,h[N]{},u[2]{},normalVelocity=0,k=0,z=0,omega=0;
+    R mu=0,T=0,theta=0,normalCoefficient=0,Y[N]{},rho=0,cp=0,coordinate[N]{},u[2]{},normalVelocity=0,k=0,z=0,omega=0;
     R temperatureDeparture=0,temperatureLow=0,muLow=0;
     R nut=0,f1=0,f2=0,sourceK=0,sourceOmega=0,sourceOmegaWithoutCrossDiffusion=0,source[N]{};
 };
 
 
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool applyEquilibriumViscosity(
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool applyEquilibriumViscosity(
  const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N>& ctx,R y,LayerPoint<R,N>& p){
+ const LayerContext<R,N,AllowSst>& ctx,R y,LayerPoint<R,N>& p){
     (void)in;
     if(c.model!=BoundaryLayerModel::EquilibriumOde)return true;
-    p.nut=equilibriumDynamicViscosity(p.rho,ctx.equilibriumWallStress,y,
-        p.mu,c.equilibriumKappa,c.equilibriumAPlus)/p.rho;
     if(c.localStressCorrection&&ctx.mass!=0){
 
 
         const R tx=ctx.equilibriumWallTraction[0]+ctx.mass*p.u[0];
         const R tz=ctx.equilibriumWallTraction[1]+ctx.mass*p.u[1];
         p.nut=equilibriumLocalStressViscosity(p.rho,ctx.equilibriumWallStress,
-            ::hypot(tx,tz),y,p.mu,c.equilibriumKappa,c.equilibriumAPlus)/p.rho;
+            std::hypot(tx,tz),y,p.mu,c.equilibriumKappa,c.equilibriumAPlus)/p.rho;
+    }else{
+        p.nut=equilibriumDynamicViscosity(p.rho,ctx.equilibriumWallStress,y,
+            p.mu,c.equilibriumKappa,c.equilibriumAPlus)/p.rho;
     }
     return gasFinite(p.nut)&&p.nut>=0;
 }
 
 template<class R> UGKWP_GAS_HD inline R wallPositiveLogRatio(R b,R a){
     const R difference=b-a;
-    if(abs(difference)<=a/R(2))return ::log1p(difference/a);
-    return ::log(b)-::log(a);
+    if(abs(difference)<=a/R(2))return std::log1p(difference/a);
+    return std::log(b)-std::log(a);
 }
 
 
@@ -131,8 +145,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool validatePointDy
 #else
 #define UGKWP_WALL_POINT_INLINE inline
 #endif
-template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE bool pointState(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const R* state,LayerPoint<R,N>& p,const bool terminalProfile=false,R height=0){
+template<bool LinearIntegral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE bool pointState(const WallInput<R,N,TableReal>& in,
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,const R* state,LayerPoint<R,N>& p,const bool terminalProfile=false,R height=0){
     if(!in.model.thermo.species||!in.model.thermo.coefficients)return wallFatal(in,ugkp::diagnostics::Code::MissingOperator,2400);
     p.temperatureDeparture=state[2];
     WallPair<R> offset{state[2],0};
@@ -145,20 +159,33 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE boo
     if(!gasFinite(p.T)||p.T<=0)return wallFatal(in,gasFinite(p.T)?ugkp::diagnostics::Code::NegativeTemperature:ugkp::diagnostics::Code::NonFinite,2410,p.T,ugkp::diagnostics::Quantity::Temperature);
     if(!validatePointDynamics(in,p))return false;
     R sum=0,gasR=0;
-    for(int j=0;j<N-1;++j){if(!wallFraction(in,state[3+j],p.Y[ctx.independent[j]],ctx.independent[j]))return false;sum+=p.Y[ctx.independent[j]];}
+    for(int j=0;j<N-1;++j){
+        const int s=ctx.independent[j];
+        const R value=ctx.fraction(j,state[3+j]);
+        if(!wallFraction(in,value,p.Y[s],s))return false;
+        p.coordinate[s]=p.Y[s]==value?state[3+j]:ctx.coordinate(j,p.Y[s]);
+        sum+=p.Y[s];
+    }
     if(!wallFraction(in,R(1)-sum,p.Y[ctx.dependent],ctx.dependent))return false;
     for(int j=0;j<N;++j){
-        R cp;speciesCpH(j,p.T,in.model.thermo,cp,p.h[j]);
-        if(!gasFinite(p.h[j])||!gasFinite(cp)||cp<=0)return wallFatal(in,(gasFinite(cp)&&gasFinite(p.h[j])?ugkp::diagnostics::Code::InvalidPhysicalState:ugkp::diagnostics::Code::NonFinite),10006,cp,0,j);
+        R cp,h=0;
+        if constexpr(LinearIntegral)cp=wallLinearCp(j,in.model.thermo,p.T);
+        else speciesCpH(j,p.T,in.model.thermo,cp,h);
+        if(!gasFinite(h)||!gasFinite(cp)||cp<=0)return wallFatal(in,(gasFinite(cp)&&gasFinite(h)?ugkp::diagnostics::Code::InvalidPhysicalState:ugkp::diagnostics::Code::NonFinite),10006,cp,0,j);
         if(in.model.thermo.species[j].molarMass==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,2413,0,0,j);
         p.cp+=p.Y[j]*cp;gasR+=p.Y[j]*universalGasConstant<R>()/in.model.thermo.species[j].molarMass;}
     if(gasR==0||in.pressure==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10007,gasR);
     p.rho=in.pressure/(gasR*p.T);p.normalCoefficient=ctx.mass*gasR/in.pressure;p.normalVelocity=ctx.wallNormal+p.normalCoefficient*p.T;
     if(!gasFinite(p.rho)||p.rho<=0||!gasFinite(p.normalVelocity))return wallFatal(in,(gasFinite(p.rho)&&gasFinite(p.normalVelocity)?ugkp::diagnostics::Code::InvalidPhysicalState:ugkp::diagnostics::Code::NonFinite),2414,p.rho,ugkp::diagnostics::Quantity::Density);
-    const auto viscosity=wallPairViscosity<N>(in.model.molecularViscosity,in.model.viscosity,temperature,p.Y);
-    p.mu=viscosity.high;p.muLow=viscosity.low;
+    if constexpr(LinearIntegral){
+        p.mu=wallMolecularViscosity(in,p.T,p.Y);
+        p.muLow=0;
+    }else{
+        const auto viscosity=wallPairViscosity<N>(in.model.molecularViscosity,in.model.viscosity,temperature,p.Y);
+        p.mu=viscosity.high;p.muLow=viscosity.low;
+    }
     if(in.model.molecularViscosity.model!=MolecularViscosityModel::Constant&&(!gasFinite(p.mu)||!(p.mu>0)))return wallFatal(in,ugkp::diagnostics::Code::InvalidPhysicalState,2702,p.mu);
-    if(c.enableSst&&p.z>0)p.omega=R(1)/(p.z*p.z);
+    if(ctx.useSst(c)&&p.z>0)p.omega=R(1)/(p.z*p.z);
     return true;
 }
 
@@ -166,8 +193,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_POINT_INLINE boo
 
 
 
-template<class R,int N,class T> UGKWP_GAS_HD inline R wallTransportEnergy(
- const WallInput<R,N,T>& in,const LayerContext<R,N>& ctx,const LayerPoint<R,N>& wall){
+template<class R,int N,class T,bool AllowSst> UGKWP_GAS_HD inline R wallTransportEnergy(
+ const WallInput<R,N,T>& in,const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& wall){
     R energy=ctx.mass*wall.normalVelocity*wall.normalVelocity/R(2);
     for(int j=0;j<N;++j){
         R h=ctx.wallEnthalpy[j]-ctx.energyReference;
@@ -214,13 +241,13 @@ template<class R,int N,class Rows> struct CachedLayerRows {
             if(slot>=0&&slot<4)fluxStatus[slot]=0;}
     }
 };
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool loadBasePoint(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool loadBasePoint(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const R* row,LayerPoint<R,N>& point,const bool terminalProfile=false,R height=0){
     return pointState(in,c,ctx,row,point,terminalProfile,height);
 }
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool loadBasePoint(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool loadBasePoint(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const CachedLayerRow<R,N>& row,LayerPoint<R,N>& point,const bool terminalProfile=false,R height=0){
     (void)terminalProfile;
     auto& cache=*row.cache;const int slot=row.node-cache.first;
@@ -245,8 +272,8 @@ template<class R,int N,class Rows> struct SeedLayerRows {
     UGKWP_GAS_HD explicit SeedLayerRows(const Rows& values):rows(values){}
     UGKWP_GAS_HD SeedLayerRow<R,N> operator[](int node)const{return {rows[node],points,nodes,status,node};}
 };
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool loadBasePoint(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool loadBasePoint(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const SeedLayerRow<R,N>& row,LayerPoint<R,N>& point,const bool terminalProfile=false,R height=0){
     (void)terminalProfile;
     const int slot=row.node%3;
@@ -275,10 +302,10 @@ template<class R,int N,class Rows> struct SeedThermoRows {
 template<class R,int N> UGKWP_GAS_HD inline void storeSeedThermo(const LayerPoint<R,N>& p,R (*cache)[N+4]){
     cache[0][0]=p.T;cache[0][1]=p.theta;cache[0][2]=p.rho;cache[0][3]=p.cp;cache[0][4]=p.normalCoefficient;
     cache[1][0]=p.normalVelocity;cache[1][1]=p.mu;cache[1][2]=p.muLow;cache[1][3]=p.temperatureLow;
-    for(int j=0;j<N;++j){cache[2][j]=p.Y[j];cache[3][j]=p.h[j];}
+    for(int j=0;j<N;++j){cache[2][j]=p.Y[j];cache[3][j]=p.coordinate[j];}
 }
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool loadBasePoint(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool loadBasePoint(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const SeedThermoRow<R,N>& row,LayerPoint<R,N>& point,const bool terminalProfile=false,R height=0){
     if(!row.ready)return loadBasePoint(in,c,ctx,row.base,point,terminalProfile,height);
     const auto* x=row.base.values;const auto* cache=row.thermo;
@@ -287,8 +314,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool loadBasePoint(
     if(!validatePointDynamics(in,point))return false;
     point.temperatureDeparture=x[2];point.T=cache[0][0];point.theta=cache[0][1];point.rho=cache[0][2];point.cp=cache[0][3];point.normalCoefficient=cache[0][4];
     point.normalVelocity=cache[1][0];point.mu=cache[1][1];point.muLow=cache[1][2];point.temperatureLow=cache[1][3];
-    for(int j=0;j<N;++j){point.Y[j]=cache[2][j];point.h[j]=cache[3][j];}
-    if(c.enableSst&&point.z>0)point.omega=R(1)/(point.z*point.z);
+    for(int j=0;j<N;++j){point.Y[j]=cache[2][j];point.coordinate[j]=cache[3][j];}
+    if(ctx.useSst(c)&&point.z>0)point.omega=R(1)/(point.z*point.z);
     return true;
 }
 
@@ -338,8 +365,8 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF void
  R y,const LayerPoint<R,N>& left,const LayerPoint<R,N>& right,R length,LayerPoint<R,N>& p,R leftSpacing=R(0)){
     if(!c.enableSst||p.z<=0||y<=0)return;
     const R hr=length-leftSpacing;const bool centered=leftSpacing>0&&hr>0;
-    const R du0=centered?(c.coherentDiscretization?logShearDerivative(left.u[0],p.u[0],right.u[0],leftSpacing,hr,y):centeredDerivative(left.u[0],p.u[0],right.u[0],leftSpacing,hr)):(right.u[0]-left.u[0])/length;
-    const R du1=centered?(c.coherentDiscretization?logShearDerivative(left.u[1],p.u[1],right.u[1],leftSpacing,hr,y):centeredDerivative(left.u[1],p.u[1],right.u[1],leftSpacing,hr)):(right.u[1]-left.u[1])/length;
+    const R du0=centered?centeredDerivative(left.u[0],p.u[0],right.u[0],leftSpacing,hr):(right.u[0]-left.u[0])/length;
+    const R du1=centered?centeredDerivative(left.u[1],p.u[1],right.u[1],leftSpacing,hr):(right.u[1]-left.u[1])/length;
     const R leftNormal=(p.normalCoefficient+left.normalCoefficient)/R(2)*(p.theta-left.theta)+(p.T+left.T)/R(2)*(p.normalCoefficient-left.normalCoefficient);
     const R rightNormal=(right.normalCoefficient+p.normalCoefficient)/R(2)*(right.theta-p.theta)+(right.T+p.T)/R(2)*(right.normalCoefficient-p.normalCoefficient);
     const R dv=centered?hr*leftNormal/(leftSpacing*length)+leftSpacing*rightNormal/(hr*length):(leftNormal+rightNormal)/length;
@@ -351,6 +378,9 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF void
     const R domega=left.z>0&&right.z>0?(centered?centeredDerivative(left.omega,p.omega,right.omega,leftSpacing,hr):(right.omega-left.omega)/length):-R(2)*dz/(p.z*p.z*p.z);
     applySstGradients(in,y,du0,du1,dv,dk,domega,p);
 }
+template<class R,int N> struct IntervalMobility {
+    R momentum,species,component[N];
+};
 template<class R,int N> struct LayerFlux {
     R species[N]{},momentum[2]{},energy=0,k=0,omega=0;
     R energyLow=0,thermal=0,stressWork=0,advectiveEnergy=0,conductivity=0,kAdvection=0;
@@ -358,46 +388,99 @@ template<class R,int N> struct LayerFlux {
 };
 
 
-template<class R,int N> UGKWP_GAS_HD inline R physicalLayerEnergyFlux(const LayerContext<R,N>& ctx,const LayerFlux<R,N>& f){
+template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline R physicalLayerEnergyFlux(const LayerContext<R,N,AllowSst>& ctx,const LayerFlux<R,N>& f){
     auto energy=f.energyValue();
     energy.addProduct(ctx.mass,ctx.energyReference);
     for(int d=0;d<2;++d)energy.addProduct(ctx.wallU[d],f.momentum[d]+ctx.mass*ctx.wallU[d]/R(2));
     return energy.high;
 }
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false){
+template<bool Integral=false,class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool layerFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
+ const LayerContext<R,N,AllowSst>& ctx,const LayerPoint<R,N>& a,const LayerPoint<R,N>& b,R length,LayerFlux<R,N>& f,R ya=0,R yb=0,const bool terminalProfile=false,
+ IntervalMobility<R,N>* integral=nullptr){
     if(length==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10011,length);
     const R rho=(a.rho+b.rho)/R(2),nut=(a.nut+b.nut)/R(2),T=(a.T+b.T)/R(2);
     R Y[N],grad[N],diff[N],diffEnthalpy=0;
-    for(int j=0;j<N;++j){Y[j]=(a.Y[j]+b.Y[j])/R(2);grad[j]=(b.Y[j]-a.Y[j])/length;}
+    R jumpY[N],sumJump=0;
+    for(int j=0;j<N;++j){
+        Y[j]=(a.Y[j]+b.Y[j])/R(2);
+        if constexpr(AllowSst||Integral)jumpY[j]=b.Y[j]-a.Y[j];
+        else{
+            jumpY[j]=b.coordinate[j]-a.coordinate[j];
+            if(j!=ctx.dependent)sumJump+=jumpY[j];
+        }
+    }
+    if constexpr(!AllowSst&&!Integral)jumpY[ctx.dependent]=-sumJump;
+    for(int j=0;j<N;++j)grad[j]=jumpY[j]/length;
     R localD[N];for(int j=0;j<N;++j)localD[j]=wallMolecularDiffusivity(in,j,T,in.pressure);
-    bool diffusionAvailable=false;
-    const bool diffusionValid=correctedSpeciesDiffusion(Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,true,&diffusionAvailable);
-    if(!diffusionAvailable||!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
+    static_assert(!Integral||(N>=2&&!AllowSst));
+    if constexpr(!Integral||N!=2){
+        const bool diffusionValid=correctedSpeciesDiffusion<false>(
+            Y,grad,rho,localD,nut,c.turbulentSchmidt,T,in.model.thermo,diff,diffEnthalpy,
+            Integral?integral->component:nullptr);
+        if(!diffusionValid)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2416,diffEnthalpy);
+    }
     const R muA=a.mu+a.rho*a.nut,muB=b.mu+b.rho*b.nut;
     const R mu=transportConductance(muA,muB);
-    const auto heat=wallIntervalConduction(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
+    const bool throughflow=c.model==BoundaryLayerModel::EquilibriumOde&&ctx.mass!=0;
+    const R momentumBias=throughflow&&mu>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mu)):R(0);
+    const auto heat=wallIntervalConduction<Integral>(in,c,ctx.temperatureCoordinate,a,b,ya,yb,length);
     f.conductivity=heat.conductivity;
     f.thermal=heat.heat.high;
     const R thermalWeight=thermalWorkVelocityWeight(muA,muB,heat.leftMobility,heat.rightMobility);
     R kinetic=R(.5)*((a.normalVelocity+b.normalVelocity)/R(2))*((a.normalVelocity+b.normalVelocity)/R(2));
-    for(int j=0;j<N;++j){f.species[j]=ctx.mass*Y[j]+diff[j];f.advectiveEnergy+=f.species[j]*((ctx.wallEnthalpy[j]-ctx.energyReference)+speciesEnthalpyIncrement(j,in.temperature,(a.theta+b.theta)/R(2),in.model.thermo,ctx.enthalpyJump[j]));}
-    for(int d=0;d<2;++d){const R u=(a.u[d]+b.u[d])/R(2),tau=mu*(b.u[d]-a.u[d])/length;
-        f.momentum[d]=ctx.mass*u-tau;
-        f.stressWork-=tau*(a.u[d]+thermalWeight*(b.u[d]-a.u[d]));kinetic+=R(.5)*u*u;}
+    R speciesBias=0;
+    if constexpr(N>1){
+        if(throughflow||Integral){
+            R molecular=localD[0];
+            if constexpr(N==2)molecular=Y[1]*localD[0]+Y[0]*localD[1];
+            else for(int j=1;j<N;++j)molecular=min(molecular,localD[j]);
+            const R mobility=rho*(molecular+nut/c.turbulentSchmidt);
+            if constexpr(Integral&&N==2){
+                const int j=ctx.independent[0];
+                diff[j]=-mobility*grad[j];
+                diff[1-j]=-diff[j];
+                integral->momentum=mu;integral->species=mobility;
+            }else if constexpr(Integral){
+                integral->momentum=mu;
+                integral->species=transport::speciesMobilityBound(localD,rho,nut,c.turbulentSchmidt);
+            }
+            if(throughflow){
+                speciesBias=mobility>0?equilibriumAdvectionBias(ctx.mass*length/(R(2)*mobility))
+                    :(ctx.mass>0?R(.5):R(-.5));
+            }
+        }
+    }
+    for(int j=0;j<N;++j){
+        f.species[j]=ctx.mass*(Y[j]-speciesBias*jumpY[j])+diff[j];
+        f.advectiveEnergy+=f.species[j]*((ctx.wallEnthalpy[j]-ctx.energyReference)+speciesEnthalpyIncrement(j,in.temperature,(a.theta+b.theta)/R(2),in.model.thermo,ctx.enthalpyJump[j]));
+    }
+    if(throughflow&&heat.conductivity>0){
+        const R capacity=ctx.mass*(a.cp+b.cp)/R(2);
+        const R thermalBias=equilibriumAdvectionBias(capacity*length/(R(2)*heat.conductivity));
+        f.advectiveEnergy+=capacity*thermalBias*(a.theta-b.theta);
+    }
+    for(int d=0;d<2;++d){
+        const R jump=b.u[d]-a.u[d],tau=mu*jump/length;
+        const R velocity=(a.u[d]+b.u[d])/R(2)-momentumBias*jump;
+        f.momentum[d]=ctx.mass*velocity-tau;
+        f.stressWork-=tau*(a.u[d]+thermalWeight*jump);
+        kinetic+=R(.5)*velocity*velocity;
+        f.advectiveEnergy+=R(.5)*tau*momentumBias*jump;
+    }
     f.advectiveEnergy+=ctx.mass*kinetic;
     auto energy=heat.heat;
     energy.add(f.advectiveEnergy);
     energy.add(f.stressWork);
     f.energy=energy.high;
     f.energyLow=energy.low;
+    if constexpr(Integral)return true;
     const R dk=R(.5)*(a.mu+a.rho*sstAlphaK(a.f1,in.model.sstCoefficients)*a.nut+
         b.mu+b.rho*sstAlphaK(b.f1,in.model.sstCoefficients)*b.nut);
     R faceK=(a.k+b.k)/R(2),gradientK=(b.k-a.k)/length;
-    if(c.enableSst&&ya==0&&yb>0){
-        const R slope=::sqrt(a.rho*in.model.sstCoefficients.beta1/(R(6)*a.mu));
+    if(ctx.useSst(c)&&ya==0&&yb>0){
+        const R slope=std::sqrt(a.rho*in.model.sstCoefficients.beta1/(R(6)*a.mu));
         const R ell=a.z/slope;
-        const R power=(R(1)+::sqrt(R(1)+R(24)*in.model.sstCoefficients.betaStar/in.model.sstCoefficients.beta1))/R(2);
+        const R power=(R(1)+std::sqrt(R(1)+R(24)*in.model.sstCoefficients.betaStar/in.model.sstCoefficients.beta1))/R(2);
         const R advection=ctx.mass/(R(2)*a.mu);
         faceK=b.k*nearWallKShape(yb/R(2),yb,ell,power,advection);
         gradientK=b.k*nearWallKDerivative(yb/R(2),yb,ell,power,advection);
@@ -405,7 +488,7 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerFlux(const
     f.kAdvection=ctx.mass*faceK;f.k=f.kAdvection-dk*gradientK;
 
 
-    if(c.enableSst){const R dw=R(.5)*(a.mu+a.rho*sstAlphaOmega(a.f1,in.model.sstCoefficients)*a.nut+
+    if(ctx.useSst(c)){const R dw=R(.5)*(a.mu+a.rho*sstAlphaOmega(a.f1,in.model.sstCoefficients)*a.nut+
         b.mu+b.rho*sstAlphaOmega(b.f1,in.model.sstCoefficients)*b.nut);
         f.omega=ctx.mass*(a.omega+b.omega)/R(2)
             -dw*omegaGradientFit(ya,yb)*(b.omega-a.omega)/length;}
@@ -415,10 +498,10 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerFlux(const
     if(!gasFinite(f.energy)||!gasFinite(f.k))return wallFatal(in,ugkp::diagnostics::Code::NonFinite,2417,f.energy);
     return true;
 }
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool evaluatePoint(const WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const Rows& x,const R* y,int index,LayerPoint<R,N>& p,const bool terminalProfile=false){
+template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD inline bool evaluatePoint(const WallInput<R,N,TableReal>& in,
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,const Rows& x,const R* y,int index,LayerPoint<R,N>& p,const bool terminalProfile=false){
     if(!loadBasePoint(in,c,ctx,x[index],p,terminalProfile,y[index])||!pointReaction(in,p,terminalProfile))return false;
-    if(c.enableSst&&index>0){const int l=index-1,r=index+1<c.nodes?index+1:index;LayerPoint<R,N> a,b;
+    if(ctx.useSst(c)&&index>0){const int l=index-1,r=index+1<c.nodes?index+1:index;LayerPoint<R,N> a,b;
         if(!loadBasePoint(in,c,ctx,x[l],a,terminalProfile)||!loadBasePoint(in,c,ctx,x[r],b,terminalProfile))return false;
         pointSst(in,c,y[index],a,b,y[r]-y[l],p,y[index]-y[l]);}
     return applyEquilibriumViscosity(in,c,ctx,y[index],p);
@@ -426,10 +509,10 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool eval
 
 
 
-template<class R,int N,class TableReal,class RowA,class RowB> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool intervalFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N>& ctx,const RowA& xa,const RowB& xb,R ya,R yb,LayerFlux<R,N>& f,const bool terminalProfile=false){
+template<class R,int N,class TableReal,class RowA,class RowB,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool intervalFlux(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
+ const LayerContext<R,N,AllowSst>& ctx,const RowA& xa,const RowB& xb,R ya,R yb,LayerFlux<R,N>& f,const bool terminalProfile=false){
     LayerPoint<R,N> a,b;if(!loadBasePoint(in,c,ctx,xa,a,terminalProfile,ya)||!loadBasePoint(in,c,ctx,xb,b,terminalProfile,yb))return false;
-    if(c.enableSst){
+    if(ctx.useSst(c)){
         const auto originalA=a,originalB=b;
         pointSst(in,c,ya,originalA,originalB,yb-ya,a);
         pointSst(in,c,yb,originalA,originalB,yb-ya,b);
@@ -440,6 +523,7 @@ template<class R,int N,class TableReal,class RowA,class RowB> UGKWP_GAS_HD UGKWP
 template<class R,int N> UGKWP_GAS_HD inline void storeIntervalFlux(const LayerFlux<R,N>& f,R (*cache)[N+4]){
     for(int j=0;j<N;++j)cache[0][j]=f.species[j];
     cache[1][0]=f.momentum[0];cache[1][1]=f.momentum[1];cache[1][2]=f.energy;cache[2][0]=f.energyLow;cache[1][3]=f.k;cache[1][4]=f.omega;
+    cache[2][1]=f.conductivity;cache[2][2]=f.advectiveEnergy;cache[2][3]=f.stressWork;
 }
 template<class R,int N> UGKWP_GAS_HD inline void loadIntervalFlux(const R (*cache)[N+4],LayerFlux<R,N>& f){
     for(int j=0;j<N;++j)f.species[j]=cache[0][j];
@@ -448,13 +532,13 @@ template<class R,int N> UGKWP_GAS_HD inline void loadIntervalFlux(const R (*cach
 
 
 
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool loadRowInterval(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD inline bool loadRowInterval(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const Rows& x,const R* y,int face,LayerFlux<R,N>& f){
     return intervalFlux(in,c,ctx,x[face],x[face+1],y[face],y[face+1],f);
 }
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool loadRowInterval(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
+template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD inline bool loadRowInterval(
+ const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,
  const CachedLayerRows<R,N,Rows>& x,const R* y,int face,LayerFlux<R,N>& f){
     const int slot=face-x.cache.first;R* saved=x.fluxes[slot];
     if(!x.fluxStatus[slot]){
@@ -469,28 +553,83 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool load
     }
     return true;
 }
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool evaluateLayerRow(WallInput<R,N,TableReal>& in,
- const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,const Rows& x,const R* y,int i,R* row,const R (*fluxes)[N+4][N+4]=nullptr){
+template<class R,int N>
+UGKWP_GAS_HD inline int wallDependentSpecies(const WallMatchingState<R,N>& matching){
+    int k=0;
+    for(int j=1;j<N;++j)if(matching.massFraction[j]>matching.massFraction[k])k=j;
+    return k;
+}
+template<class R,int N,class T>
+UGKWP_GAS_HD inline R limitSuctionChange(const SuctionCapacity<T,N>& cap,int s,R change,R limit){
+    if(change>R(cap.increase[s]))return min(limit,R(cap.increase[s])/change);
+    if(-change>R(cap.decrease[s]))return min(limit,-R(cap.decrease[s])/change);
+    return limit;
+}
+template<bool Node,class R,int N,class TableReal,bool AllowSst,class Values>
+UGKWP_GAS_HD inline R suctionResponse(const WallInput<R,N,TableReal>& in,
+    const LayerContext<R,N,AllowSst>& ctx,const Values& fraction,R* rest=nullptr){
+    const R slope=ctx.mass-in.suctionDiffusiveLoss;
+    if(!in.suctionCapacity)return slope;
+    R scale=1,dependent=0;
+    for(int j=0;j<N-1;++j){
+        const int s=ctx.independent[j];
+        const R change=(Node?ctx.fraction(j,fraction[3+j]):fraction[s])-R(in.suctionReference[s]);
+        scale=limitSuctionChange(*in.suctionCapacity,s,slope*change,scale);
+        dependent-=change;
+    }
+    if(rest)*rest=dependent;
+    return slope*limitSuctionChange(*in.suctionCapacity,ctx.dependent,slope*dependent,scale);
+}
+template<class R,int N,class TableReal>
+UGKWP_GAS_HD inline R wallSpeciesBoundaryFlux(const WallInput<R,N,TableReal>& in,R slope,int s,R fraction){
+    if(!in.suctionReference)return in.massFlux[s];
+    return std::fma(slope,fraction-R(in.suctionReference[s]),in.massFlux[s]);
+}
+
+template<class R,int N,class TableReal,bool AllowSst>
+UGKWP_GAS_HD inline void wallSuctionFluxes(const WallInput<R,N,TableReal>& in,
+ const LayerContext<R,N,AllowSst>& ctx,const R (&massFraction)[N],R (&flux)[N]){
+    R rest=0;
+    const R slope=suctionResponse<false>(in,ctx,massFraction,&rest);
+    R dependent=ctx.mass;
+    for(int j=0;j<N-1;++j){
+        const int s=ctx.independent[j];
+        flux[s]=wallSpeciesBoundaryFlux(in,slope,s,massFraction[s]);
+        dependent-=flux[s];
+    }
+    flux[ctx.dependent]=in.suctionCapacity
+        ?std::fma(slope,rest,in.massFlux[ctx.dependent]):dependent;
+}
+
+template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool evaluateLayerRow(WallInput<R,N,TableReal>& in,
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,const Rows& x,const R* y,int i,R* row,const R (*fluxes)[N+4][N+4]=nullptr){
     in.diagnosticNode=static_cast<std::uint32_t>(i);
     constexpr int K=N+2,Z=N+3;
     for(int j=0;j<N+4;++j)row[j]=0;
     if(i==c.nodes-1){row[0]=x[i][0]-ctx.edgeU[0];row[1]=x[i][1]-ctx.edgeU[1];row[2]=x[i][2]-ctx.temperatureCoordinate.departure(y[i],in.matching.temperature-in.temperature);
-        for(int j=0;j<N-1;++j)row[3+j]=x[i][3+j]-in.matching.massFraction[ctx.independent[j]];
-        row[K]=x[i][K]-(c.enableSst?::sqrt(in.matching.k):0);row[Z]=x[i][Z]-(c.enableSst?R(1)/::sqrt(in.matching.omega):R(1));
+        for(int j=0;j<N-1;++j)row[3+j]=x[i][3+j]-ctx.coordinate(j,in.matching.massFraction[ctx.independent[j]]);
+        row[K]=x[i][K]-(ctx.useSst(c)?std::sqrt(in.matching.k):0);row[Z]=x[i][Z]-(ctx.useSst(c)?R(1)/std::sqrt(in.matching.omega):R(1));
         return true;}
-    LayerPoint<R,N> p;if(!evaluatePoint(in,c,ctx,x,y,i,p))return false;
+    LayerPoint<R,N> p;
+    if((ctx.useSst(c)||in.model.mode==GasMode::MixtureChemistry||(i==0&&in.adiabatic))
+        &&!evaluatePoint(in,c,ctx,x,y,i,p))return false;
     LayerFlux<R,N> right;if(fluxes)loadIntervalFlux(fluxes[i],right);
     else if(!loadRowInterval(in,c,ctx,x,y,i,right))return false;
     if(i==0){row[0]=x[0][0];row[1]=x[0][1];
         row[2]=in.adiabatic?right.energyValue().shifted(-wallTransportEnergy(in,ctx,p)).high/ctx.scale[2]:x[0][2]-in.prescribedTemperatureLow;
-        for(int j=0;j<N-1;++j){const int s=ctx.independent[j];row[3+j]=(right.species[s]-in.massFlux[s]-p.source[s]*y[1]/R(2))/ctx.scale[3+j];}
+        const R slope=in.suctionReference?suctionResponse<true>(in,ctx,x[0]):R(0);
+        for(int j=0;j<N-1;++j){
+            const int s=ctx.independent[j];
+            const R imposed=wallSpeciesBoundaryFlux(in,slope,s,ctx.fraction(j,x[0][3+j]));
+            row[3+j]=(right.species[s]-imposed-p.source[s]*y[1]/R(2))/ctx.scale[3+j];
+        }
         row[K]=x[0][K];R wallZ=0;
-        if(c.enableSst&&ctx.mass>0){R tau2=0;for(int d=0;d<2;++d){const R tau=-right.momentum[d];tau2+=tau*tau;}
-            const R uTau=::sqrt(::sqrt(tau2)/p.rho),v=ctx.mass/p.rho;
+        if(ctx.useSst(c)&&ctx.mass>0){R tau2=0;for(int d=0;d<2;++d){const R tau=-right.momentum[d];tau2+=tau*tau;}
+            const R uTau=std::sqrt(std::sqrt(tau2)/p.rho),v=ctx.mass/p.rho;
             if(!(uTau>0))return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10012,uTau);
             const R vp=v/uTau;
-            wallZ=::sqrt((p.mu/p.rho)/(uTau*uTau)*vp*(R(1)+R(5)*vp)/R(25));}
-        row[Z]=x[0][Z]-(c.enableSst?wallZ:R(1));
+            wallZ=std::sqrt((p.mu/p.rho)/(uTau*uTau)*vp*(R(1)+R(5)*vp)/R(25));}
+        row[Z]=x[0][Z]-(ctx.useSst(c)?wallZ:R(1));
         return true;}
     LayerFlux<R,N> left;if(fluxes)loadIntervalFlux(fluxes[i-1],left);
     else if(!loadRowInterval(in,c,ctx,x,y,i-1,left))return false;
@@ -498,10 +637,10 @@ template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD UGKWP_WALL_DEVIC
     for(int d=0;d<2;++d)row[d]=(right.momentum[d]-left.momentum[d])/ctx.scale[d];
     row[2]=right.energyValue().minus(left.energyValue()).high/ctx.scale[2];
     for(int j=0;j<N-1;++j){const int s=ctx.independent[j];row[3+j]=(right.species[s]-left.species[s]-volume*p.source[s])/ctx.scale[3+j];}
-    if(!c.enableSst){row[K]=x[i][K];row[Z]=x[i][Z]-R(1);return true;}
+    if(!ctx.useSst(c)){row[K]=x[i][K];row[Z]=x[i][Z]-R(1);return true;}
     row[K]=(right.k-left.k-volume*p.sourceK)/ctx.scale[K];
     if(i==1){LayerPoint<R,N> a;if(!loadBasePoint(in,c,ctx,x[i-1],a))return false;
-        row[Z]=p.z-a.z-y[1]*::sqrt(a.rho*in.model.sstCoefficients.beta1/(R(6)*a.mu));}
+        row[Z]=p.z-a.z-y[1]*std::sqrt(a.rho*in.model.sstCoefficients.beta1/(R(6)*a.mu));}
     else {
       LayerPoint<R,N> a,b;
       if(!loadBasePoint(in,c,ctx,x[i-1],a)||!loadBasePoint(in,c,ctx,x[i+1],b))return false;
@@ -520,7 +659,7 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerTrialStora
  const WallInput<R,N,TableReal>& in,R temperature,int node=-1){
     if(!gasFinite(temperature)||temperature<=0)return true;
     const auto& view=in.model.thermo;
-    const auto report=[&](ugkp::diagnostics::Code code,int species,double value){
+    const auto report=[&](ugkp::diagnostics::Code code,int species,R value){
         auto* diagnostics=in.diagnostics?in.diagnostics:view.diagnostics;
         ugkp::diagnostics::recordFatal(diagnostics,ugkp::diagnostics::makeRecord(code,2432,23,
             node>=0?static_cast<unsigned>(node):in.diagnosticNode,
@@ -574,9 +713,9 @@ template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool layerAllTrialSt
     }
     return true;
 }
-template<class R,int N,class TableReal,class Rows> UGKWP_GAS_HD inline bool layerTrialRowStorageAvailable(
+template<class R,int N,class TableReal,class Rows,bool AllowSst> UGKWP_GAS_HD inline bool layerTrialRowStorageAvailable(
  const WallInput<R,N,TableReal>& owner,const WallModelConfig<R>& c,const Rows& rows,int row,
- const LayerContext<R,N>& ctx,const R* y){
+ const LayerContext<R,N,AllowSst>& ctx,const R* y){
     if(row==c.nodes-1)return true;
     const int first=row?row-1:0,last=row+1;
     for(int node=first;node<=last;++node)
@@ -616,7 +755,7 @@ template<class R,int N> UGKWP_GAS_HD inline bool feasibleLayerComposition(R* sta
 
     while(sum>1){
         const R old=state[3+largestIndependent];R adjusted=max(R(0),old-(sum-R(1)));
-        if(adjusted==old)adjusted=std::is_same<R,float>::value?R(::nextafterf(float(old),0.f)):R(::nextafter(double(old),0.));
+        if(adjusted==old)adjusted=std::nextafter(old,R(0));
         state[3+largestIndependent]=adjusted;sum=0;
         for(int j=0;j<N-1;++j)sum+=state[3+j];
     }
@@ -624,6 +763,24 @@ template<class R,int N> UGKWP_GAS_HD inline bool feasibleLayerComposition(R* sta
 }
 
 
+
+template<class R,int N,bool AllowSst> UGKWP_GAS_HD inline bool feasibleTrialComposition(
+ const LayerContext<R,N,AllowSst>& ctx,R* state){
+    if constexpr(AllowSst||N==1)return feasibleLayerComposition<R,N>(state);
+    else{
+        R sum=0;
+        bool valid=true;
+        for(int j=0;j<N-1;++j){
+            const R x=ctx.fraction(j,state[3+j]);
+            valid=valid&&x>=0;sum+=x;
+        }
+        if(valid&&sum<=1)return true;
+        for(int j=0;j<N-1;++j)state[3+j]=ctx.fraction(j,state[3+j]);
+        if(!feasibleLayerComposition<R,N>(state))return false;
+        for(int j=0;j<N-1;++j)state[3+j]=ctx.coordinate(j,state[3+j]);
+        return true;
+    }
+}
 
 template<class R,int B> UGKWP_GAS_HD inline bool eliminateBlock(R (&a)[B][B],R (&upper)[B][B],R* rhs,int active=B){
     for(int col=0;col<active;++col){int pivot=col;for(int row=col+1;row<active;++row)if(abs(a[row][col])>abs(a[pivot][col]))pivot=row;
@@ -642,96 +799,18 @@ template<class R,int N> struct PerturbedLayerState {
         for(int col=0;col<N+4;++col)row[col]=values[index][col];}
     UGKWP_GAS_HD const R* operator[](int index)const{return index==node?row:state[index];}
 };
-template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool assembleJacobianNode(
- const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,const LayerContext<R,N>& ctx,
- WallWorkspace<R,N,M>& w,int j,int firstPass=0,int lastPass=N+4){
-    constexpr int B=N+4;PerturbedLayerState<R,N> perturbed(w.state,j);
-    CachedLayerRows<R,N,PerturbedLayerState<R,N>> cached(perturbed,j);
-    auto derivativeInput=in;
-    derivativeInput.diagnostics=nullptr;
-    derivativeInput.model.thermo.diagnostics=nullptr;
-
-
-
-        R sum=0;for(int k=3;k<N+2;++k)sum+=perturbed.row[k];
-        R donorMass=R(1)-sum;int donor=-1;
-        for(int k=3;k<N+2;++k)if(perturbed.row[k]>donorMass){donorMass=perturbed.row[k];donor=k;}
-
-
-
-        const bool algebraicSst=c.model==BoundaryLayerModel::EquilibriumOde&&!c.enableSst;
-        if(algebraicSst&&firstPass==0){w.diagonal[j][N+2][N+2]=R(1);w.diagonal[j][N+3][N+3]=R(1);}
-        const int columns=algebraicSst?N+2:B;
-        for(int pass=firstPass;pass<columns&&pass<lastPass;++pass){const int col=donor>=3?(pass==3?donor:(pass==donor?3:pass)):pass;
-            const bool species=col>=3&&col<N+2,transfer=species&&donor>=3&&col!=donor;
-            const R old=perturbed.row[col],oldDonor=transfer?perturbed.row[donor]:R(0);
-            const R rootEpsilon=::sqrt(std::numeric_limits<R>::epsilon());
-            R variableScale=col==2?R(100):R(1);
-
-
-            if(c.enableSst&&col==N+2)variableScale=::sqrt(max(R(1),in.matching.k))*rootEpsilon;
-            if(c.enableSst&&col==N+3)variableScale=rootEpsilon/::sqrt(in.matching.omega);
-            R h=rootEpsilon*max(abs(old),variableScale);
-            if(species){h=min(h,donorMass/R(4));if(col==donor)h=-h;}
-            bool valid=false;R rows[3][B]{};const int start=j>0?j-1:0,end=j+1<c.nodes?j+1:c.nodes-1;
-            for(int attempt=0;attempt<2&&!valid;++attempt){
-                perturbed.row[col]=old+h;
-                if(transfer)perturbed.row[donor]=oldDonor-h;
-                if(!ctx.trialStorageComplete
-                    &&!layerTrialStorageAvailable(in,in.temperature+ctx.temperatureCoordinate.offset(w.y[j],perturbed.row[2]),j))return false;
-                cached.invalidate(j,algebraicSst&&col<2);valid=true;
-                for(int i=start;i<=end;++i)
-                    if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){valid=false;break;}
-                if(!valid){
-                    perturbed.row[col]=old;if(transfer)perturbed.row[donor]=oldDonor;
-
-
-                    h=species?h/R(2):-h;
-                }
-            }
-            const R actualStep=perturbed.row[col]-old;
-            const R donorStep=transfer?oldDonor-perturbed.row[donor]:R(0);
-            perturbed.row[col]=old;if(transfer)perturbed.row[donor]=oldDonor;
-            if(!valid)return false;
-            if(actualStep==0)return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,2418,actualStep,0,col);
-
-
-
-
-            bool zeroSignal=c.enableSst&&col==N+2&&old!=R(0);
-
-
-
-            if(zeroSignal)for(int i=start;i<=end;++i)
-                if(rows[i-start][N+2]!=w.residual[i][N+2])zeroSignal=false;
-            R opposite[3][B]{};R denominator=actualStep;
-            if(zeroSignal){
-
-
-
-                h=::cbrt(std::numeric_limits<R>::epsilon())
-                    *max(abs(old),::sqrt(max(R(1),in.matching.k)));
-                perturbed.row[col]=old+h;const R plusStep=perturbed.row[col]-old;
-                cached.invalidate(j);bool resolved=true;
-                for(int i=start;i<=end;++i)if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,rows[i-start])){resolved=false;break;}
-                perturbed.row[col]=old-h;denominator=plusStep-(perturbed.row[col]-old);
-                cached.invalidate(j);
-                if(resolved)for(int i=start;i<=end;++i)if(!evaluateLayerRow(derivativeInput,c,ctx,cached,w.y,i,opposite[i-start])){resolved=false;break;}
-                perturbed.row[col]=old;
-                if(!resolved)return false;
-            }
-            for(int i=start;i<=end;++i)for(int row=0;row<B;++row){const R forward=(rows[i-start][row]-(zeroSignal?opposite[i-start][row]:w.residual[i][row]))/denominator;
-                R derivative=forward;
-
-
-                R* block=j<i?w.lower[i][row]:(j==i?w.diagonal[i][row]:w.upper[i][row]);
-                if(transfer)derivative+=(donorStep/actualStep)*block[donor];
-                block[col]=derivative;}
-        }
-        return true;
+template<class R,int N,int M,bool AllowSst>
+UGKWP_GAS_HD inline void removeEmptyDonorRoundoff(const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,int i){
+    R scale=1;
+    for(int j=3;j<N+2;++j)scale=max(scale,abs(w.delta[i][j]));
+    const R roundoff=R(16*N)*std::numeric_limits<R>::epsilon()*scale;
+    for(int j=3;j<N+2;++j)
+        if(ctx.fraction(j-3,w.state[i][j])==0&&w.delta[i][j]<0&&-w.delta[i][j]<=roundoff)
+            w.delta[i][j]=0;
 }
-template<class R,int N,int M> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
- const WallModelConfig<R>& c,WallWorkspace<R,N,M>& w){
+
+template<class R,int N,int M,bool AllowSst> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
+ const WallModelConfig<R>& c,const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w){
     constexpr int B=N+4;
 
 
@@ -743,22 +822,20 @@ template<class R,int N,int M> UGKWP_GAS_HD inline bool solveLayerNewtonSystem(
 
 
 
-    for(int i=0;i<c.nodes;++i){R scale=1;for(int j=3;j<N+2;++j)scale=max(scale,abs(w.delta[i][j]));
-        const R roundoff=R(16*N)*std::numeric_limits<R>::epsilon()*scale;
-        for(int j=3;j<N+2;++j)if(w.state[i][j]==0&&w.delta[i][j]<0&&-w.delta[i][j]<=roundoff)w.delta[i][j]=0;}
-
+    for(int i=0;i<c.nodes;++i)removeEmptyDonorRoundoff(ctx,w,i);
     return true;
 }
 
 
 #include "WallLayerNewtonSteps.inc"
 #include "WallLayerNewtonAssembly.inc"
-template<class R,int N,class TableReal> UGKWP_GAS_HD inline bool makeContext(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,LayerContext<R,N>& ctx){
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool makeContext(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,LayerContext<R,N,AllowSst>& ctx){
     if(!wallTangentBasis(in.normal,ctx.tangent))return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10013);
     R relative[3];for(int a=0;a<3;++a)relative[a]=in.matching.velocity[a]-in.velocity[a];
     for(int d=0;d<2;++d){ctx.wallU[d]=dot(in.velocity,ctx.tangent[d]);ctx.edgeU[d]=dot(relative,ctx.tangent[d]);}
     ctx.wallNormal=dot(in.velocity,in.normal);
-    for(int j=0;j<N;++j){ctx.mass+=in.massFlux[j];if(in.matching.massFraction[j]>in.matching.massFraction[ctx.dependent])ctx.dependent=j;}
+    ctx.dependent=wallDependentSpecies(in.matching);
+    for(int j=0;j<N;++j)ctx.mass+=in.massFlux[j];
     for(int j=0,k=0;j<N;++j)if(j!=ctx.dependent)ctx.independent[k++]=j;
     for(int j=0;j<N;++j){ctx.enthalpyJump[j]=speciesEnthalpyBranchJumpAs<R>(j,in.model.thermo);bool available=false;ctx.wallEnthalpy[j]=wallProperty<true>(j,in.temperature,in.model.thermo,&available);if(!available)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,10014);ctx.energyReference+=in.matching.massFraction[j]*ctx.wallEnthalpy[j];}
     R gasR=0,cp=0,wallCp=0,maxD=0,maxWallD=0;
@@ -885,14 +962,14 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
     R wallRho=0,wallMu=0,slope=0;bool wallValid=false;
     if(team.leader()){
         LayerPoint<R,N> wall;wallValid=pointState(in,c,ctx,w.state[0],wall);
-        if(wallValid){wallRho=wall.rho;wallMu=wall.mu;slope=::sqrt(wallRho*coefficients.beta1/(R(6)*wallMu));}
+        if(wallValid){wallRho=wall.rho;wallMu=wall.mu;slope=std::sqrt(wallRho*coefficients.beta1/(R(6)*wallMu));}
     }
     if(!team.broadcast(wallValid))return false;
     slope=team.broadcast(slope);wallMu=team.broadcast(wallMu);
     for(int i=1+team.rank();i<c.nodes;i+=team.size()){const R omega=R(1)/(slope*slope*w.y[i]*w.y[i])+in.matching.omega;
-        w.state[i][Z]=R(1)/::sqrt(omega);}
+        w.state[i][Z]=R(1)/std::sqrt(omega);}
     team.sync();
-    if(team.leader())w.state[c.nodes-1][Z]=R(1)/::sqrt(in.matching.omega);
+    if(team.leader())w.state[c.nodes-1][Z]=R(1)/std::sqrt(in.matching.omega);
     team.sync();
     bool reuseThermo=false;
 
@@ -966,7 +1043,7 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
             faceD[0]=transportConductance(a.mu+a.rho*a.nut,b.mu+b.rho*b.nut);
             faceD[1]=((a.mu+b.mu)+a.rho*sstAlphaK(a.f1,coefficients)*a.nut+b.rho*sstAlphaK(b.f1,coefficients)*b.nut)/R(2);
             if(face==0){const R ell=a.z/slope;
-              const R power=(R(1)+::sqrt(R(1)+R(24)*coefficients.betaStar/coefficients.beta1))/R(2);
+              const R power=(R(1)+std::sqrt(R(1)+R(24)*coefficients.betaStar/coefficients.beta1))/R(2);
               faceD[1]*=dy*nearWallKDerivative(dy/R(2),dy,ell,power,ctx.mass/(R(2)*a.mu));}
             faceD[2]=((a.mu+b.mu)+a.rho*sstAlphaOmega(a.f1,coefficients)*a.nut+b.rho*sstAlphaOmega(b.f1,coefficients)*b.nut)/R(2);
             faceD[2]*=omegaGradientFit(ya,yb);
@@ -979,9 +1056,9 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
             LayerFlux<R,N> first;boundaryValid=base.ready?intervalFlux(in,c,ctx,base[0],base[1],w.y[0],w.y[1],first):intervalFlux(in,c,ctx,w.state[0],w.state[1],w.y[0],w.y[1],first);
             if(boundaryValid){
                 if(ctx.mass>0){R tau2=0;for(int d=0;d<2;++d){const R tau=-first.momentum[d];tau2+=tau*tau;}
-                    const R ut=::sqrt(::sqrt(tau2)/wallRho);boundaryValid=ut>0;
+                    const R ut=std::sqrt(std::sqrt(tau2)/wallRho);boundaryValid=ut>0;
                     if(boundaryValid){const R vp=ctx.mass/(wallRho*ut);
-                        wallZ=::sqrt(wallMu/wallRho/(ut*ut)*vp*(R(1)+R(5)*vp)/R(25));}}
+                        wallZ=std::sqrt(wallMu/wallRho/(ut*ut)*vp*(R(1)+R(5)*vp)/R(25));}}
                 if(boundaryValid){firstZ=wallZ+w.y[1]*slope;firstOmega=R(1)/(firstZ*firstZ);}
             }
         }
@@ -1006,7 +1083,7 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
             const R kScale=max(oldK,max(w.delta[i][K],in.matching.k));
             if(kScale>0)change=max(change,abs(w.delta[i][K]-oldK)/kScale);
             change=max(change,abs(w.delta[i][Z]-oldOmega)/oldOmega);
-            w.state[i][K]=::sqrt(relaxWallSeed(oldK,w.delta[i][K],c.numerics.seedRelaxation));w.state[i][Z]=R(1)/::sqrt(relaxWallSeed(oldOmega,w.delta[i][Z],c.numerics.seedRelaxation));
+            w.state[i][K]=std::sqrt(relaxWallSeed(oldK,w.delta[i][K],c.numerics.seedRelaxation));w.state[i][Z]=R(1)/std::sqrt(relaxWallSeed(oldOmega,w.delta[i][Z],c.numerics.seedRelaxation));
             if(!gasFinite(w.state[i][K])||!gasFinite(w.state[i][Z])){updated=false;break;}}
         if(updated){w.state[0][Z]=wallZ;if(c.nodes>2)w.state[1][Z]=firstZ;}
         }
@@ -1019,19 +1096,25 @@ template<class R,int N,int M,class TableReal,class Team=SerialWallTeam> UGKWP_GA
     return true;
 }
 
-template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool publishLayer(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
- const LayerContext<R,N>& ctx,WallWorkspace<R,N,M>& w,int iterations,R norm,WallOutput<R,N>& output,const bool terminalProfile=false){
+template<class R,int N,int M,class TableReal,bool AllowSst> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEAF bool publishLayer(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,
+ const LayerContext<R,N,AllowSst>& ctx,WallWorkspace<R,N,M>& w,int iterations,R norm,WallOutput<R,N>& output,const bool terminalProfile=false,const bool reuseIntervals=false,
+ const bool hasIntegratedFluxes=false){
     WallOutput<R,N> out;LayerPoint<R,N> wall;if(!pointState(in,c,ctx,w.state[0],wall,terminalProfile))return false;
     auto traceInput=in;if(in.adiabatic)traceInput.temperature=wall.T;
+    if(in.suctionReference)wallSuctionFluxes(in,ctx,wall.Y,traceInput.massFlux);
     if(!trace(traceInput,wall.Y,out,terminalProfile))return false;
     LayerFlux<R,N> first,last;
-    const R wallEnergy=wallTransportEnergy(in,ctx,wall);
+    const R wallEnergy=wallTransportEnergy(in.suctionCapacity?traceInput:in,ctx,wall);
     R resistance=0,advectiveIntegral=0,viscousIntegral=0;bool heatAuditAvailable=true;
     for(int i=0;i+1<c.nodes;++i){LayerFlux<R,N> f;
-        if(!intervalFlux(in,c,ctx,w.state[i],w.state[i+1],w.y[i],w.y[i+1],f,terminalProfile))return false;
+        if(reuseIntervals){
+            const auto& cached=w.upper[i];
+            loadIntervalFlux(cached,f);
+            f.conductivity=cached[2][1];f.advectiveEnergy=cached[2][2];f.stressWork=cached[2][3];
+        }else if(!intervalFlux(in,c,ctx,w.state[i],w.state[i+1],w.y[i],w.y[i+1],f,terminalProfile))return false;
         if(i==0)first=f;
         if(i+2==c.nodes)last=f;
-        if(c.enableSst&&in.volumeSstClosure){
+        if(ctx.useSst(c)&&in.volumeSstClosure){
             const R za=w.state[i][N+3],zb=w.state[i+1][N+3];
             const R omegaA=za>0?R(1)/(za*za):R(0),omegaB=zb>0?R(1)/(zb*zb):R(0);
             out.kFluxHeight[i+1]=(w.y[i]+w.y[i+1])/R(2);
@@ -1053,9 +1136,15 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
     out.heatBalanceResidual=out.heatConduction+out.heatViscous+out.heatTransport-out.conductiveHeatFlux;
 
 
-    for(int i=0;i<c.nodes;++i){LayerPoint<R,N> p;
-
-
+    WallPair<R> reaction[N]{};
+    if(hasIntegratedFluxes){
+        for(int j=0;j<N;++j){
+            reaction[j].high=w.residual[0][j];
+            out.matchingSpeciesFlux[j]=w.residual[1][j];
+        }
+    }else if(!in.integrateOwnerKSource&&in.model.mode!=GasMode::MixtureChemistry){
+        for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=last.species[j]+R(0);
+    }else for(int i=0;i<c.nodes;++i){LayerPoint<R,N> p;
         if(in.integrateOwnerKSource){
             if(!evaluatePoint(in,c,ctx,w.state,w.y,i,p,terminalProfile))return false;
         }else if(!pointState(in,c,ctx,w.state[i],p,terminalProfile,w.y[i])||!pointReaction(in,p,terminalProfile))return false;
@@ -1063,16 +1152,19 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
             w.seed[i][1]=i>0?p.rho*in.model.sstCoefficients.betaStar*p.k*p.omega:R(0);
             w.seed[i][2]=p.rho*p.k;}
         const R width=i==0?w.y[1]/R(2):(i==c.nodes-1?(w.y[i]-w.y[i-1])/R(2):(w.y[i+1]-w.y[i-1])/R(2));
-        for(int j=0;j<N;++j)out.reactionIntegral[j]+=width*p.source[j];
-        if(i==c.nodes-1)for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=last.species[j]+width*p.source[j];}
-    for(int j=0;j<N;++j){out.speciesBalanceResidual[j]=out.matchingSpeciesFlux[j]-in.massFlux[j]-out.reactionIntegral[j];
+        if(in.model.mode==GasMode::MixtureChemistry)
+            for(int j=0;j<N;++j)reaction[j].addProduct(width,p.source[j]);
+        if(i==c.nodes-1)for(int j=0;j<N;++j)out.matchingSpeciesFlux[j]=std::fma(width,p.source[j],last.species[j]);}
+    for(int j=0;j<N;++j){
+        out.reactionIntegral[j]=reaction[j].high;
+        out.speciesBalanceResidual[j]=out.matchingSpeciesFlux[j]-out.wallSpeciesFlux[j]-out.reactionIntegral[j];
         out.chemistryMismatch[j]=in.coarseReactionIntegral?out.reactionIntegral[j]-in.coarseReactionIntegral[j]:std::numeric_limits<R>::quiet_NaN();}
     out.chemistryMismatchAvailable=in.coarseReactionIntegral!=nullptr;
     out.wallKFlux=first.k;
-    if(c.enableSst){const auto& q=in.quadrature;
-        const R slope=::sqrt(wall.rho*in.model.sstCoefficients.beta1/(R(6)*wall.mu));
+    if(ctx.useSst(c)){const auto& q=in.quadrature;
+        const R slope=std::sqrt(wall.rho*in.model.sstCoefficients.beta1/(R(6)*wall.mu));
         const R ell=w.state[0][N+3]/slope;
-        const R power=(R(1)+::sqrt(R(1)+R(24)*in.model.sstCoefficients.betaStar/in.model.sstCoefficients.beta1))/R(2);
+        const R power=(R(1)+std::sqrt(R(1)+R(24)*in.model.sstCoefficients.betaStar/in.model.sstCoefficients.beta1))/R(2);
         const R advection=ctx.mass/(R(2)*wall.mu),firstK=w.state[1][N+2]*w.state[1][N+2];
         out.wallKFlux=-wall.mu*firstK*nearWallKDerivativeAtWall(w.y[1],ell,power,advection);
         const R matchingHalf=(w.y[c.nodes-1]-w.y[c.nodes-2])/R(2);
@@ -1125,7 +1217,7 @@ template<class R,int N,int M,class TableReal> UGKWP_GAS_HD UGKWP_WALL_DEVICE_LEA
                 out.ownerKDestruction+=weight*((R(1)-fraction)*w.seed[l][1]+fraction*w.seed[l+1][1]);
                 out.ownerKContent+=weight*((R(1)-fraction)*w.seed[l][2]+fraction*w.seed[l+1][2]);continue;}
             R state[N+4];for(int j=0;j<N+4;++j)state[j]=w.state[l][j]+fraction*(w.state[l+1][j]-w.state[l][j]);
-            if(l==0)state[N+2]=::sqrt(firstK*nearWallKShape(y,w.y[1],ell,power,advection));
+            if(l==0)state[N+2]=std::sqrt(firstK*nearWallKShape(y,w.y[1],ell,power,advection));
             LayerPoint<R,N> p,a,b;if(!pointState(in,c,ctx,state,p,terminalProfile)||!pointState(in,c,ctx,w.state[l],a,terminalProfile)||!pointState(in,c,ctx,w.state[l+1],b,terminalProfile))return false;
             if(l==0){const R dy=w.y[1];
                 const R dk=firstK*nearWallKDerivative(y,dy,ell,power,advection);

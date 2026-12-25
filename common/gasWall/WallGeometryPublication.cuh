@@ -23,21 +23,4 @@ __global__ void publishCellAverageWallGeometryKernel(int count,const WallMatchin
     next.diagnostics=diagnostics;
     input[row]=next;matchingCells[row]=g.donor;matchingWeights[row]=R(1);
 }
-
-
-template<class T> __device__ void clearWallGeometryValue(T* value){
-    if(value){auto* bytes=reinterpret_cast<unsigned char*>(value);
-        for(unsigned int k=0;k<sizeof(T);++k)bytes[k]=0;}
-}
-template<class State>
-__global__ void resetWallGeometryFramesKernel(State* state,const WallMatchingStatus* status){
-    if(!ugkp::diagnostics::blockMayProceed(state->diagnostics))return;
-    const int count=state->gasBoundaryLayer.count,row=blockIdx.x*blockDim.x+threadIdx.x;
-    if(row>=count||status->invalidFace>=0||status->firstInvalidRow<count)return;
-    auto& wall=state->gasBoundaryLayer;auto& layer=state->gasBoundaryLayerModel;
-    if(layer.acceptedFrame)clearWallGeometryValue(layer.acceptedFrame+row);
-    if(layer.candidateFrame)clearWallGeometryValue(layer.candidateFrame+row);
-    clearWallGeometryValue(wall.exchange+row);clearWallGeometryValue(wall.status+row);
-    clearWallGeometryValue(layer.status+row);
-}
 }}

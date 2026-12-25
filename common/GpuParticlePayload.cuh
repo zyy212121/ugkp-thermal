@@ -10,7 +10,7 @@ __global__ void gatherCellLocalParticlePayloadKernel(DeviceState* sp)
          dst < count; dst += gridDim.x*blockDim.x)
     {
         const int i = UseSurvivorDirectory
-            ? s.sortedParticleIndex[dst] : s.compactPStatus[dst];
+            ? s.sortedParticleIndex[dst] : ugkp::particleSlotScratch(s)[dst];
         if (i < 0)
         {
             asm("trap;");

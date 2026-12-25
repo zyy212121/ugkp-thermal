@@ -3,25 +3,19 @@
 #include "GpuCollisionCentralReduction.cuh"
 #include "CsrPersistentQueue.cuh"
 #include "CsrTaskParticle.cuh"
-__device__ int collisionDirectoryCount(const DeviceState& s,int c,int directory)
-{
-    if(!directory)return s.cellParticleOffset[c+1]-s.cellParticleOffset[c];
-    const int base=s.preBaseCellOffset[c+1]-s.preBaseCellOffset[c];
-    return base+(directory==2?0:s.cellParticleOffset[c+1]-s.cellParticleOffset[c]);
-}
 __device__ int collisionDirectoryParticle(const DeviceState& s,int c,int pos,int directory)
 {
-    if(!directory)return s.sortedParticleIndex[s.cellParticleOffset[c]+pos];
-    const int base=s.preBaseCellOffset[c],count=s.preBaseCellOffset[c+1]-base;
-    return pos<count?ugkp::particleBaseSlot(s,base+pos):s.sortedParticleIndex[s.cellParticleOffset[c]+pos-count];
+    return directory ? ugkp::particleSplitSlot(s, c, pos) : ugkp::particleCellSlot(s, c, pos);
 }
-template<bool SelectedPool>
+template<bool SelectedPool,bool IndexedActive=false>
 __device__ __forceinline__ void mergeCollisionCentralParticle(DeviceState& s,int c,int i,GpuReal (&q)[SelectedPool?6:5])
 {
     constexpr int components = SelectedPool ? 6 : 5;
-    if(i<0||i>=s.particleCapacity||s.pCellId[i]!=c
-       ||(SelectedPool?s.pStatus[i]!=2:s.pStatus[i]==0))return;
-    const GpuReal m=clampMin(finiteOr(s.pm[i],0.0f),0.0f);
+    static_assert(!SelectedPool || !IndexedActive);
+    if (i<0 || i>=s.particleCapacity) return;
+    if constexpr (!IndexedActive)
+        if (s.pCellId[i]!=c || (SelectedPool?s.pStatus[i]!=2:s.pStatus[i]==0)) return;
+    const GpuReal m=clampMin(finiteOr(ugkp::particleMass(s,i),0.0f),0.0f);
     const GpuReal ux=finiteOr(s.pux[i],0.0f),uy=finiteOr(s.puy[i],0.0f),uz=finiteOr(s.puz[i],0.0f);
     const GpuReal theta=GPU_POOL_PARTICLE_THETA(s,i);
     GpuReal one[components] = {m, ux, uy, uz, 1.5f*m*theta};
@@ -37,7 +31,7 @@ __global__ void reduceCollisionCellCentralKernel(DeviceState* sp,int directory)
     DeviceState& s=*sp;const int c=blockIdx.x;
     constexpr int components = SelectedPool ? 6 : 5;
     GpuReal q[components] = {};
-    const int count=collisionDirectoryCount(s,c,directory);
+    const int count=ugkp::particleDirectoryCount(s,c,directory);
     for(int pos=threadIdx.x;pos<count;pos+=blockDim.x)
         mergeCollisionCentralParticle<SelectedPool>(s,c,collisionDirectoryParticle(s,c,pos,directory),q);
     extern __shared__ GpuReal scratch[];
@@ -54,7 +48,7 @@ struct CollisionCentralPolicy
     static constexpr bool skipEmpty = false;
     __device__ void visit(DeviceState& s,int c,int i,GpuReal (&q)[5]) const
     {
-        mergeCollisionCentralParticle<false>(s,c,i,q);
+        mergeCollisionCentralParticle<false,true>(s,c,i,q);
     }
     __device__ void publish(DeviceState& s,int c,const GpuReal (&q)[5]) const
     {
@@ -69,22 +63,20 @@ struct CsrCollisionMomentTask
     __device__ bool prepare(DeviceState& s,int task)
     {
         *current=s.csrReductionTasks[task];
-#if GPU_OPERATOR_THERMAL
         if (sizeof(GpuReal)==sizeof(float) && policy.skipEmpty)
         {
             if (s.csrCellTaskCount[current->cell] == 1)
                 return s.poolThermalCount[current->cell] != 0;
             return collisionCountFromWord(s.csrCollisionPartials[8u*size_t(task)+5]) != 0;
         }
-#endif
         return true;
     }
     __device__ void execute(DeviceState& s,int task)
     {
         const auto d=*current;GpuReal q[5]={};
-        for(int pos=d.begin+threadIdx.x;pos<d.end;pos+=blockDim.x)
+        for(int pos=d.range.begin+threadIdx.x;pos<d.range.end;pos+=blockDim.x)
             policy.visit(s,d.cell,csrTaskParticle(s,d,pos),q);
-        blockReduceCollisionMoments<5>(q,scratch,d.end-d.begin);
+        blockReduceCollisionMoments<5>(q,scratch,d.range.end-d.range.begin);
         if(!threadIdx.x)
         {
             if(s.csrCellTaskCount[d.cell]==1)policy.publish(s,d.cell,q);
@@ -98,10 +90,8 @@ struct CsrCollisionMomentFold
     GpuReal* scratch;Policy policy;
     __device__ bool prepare(DeviceState& s,int index)
     {
-#if GPU_OPERATOR_THERMAL
         if (sizeof(GpuReal)==sizeof(float) && policy.skipEmpty)
             return s.poolThermalCount[s.csrMultiTaskCellList[index]] != 0;
-#endif
         return true;
     }
     __device__ void execute(DeviceState& s,int index)
@@ -134,19 +124,17 @@ __global__ void foldCollisionMomentTasksKernel(DeviceState* sp,Policy policy)
         if(s.csrCellTaskCount[c]==0)policy.publish(s,c,empty);
     extern __shared__ GpuReal scratch[];
     CsrCollisionMomentFold<Policy> operation{scratch,policy};
-    runCsrPersistentQueue(s,*s.csrHeavyCellCount,operation);
+    runCsrCellFolds(s,operation);
 }
 template<class Policy>
 cudaError_t launchCollisionMomentTasks(DeviceState* s,int block,Policy policy,cudaStream_t stream)
 {
     const size_t sharedBytes=5u*size_t((block+31)/32)*sizeof(GpuReal);
-    const int foldGrid=s->multiprocessorCount<s->nCells?s->multiprocessorCount:s->nCells;
+    const int foldGrid = csrCellFoldGrid(*s);
     cudaError_t error=resetCsrPersistentQueue(s,stream);
     if(error!=cudaSuccess)return error;
     reduceCollisionMomentTasksKernel<<<s->csrHeavyWorkerGrid,block,sharedBytes,stream>>>(s->deviceState,policy);
     error=cudaGetLastError();
-    if(error!=cudaSuccess)return error;
-    error=resetCsrPersistentQueue(s,stream);
     if(error!=cudaSuccess)return error;
     foldCollisionMomentTasksKernel<<<foldGrid,block,sharedBytes,stream>>>(s->deviceState,policy);
     return cudaGetLastError();

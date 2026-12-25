@@ -10,6 +10,7 @@ class GasWindowHostStates {
     std::unique_ptr<HostState> trial_;
 public:
     HostState accepted;
+    bool residentParticles=false;
 
     const HostState& trial() const { return trial_ ? *trial_ : accepted; }
 
@@ -22,7 +23,18 @@ public:
     }
 
     HostState& editTrial() {
-        if (!trial_) trial_ = std::make_unique<HostState>(accepted);
+        if (!trial_) {
+            if (!residentParticles) trial_ = std::make_unique<HostState>(accepted);
+            else {
+                auto state = std::make_unique<HostState>();
+                static_cast<HostFieldState&>(*state) = accepted;
+                state->gasMesh = accepted.gasMesh;
+                state->solidMesh = accepted.solidMesh;
+                state->gasStages = accepted.gasStages;
+                state->solidStages = accepted.solidStages;
+                trial_ = std::move(state);
+            }
+        }
         return *trial_;
     }
 

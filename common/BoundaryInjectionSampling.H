@@ -1,6 +1,6 @@
 #pragma once
 #include <cmath>
-#include <cstring>
+#include "ParticleSampling.H"
 #include "gpu/PolyhedralGeometryMath.H"
 
 #ifdef __CUDACC__
@@ -15,9 +15,11 @@ struct BoundaryInjectionTriangle {
     double a[3], ab[3], ac[3], cumulativeArea;
 };
 
-
-
-
+UGKP_INJECTION_HD inline ugkp::gpu::geometry::Point injectionAnchor(
+    ugkp::gpu::geometry::Point face,ugkp::gpu::geometry::Point owner)
+{
+    return face+(owner-face)*1.e-6;
+}
 
 UGKP_INJECTION_HD inline ugkp::gpu::geometry::Point injectionPlanePoint(
     ugkp::gpu::geometry::Point point,ugkp::gpu::geometry::Point centre,
@@ -98,30 +100,54 @@ UGKP_INJECTION_HD inline int buildBoundaryInjectionTriangles(
     return count;
 }
 
-UGKP_INJECTION_HD inline unsigned long long injectionMix(unsigned long long x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30))*0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27))*0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
+constexpr int exactFloatParcelCount=1<<24;
+
+template<class R>
+struct InjectionBatch
+{
+    int count;
+    R remaining;
+};
+
+template<class R>
+UGKP_INJECTION_HD inline R injectionRemainder(R available,R parcel,int count)
+{
+    if constexpr(sizeof(R)==sizeof(float))
+        if(count<=exactFloatParcelCount)return ::fmaf(-float(count),parcel,available);
+    return R(::fma(-double(count),double(parcel),double(available)));
 }
 
-
+template<class R>
+UGKP_INJECTION_HD inline InjectionBatch<R> injectionBatch(R available,R parcel,int capacity)
+{
+    if(available<parcel || capacity<=0)return {0,available};
+    const R single=available-parcel;
+    if(single<parcel || capacity==1)return {1,single};
+    const R quotient=available/parcel;
+    int n;
+    if constexpr(sizeof(R)==sizeof(float))
+    {
+        if(quotient>=R(exactFloatParcelCount))
+        {
+            const double precise=double(available)/double(parcel);
+            n=precise>=capacity ? capacity : int(precise);
+        }
+        else n=int(quotient)<capacity ? int(quotient) : capacity;
+    }
+    else n=quotient>=capacity ? capacity : int(quotient);
+    R left=injectionRemainder(available,parcel,n);
+    if(left<0)left=injectionRemainder(available,parcel,--n);
+    return {n,left};
+}
 
 UGKP_INJECTION_HD inline unsigned long long injectionPositionSeed
-(unsigned long long seed, int face, double time, int ordinal) {
-    unsigned long long bits;
-#ifdef __CUDA_ARCH__
-    bits = static_cast<unsigned long long>(__double_as_longlong(time));
-#else
-    std::memcpy(&bits, &time, sizeof(bits));
-#endif
-    return injectionMix(seed ^ injectionMix(static_cast<unsigned long long>(face))
-        ^ injectionMix(bits) ^ injectionMix(static_cast<unsigned long long>(ordinal)
-        + 0xd1b54a32d192ed03ULL));
+(unsigned long long seed, unsigned long long identity)
+{
+    return particleSequenceMix(seed ^ (identity + 0xa54ff53a5f1d36f1ULL));
 }
 
 UGKP_INJECTION_HD inline double injectionUniform(unsigned long long& rng) {
-    rng = injectionMix(rng);
+    rng = particleSequenceMix(rng);
     return (static_cast<double>(rng >> 12) + 0.5)*2.2204460492503130808472633361816e-16;
 }
 

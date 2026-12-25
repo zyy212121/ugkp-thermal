@@ -31,16 +31,13 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceLog1pMinusX
     const GpuReal x
 ) noexcept
 {
-    if (::fabs(x) >= GPU_R(1.0e-4))
+    if (std::fabs(x) < (sizeof(GpuReal)==4 ? GPU_R(.25) : GPU_R(.015625)))
     {
-        return ::log1p(x) - x;
+        const GpuReal z=x/(GPU_R(2)+x), z2=z*z;
+        return z*(GPU_R(2)*z2*(GPU_R(1./3)+z2*(GPU_R(.2)
+             + z2*(GPU_R(1./7)+z2*GPU_R(1./9))))-x);
     }
-    const GpuReal x2 = x*x;
-    const GpuReal x3 = x2*x;
-    const GpuReal x4 = x3*x;
-    const GpuReal x5 = x4*x;
-    const GpuReal x6 = x5*x;
-    return -GPU_R(0.5)*x2 + x3/GPU_R(3.0) - GPU_R(0.25)*x4 + GPU_R(0.2)*x5 - x6/GPU_R(6.0);
+    return std::log1p(x)-x;
 }
 
 GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceResistanceTimeIntegral
@@ -59,20 +56,20 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceResistanceTimeIntegral
     }
     if (!wallTransientResistance)
     {
-        return deltaAge/baseResistanceM2KW;
+        return GpuReal(deltaAge)/baseResistanceM2KW;
     }
-    const GpuReal c = ::sqrt(wallInterfacePi)/wallEffusivityWsHalfM2K;
-    const GpuTime root0 = ::sqrt(age0S);
-    const GpuTime root1 = ::sqrt(age1S);
-    const GpuTime rootDifference = root1 - root0;
+    const GpuReal c = std::sqrt(wallInterfacePi)/wallEffusivityWsHalfM2K;
+    const GpuTime root0 = std::sqrt(age0S);
+    const GpuTime root1 = std::sqrt(age1S);
+    const GpuTime rootDifference = deltaAge/(root1+root0);
 
     if (baseResistanceM2KW == GPU_R(0.0))
     {
-        const GpuReal integral = GPU_R(2.0)*rootDifference/c;
+        const GpuReal integral = GPU_R(2.0)*GpuReal(rootDifference)/c;
         return integral;
     }
-    const GpuReal x0 = c*root0;
-    const GpuReal dx = c*rootDifference;
+    const GpuReal x0 = c*GpuReal(root0);
+    const GpuReal dx = c*GpuReal(rootDifference);
     const GpuReal denominator0 = baseResistanceM2KW + x0;
     const GpuReal ratioIncrement = dx/denominator0;
     const GpuReal bracket =
@@ -85,7 +82,7 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceResistanceTimeIntegral
 GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceConductanceTimeIntegral
 (
     const GpuReal areaM2,
-    const GpuReal efficiency,
+    const GpuReal contactAreaScale,
     const GpuTime age0S,
     const GpuTime age1S,
     const GpuReal interfaceResistanceM2KW,
@@ -107,7 +104,7 @@ GPU_WALL_INTERFACE_HD inline GpuReal wallInterfaceConductanceTimeIntegral
         wallTransientResistance
     );
     const GpuReal conductanceIntegral =
-        efficiency*areaM2*resistanceIntegral;
+        contactAreaScale*areaM2*resistanceIntegral;
     return conductanceIntegral;
 }
 

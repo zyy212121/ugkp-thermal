@@ -3,6 +3,7 @@
 #ifndef CHMT_CONFIGURATION_COUPLINGINPUT_H
 #define CHMT_CONFIGURATION_COUPLINGINPUT_H
 #include "configuration/MultirateIO.H"
+#include "core/InitialParticleSampling.H"
 #include "configuration/SharedPhasePhysics.H"
 #include "configuration/SharedInputLayout.H"
 #include "configuration/SolverControls.H"
@@ -59,17 +60,9 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     gasProperties.Foam::dictionary::write(expanded,false);
     candidate.gasModel=ugkwp::parseGasModelProperties(expanded.str());
     ugkp::solverControls::reportGasSolverControls(candidate.gasModel,time,gasRegion);
-    if(candidate.gasModel.mode!=ugkwp::GasMode::MixtureFrozen)
-        throw std::runtime_error("CHMT requires frozen multicomponent gas; volumetric chemistry and single-component modes are not application capabilities. Surface reactions and pyrolysis remain available.");
+    if(candidate.gasModel.mode==ugkwp::GasMode::SingleLegacy)
+        throw std::runtime_error("CHMT requires named species. Use mixtureFrozen (also for N=1) or mixtureChemistry.");
 
-    if(candidate.gasModel.mode==ugkwp::GasMode::SingleLegacy){
-        Foam::IOdictionary metadata(Foam::IOobject("materialGasProperties",time.constant(),time,
-            Foam::IOobject::MUST_READ,Foam::IOobject::NO_WRITE));
-        Foam::OStringStream canonical;canonical.precision(std::numeric_limits<double>::max_digits10);
-        metadata.Foam::dictionary::write(canonical,false);
-        candidate.gasModel=ugkwp::parseGasModelProperties(canonical.str());
-            candidate.gasModel.mode=ugkwp::GasMode::SingleLegacy;
-    }
     candidate.model=readModel(d,candidate.gasModel);
     readSolidMechanics(d,*candidate.solidMesh,candidate.model);
     Foam::uniformDimensionedVectorField gravityField
@@ -144,7 +137,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     if(candidate.gasModel.mode==ugkwp::GasMode::MixtureChemistry){
         const auto mechanism=ugkwp::resolveGasMechanismPath(candidate.gasModel,std::string(time.path()/time.constant()));
         candidate.gasMechanism=ugkwp::readGasMechanismProperties<Ns>(mechanism,
-            candidate.gasModel.thermoView<Ns>(),candidate.gasModel.phase);
+            candidate.gasModel.thermoView<Ns>(),candidate.gasModel.phase,candidate.gasModel.speciesNames);
         candidate.model.physics.gasMechanismFingerprint=candidate.gasMechanism.mechanismHash;
         candidate.model.gasMechanismSourceSha256=candidate.gasMechanism.sourceSha256;
     }
@@ -157,6 +150,20 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         Foam::IOobject::READ_IF_PRESENT,Foam::IOobject::NO_WRITE),*candidate.gasMesh,
         Foam::dimensionedScalar("epsilonS",Foam::dimless,0));
     importGasFields(*candidate.gasMesh,candidate.model,state);
+    const auto* prescribed=solidProperties.subDictPtr("boundaries");
+    for(const auto& patch:candidate.gasMesh->boundaryMesh()){
+        if(prescribed&&prescribed->found(patch.name()))continue;
+        for(int i=0;i<patch.size();++i){
+            const int face=patch.start()+i;
+            auto& kind=state.gasMesh.boundaryKind[face];
+            const auto& bc=state.gasMesh.gasBoundary->faces[face];
+            if(kind!=BoundaryKind::Slip||bc.geometry!=int(ugkp::boundary::Geometry::Standard))continue;
+            const bool suppliesState=bc.rhoMode||bc.tMode||bc.pMode==int(ugkp::boundary::Scalar::Total)
+                ||bc.uMode==int(ugkp::boundary::Velocity::Fixed)||bc.uMode==int(ugkp::boundary::Velocity::CharacteristicTotal)
+                ||bc.solidMode==1;
+            kind=suppliesState?BoundaryKind::Inlet:BoundaryKind::Outlet;
+        }
+    }
     importSolidFields(*candidate.solidMesh,candidate.model,state);
     state.surface=importSurface(*candidate.solidMesh,state.solidMesh,surface,solidPatchIds);
     initializeDryInterfaceAux(state);
@@ -176,6 +183,8 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         state.particleSourceFaces=config.faces;state.particleSourceResidualMass.assign(config.faces.size(),0);
     }
     importParticles(particlePhysics,candidate.model,state);
+    if(candidate.model.physics.enableParticles)
+        initializeParticleSampling(state,particlePlan.dynamics.dispersion);
     std::string error;
     require(validateCoupledInput(candidate.model,state,error),error);
     require(validateRuntimeState(candidate.model,state,error),error);

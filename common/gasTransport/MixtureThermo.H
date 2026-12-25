@@ -2,6 +2,7 @@
 #define UGKWP_MIXTURE_THERMO_H
 
 #include "GasModel.H"
+#include "SpeciesBalance.H"
 #include <cmath>
 #include <limits>
 
@@ -19,35 +20,35 @@ UGKWP_GAS_HD inline bool gasFinite(const Real x) noexcept
 
 
 
-template<class Real,int Ns>
+template<class Real,int Ns,class Partial=Real>
 UGKWP_GAS_HD inline bool mixtureMassFractionsFromDensities(
-    const Real* partial,Real density,Real closureTolerance,Real* fractions,
-    ugkp::diagnostics::DeviceContext* diagnostics=nullptr) noexcept
+    const Partial* partial,Real density,Real closureTolerance,Real* fractions,
+    ugkp::diagnostics::DeviceContext* diagnostics=nullptr,int stride=1) noexcept
 {
     using namespace ugkp::diagnostics;
-    if(!partial || !fractions) return false;
-    if(!gasFinite(density) || density==Real(0)) {
-        if(diagnostics)recordFatal(diagnostics,makeRecord(!gasFinite(density)?Code::NonFinite:Code::ZeroDenominator,2301,0,0,EntityKind::None,-1,-1,density,0,0,Quantity::Density));
+    if(!partial||!fractions||stride<=0||!gasFinite(closureTolerance)||closureTolerance<Real(0))return false;
+    if(!gasFinite(density)||density<=Real(0)){
+        if(diagnostics)recordFatal(diagnostics,makeRecord(!gasFinite(density)?Code::NonFinite:Code::InvalidPhysicalState,
+            2301,0,0,EntityKind::None,-1,-1,density,0,0,Quantity::Density));
         return false;
     }
-    Real total=0;
+    Real y[Ns],total=0;
     for(int k=0;k<Ns;++k){
-        const Real value=partial[k]/density;
-        if(!gasFinite(value)) {
-            if(diagnostics)recordFatal(diagnostics,makeRecord(Code::NonFinite,10000,0,0,EntityKind::Species,k,k,value,0,0,Quantity::MassFraction));
+        y[k]=Real(partial[k*stride])/density;
+        if(!gasFinite(y[k])||y[k]<Real(0)){
+            if(diagnostics)recordFatal(diagnostics,makeRecord(!gasFinite(y[k])?Code::NonFinite:Code::InvalidPhysicalState,
+                10000,0,0,EntityKind::Species,k,k,y[k],0,0,Quantity::MassFraction));
             return false;
         }
-        total+=value;
-        if(!gasFinite(total)) {
-            recordWarning(diagnostics,makeRecord(Code::ConservationResidual,10001,0,0,EntityKind::Species,k,k,total,1,total,Quantity::Conservation));
-
-        }
-        const Real clipped=value<Real(0)?Real(0):(value>Real(1)?Real(1):value);
-        if(clipped!=value)recordWarning(diagnostics,makeRecord(Code::FiniteYClip,10002,0,0,EntityKind::Species,k,k,value,0,clipped,Quantity::MassFraction));
-        fractions[k]=clipped;
+        total+=y[k];
     }
-    if(!gasFinite(total) || ::fabs(total-Real(1))>closureTolerance)
-        recordWarning(diagnostics,makeRecord(Code::ConservationResidual,10003,0,0,EntityKind::None,-1,-1,total,1,total,Quantity::Conservation));
+    if(!gasFinite(total)||std::fabs(total-Real(1))>closureTolerance
+        ||closeSpeciesTotal(y,largestSpecies(y),Real(1))<Real(0)){
+        if(diagnostics)recordFatal(diagnostics,makeRecord(Code::InvalidPhysicalState,10003,0,0,
+            EntityKind::None,-1,-1,total,1,total,Quantity::Conservation));
+        return false;
+    }
+    for(int k=0;k<Ns;++k)fractions[k]=y[k];
     return true;
 }
 
@@ -117,10 +118,10 @@ UGKWP_GAS_HD inline ThermoStatus evaluateSpecies
     const auto& data=view.species[species];
     if(CompleteEntropy && data.model==SpeciesThermoModel::LinearCp && !data.hasEntropyReference)
         return failure(view.diagnostics,ThermoStatus::InvalidModel,Code::MissingOperator,species,0);
-    if(!gasFinite(data.molarMass) || data.molarMass==Real(0))
-        return failure(view.diagnostics,ThermoStatus::InvalidModel,!gasFinite(data.molarMass)?Code::NonFinite:Code::ZeroDenominator,species,data.molarMass,Quantity::Denominator);
-    const Real R=universalGasConstant<Real>()/data.molarMass;
-    const int segment=data.model==SpeciesThermoModel::NASA7 && temperature>data.midTemperature?7:0;
+    if(!gasFinite(Real(data.molarMass)) || Real(data.molarMass)==Real(0))
+        return failure(view.diagnostics,ThermoStatus::InvalidModel,!gasFinite(Real(data.molarMass))?Code::NonFinite:Code::ZeroDenominator,species,Real(data.molarMass),Quantity::Denominator);
+    const Real R=universalGasConstant<Real>()/Real(data.molarMass);
+    const int segment=data.model==SpeciesThermoModel::NASA7 && temperature>Real(data.midTemperature)?7:0;
     const int available=view.coefficientCount-data.coefficientOffset-segment;
     const int required=data.model==SpeciesThermoModel::LinearCp?2:5;
     if(available<required || (CompleteEnthalpy && available<(required+1)) || (CompleteEntropy && data.model==SpeciesThermoModel::NASA7 && available<7))
@@ -128,21 +129,21 @@ UGKWP_GAS_HD inline ThermoStatus evaluateSpecies
     const TableReal* c=view.coefficients+data.coefficientOffset+segment;
     SpeciesValues<Real> local;
     if(data.model==SpeciesThermoModel::LinearCp) {
-        local.cp=c[0]+c[1]*temperature;
-        local.h=available>=3?c[2]+temperature*(c[0]+Real(.5)*c[1]*temperature):invalidValue<Real>();
+        local.cp=Real(c[0])+Real(c[1])*temperature;
+        local.h=available>=3?Real(c[2])+temperature*(Real(c[0])+Real(.5)*Real(c[1])*temperature):invalidValue<Real>();
         local.entropy=invalidValue<Real>();
         if(data.hasEntropyReference) {
-            if(temperature==Real(0) || data.referenceTemperature<=Real(0)) {
+            if(temperature==Real(0) || Real(data.referenceTemperature)<=Real(0)) {
                 if(CompleteEntropy)
                     return failure(view.diagnostics,ThermoStatus::NonFiniteInput,Code::ZeroDenominator,species,temperature,Quantity::Temperature);
             } else {
-                local.entropy=data.referenceEntropy+c[0]*::log(temperature/data.referenceTemperature)+c[1]*(temperature-data.referenceTemperature);
+                local.entropy=Real(data.referenceEntropy)+Real(c[0])*std::log(temperature/Real(data.referenceTemperature))+Real(c[1])*(temperature-Real(data.referenceTemperature));
             }
         }
     } else {
-        local.cp=R*(c[0]+temperature*(c[1]+temperature*(c[2]+temperature*(c[3]+temperature*c[4]))));
-        local.h=available>=6?R*(c[5]+temperature*(c[0]+temperature*(c[1]/Real(2)+temperature*(c[2]/Real(3)+temperature*(c[3]/Real(4)+temperature*c[4]/Real(5)))))):invalidValue<Real>();
-        local.entropy=available>=7 && temperature>Real(0)?R*(c[0]*::log(temperature)+c[6]+temperature*(c[1]+temperature*(c[2]/Real(2)+temperature*(c[3]/Real(3)+temperature*c[4]/Real(4))))):invalidValue<Real>();
+        local.cp=R*(Real(c[0])+temperature*(Real(c[1])+temperature*(Real(c[2])+temperature*(Real(c[3])+temperature*Real(c[4])))));
+        local.h=available>=6?R*(Real(c[5])+temperature*(Real(c[0])+temperature*(Real(c[1])/Real(2)+temperature*(Real(c[2])/Real(3)+temperature*(Real(c[3])/Real(4)+temperature*Real(c[4])/Real(5)))))):invalidValue<Real>();
+        local.entropy=available>=7 && temperature>Real(0)?R*(Real(c[0])*std::log(temperature)+Real(c[6])+temperature*(Real(c[1])+temperature*(Real(c[2])/Real(2)+temperature*(Real(c[3])/Real(3)+temperature*Real(c[4])/Real(4))))):invalidValue<Real>();
     }
     local.cv=local.cp-R;local.e=local.h-R*temperature;
     if(!gasFinite(local.cp) || !gasFinite(local.cv) || (CompleteEnthalpy && !gasFinite(local.h)) || (CompleteEntropy && !gasFinite(local.entropy))) {

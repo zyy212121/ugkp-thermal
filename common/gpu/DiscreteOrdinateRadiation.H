@@ -75,6 +75,7 @@ struct RadiationThermalIterationDeviceView {
     const RadiationReal *epsilon=nullptr,*mass=nullptr,*diameter=nullptr;
     const RadiationThermalCouplingDeviceView* coupling=nullptr;
     const RadiationReal* incidentLow=nullptr;
+    const bool* plateauLinearization=nullptr;
 };
 using RadiationThermalIterationHook=std::function<ExecutionGraphNode(
     ExecutionGraph,ExecutionGraphNode,void*,const RadiationThermalIterationDeviceView&)>;

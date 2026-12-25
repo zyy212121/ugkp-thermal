@@ -18,7 +18,7 @@ int submitPostTransportMomentPipeline(DeviceState* s,const int particleGrid,cons
             if (heavy)
             {
                 if (launchCommonSegmentedMomentReduction(s, block,
-                    {postTransportFusePayload ? MomentPayload::gatherSurvivors : MomentPayload::momentsOnly,
+                    {postTransportFusePayload ? MomentPayload::gatherSurvivors : MomentPayload::indexedSurvivors,
                      MomentRecovery::deferToAdvance},stream) != 0)
                 {
                     return 1;
@@ -83,15 +83,8 @@ int submitPostTransportMomentPipeline(DeviceState* s,const int particleGrid,cons
         }
         if (heavy)
         {
-            const int heavyGrid = s->multiprocessorCount < s->nCells
-                ? s->multiprocessorCount : s->nCells;
+            const int heavyGrid = csrCellFoldGrid(*s);
             const size_t sharedBytes = 8u*static_cast<size_t>((block + 31)/32)*sizeof(GPU_PIPELINE_REAL);
-            err = resetCsrPersistentQueue(s,stream);
-            if (err != cudaSuccess)
-            {
-                setLastError("reset CSR persistent queue", err);
-                return 1;
-            }
             finalizeCsrSegmentedMomentsAndRecoverKernel
                 <<<heavyGrid + grid, block, sharedBytes,stream>>>(s->deviceState);
         }

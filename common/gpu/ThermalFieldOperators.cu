@@ -14,19 +14,19 @@ template<class T> struct Array {
     void upload(const std::vector<T>& input,PinnedTransferQueue& queue){reserve(input.size());queue.upload(ptr,input.data(),input.size()*sizeof(T));}
     void download(std::vector<T>& output,int n,PinnedTransferQueue& queue){output.resize(n);queue.download(output.data(),ptr,n*sizeof(T));}
 };
-__global__ void interpolateScalar(int n,const ScalarFaceInterpolation* input,bool harmonic,double* output){
+__global__ void interpolateScalar(int n,const ScalarFaceInterpolation* input,bool harmonic,GpuReal* output){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;const auto& f=input[i];
     output[i]=thermalScalarInterpolation(f,harmonic);
 }
-__global__ void interpolateDot(int n,const VectorFaceInterpolation* input,double* output){
+__global__ void interpolateDot(int n,const VectorFaceInterpolation* input,GpuReal* output){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;const auto& f=input[i];
-    const double x=thermalLinearInterpolation(f.owner.x,f.neighbour.x,f.weight,f.kind),y=thermalLinearInterpolation(f.owner.y,f.neighbour.y,f.weight,f.kind),z=thermalLinearInterpolation(f.owner.z,f.neighbour.z,f.weight,f.kind);
+    const GpuReal x=thermalLinearInterpolation(f.owner.x,f.neighbour.x,f.weight,f.kind),y=thermalLinearInterpolation(f.owner.y,f.neighbour.y,f.weight,f.kind),z=thermalLinearInterpolation(f.owner.z,f.neighbour.z,f.weight,f.kind);
     output[i]=f.direction.x*x+f.direction.y*y+f.direction.z*z;
 }
 __global__ void boundaryGradient(int n,const GradientBoundaryCorrection* input,ThermalVector* output){
     const int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;const auto& f=input[i];
     const ThermalVector normal{f.area.x/f.magnitude,f.area.y/f.magnitude,f.area.z/f.magnitude};
-    const double delta=f.normalGradient-(normal.x*f.gradient.x+normal.y*f.gradient.y+normal.z*f.gradient.z);
+    const GpuReal delta=f.normalGradient-(normal.x*f.gradient.x+normal.y*f.gradient.y+normal.z*f.gradient.z);
     output[i]={f.gradient.x+normal.x*delta,f.gradient.y+normal.y*delta,f.gradient.z+normal.z*delta};
 }
 }
@@ -34,18 +34,18 @@ struct ThermalFieldOperators::Implementation {
     cudaStream_t stream=nullptr;PinnedTransferQueue transfers;int cells=-1,internal=-1;
     std::vector<int> owner,neighbour;Array<int> offsets,faces,signs;
     Array<ScalarFaceInterpolation> scalar;Array<VectorFaceInterpolation> vector;Array<GradientBoundaryCorrection> boundary;
-    Array<double> faceValue,volume,scalarOutput;Array<ThermalVector> area,vectorOutput;
+    Array<GpuReal> faceValue,volume,scalarOutput;Array<ThermalVector> area,vectorOutput;
     Implementation(){checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfers.bind(stream);}
     ~Implementation(){transfers.discard();if(stream){cudaStreamSynchronize(stream);cudaStreamDestroy(stream);}}
 };
 ThermalFieldOperators::ThermalFieldOperators():data_(new Implementation){}
 ThermalFieldOperators::~ThermalFieldOperators()=default;
-void ThermalFieldOperators::interpolate(const std::vector<ScalarFaceInterpolation>& input,bool harmonic,std::vector<double>& output){
+void ThermalFieldOperators::interpolate(const std::vector<ScalarFaceInterpolation>& input,bool harmonic,std::vector<GpuReal>& output){
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);int n=input.size();d.scalar.upload(input,d.transfers);d.scalarOutput.reserve(n);
     if(n)interpolateScalar<<<(n+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,d.stream>>>(n,d.scalar.ptr,harmonic,d.scalarOutput.ptr);
     d.scalarOutput.download(output,n,d.transfers);d.transfers.finish();
 }
-void ThermalFieldOperators::dotInterpolate(const std::vector<VectorFaceInterpolation>& input,std::vector<double>& output){
+void ThermalFieldOperators::dotInterpolate(const std::vector<VectorFaceInterpolation>& input,std::vector<GpuReal>& output){
     auto& d=*data_;PinnedTransferQueue::Operation operation(d.transfers);int n=input.size();d.vector.upload(input,d.transfers);d.scalarOutput.reserve(n);
     if(n)interpolateDot<<<(n+ugkp::gpu::workPlan().thermalBlockThreads-1)/ugkp::gpu::workPlan().thermalBlockThreads,ugkp::gpu::workPlan().thermalBlockThreads,0,d.stream>>>(n,d.vector.ptr,d.scalarOutput.ptr);
     d.scalarOutput.download(output,n,d.transfers);d.transfers.finish();

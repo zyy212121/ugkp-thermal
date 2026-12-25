@@ -185,20 +185,14 @@ namespace chmt {
             if(!deviceGeometry.cells(m,error,diagnostics))return false;
             if (!periodicGeometry(m, error))return false;
             m.wallDistance.assign(nc, 0);
-            std::vector<int> wallFaces;
-            bool hasEmpty=false;
-            for (int f = 0; f<nf; ++f) {
-                const auto kind = m.boundaryKind[f];
-                hasEmpty=hasEmpty || kind==BoundaryKind::Empty;
-                if (wallDistances && (kind == BoundaryKind::NoSlip || kind == BoundaryKind::Slip
-                    || kind == BoundaryKind::Interface))wallFaces.push_back(f);
-            }
+            const bool hasEmpty=std::find(m.boundaryKind.begin(),m.boundaryKind.end(),BoundaryKind::Empty)
+                !=m.boundaryKind.end();
             if(hasEmpty) {
                 empty_detail::Extrusion representation;
                 if(!(empty_detail::build(m,representation,error)))return false;
                 if(extrusion)*extrusion=std::move(representation);
             }
-            if(!deviceGeometry.wallDistance(m,wallFaces,error))return false;
+            if(!deviceGeometry.wallDistance(m,error))return false;
             std::uint64_t h = 14695981039346656037ULL;
             auto mix = [&](std::uint64_t v) {
                 for (int k = 0; k<8; ++k) {
@@ -714,7 +708,7 @@ namespace chmt {
             report.rank=solved.rank;report.iterations=solved.iterations;report.modeSolves+=solved.modeSolves;
             report.lineSearchTrials+=solved.lineSearchTrials;
             if(solved.modeWarnings)geometryWarning(tolerances.diagnostics,solved.modeResidual,definition.harmonicTolerance,-1,false);
-            if(solved.rankWarnings)geometryWarning(tolerances.diagnostics,solved.rankResidual,solved.rankTolerance,solved.rankRow,false);
+            if(solved.rankWarnings)geometryRankWarning(tolerances.diagnostics,solved.rankResidual,solved.rankTolerance,solved.rankRow);
             if(solved.fatal.sourceSiteId){
                 ugkp::diagnostics::recordFatal(tolerances.diagnostics,solved.fatal);
                 return reject(SweepConstraintStatus::InvalidTrajectory,"resident trajectory certification failed");

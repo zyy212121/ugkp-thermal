@@ -13,7 +13,7 @@
 #include "symmetryFvPatch.H"
 #include "symmetryPlaneFvPatch.H"
 namespace ugkp { namespace gpu {
-inline ThermalVector thermalVector(const Foam::vector& v){return {v.x(),v.y(),v.z()};}
+inline ThermalVector thermalVector(const Foam::vector& v){return {GpuReal(v.x()),GpuReal(v.y()),GpuReal(v.z())};}
 inline Foam::vector foamVector(const ThermalVector& v){return {v.x,v.y,v.z};}
 
 
@@ -34,14 +34,14 @@ inline ThermalFieldOperators& thermalFieldBackend(){static thread_local ThermalF
 inline void interpolateThermalField(const Foam::volScalarField& field,const Foam::surfaceScalarField& weights,
     Foam::surfaceScalarField& result,bool harmonic){
     using namespace Foam;const auto& mesh=field.mesh();std::vector<ScalarFaceInterpolation> input;
-    forAll(mesh.neighbour(),f)input.push_back({field[mesh.owner()[f]],field[mesh.neighbour()[f]],weights[f],0});
+    forAll(mesh.neighbour(),f)input.push_back({GpuReal(field[mesh.owner()[f]]),GpuReal(field[mesh.neighbour()[f]]),GpuReal(weights[f]),0});
     forAll(field.boundaryField(),p){
         const auto& patch=field.boundaryField()[p];const auto& cells=mesh.boundary()[p].faceCells();
         scalarField adjacent;if(patch.coupled())adjacent=patch.patchNeighbourField();
-        forAll(patch,f)input.push_back(patch.coupled()?ScalarFaceInterpolation{field[cells[f]],adjacent[f],weights.boundaryField()[p][f],1}
-            :ScalarFaceInterpolation{harmonic?result.boundaryField()[p][f]:patch[f],0,0,2});
+        forAll(patch,f)input.push_back(patch.coupled()?ScalarFaceInterpolation{GpuReal(field[cells[f]]),GpuReal(adjacent[f]),GpuReal(weights.boundaryField()[p][f]),1}
+            :ScalarFaceInterpolation{GpuReal(harmonic?result.boundaryField()[p][f]:patch[f]),0,0,2});
     }
-    std::vector<double> values;thermalFieldBackend().interpolate(input,harmonic,values);
+    std::vector<GpuReal> values;thermalFieldBackend().interpolate(input,harmonic,values);
     int f=0;forAll(result,i)result[i]=values[f++];forAll(result.boundaryField(),p)forAll(result.boundaryField()[p],i)result.boundaryFieldRef()[p][i]=values[f++];
 }
 class FoamThermalLinear : public Foam::linear<Foam::scalar> {
@@ -71,7 +71,7 @@ public:
         std::vector<GradientBoundaryCorrection> boundary;
         forAll(field.boundaryField(),p)if(!field.boundaryField()[p].coupled()){
             const scalarField normalGradient(field.boundaryField()[p].snGrad());
-            forAll(field.boundaryField()[p],f)boundary.push_back({thermalVector(gradient.boundaryField()[p][f]),thermalVector(mesh.Sf().boundaryField()[p][f]),mesh.magSf().boundaryField()[p][f],normalGradient[f]});
+            forAll(field.boundaryField()[p],f)boundary.push_back({thermalVector(gradient.boundaryField()[p][f]),thermalVector(mesh.Sf().boundaryField()[p][f]),GpuReal(mesh.magSf().boundaryField()[p][f]),GpuReal(normalGradient[f])});
         }
         thermalFieldBackend().correctGradient(boundary,values);int index=0;
         forAll(field.boundaryField(),p)if(!field.boundaryField()[p].coupled())forAll(field.boundaryField()[p],f)gradient.boundaryFieldRef()[p][f]=foamVector(values[index++]);
@@ -86,11 +86,11 @@ public:
         const auto gradient=fv::gradScheme<scalar>::New(mesh,ugkp::solverControls::thermalDiscretization(mesh).selection("gradSchemes","grad("+field.name()+')'))().grad(field,"grad("+field.name()+')');
         const auto& g=gradient();const auto& weights=mesh.weights();const auto& directions=mesh.nonOrthCorrectionVectors();
         std::vector<VectorFaceInterpolation> input;
-        forAll(mesh.neighbour(),f)input.push_back({thermalVector(g[mesh.owner()[f]]),thermalVector(g[mesh.neighbour()[f]]),thermalVector(directions[f]),weights[f],0});
+        forAll(mesh.neighbour(),f)input.push_back({thermalVector(g[mesh.owner()[f]]),thermalVector(g[mesh.neighbour()[f]]),thermalVector(directions[f]),GpuReal(weights[f]),0});
         forAll(g.boundaryField(),p){const auto& patch=g.boundaryField()[p];const auto& cells=mesh.boundary()[p].faceCells();
             vectorField adjacent;if(patch.coupled())adjacent=patch.patchNeighbourField();
-            forAll(patch,f)input.push_back({thermalVector(patch.coupled()?g[cells[f]]:patch[f]),patch.coupled()?thermalVector(adjacent[f]):ThermalVector{},thermalVector(directions.boundaryField()[p][f]),weights.boundaryField()[p][f],patch.coupled()?1:2});}
-        std::vector<double> values;thermalFieldBackend().dotInterpolate(input,values);
+            forAll(patch,f)input.push_back({thermalVector(patch.coupled()?g[cells[f]]:patch[f]),patch.coupled()?thermalVector(adjacent[f]):ThermalVector{},thermalVector(directions.boundaryField()[p][f]),GpuReal(weights.boundaryField()[p][f]),patch.coupled()?1:2});}
+        std::vector<GpuReal> values;thermalFieldBackend().dotInterpolate(input,values);
         auto result=surfaceScalarField::New("snGradCorr("+field.name()+')',mesh,field.dimensions()*mesh.nonOrthDeltaCoeffs().dimensions());
         auto& output=result.ref();int f=0;forAll(output,i)output[i]=values[f++];forAll(output.boundaryField(),p)forAll(output.boundaryField()[p],i)output.boundaryFieldRef()[p][i]=values[f++];
         return result;

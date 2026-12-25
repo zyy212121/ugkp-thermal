@@ -27,15 +27,15 @@ GPU_PARTICLE_RADIATION_HD inline bool finiteRadiationMathValue
 
 GPU_PARTICLE_RADIATION_HD inline GpuReal invalidRadiationMathValue() noexcept
 {
-    return __builtin_nan("");
+    return std::numeric_limits<GpuReal>::quiet_NaN();
 }
 
 struct RadiationAffineTemperatureUpdate
 {
 
 
-    double scale;
-    double offset;
+    GpuReal scale;
+    GpuReal offset;
 };
 
 GPU_PARTICLE_RADIATION_HD inline RadiationAffineTemperatureUpdate

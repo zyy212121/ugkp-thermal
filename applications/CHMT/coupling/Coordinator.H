@@ -6,20 +6,16 @@
 #include <utility>
 namespace chmt {
 
-
-
-CHMT_HD inline Real porePressureStorage(const SolidQ& q,Real poreVolume,Real temperature,const PhysicsConfig& p){
-    Real mass=0,weightedR=0,maximumR=0;for(int s=0;s<Ns;++s){mass+=q.pore[s];weightedR+=q.pore[s]*p.species[s].R;maximumR=maxValue(maximumR,p.species[s].R);}
-    const Real R=mass>0?weightedR/mass:maximumR;
+CHMT_HD inline PhysicalReal porePressureStorage(const SolidQ& q,PhysicalReal poreVolume,PhysicalReal temperature,const PhysicsConfig& p){
+    PhysicalReal mass=0,weightedR=0,maximumR=0;for(int s=0;s<Ns;++s){mass+=q.pore[s];weightedR+=q.pore[s]*p.species[s].R;maximumR=maxValue(maximumR,p.species[s].R);}
+    const PhysicalReal R=mass>0?weightedR/mass:maximumR;
     return poreVolume>0&&temperature>0&&R>0?poreVolume/(R*temperature):0;
 }
-CHMT_HD inline Real darcyPressureRelaxation(Real storage,Real permeability,Real viscosity,Real faceDensity,Real area,Real distance){
+CHMT_HD inline PhysicalReal darcyPressureRelaxation(PhysicalReal storage,PhysicalReal permeability,PhysicalReal viscosity,PhysicalReal faceDensity,PhysicalReal area,PhysicalReal distance){
     if(permeability==0||faceDensity==0)return 0;
-    if(storage<=0||viscosity<=0||area<=0||distance<=0)return std::numeric_limits<Real>::max();
+    if(storage<=0||viscosity<=0||area<=0||distance<=0)return std::numeric_limits<PhysicalReal>::max();
     return permeability*faceDensity*area/(viscosity*distance*storage);
 }
-
-
 
 CHMT_HD inline SolidQ assembleSolidCandidate(const SolidQ& base,const SolidQ& rhs,Real dt,
     const ExchangePacket* packets,int count,int cell) {
@@ -28,7 +24,6 @@ CHMT_HD inline SolidQ assembleSolidCandidate(const SolidQ& base,const SolidQ& rh
         next=addSolid(next,packetDelta(packets[i]).solid);
     return next;
 }
-
 
 CHMT_HD inline bool accountAssembledPacket(ExchangePacket& packet,
     const Tolerances& tol,DeviceStatus* status=nullptr) {

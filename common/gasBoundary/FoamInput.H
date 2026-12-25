@@ -1,5 +1,6 @@
 #pragma once
 #include "Definition.H"
+#include "../FoamSolverScheme.H"
 #include "fvCFD.H"
 #include "emptyPolyPatch.H"
 #include "wedgePolyPatch.H"
@@ -11,12 +12,25 @@
 #include "waveTransmissiveFvPatchField.H"
 #include "OStringStream.H"
 #include "IStringStream.H"
+#include "TableReader.H"
 
 namespace ugkp { namespace boundary {
 namespace foam {
 using namespace Foam;
+
+inline bool canInjectParticles(const polyPatch& patch)
+{
+    return !patch.coupled() && !isA<wallPolyPatch>(patch)
+        && !isA<emptyPolyPatch>(patch) && !isA<wedgePolyPatch>(patch)
+        && !isA<symmetryPolyPatch>(patch) && !isA<symmetryPlanePolyPatch>(patch);
+}
+
 template<class Patch> dictionary configuration(const Patch& field) {
-    OStringStream os;field.write(os);IStringStream is(os.str());return dictionary(is);
+    OStringStream os;
+    os.precision(std::numeric_limits<scalar>::max_digits10);
+    field.write(os);
+    IStringStream is(os.str());
+    return dictionary(is);
 }
 inline int scalarMode(const word& type,bool fixes,bool strict) {
     if(type=="totalPressure"||type=="totalTemperature")return int(Scalar::Total);
@@ -25,9 +39,9 @@ inline int scalarMode(const word& type,bool fixes,bool strict) {
     if(!strict)return fixes?1:0;
     throw std::runtime_error("unsupported resident scalar boundary: "+std::string(type));
 }
-template<class Type> void function(Definition& out,const dictionary& dict,const word& key,
-    int firstComponent,std::vector<Face>& faces,int start,int count) {
-    if(!dict.found(key))return;
+template<class Type> int appendFunction(Definition& out,const dictionary& dict,const word& key) {
+    if(!dict.found(key))return -1;
+    const int first=int(out.functions.size());
     const dictionary* sub=dict.isDict(key)?&dict.subDict(key):nullptr;
     word kind;ITstream* input=nullptr;
     if(sub)kind=word(sub->lookup("type"));
@@ -40,12 +54,12 @@ template<class Type> void function(Definition& out,const dictionary& dict,const 
         if(sub)sub->lookup("value")>>constant;else *input>>constant;
     } else if(kind=="table"||kind=="tableFile") {
         fn.kind=FunctionKind::Table;
-        if(kind=="tableFile") {
-            if(!sub)throw std::runtime_error("tableFile requires a function dictionary");
-            fileName path(sub->lookup("file"));path.expand();IFstream file(path);
-            if(!file.good())throw std::runtime_error("cannot read boundary table "+std::string(path));
-            file>>rows;
-        } else if(sub)sub->lookup("values")>>rows;else *input>>rows;
+        if(sub) {
+            TableReader<Type>::New(key,*sub,rows);
+        } else {
+            if(kind=="tableFile")throw std::runtime_error("tableFile requires a function dictionary");
+            *input>>rows;
+        }
         if(sub) {
             const word interpolation=sub->lookupOrDefault<word>("interpolationScheme","linear");
             if(interpolation!="linear")throw std::runtime_error("resident table supports linear interpolation");
@@ -61,12 +75,19 @@ template<class Type> void function(Definition& out,const dictionary& dict,const 
         fn.count=powers.size();
     } else throw std::runtime_error("unsupported resident function: "+std::string(kind));
     for(int c=0;c<pTraits<Type>::nComponents;++c) {
-        fn.begin=int(out.terms.size());fn.constant=Foam::component(constant,c);
-        for(const auto& row:rows)out.terms.push_back({row.first(),Foam::component(row.second(),c)});
-        for(const auto& term:powers)out.terms.push_back({term.first(),term.second()});
-        const int id=int(out.functions.size());out.functions.push_back(fn);
-        for(int i=0;i<count;++i)faces[start+i].function[firstComponent+c]=id;
+        fn.begin=int(out.terms.size());fn.constant=GpuReal(Foam::component(constant,c));
+        for(const auto& row:rows)out.terms.push_back(Term::table(row.first(),GpuReal(Foam::component(row.second(),c))));
+        for(const auto& term:powers)out.terms.push_back(Term::polynomial(GpuReal(term.first()),GpuReal(term.second())));
+        out.functions.push_back(fn);
     }
+    return first;
+}
+template<class Type> void function(Definition& out,const dictionary& dict,const word& key,
+    int firstComponent,std::vector<Face>& faces,int start,int count) {
+    const int first=appendFunction<Type>(out,dict,key);
+    if(first<0)return;
+    for(int c=0;c<pTraits<Type>::nComponents;++c)
+        for(int i=0;i<count;++i)faces[start+i].function[firstComponent+c]=first+c;
 }
 
 
@@ -90,10 +111,14 @@ inline bool residentEpsilonFunctionSupported(const dictionary& dict,const word& 
     }
     return true;
 }
+inline scalar epsilonTermAmplitude(FunctionKind kind,const Term& term) {
+    return kind==FunctionKind::Polynomial ? term.coefficient() : term.value;
+}
 inline scalar epsilonStartupSnapshot(const scalar value,const int mode) {
 
 
-    return mode!=0&&std::isfinite(value)?value:scalar(0);
+    const GpuReal stored=GpuReal(value);
+    return mode!=0&&std::isfinite(stored)?scalar(stored):scalar(0);
 }
 
 
@@ -106,7 +131,7 @@ inline bool retainFiniteEpsilonProgram(Definition& out,std::size_t functions,
         finite=finite&&std::isfinite(f.constant);
         for(int j=0;j<f.count;++j) {
             const auto& t=out.terms[f.begin+j];
-            if(!std::isfinite(t.x)||!std::isfinite(t.y))finite=false;
+            if((f.kind==FunctionKind::Polynomial?!std::isfinite(t.coefficient()):!std::isfinite(t.time))||!std::isfinite(t.value))finite=false;
         }
     }
     if(!finite) {
@@ -116,13 +141,33 @@ inline bool retainFiniteEpsilonProgram(Definition& out,std::size_t functions,
     return finite;
 }
 inline void readComposition(const fvMesh& mesh,const PtrList<volScalarField>& Y,Definition& d) {
+    if(Y.empty())return;
     forAll(mesh.boundaryMesh(),patch) {
-        if(Y.empty())continue;
         const auto& pp=mesh.boundaryMesh()[patch];
         const bool fixed=Y[0].boundaryField()[patch].fixesValue();
-        forAll(Y,k)if(Y[k].boundaryField()[patch].fixesValue()!=fixed)
-            throw std::runtime_error("species must share one boundary composition policy on "+std::string(pp.name()));
-        for(int f=0;f<pp.size();++f)if(d.faces[pp.start()+f].compositionMode<0)d.faces[pp.start()+f].compositionMode=fixed?1:0;
+        bool scheduled=false;
+        forAll(Y,k) {
+            const auto& field=Y[k].boundaryField()[patch];
+            if(field.fixesValue()!=fixed)
+                throw std::runtime_error("species must share one boundary composition policy on "+std::string(pp.name()));
+            scheduled=scheduled||field.type()=="uniformFixedValue";
+        }
+        int mode=fixed?Face::fixedComposition:Face::extrapolateComposition;
+        if(scheduled && pp.size()) {
+            mode=Face::compositionFunctionBase+int(d.functions.size());
+            forAll(Y,k) {
+                const auto& field=Y[k].boundaryField()[patch];
+                if(field.type()=="uniformFixedValue") {
+                    if(appendFunction<scalar>(d,configuration(field),"uniformValue")<0)
+                        throw std::runtime_error("missing uniformValue for composition on "+std::string(pp.name()));
+                } else {
+                    Function unchanged;
+                    unchanged.kind=FunctionKind::FaceValue;
+                    d.functions.push_back(unchanged);
+                }
+            }
+        }
+        for(int i=0;i<pp.size();++i)d.faces[pp.start()+i].compositionMode=mode;
     }
 }
 template<class Field> void initialiseStaticPatches(Field& field) {
@@ -145,6 +190,18 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
         else if(pp.coupled())throw std::runtime_error("resident boundary requires serial or translational cyclic geometry: "+std::string(pp.name()));
         else if(isA<wedgePolyPatch>(pp)||isA<symmetryPolyPatch>(pp)||isA<symmetryPlanePolyPatch>(pp))geometry=1;
         else if(isA<wallPolyPatch>(pp))geometry=2;
+        const bool isWedge=isA<wedgePolyPatch>(pp);
+        if(isWedge && size>0) {
+            const auto& wedge=refCast<const wedgePolyPatch>(pp);
+            WedgePatch w;w.begin=start;w.count=size;
+            const auto& transform=wedge.faceT();
+            for(int i=0;i<3;++i) {
+                w.axis[i]=GpuReal(wedge.axis()[i]);
+                w.centreNormal[i]=GpuReal(wedge.centreNormal()[i]);
+                for(int j=0;j<3;++j)w.faceTransform[3*i+j]=GpuReal(transform(i,j));
+            }
+            out.wedges.push_back(w);
+        }
         if(geometry==4) {for(int i=0;i<size;++i)out.faces[start+i].geometry=4;continue;}
         const auto& rp=rho.boundaryField()[patch];const auto& up=U.boundaryField()[patch];
         const auto& ppv=p.boundaryField()[patch];const auto& tp=T.boundaryField()[patch];
@@ -181,7 +238,7 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
                 const auto& w=refCast<const waveTransmissiveFvPatchField<scalar>>(ppv);
                 f.wave=1;f.waveGamma=w.gamma();f.waveFieldInf=w.fieldInf();f.waveLInf=w.lInf();
             }
-            if(prescribedKinds&&pm!=2&&tm!=2&&um!=4
+            if(prescribedKinds&&!isWedge&&pm!=2&&tm!=2&&um!=4
                 &&rp.type()!="uniformFixedValue"&&up.type()!="uniformFixedValue"
                 &&ppv.type()!="uniformFixedValue"&&tp.type()!="uniformFixedValue") {
                 const Kind kind=prescribedKinds->at(start+i);
@@ -236,7 +293,17 @@ inline Definition read(const fvMesh& mesh,const volScalarField& rho,const volVec
             }
         }
     }
-    validate(out);return out;
+    const auto& scheme=ugkp::solverControls::startupScheme(mesh.time());
+    if(!out.wedges.empty() || scheme.section("particle",mesh.name()).found("wedgeMean")) {
+        const word mean=scheme.value("particle","wedgeMean",word("full"),"full",mesh.name());
+        if(mean!="noSwirl" && mean!="full")
+            throw std::runtime_error("particle.wedgeMean must be full or noSwirl");
+        out.noSwirl=mean=="noSwirl";
+    }
+    validate(out);
+    if(out.noSwirl)
+        validateSingleLayer(out.wedges,mesh.nCells(),mesh.faceOwner());
+    return out;
 }
 }}
 }

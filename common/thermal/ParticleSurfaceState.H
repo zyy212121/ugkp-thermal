@@ -26,6 +26,7 @@ struct ParticleSurfaceState {
     double* impactMass=nullptr;
     ShearDetachmentStep* stripping=nullptr;
     double shearTimeScale=0;
+    int strippingFirstFace=0;
 };
 
 

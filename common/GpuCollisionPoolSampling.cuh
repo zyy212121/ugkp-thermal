@@ -28,6 +28,7 @@ __device__ void sampleOnePoissonPoolParticle
     const GPU_OPERATOR_REAL poolMass = clampMin(s.poissonPoolMass[c], GPU_OPERATOR_R(0.0));
     if (n <= 0 || poolMass <= GPU_OPERATOR_R(0.0))
     {
+        if (s.csrCellLocalPathEnabled) atomicSub(s.cellParticleCount+c,1);
         s.pStatus[i] = 0;
         Foam::gpuWall::releaseColdWall1DHandle(s,i);
         return;
@@ -79,7 +80,7 @@ __device__ void sampleOnePoissonPoolParticle
         s.pRng[i]=rng;
         if constexpr (!AtomicMoments)
         {
-            const GpuReal one[5]={s.pm[i],s.pux[i],s.puy[i],s.puz[i],1.5f*s.pm[i]*s.pTheta[i]};
+            const GpuReal one[5]={ugkp::particleMass(s,i),s.pux[i],s.puy[i],s.puz[i],1.5f*ugkp::particleMass(s,i)*s.pTheta[i]};
 
             GpuReal state[5]={moments[0],moments[1],moments[2],moments[3],moments[4]};
             mergeCollisionMomentGroup(state,one);
@@ -142,13 +143,13 @@ __device__ void sampleOnePoissonPoolParticle
     }
 #endif
 #else
-    const GPU_OPERATOR_REAL sampleMass = clampMin(finiteOr(s.pm[i], GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0));
+    const GPU_OPERATOR_REAL sampleMass = clampMin(finiteOr(ugkp::particleMass(s,i), GPU_OPERATOR_R(0.0)), GPU_OPERATOR_R(0.0));
 
 #endif
     s.pRng[i] = rng;
 
 #if GPU_OPERATOR_THERMAL
-    const GPU_OPERATOR_REAL sampleMass = s.pm[i];
+    const GPU_OPERATOR_REAL sampleMass = ugkp::particleMass(s,i);
 #endif
     if constexpr (!AtomicMoments)
     {

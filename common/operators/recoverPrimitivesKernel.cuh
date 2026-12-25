@@ -43,14 +43,16 @@ __global__ void recoverPrimitivesKernel(DeviceState* sp)
     {
         const GPU_OPERATOR_REAL specificEnthalpy =
             finiteOr(s.rhoHp[c]/solidMass, -GPU_OPERATOR_R(1.0));
-        GPU_OPERATOR_REAL Tp = particleTemperatureFromSpecificEnthalpyDevice
+        const GPU_OPERATOR_REAL rawTp = particleTemperatureFromSpecificEnthalpyDevice
         (
             specificEnthalpy
         );
-        Tp = finiteOr(Tp, s.TpMin);
-        Tp = clampRange(Tp, s.TpMin, s.TpMax);
+        const GPU_OPERATOR_REAL Tp = clampRange(finiteOr(rawTp, s.TpMin), s.TpMin, s.TpMax);
         s.Tp[c] = Tp;
-        s.rhoHp[c] = solidMass*particleSpecificEnthalpyDevice(Tp);
+
+
+        if (!finiteDevice(rawTp) || rawTp != Tp)
+            s.rhoHp[c] = solidMass*particleSpecificEnthalpyDevice(Tp);
     }
     else
     {

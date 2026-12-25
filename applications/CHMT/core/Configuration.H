@@ -5,6 +5,7 @@
 #include "mechanics/Options.H"
 #include "NumericalControls.H"
 #include "../../../common/gasNumerics/GasScalarSolverControls.H"
+#include "../../../common/gasNumerics/SstModel.H"
 #include "../../../common/thermal/ParticleNumericalControls.H"
 #include "../../../common/thermal/ParticleInletConfiguration.H"
 #include "../../../common/thermal/ParticlePhaseConfiguration.H"
@@ -16,65 +17,61 @@
 #include <string>
 
 namespace chmt {
-struct SstConfig {
-    Real a1=0.31,betaStar=0.09,beta1=0.075,beta2=0.0828,gamma1=5.0/9.0,gamma2=0.44;
-    Real sigmaK1=0.85,sigmaK2=1.0,sigmaOmega1=0.5,sigmaOmega2=0.856;
-    Real turbulentPrandtl=0.9,turbulentSchmidt=0.7,productionLimit=10.0;
-    Real minimumK=0,minimumOmega=0;
+struct SstConfig : ugkwp::SstModelInput<PhysicalReal> {
+    PhysicalReal turbulentPrandtl=0.9,turbulentSchmidt=0.7;
+    PhysicalReal minimumK=0,minimumOmega=0;
 };
 struct MaterialPolicyConfig {
-    Real minimumPorosity=0,maximumPorosity=1;
+    PhysicalReal minimumPorosity=0,maximumPorosity=1;
     bool enableSurfaceReactions=false,enablePoreOutflow=false;
     int nSurfaceReactions=0;
     Reaction surfaceReactions[Nr]{};
-    Real surfaceGasOrder[Nr][Ns]{};
-    Real gasContactResistance=0,solidContactResistance=0;
+    PhysicalReal surfaceGasOrder[Nr][Ns]{};
+    PhysicalReal gasContactResistance=0,solidContactResistance=0;
 };
 enum class ParticleContactMode { ElasticRebound, Deposit };
 struct ParticlePolicyConfig {
     int condensedIndex=-1,maxFaceCrossings=32;
-    Real heatTransferCoefficient=0,contactHeatTransferCoefficient=0;
-    Real contactDuration=0,emissivity=0;
+    PhysicalReal heatTransferCoefficient=0,contactHeatTransferCoefficient=0;
+    Real contactDuration=0;PhysicalReal emissivity=0;
     ParticleContactMode contact=ParticleContactMode::ElasticRebound;
 };
-inline ugkwp::gaswall::WallModelConfig<Real> defaultWallModel() {
-    ugkwp::gaswall::WallModelConfig<Real> value;value.family=ugkwp::gaswall::WallFamily::LowRe;return value;
+inline ugkwp::gaswall::WallModelConfig<PhysicalReal> defaultWallModel() {
+    ugkwp::gaswall::WallModelConfig<PhysicalReal> value;value.family=ugkwp::gaswall::WallFamily::LowRe;return value;
 }
 struct PhysicsConfig {
     ugkp::diagnostics::DeviceContext* diagnostics=nullptr;
-    ugkwp::gaswall::WallModelConfig<Real> wallModel=defaultWallModel();
+    ugkwp::gaswall::WallModelConfig<PhysicalReal> wallModel=defaultWallModel();
     int wallWorkspaceSlots=0;
     bool enableGas=true;
     ugkwp::GasMode gasMode=ugkwp::GasMode::SingleLegacy;
     ugkwp::MolecularViscosityModel gasViscosityModel=ugkwp::MolecularViscosityModel::Constant;
     int gasViscositySpecies=0;
     std::uint64_t gasTransportFingerprint=0;
-    ugkwp::SutherlandSpecies<Real> gasSutherland[Ns]{};
-    Real gasMassRatioQuarter[Ns*Ns]{},gasWilkeDenominator[Ns*Ns]{};
+    ugkwp::SutherlandSpecies<PhysicalReal> gasSutherland[Ns]{};
+    PhysicalReal gasMassRatioQuarter[Ns*Ns]{},gasWilkeDenominator[Ns*Ns]{};
 
-
-    ugkwp::MolecularViscosityView<Real> gasTransportCoefficients{};
-    ugkwp::PowerLawDiffusivity<Real> gasPowerLaw[Ns]{};
+    ugkwp::MolecularViscosityView<PhysicalReal> gasTransportCoefficients{};
+    ugkwp::PowerLawDiffusivity<PhysicalReal> gasPowerLaw[Ns]{};
     bool gasPowerLawEnabled=false;
     int singleGasSpecies=-1;
     std::uint64_t gasThermoFingerprint=0,gasMechanismFingerprint=0;
-    ugkwp::ChemistryControls<Real> gasChemistryControls{};
+    ugkwp::ChemistryControls<PhysicalReal> gasChemistryControls{};
     MeshMotionConfig meshMotion{};
     ConstitutiveLaw constitutive{};
     ParticlePolicyConfig particle{};
     MaterialPolicyConfig material{};
     SpeciesThermo species[Ns]{};CondensedThermo condensed[Nc]{};Reaction reactions[Nr]{};int nReactions=0,nElements=0;
-    Real permeability=0,poreViscosity=0,gasViscosity=0,gasConductivity=0,gasDiffusivity[Ns]{};
+    PhysicalReal permeability=0,poreViscosity=0,gasViscosity=0,gasConductivity=0,gasDiffusivity[Ns]{};
 
-
-    Real poreEffectiveDiffusivity[Ns]{};
-    Real emissivity=0,ambientTemperature=0;Vec3 gravity{};
+    PhysicalReal poreEffectiveDiffusivity[Ns]{};
+    PhysicalReal emissivity=0,ambientTemperature=0;PhysicalVec3 gravity{};
     bool enableReactions=false,enableParticles=false,enableSst=false,enableRadiation=false;
     ReconstructionMode reconstruction=ReconstructionMode::LimitedLinear;
     SstConfig sst{};Tolerances tolerances{};
-    NumericalControls<Real> numerics{};
-    ugkp::gasNumerics::ScalarSolverControls<Real> gasScalarSolvers{};
-    Real minDt=0,maxDt=0,cfl=0;int spatialOrder=2;
+    NumericalControls<PhysicalReal> numerics{};
+    ugkp::gasNumerics::ScalarSolverControls<PhysicalReal> gasScalarSolvers{};
+    Real minDt=0,maxDt=0;PhysicalReal cfl=0;int spatialOrder=2;
 };
 CHMT_HD inline void reportPhysicsWarning(const PhysicsConfig& p,ugkp::diagnostics::Code code,
     unsigned site,Real observed,Real reference=0,Real corrected=0,int component=-1) {
@@ -83,21 +80,21 @@ CHMT_HD inline void reportPhysicsWarning(const PhysicsConfig& p,ugkp::diagnostic
         observed,reference,corrected,code==Code::FiniteYClip?Quantity::MassFraction:
         code==Code::ConservationResidual?Quantity::Conservation:Quantity::Accuracy));
 }
-CHMT_HD inline bool clipPhysicsMassFraction(const PhysicsConfig& p,Real& value,unsigned site,int component) {
+CHMT_HD inline bool clipPhysicsMassFraction(const PhysicsConfig& p,PhysicalReal& value,unsigned site,int component) {
     if(!finite(value))return false;
-    const Real bounded=maxValue(Real(0),minValue(Real(1),value));
+    const PhysicalReal bounded=maxValue(PhysicalReal(0),minValue(PhysicalReal(1),value));
     if(bounded!=value)reportPhysicsWarning(p,ugkp::diagnostics::Code::FiniteYClip,site,value,0,bounded,component);
     value=bounded;return true;
 }
-CHMT_HD inline ugkwp::MolecularViscosityView<Real> molecularTransportView(const PhysicsConfig& p){
+CHMT_HD inline ugkwp::MolecularViscosityView<PhysicalReal> molecularTransportView(const PhysicsConfig& p){
     auto v=p.gasTransportCoefficients;v.model=p.gasViscosityModel;v.count=p.gasViscositySpecies;
     v.species=p.gasSutherland;v.massRatioQuarter=p.gasMassRatioQuarter;v.wilkeDenominator=p.gasWilkeDenominator;
     v.diffusion=p.gasPowerLawEnabled?p.gasPowerLaw:nullptr;v.diffusionCount=p.gasPowerLawEnabled?Ns:0;return v;
 }
-CHMT_HD inline Real gasMolecularDiffusivity(const PhysicsConfig& p,int j,Real T,Real pressure){
+CHMT_HD inline PhysicalReal gasMolecularDiffusivity(const PhysicsConfig& p,int j,PhysicalReal T,PhysicalReal pressure){
     return ugkwp::molecularDiffusivity(molecularTransportView(p),j,p.gasDiffusivity[j],T,pressure);
 }
-CHMT_HD inline Real gasMolecularViscosity(const PhysicsConfig& p,Real T,const Real* Y){
+CHMT_HD inline PhysicalReal gasMolecularViscosity(const PhysicsConfig& p,PhysicalReal T,const PhysicalReal* Y){
     return ugkwp::molecularViscosity<Ns>(molecularTransportView(p),p.gasViscosity,T,Y);
 }
 inline bool validateWallModelConfig(const PhysicsConfig& p,std::string& error) {

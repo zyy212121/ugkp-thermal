@@ -1,5 +1,7 @@
+#include "ParticleGasDynamicsApi.H"
 #include "BoundaryInjectionApi.H"
 #include "gasBoundary/Api.H"
+#include "gasNumerics/SstConfiguration.H"
 #include "gasTransport/GasSpeciesApi.H"
 #ifndef UGKWP_GPU_BACKEND_API_H
 #define UGKWP_GPU_BACKEND_API_H
@@ -68,7 +70,7 @@ extern "C" int ugkwpGpuResidentStrictUploadBoundarySources
     const int* sourceFace, const double* sourcePx, const double* sourcePy,
     const double* sourcePz, const double* sourceUx, const double* sourceUy,
     const double* sourceUz, const double* sourceT, const double* sourceTheta,
-    const double* sourceD, const double* sourceMassRate
+    const double* sourceMassRate, const int* sourceThetaFunction=nullptr
 );
 
 
@@ -109,36 +111,6 @@ extern "C" int ugkwpGpuResidentStrictUploadFields
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
     void* handle, double dt, double simulationTime
-);
-
-extern "C" int ugkwpGpuResidentStrictConfigureSst
-(
-    void* handle,
-    double alphaK1,
-    double alphaK2,
-    double alphaOmega1,
-    double alphaOmega2,
-    double beta1,
-    double beta2,
-    double betaStar,
-    double gamma1,
-    double gamma2,
-    double a1,
-    double b1,
-    double c1,
-    double kMin,
-    double omegaMin,
-    int wallTreatment,
-    double wallKappa,
-    double wallE,
-    double wallCmu,
-    const double* k,
-    const double* omega,
-    const double* wallDistance,
-    const int* boundaryKMode,
-    const int* boundaryOmegaMode,
-    const double* boundaryK,
-    const double* boundaryOmega
 );
 
 extern "C" int ugkwpGpuResidentStrictDownloadSst
@@ -225,18 +197,8 @@ extern "C" int ugkwpGpuResidentStrictCollectDiagnostics(void*,ugkp::diagnostics:
 extern "C" void ugkwpGpuResidentStrictSetDiagnosticSink(void*,const ugkp::diagnostics::HostSink*);
 
 #ifdef UGKWP_STEADY_APPLICATION
-#include "../../gasUGKPSteady/gpu/GpuSteadySampling.H"
 extern "C" int ugkwpGpuResidentStrictConfigureSteadyAdvance(void*,const ugkp::gpu::SteadyAdvanceControls*,const double*,int);
 extern "C" int ugkwpGpuResidentStrictCollectSteadyResidual(void*,double*);
-extern "C" int ugkwpGpuResidentStrictCollectSteadyWindow(void*,GpuSteadySamplingReport*);
-extern "C" int ugkwpGpuResidentStrictConfigureSteadySampling(void*,double);
-extern "C" int ugkwpGpuResidentStrictConfigureSteadySamplingFromRestart(void*,double,std::uint64_t);
-extern "C" int ugkwpGpuResidentStrictBeginSamplingWindow(void*);
-extern "C" int ugkwpGpuResidentStrictAccumulateSamplingWindow(void*,double);
-extern "C" int ugkwpGpuResidentStrictFinishSamplingWindow(void*,double,GpuSteadySamplingReport*);
-extern "C" int ugkwpGpuResidentStrictDownloadSamplingMean(void*,double*);
-
-
 extern "C" int ugkwpGpuResidentStrictConfigureSteady(void*, double);
 extern "C" int ugkwpGpuResidentStrictPrepareSteadyStep(void*, double, double);
 extern "C" int ugkwpGpuResidentStrictSteadyResidual(void*, double*);

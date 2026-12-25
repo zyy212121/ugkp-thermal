@@ -1,7 +1,7 @@
 #ifndef GPU_THERMAL_FINITE_WALL_CONTACT_IMPACT_H
 #define GPU_THERMAL_FINITE_WALL_CONTACT_IMPACT_H
 
-#include "wall/GpuCapillaryDetachment.H"
+#include "wall/GpuAluminaProperties.H"
 #include "wall/ColdWallRecoil.H"
 
 #include <cfloat>
@@ -19,7 +19,34 @@ namespace Foam
 namespace gpuThermal
 {
 
-constexpr GpuReal finiteContactPi = capillaryPi;
+constexpr GpuReal finiteContactPi = GPU_R(3.141592653589793238462643383279502884);
+
+GPU_CONTACT_IMPACT_HD inline GpuReal sphericalCapContactArea
+(
+    const GpuReal particleDiameterM,
+    const GpuReal contactAngleCosine
+) noexcept
+{
+    const GpuReal cosine = clampAlumina
+    (
+        contactAngleCosine,
+        -GPU_R(1.0),
+        GPU_R(1.0)
+    );
+    const GpuReal diameter3 =
+        particleDiameterM*particleDiameterM*particleDiameterM;
+    const GpuReal volumeM3 = finiteContactPi*diameter3/GPU_R(6.0);
+    const GpuReal oneMinus = GPU_R(1) - cosine;
+    const GpuReal capDenominator = (GPU_R(2) + cosine)*oneMinus*oneMinus;
+    if (!(capDenominator > 0) || !(cosine > -GPU_R(1)) || !(diameter3 > 0))
+        return GPU_R(0);
+
+    const GpuReal capRadiusM =
+        std::cbrt(GPU_R(3.0)*volumeM3/(finiteContactPi*capDenominator));
+    const GpuReal contactAreaM2 =
+        finiteContactPi*capRadiusM*capRadiusM*oneMinus*(GPU_R(1) + cosine);
+    return contactAreaM2;
+}
 
 struct FiniteWallContactImpact
 {
@@ -31,6 +58,9 @@ struct FiniteWallContactImpact
     GpuReal physicalMassKg;
     GpuReal weber;
     GpuReal ohnesorge;
+    // No root of the spreading energy balance: the footprint is the equilibrium cap branch.
+    bool sphericalCap;
+    GpuTime capillaryTimeS;
 };
 
 template<class Real>
@@ -243,8 +273,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     const ugkwp::ParticleMaterial& particle,
     const GpuReal particleTemperatureK, const GpuReal diameterM,
     const GpuReal normalSpeedMps, const GpuReal contactAngleCosine,
-    const bool coldWall1D = false,
-    const ColdWallContactCooling<GpuReal>& cooling = {}
+    const bool coldWall1D = false
 ) noexcept
 {
     const AluminaLiquidProperties material = liquidAluminaProperties(particle,particleTemperatureK);
@@ -264,10 +293,7 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     GpuReal maximumArea;
     if (useSphericalCap)
     {
-        maximumArea = evaluateCapillaryDetachmentState
-        (
-            particle, particleTemperatureK, diameterM, GPU_R(1), contactAngleCosine
-        ).equilibriumContactAreaM2;
+        maximumArea = sphericalCapContactArea(diameterM, contactAngleCosine);
         if (matchSubcritical)
         {
             const double criticalArea = projectedArea*(subcritical.criticalSpread*subcritical.criticalSpread);
@@ -308,14 +334,9 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     // The footprint selection is complete. Both positive footprints use the same dynamics.
     if (coldWall1D && maximumArea > GPU_R(0))
     {
-        const auto times = coldWallContactTimes
-        (
-            capillaryTime, maximumArea, diameterM, normalSpeedMps, recoilDuration,
-            contactAngleCosine, ohnesorge, material,
-            aluminaMolarMassKgMol, aluminaViscosityActivationK, cooling
-        );
-        spreadingDuration = times.spreading;
-        recoilDuration = times.recoil;
+        spreadingDuration = GpuTime(0.5)*beta*
+            (weber < GPU_R(1) ? capillaryTime : GpuTime(diameterM)/normalSpeedMps);
+        recoilDuration = coldWallRecoilDuration(recoilDuration, capillaryTime);
     }
     else if (!useSphericalCap)
     {
@@ -327,8 +348,10 @@ GPU_CONTACT_IMPACT_HD inline FiniteWallContactImpact evaluateFiniteWallContactIm
     const bool valid = finiteContactValue(beta) && finiteContactValue(spreadingDuration)
         && finiteContactValue(recoilDuration) && finiteContactValue(duration)
         && finiteContactValue(physicalMass) && finiteContactValue(peakTimeFraction)
-        && finiteContactValue(maximumArea);
-    return {valid, beta, maximumArea, duration, peakTimeFraction, physicalMass, weber, ohnesorge};
+        && finiteContactValue(maximumArea) && maximumArea >= 0 && physicalMass > 0
+        && duration > 0 && peakTimeFraction >= 0 && peakTimeFraction <= 1
+        && finiteContactValue(weber) && finiteContactValue(ohnesorge);
+    return {valid, beta, maximumArea, duration, peakTimeFraction, physicalMass, weber, ohnesorge, useSphericalCap, capillaryTime};
 }
 
 }

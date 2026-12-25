@@ -5,7 +5,7 @@
 #define GPU_THERMAL_GPU_FINITE_WALL_CONTACT_H
 
 #include "wall/FiniteWallContactImpact.H"
-#include "GpuWallInterfaceHeat.H"
+#include "GpuOwnerWallHeat.H"
 
 #include <cmath>
 #include <limits>
@@ -21,30 +21,11 @@ namespace Foam
 {
 namespace gpuThermal
 {
-constexpr int finiteContactTimeTableSize = 257;
-constexpr int finiteContactDamageTableSize = 65;
-constexpr int finiteContactPeakTableSize = 33;
 constexpr int finiteContactThermalRingCount = 8;
-
-
 
 constexpr GpuReal defaultWallDensityKgM3 = GPU_R(1800.0);
 constexpr GpuReal defaultWallSpecificHeatJkgK = GPU_R(710.0);
 constexpr GpuReal defaultWallConductivityWmK = GPU_R(100.0);
-constexpr GpuReal frozenContactReleaseFraction = GPU_R(0.382);
-
-
-
-
-
-struct ReboundContactRelease { bool detach; bool atRest; };
-GPU_FINITE_CONTACT_HD inline ReboundContactRelease reboundContactRelease
-(const GpuReal kinematicArea, const GpuReal frozenArea, const GpuReal damageArea)
-{
-    return {!(kinematicArea > GPU_R(0.0))
-        || !(std::fmax(kinematicArea,frozenArea)-damageArea > GPU_R(0.0)),
-        frozenArea > GPU_R(0.0)};
-}
 
 GPU_FINITE_CONTACT_HD inline GpuReal clampFiniteContact
 (
@@ -90,19 +71,6 @@ GPU_FINITE_CONTACT_HD inline GpuReal normalizedKinematicArea
     return cosine*cosine;
 }
 
-GPU_FINITE_CONTACT_HD inline GpuReal normalizedEffectiveArea
-(
-    const GpuReal normalizedAge,
-    const GpuReal peakTimeFraction,
-    const GpuReal normalizedDamage
-) noexcept
-{
-    const GpuReal value =
-        normalizedKinematicArea(normalizedAge, peakTimeFraction)
-      - clampFiniteContact(normalizedDamage, GPU_R(0.0), GPU_R(1.0));
-    return value > GPU_R(0.0) ? value : GPU_R(0.0);
-}
-
 GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
 (
     const GpuReal maximumAreaM2,
@@ -111,7 +79,7 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
     const GpuReal peakTimeFraction,
     const GpuTime profileAge0S,
     const GpuTime deltaTSeconds,
-    const GpuReal efficiency,
+    const GpuReal contactAreaScale,
     const GpuReal interfaceResistanceM2KW,
     const GpuReal particleAdditionalResistanceM2KW,
     const GpuReal wallEffusivityWsHalfM2K,
@@ -156,10 +124,10 @@ GPU_FINITE_CONTACT_HD inline GpuReal finiteContactWallConductanceTimeIntegral
         const GpuTime localAge1S = profileAge1S > firstWetAgeS
           ? profileAge1S - firstWetAgeS
           : GPU_R(0.0);
-        const GpuReal contribution = wallInterfaceConductanceTimeIntegral
+        const GpuReal contribution = contactConductanceIntegral
         (
             ringWetArea,
-            efficiency,
+            contactAreaScale,
             localAge0S,
             localAge1S,
             interfaceResistanceM2KW,
@@ -222,138 +190,6 @@ GPU_FINITE_CONTACT_HD inline GpuReal combinedContactEffusivity
     (
         properties, particleTemperatureK, wall
     );
-}
-
-
-
-inline GpuReal dimensionlessFiniteContactRate
-(
-    const GpuReal normalizedAge,
-    const GpuReal peakTimeFraction,
-    const GpuReal normalizedDamage
-) noexcept
-{
-    const GpuReal theta = clampFiniteContact(normalizedAge, GPU_R(0.0), GPU_R(1.0));
-    const GpuReal peak = clampFiniteContact(peakTimeFraction, GPU_R(0.0), GPU_R(1.0));
-    const GpuReal effectiveArea = normalizedEffectiveArea
-    (
-        theta, peak, normalizedDamage
-    );
-    if (!(effectiveArea > GPU_R(0.0)) || !(theta > GPU_R(0.0)) || !(theta < GPU_R(1.0)))
-    {
-        return GPU_R(0.0);
-    }
-    const GpuReal radius = std::sqrt(effectiveArea);
-    GpuReal integral = GPU_R(0.0);
-    if (!(peak > GPU_R(0.0)))
-    {
-        integral = GPU_R(0.5)*radius*radius/std::sqrt(theta);
-    }
-    else
-    {
-        const GpuReal lowerZ = std::sqrt
-        (
-            clampFiniteContact(GPU_R(1.0) - radius*radius, GPU_R(0.0), GPU_R(1.0))
-        );
-        const GpuReal offset = theta - peak;
-        const GpuReal upperQ = theta;
-        const GpuReal lowerQ = clampFiniteContact
-        (
-            offset + peak*lowerZ, GPU_R(0.0), upperQ
-        );
-        const GpuReal upperRoot = std::sqrt(upperQ);
-        const GpuReal lowerRoot = std::sqrt(lowerQ);
-        const GpuReal upperPrimitive =
-            ((GPU_R(2.0)/GPU_R(3.0))*upperQ - GPU_R(2.0)*offset)*upperRoot;
-        const GpuReal lowerPrimitive =
-            ((GPU_R(2.0)/GPU_R(3.0))*lowerQ - GPU_R(2.0)*offset)*lowerRoot;
-        integral = (upperPrimitive - lowerPrimitive)/(peak*peak);
-    }
-    return GPU_R(2.0)*finiteContactPi/std::sqrt(finiteContactPi)*integral;
-}
-
-inline void buildFiniteContactRateTable(GpuReal* table) noexcept
-{
-    if (table == nullptr)
-    {
-        return;
-    }
-    for (int peakI = 0; peakI < finiteContactPeakTableSize; ++peakI)
-    {
-        const GpuReal peak =
-            static_cast<GpuReal>(peakI)
-           /static_cast<GpuReal>(finiteContactPeakTableSize - 1);
-        for (int damageI = 0; damageI < finiteContactDamageTableSize; ++damageI)
-        {
-            const GpuReal damage =
-                static_cast<GpuReal>(damageI)
-               /static_cast<GpuReal>(finiteContactDamageTableSize - 1);
-            for (int timeI = 0; timeI < finiteContactTimeTableSize; ++timeI)
-            {
-                const GpuReal theta =
-                    static_cast<GpuReal>(timeI)
-                   /static_cast<GpuReal>(finiteContactTimeTableSize - 1);
-                const int tableIndex =
-                    (peakI*finiteContactDamageTableSize + damageI)
-                   *finiteContactTimeTableSize + timeI;
-                table[tableIndex] = static_cast<GpuReal>
-                (
-                    dimensionlessFiniteContactRate(theta, peak, damage)
-                );
-            }
-        }
-    }
-}
-
-GPU_FINITE_CONTACT_HD inline GpuReal interpolateFiniteContactRate
-(
-    const GpuReal* table,
-    const GpuReal normalizedAge,
-    const GpuReal peakTimeFraction,
-    const GpuReal normalizedDamage
-) noexcept
-{
-    if (table == nullptr)
-    {
-        return -GPU_R(1.0);
-    }
-    const GpuReal timeCoordinate =
-        clampFiniteContact(normalizedAge, GPU_R(0.0), GPU_R(1.0))
-       *static_cast<GpuReal>(finiteContactTimeTableSize - 1);
-    const GpuReal damageCoordinate =
-        clampFiniteContact(normalizedDamage, GPU_R(0.0), GPU_R(1.0))
-       *static_cast<GpuReal>(finiteContactDamageTableSize - 1);
-    const GpuReal peakCoordinate =
-        clampFiniteContact(peakTimeFraction, GPU_R(0.0), GPU_R(1.0))
-       *static_cast<GpuReal>(finiteContactPeakTableSize - 1);
-    const int t0 = static_cast<int>(timeCoordinate);
-    const int d0 = static_cast<int>(damageCoordinate);
-    const int p0 = static_cast<int>(peakCoordinate);
-    const int t1 = t0 + 1 < finiteContactTimeTableSize ? t0 + 1 : t0;
-    const int d1 = d0 + 1 < finiteContactDamageTableSize ? d0 + 1 : d0;
-    const int p1 = p0 + 1 < finiteContactPeakTableSize ? p0 + 1 : p0;
-    const GpuReal ft = timeCoordinate - static_cast<GpuReal>(t0);
-    const GpuReal fd = damageCoordinate - static_cast<GpuReal>(d0);
-    const GpuReal fp = peakCoordinate - static_cast<GpuReal>(p0);
-    const int planeStride =
-        finiteContactDamageTableSize*finiteContactTimeTableSize;
-    const int p0Offset = p0*planeStride;
-    const int p1Offset = p1*planeStride;
-    const GpuReal r000 = table[p0Offset + d0*finiteContactTimeTableSize + t0];
-    const GpuReal r001 = table[p0Offset + d0*finiteContactTimeTableSize + t1];
-    const GpuReal r010 = table[p0Offset + d1*finiteContactTimeTableSize + t0];
-    const GpuReal r011 = table[p0Offset + d1*finiteContactTimeTableSize + t1];
-    const GpuReal r100 = table[p1Offset + d0*finiteContactTimeTableSize + t0];
-    const GpuReal r101 = table[p1Offset + d0*finiteContactTimeTableSize + t1];
-    const GpuReal r110 = table[p1Offset + d1*finiteContactTimeTableSize + t0];
-    const GpuReal r111 = table[p1Offset + d1*finiteContactTimeTableSize + t1];
-    const GpuReal p0Value =
-        (GPU_R(1.0) - fd)*((GPU_R(1.0) - ft)*r000 + ft*r001)
-      + fd*((GPU_R(1.0) - ft)*r010 + ft*r011);
-    const GpuReal p1Value =
-        (GPU_R(1.0) - fd)*((GPU_R(1.0) - ft)*r100 + ft*r101)
-      + fd*((GPU_R(1.0) - ft)*r110 + ft*r111);
-    return (GPU_R(1.0) - fp)*p0Value + fp*p1Value;
 }
 
 }

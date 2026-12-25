@@ -64,7 +64,7 @@ public:
     void consumeCompletedSnapshot(const DeviceContext& completed) {
         auto next=takeSnapshot(completed,{},"ugkp-diagnostics-v1");
         for(auto& warning:next.warnings) {
-            const auto index=static_cast<std::uint32_t>(warning.sample.code)-101u;
+            const auto index=warningIndex(warning.sample);
             const auto total=warning.count;warning.count=total-seen_[index];seen_[index]=total;
             const bool overflow=warning.overflow;
             warning.overflow=overflow&&!overflowSeen_[index];overflowSeen_[index]=overflow;

@@ -1,10 +1,9 @@
 #pragma once
 #include "GasBoundaryLayerEvaluation.H"
-#include "GasConservativeWall.H"
 #include "GasWallMatching.H"
 #include "GasGeometryValidation.H"
 #include "GasBoundaryLayerWorkspace.H"
-#include "GasCoherentBoundaryLayer.H"
+#include "../gasWall/WallReferenceSolver.H"
 #include "../gasWall/WallModel.H"
 #include "../gasWall/WallAcceptedHistory.H"
 #if defined(__CUDACC__)
@@ -17,10 +16,10 @@ namespace ugkwp
 
 template<class Real,int Ns,int MaxNodes=48> struct GasBoundaryLayerModelState
 {
+    using RealType=Real;
     gaswall::WallModelConfig<Real> config;
     SpeciesThermoData<Real> singleThermo;
     Real singleCoefficients[3]{};
-    ConservativeWallData conservative;
     bool volumeSstClosure=false;
     bool useSuppliedWallState=false;
     gaswall::WallInput<Real,Ns>* input=nullptr;
@@ -34,9 +33,6 @@ template<class Real,int Ns,int MaxNodes=48> struct GasBoundaryLayerModelState
     void* referenceScratch=nullptr;
 
 
-    bool coherentEnabled=false;
-    void* coherentScratch=nullptr;
-    void* coherentState=nullptr;
     Real* acceptedHistory=nullptr;
     Real* candidateHistory=nullptr;
     gaswall::WallHistoryFrame<Ns>* acceptedFrame=nullptr;
@@ -51,18 +47,6 @@ template<class Real,int Ns,int MaxNodes=48> struct GasBoundaryLayerModelState
 };
 
 
-template<class Real,int Ns,int MaxNodes>
-UGKWP_GAS_HD inline bool gasBoundaryLayerUsesCoherent(
-    const GasBoundaryLayerModelState<Real,Ns,MaxNodes>& m,int slot) {
-    if constexpr(std::is_same<Real,double>::value&&Ns==2)
-        return m.coherentEnabled&&m.coherentScratch&&m.coherentState
-            &&m.referenceScratch&&m.acceptedHistory&&m.candidateHistory
-            &&m.acceptedFrame&&m.candidateFrame&&m.referenceStats
-            &&m.config.model==gaswall::BoundaryLayerModel::ReactingSst
-            &&m.conservative.enabled&&m.conservative.columns
-            &&m.conservative.columns[slot].cells[0]>=0;
-    else return false;
-}
 template<class State,class=void> struct GasBoundaryLayerModelCapability:std::false_type{};
 template<class State> struct GasBoundaryLayerModelCapability<State,
     std::void_t<decltype(std::declval<State>().gasBoundaryLayerModel)>>:std::true_type{};
@@ -106,40 +90,31 @@ UGKWP_GAS_HD UGKWP_WALL_WORKSPACE_CALL bool evaluateGasBoundaryLayerWorkspace(
     gaswall::WallStatus& status,Real* profile,const Team& team,
     gaswall::WallReferenceScratch<Ns,Capacity>* scratch=nullptr,
     const Real* accepted=nullptr,gaswall::WallReferenceStats* statistics=nullptr,
-    gaswall::coherent::Scratch<Capacity>* coherentScratch=nullptr,
-    gaswall::coherent::PersistentWallState<Capacity>* coherentWall=nullptr,Real acceptedStress=0)
+    Real acceptedStress=0)
 {
     using ScalarExecution=std::integral_constant<bool,
         std::is_same<Team,gaswall::detail::SerialWallTeam>::value
         || !std::is_same<Real,gaswall::WallReal>::value>;
-    bool evaluated=false,coherentRoute=false;
-    if constexpr(std::is_same<Real,double>::value&&Ns==2) {
-        coherentRoute=coherentScratch&&coherentWall&&statistics
-            &&config.model==gaswall::BoundaryLayerModel::ReactingSst;
-        if(coherentRoute)evaluated=evaluateGasCoherentWallWorkspace(input,config,workspace,
-            *coherentScratch,*coherentWall,accepted,output,status,*statistics,team);
-    }
-    if(!coherentRoute){
-        if constexpr(std::is_same<Real,gaswall::WallReal>::value){
-            if(scratch&&statistics&&config.model==gaswall::BoundaryLayerModel::ReactingSst)
-                evaluated=gaswall::evaluateWallReference(input,config,workspace,*scratch,accepted,output,status,*statistics,team);
-            else if(config.model==gaswall::BoundaryLayerModel::ReactingSst)
-                evaluated=gaswall::evaluateReactingWallLayerImpl(input,config,workspace,output,status,team,accepted);
-            else if(config.model==gaswall::BoundaryLayerModel::EquilibriumOde){
-                evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team,accepted,acceptedStress);
-                // A stationary mesh can reuse a profile that becomes singular at
-                // the next wall state. Retry once from the physical edge data.
-                if(!evaluated&&accepted&&team.broadcast(team.leader()&&status.code==gaswall::WallCode::SingularJacobian))
-                    evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team);
-            }
-            else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
-        }else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
-    }
+    bool evaluated=false;
+    if constexpr(std::is_same<Real,gaswall::WallReal>::value){
+        if(scratch&&statistics&&config.model==gaswall::BoundaryLayerModel::ReactingSst)
+            evaluated=gaswall::evaluateWallReference(input,config,workspace,*scratch,accepted,output,status,*statistics,team);
+        else if(config.model==gaswall::BoundaryLayerModel::ReactingSst)
+            evaluated=gaswall::evaluateReactingWallLayerImpl(input,config,workspace,output,status,team,accepted);
+        else if(config.model==gaswall::BoundaryLayerModel::EquilibriumOde){
+            evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team,accepted,acceptedStress);
+            // A stationary mesh can reuse a profile that becomes singular at
+            // the next wall state. Retry once from the physical edge data.
+            if(!evaluated&&accepted&&team.broadcast(team.leader()&&status.code==gaswall::WallCode::SingularJacobian))
+                evaluated=gaswall::evaluateEquilibriumOdeWallLayerImpl(input,config,workspace,output,status,team);
+        }
+        else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
+    }else evaluated=evaluateGasBoundaryLayerModelWithTeam(input,config,workspace,output,status,team,ScalarExecution{});
     if constexpr(Capture)
     {
         if(evaluated && team.leader())
         {
-            auto profileConfig=config;profileConfig.coherentDiscretization=coherentRoute;
+            const auto& profileConfig=config;
             gaswall::detail::LayerContext<Real,Ns> context;
             const bool available=gaswall::detail::makeContext(input,profileConfig,context);
             for(int node=0;node<config.nodes;++node)
@@ -177,7 +152,7 @@ UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerWorkspace(
 
 template<bool Capture,int Capacity,class State,class Team>
 UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerHistory(State&state,int slot,int worker,const Team&team){
- using Real=typename std::remove_pointer<decltype(state.rho)>::type;
+ using Real=typename std::remove_reference_t<decltype(state.gasBoundaryLayerModel)>::RealType;
  constexpr int Ns=GasStateTraits<State>::speciesCount,B=Ns+4;
  auto&m=state.gasBoundaryLayerModel;auto&in=m.input[slot];auto&w=static_cast<gaswall::WallWorkspace<Real,Ns,Capacity>*>(m.workspace)[worker];
  auto* scratch=m.referenceScratch?static_cast<gaswall::WallReferenceScratch<Ns,Capacity>*>(m.referenceScratch)+worker:nullptr;
@@ -199,10 +174,7 @@ UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerHistory(State&state,int slot,in
      team.sync();history=&w.trial[0][0];
    }
  }
- const bool coherentRoute=gasBoundaryLayerUsesCoherent(m,slot);
- auto* coherentScratch=coherentRoute?static_cast<gaswall::coherent::Scratch<Capacity>*>(m.coherentScratch)+worker:nullptr;
- auto* coherentWall=coherentRoute?static_cast<gaswall::coherent::PersistentWallState<Capacity>*>(m.coherentState)+slot:nullptr;
- const bool ok=evaluateGasBoundaryLayerWorkspace<Capture>(in,m.config,w,m.evaluationOutput[worker],m.status[slot],Capture?m.profile+std::size_t(slot)*m.config.nodes*(7+Ns):nullptr,team,scratch,history,reference?m.referenceStats+slot:nullptr,coherentScratch,coherentWall,history?Real(m.acceptedFrame[slot].wallStress):Real(0));
+ const bool ok=evaluateGasBoundaryLayerWorkspace<Capture>(in,m.config,w,m.evaluationOutput[worker],m.status[slot],Capture?m.profile+std::size_t(slot)*m.config.nodes*(7+Ns):nullptr,team,scratch,history,reference?m.referenceStats+slot:nullptr,history?Real(m.acceptedFrame[slot].wallStress):Real(0));
  if(ok&&team.leader()){
    const int count=m.config.nodes+1;
    auto* flux=m.fluxProfile?m.fluxProfile+std::size_t(slot)*3*count:nullptr;
@@ -214,15 +186,17 @@ UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerHistory(State&state,int slot,in
    Real*next=m.candidateHistory+std::size_t(slot)*m.config.nodes*B;
    for(int i=team.rank();i<m.config.nodes;i+=team.size())for(int j=0;j<B;++j)next[i*B+j]=w.state[i][j];
    team.sync();if(team.leader()){
-       frame.valid=true;double stress2=0;for(int d=0;d<3;++d)stress2+=m.output[slot].traction[d]*m.output[slot].traction[d];
+       frame.valid=true;GpuReal stress2=0;for(int d=0;d<3;++d)stress2+=m.output[slot].traction[d]*m.output[slot].traction[d];
        frame.wallStress=::sqrt(stress2);m.candidateFrame[slot]=frame;
    }
  }
  team.sync();return ok;
 }
 
-template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLayerInput(State& state,int slot,int workspaceSlot,Real& normalSweepRate)
+template<class State,class SweepReal> UGKWP_GAS_HD inline bool prepareGasBoundaryLayerInput(State& state,int slot,int workspaceSlot,SweepReal& normalSweepRate)
 {
+
+    using Real=typename std::remove_reference_t<decltype(state.gasBoundaryLayerModel)>::RealType;
     constexpr int Ns=GasStateTraits<State>::speciesCount;
     auto& wall=state.gasBoundaryLayer;
     auto& model=state.gasBoundaryLayerModel;
@@ -239,8 +213,8 @@ template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLaye
     };
     if(face<0 || face>=state.nFaces)return fail(GasTransportCode::InvalidStorage);
     const bool analytic=model.config.model==gaswall::BoundaryLayerModel::ConstantTransport;
-    const bool singleOde=Ns==1 && !mixtureGasActive(state)
-        && model.config.model==gaswall::BoundaryLayerModel::EquilibriumOde;
+    const bool equilibrium=model.config.model==gaswall::BoundaryLayerModel::EquilibriumOde;
+    const bool singleOde=Ns==1 && !mixtureGasActive(state) && equilibrium;
     if((!analytic && (workspaceSlot<0 || workspaceSlot>=model.workspaceCount || !model.workspace))
         || (!analytic && !model.evaluationOutput)
         || !model.input || !model.output || !model.status || !model.matchingOffsets
@@ -301,18 +275,12 @@ template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLaye
         if(singleOde)matchingReady=recoverWallMatching<true>(state,model.matchingCells+begin,
             model.matchingWeights+begin,end-begin,false,in.matching,in.pressure);
     if(!singleOde)matchingReady=recoverWallMatching(state,model.matchingCells+begin,
-        model.matchingWeights+begin,end-begin,model.config.enableSst,in.matching,in.pressure);
+        model.matchingWeights+begin,end-begin,model.config.enableSst,in.matching,in.pressure,equilibrium);
     if(!matchingReady){
         if(state.diagnostics)ugkp::diagnostics::recordFatal(state.diagnostics,
             ugkp::diagnostics::makeRecord(ugkp::diagnostics::Code::InvalidPhysicalState,2510,25,0,
                 ugkp::diagnostics::EntityKind::Face,face,-1,in.matching.temperature,in.pressure));
         return fail(GasTransportCode::InvalidThermodynamics);
-    }
-    if constexpr(Ns==2){
-        if(model.conservative.enabled&&model.conservative.columns[slot].cells[0]>=0){
-            in.matching=model.conservative.matching[slot];in.pressure=model.conservative.pressure[slot];
-            in.matchingDistance=model.conservative.columns[slot].edge[2];
-        }
     }
     in.model.thermo=state.gasSpecies.thermo;
     if(singleOde)in.model.thermo={&model.singleThermo,model.singleCoefficients,3};
@@ -348,7 +316,7 @@ template<class State,class Real> UGKWP_GAS_HD inline bool prepareGasBoundaryLaye
 template<bool Capture=false,int Capacity=0,class State,class Team>
 UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerSlot(State& state,int slot,int workspaceSlot,const Team& team)
 {
-    using Real=typename std::remove_pointer<decltype(state.rho)>::type;
+    using Real=typename std::remove_reference_t<decltype(state.gasBoundaryLayerModel)>::RealType;
     constexpr int Ns=GasStateTraits<State>::speciesCount;
     Real normalSweepRate=0;bool prepared=false;
     if(team.leader())prepared=prepareGasBoundaryLayerInput(state,slot,workspaceSlot,normalSweepRate);

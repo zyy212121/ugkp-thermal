@@ -3,18 +3,30 @@
 #include "wall/GpuColdWall1DHandles.cuh"
 #include "GpuParticleThermalCarryStorage.cuh"
 #include "operators/swapParticlePointerDevice.cuh"
+template<class Pair>
+__host__ __device__ __forceinline__ void forEachParticleColumn(DeviceState& s, Pair pair)
+{
+#define GPU_PAIR_FIELD(src, dest, unused) pair(s.src, s.dest);
+    GPU_PARTICLE_FIELDS_PRIMARY_BEFORE_CONTACT(GPU_PAIR_FIELD)
+    if constexpr (sizeof(GpuReal)==sizeof(float)) pair(s.pThermalEnthalpyResidual, s.compactPThermalEnthalpyResidual);
+    GPU_PARTICLE_FIELDS_PRIMARY_AFTER_CONTACT(GPU_PAIR_FIELD)
+    ParticleFieldExtension::forEachColumn(s, pair);
+    GPU_PARTICLE_FIELDS_IDENTITY(GPU_PAIR_FIELD)
+    if (s.particleDynamics.eddyClock) pair(s.particleDynamics.eddyClock, s.particleDynamics.compactEddyClock);
+#undef GPU_PAIR_FIELD
+}
 __host__ __device__ __forceinline__ void swapParticleBuffersDevice(DeviceState& s)
 {
-#define GPU_SWAP_FIELD(src, dest, unused) swapParticlePointerDevice(s.src, s.dest);
-    GPU_PARTICLE_FIELDS_PRIMARY_BEFORE_CONTACT(GPU_SWAP_FIELD)
-    swapParticleThermalEnthalpyResidual(s, 0);
-    GPU_PARTICLE_FIELDS_PRIMARY_AFTER_CONTACT(GPU_SWAP_FIELD)
-    ParticleFieldExtension::swap(s);
-    GPU_PARTICLE_FIELDS_IDENTITY(GPU_SWAP_FIELD)
-#undef GPU_SWAP_FIELD
+    forEachParticleColumn(s, [](auto*& active, auto*& scratch) { swapParticlePointerDevice(active, scratch); });
 }
 
 
+
+inline void swapParticleBufferPointersHost(DeviceState* s)
+{
+    if (s->csrCellLocalPathEnabled) swapParticleVelocityLevels(*s);
+    else swapParticleBuffersDevice(*s);
+}
 
 template<class State>
 __host__ __device__ auto publishParticleBaseDirectory(State& s,int ready,int)

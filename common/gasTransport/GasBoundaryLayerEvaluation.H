@@ -2,6 +2,7 @@
 #include "GasBoundaryLayerState.H"
 #include "GasStateView.H"
 #include "GasCapabilities.H"
+#include "WallHeatExposure.H"
 #include "../gasWall/WallModelTypes.H"
 
 namespace ugkwp
@@ -99,7 +100,10 @@ UGKWP_GAS_HD inline bool publishGasBoundaryLayerOutput
     candidate.momentumX=-area*(mass*output.traceVelocity[0]+input.pressure*input.normal[0]-output.traction[0]);
     candidate.momentumY=-area*(mass*output.traceVelocity[1]+input.pressure*input.normal[1]-output.traction[1]);
     candidate.momentumZ=-area*(mass*output.traceVelocity[2]+input.pressure*input.normal[2]-output.traction[2]);
-    candidate.energy=-area*(enthalpy+Real(.5)*mass*speed2+output.conductiveHeatFlux
+    Real heat=output.conductiveHeatFlux;
+    if constexpr (HasBoundaryHeatPower<State>::value)
+        if (usesExplicitWallHeat(state,state.gasBoundaryLayerModel.faces[slot])) heat=Real(0);
+    candidate.energy=-area*(enthalpy+Real(.5)*mass*speed2+heat
         +input.pressure*normalSweepRate-viscousWork);
     candidate.k=input.volumeSstClosure?-area*output.wallKFlux:Real(0);
     const Real published[]={candidate.mass,candidate.momentumX,candidate.momentumY,
