@@ -59,6 +59,7 @@ struct Backend {
     ugkwp::transport::DefectView<GpuReal> transportScratch{};
     unsigned long long* transportCounts=nullptr;
     Buffer<unsigned long long> sstOutflowCounts;
+    Buffer<GpuReal> windowFluxRoundoff;
     Buffer<HostGasPublication> hostGasValues;
     std::vector<int> hostGasCellAddressing;
     std::vector<HostGasPublication> hostGasStaging;
@@ -457,6 +458,11 @@ __global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real
 }
 bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error){
     if(b.windowBatchPending){error="gas window still owns active device buffers";return false;}
+    // A rejected window, cold start and replay all begin from exactly the
+    // same published endpoint. No carry is part of the checkpoint format.
+    if(b.windowFluxRoundoff.size()&&!b.windowFluxRoundoff.zero(b.gasCaptureStream)){
+        error=b.executionFault.message;return false;
+    }
     for(auto& graph:b.windowGraph)graph.storage=nullptr;
     b.windowTransport=nullptr;b.windowRadiationMaterial=nullptr;b.windowMaterial=nullptr;
     b.windowImplicit=nullptr;b.windowImplicitSolve=false;
@@ -582,6 +588,15 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         error=b->storage.error();return nullptr;
     }
     auto& v=b->storage.hostView();v.gasFluxScheme=options.fluxScheme;v.gasReconstruction=options.reconstruction;v.gasLimiter=options.limiter;v.turbulenceModel=options.turbulenceModel;v.sstConfigured=options.turbulenceModel==3;
+    if(!model.physics.enableParticles){
+        const std::size_t span=std::size_t(v.nCells)*(5+(gas.mode==ugkwp::GasMode::SingleLegacy?0:Ns));
+        const bool multistage=options.timeIntegrator!=1;
+        if(!b->windowFluxRoundoff.resize(span*(multistage?2:1),b->executionFault)){
+            error=b->executionFault.message;return nullptr;
+        }
+        v.windowFluxRoundoff=b->windowFluxRoundoff.data();
+        if(multistage&&span)v.windowInitialFluxRoundoff=v.windowFluxRoundoff+span;
+    }
     if(!b->storage.refreshView()){error=b->storage.error();return nullptr;}
     bindSharedGasStorage(*b);
     if(!b->particles.create(b->model,state,b->storage,b->gasCaptureStream,error))return nullptr;

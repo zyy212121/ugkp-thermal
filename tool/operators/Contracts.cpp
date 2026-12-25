@@ -224,6 +224,18 @@ static void viscousTransfer()
 }
 
 static void stageInterpolation() {
+    // Tiny finite-volume fluxes and mesh increments can be lost separately.
+    for(R direction:{R(-1),R(1)}){
+        const R step=R(eps)/R(32);
+        ugkp::gpu::CompensatedValue<R> q{R(1),R(0)};
+        L volume=1;
+        for(int n=0;n<4096;++n){
+            const L next=volume+L(direction)*step;
+            q=ugkwp::transport::windowIncrement(q.high,q.low,R((volume-next)/next),R(L(step)/next),R(2));
+            volume=next;
+        }
+        CHECK(std::abs((L(q.high)+q.low)*volume-(L(1)+L(8192)*step))<=eps);
+    }
     using ugkwp::transport::stageBlend;
     std::mt19937 gen(91267);
     std::uniform_real_distribution<R> mantissa(R(.5),R(1));

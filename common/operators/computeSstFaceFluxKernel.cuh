@@ -490,7 +490,14 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
         energyAfter=s.rhoE[c]+energyScale*dRhoE;
     }
     const GPU_OPERATOR_REAL rhoBefore = s.rho[c];
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns> fluxRoundoff(s,c,dt!=0);
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns> fluxRoundoff(s,c,dt!=0);
+    if constexpr(ugkwp::HasWindowFluxRoundoff<GasState>::value) {
+        if(ugkwp::gasMovingGeometry(s)){
+            const auto& vol=s.gasGeometry;
+            fluxRoundoff.relativeVolumeChange(
+                GPU_OPERATOR_R(vol.oldVolume[c]-vol.newVolume[c])/GPU_OPERATOR_R(vol.newVolume[c]));
+        }
+    }
     const GPU_OPERATOR_REAL rhoAfter=fluxRoundoff.advance(0,rhoBefore,densityRatio,scale,dRho,
         rhoBefore*densityRatio+scale*dRho);
     energyAfter=fluxRoundoff.advance(4,s.rhoE[c],Energy(densityRatio),Energy(scale),dRhoE,energyAfter);
@@ -592,7 +599,7 @@ __global__ void saveGasConservativeStateKernel(GasState* sp)
         return;
     }
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns>(s,c,true)
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns>(s,c,true)
         .saveInitial(5+(ugkwp::mixtureGasActive(s)?Ns:0));
     s.rhoNext[c] = s.rho[c];
     s.rhoUxNext[c] = s.rhoUx[c];
@@ -630,7 +637,7 @@ __global__ void blendGasConservativeStateKernel
     using ugkwp::transport::stageBlend;
     using Energy = ugkwp::GasEnergyScalar<GasState>;
     constexpr int reviewNs=ugkwp::GasStateTraits<GasState>::speciesCount;
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
     const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight);
     GPU_OPERATOR_REAL blendedSpecies[reviewNs>0?reviewNs:1]{};
     if constexpr(reviewNs>0) if(ugkwp::mixtureGasActive(s))

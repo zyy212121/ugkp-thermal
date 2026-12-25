@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gasWall/WallFamily.H"
+#include "../gpu/CompensatedArithmetic.H"
 #include <cmath>
 #include <limits>
 
@@ -74,6 +75,17 @@ UGKP_STABILITY_HD inline R stageBlend(R initial,R stage,R weight)
     const R increment=stage-initial;
     return std::isfinite(increment) ? std::fma(weight,increment,initial)
         : std::fma(weight,stage,std::fma(-weight,initial,initial));
+}
+
+// Q1 = Q0 + Q0*(V0-V1)/V1 + dt*F/V1. Keeping the small relative
+// change separate avoids rounding V0/V1 to unity before accumulating it.
+template<class R>
+UGKP_STABILITY_HD inline ugkp::gpu::CompensatedValue<R> windowIncrement(
+    R previous,R carry,R relativeChange,R scale,R flux)
+{
+    ugkp::gpu::CompensatedValue<R> q{previous,std::fma(relativeChange,carry,carry)};
+    q.add(std::fma(relativeChange,previous,scale*flux));
+    return q;
 }
 
 template<class R> struct EddyTransport { R viscosity, conductivity; };

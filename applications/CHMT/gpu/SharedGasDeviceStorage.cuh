@@ -29,6 +29,7 @@ struct SharedGasDeviceView:ugkwp::GasStateView<GpuReal,GpuTime,ugkwp::SstCoeffic
 
     GpuGeometry *trackingSfx=nullptr,*trackingSfy=nullptr,*trackingSfz=nullptr,*trackingMagSf=nullptr;
 
+    GpuReal *windowFluxRoundoff=nullptr,*windowInitialFluxRoundoff=nullptr;
     const GpuReal* gasVolumeFraction=nullptr;
     ugkp::thermal::ParticleWallExchangeView particleWall;
     ugkwp::GasResidentInterval gasResidentInterval;
