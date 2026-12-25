@@ -502,24 +502,35 @@ bool readSstOutflowCounts(Backend& b,unsigned long long (&counts)[2],std::string
     if(code==cudaSuccess)return true;
     error=std::string("read SST limiter counts: ")+cudaGetErrorString(code);return false;
 }
-Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
- const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
+bool validateGasExecution(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
+ const GasExecutionOptions& options,std::string& error){
     if(options.courantUpdateInterval<1||!std::isfinite(options.maximumTimeStepGrowth)||options.maximumTimeStepGrowth<1){
-        error="invalid Courant update interval or time-step growth factor";return nullptr;
+        error="invalid Courant update interval or time-step growth factor";return false;
     }
-    if(mag(model.physics.gravity)!=0){error="coupled gas gravity source/work ledger is not enabled";return nullptr;}
+    if(mag(model.physics.gravity)!=0){error="coupled gas gravity source/work ledger is not enabled";return false;}
     if(options.turbulenceModel!=(model.physics.enableSst?3:0))
         std::fprintf(stderr,"CHMT requested physics SST=%d execution turbulence=%d; effective SST=%d\n",
             int(model.physics.enableSst),options.turbulenceModel,int(options.turbulenceModel==3));
-    ugkwp::GasCapabilityRequest request;request.mode=gas.mode;request.fluxScheme=options.fluxScheme;request.reconstruction=options.reconstruction;request.limiter=options.limiter;request.timeIntegrator=options.timeIntegrator;request.turbulenceModel=options.turbulenceModel;request.sstWallTreatment=int(model.physics.wallModel.family);request.boundaryLayerModel=int(model.physics.wallModel.model);request.movingGeometry=model.physics.meshMotion.policy!=MeshMotionPolicy::Static;request.particleCoupling=model.physics.enableParticles;
+    ugkwp::GasCapabilityRequest request;
+    request.mode=gas.mode;request.fluxScheme=options.fluxScheme;
+    request.reconstruction=options.reconstruction;request.limiter=options.limiter;
+    request.timeIntegrator=options.timeIntegrator;request.turbulenceModel=options.turbulenceModel;
+    request.sstWallTreatment=int(model.physics.wallModel.family);
+    request.boundaryLayerModel=int(model.physics.wallModel.model);
+    request.movingGeometry=model.physics.meshMotion.policy!=MeshMotionPolicy::Static;
+    request.particleCoupling=model.physics.enableParticles;
     request.pairedMixtureParticleCoupling=true;
     request.residentParticleGeometry=true;request.residentParticleWallCoupling=true;
-    const auto supported=ugkwp::validateGasCapabilities(request);if(!supported){error=supported.message;return nullptr;}
+    const auto supported=ugkwp::validateGasCapabilities(request);if(!supported){error=supported.message;return false;}
     if(gas.mode!=ugkwp::GasMode::SingleLegacy
-        && (!ugkwp::mixtureGasFluxImplemented(options.fluxScheme)||(options.reconstruction!=0&&options.reconstruction!=1))) {
-        error="selected mixture gas operator is unavailable";return nullptr;
+        && !ugkwp::mixtureGasOperatorImplemented(options.fluxScheme,options.reconstruction)) {
+        error=ugkwp::unavailableMixtureOperator;return false;
     }
-
+    return true;
+}
+Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
+ const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
+    if(!validateGasExecution(model,gas,options,error))return nullptr;
     if(const char* requested=std::getenv("CHMT_CUDA_STACK_BYTES")){
         char* end=nullptr;errno=0;
         const auto bytes=std::strtoull(requested,&end,10);

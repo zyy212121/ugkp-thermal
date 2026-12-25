@@ -71,7 +71,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
         const auto capability=ugkwp::validateGasCapabilities(request);
         if(!capability) throw std::runtime_error(capability.message);
         if(model.mode!=ugkwp::GasMode::SingleLegacy
-            && (!ugkwp::mixtureGasFluxImplemented(request.fluxScheme)||(request.reconstruction!=0&&request.reconstruction!=1)))
+            && !ugkwp::mixtureGasOperatorImplemented(request.fluxScheme,request.reconstruction))
         {
             using namespace ugkp::diagnostics;
             if(state->diagnosticOwner){
@@ -79,7 +79,7 @@ extern "C" int ugkwpGpuResidentStrictConfigureGasModelV1
                     EntityKind::None,-1,request.fluxScheme,request.reconstruction));
                 state->diagnosticOwner->dispatchPending();
             }
-            setLastErrorText("selected mixture operator is not implemented; supported flux create codes are 1 (Rusanov), 2 (Kurganov/HLL), 4 (HLLC), and 8 (SLAU2), reconstruction codes 0 (firstOrder) and 1 (MUSCL)");
+            setLastErrorText(ugkwp::unavailableMixtureOperator);
             return 1;
         }
         ugkwp::GasMechanismConfiguration mechanism;

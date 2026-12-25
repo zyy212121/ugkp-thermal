@@ -22,8 +22,15 @@ enum class GasTransportCode : int
     BoundaryLayerFailure
 };
 
-UGKWP_GAS_HD inline bool mixtureGasFluxImplemented(int createCode)
-{ return createCode==1 || createCode==2 || createCode==4 || createCode==8; }
+UGKWP_GAS_HD inline bool mixtureGasOperatorImplemented(int code,int reconstruction)
+{
+    return (code==1 || code==2 || code==4 || code==8)
+        && (reconstruction==0 || reconstruction==1);
+}
+inline constexpr const char* unavailableMixtureOperator =
+    "selected mixture operator is not implemented; supported flux create codes are "
+    "1 (Rusanov), 2 (Kurganov/HLL), 4 (HLLC), and 8 (SLAU2), "
+    "reconstruction codes 0 (firstOrder) and 1 (MUSCL)";
 
 struct GasCapabilityRequest
 {

@@ -24,6 +24,8 @@ struct GasExecutionOptions {int fluxScheme=1,reconstruction=0,limiter=0,timeInte
     ugkwp::transport::Policy transport;
 };
 bool readSstOutflowCounts(Backend&,unsigned long long (&)[2],std::string&);
+bool validateGasExecution(const ModelConfig&,const ugkwp::GasModelConfiguration&,
+    const GasExecutionOptions&,std::string&);
 Backend* createBackend(const ModelConfig&,const ugkwp::GasModelConfiguration&,
     const ugkwp::GasMechanismConfiguration&,const GasExecutionOptions&,const HostState&,std::string&);
 void destroyBackend(Backend*) noexcept;

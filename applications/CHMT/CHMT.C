@@ -53,10 +53,20 @@ int main(int argc,char** argv) {
             std::cout<<"Particle near-wall gas: model="<<dynamics.wallName()<<" drag="<<dynamics.wallDrag
                 <<" turbulentDispersion="<<dynamics.dispersionName()
                 <<" timeScaleConstant="<<dynamics.dispersionTimeScale<<" lift="<<dynamics.liftName()<<'\n';
+        std::string error;
+        chmt::GasExecutionOptions options;
+        options.adjustTimeStep=input.gasTime.adjustTimeStep;
+        options.transport=input.gasTime.transport;
+        options.fixedDeltaT=time.controlDict().lookup<Foam::scalar>("deltaT");
+        options.fluxScheme=input.gasNumerics.gasFluxScheme;options.reconstruction=input.gasNumerics.gasReconstruction;
+        options.limiter=input.gasNumerics.gasLimiter;options.timeIntegrator=input.gasNumerics.gasTimeIntegrator;
+        options.turbulenceModel=input.model.physics.enableSst?3:0;
+        options.courantUpdateInterval=input.gasTime.courantUpdateInterval;
+        options.maximumTimeStepGrowth=input.gasTime.maximumTimeStepGrowth;
         if(args.optionFound("check-input")) {
+            chmt::io::require(chmt::validateGasExecution(input.model,input.gasModel,options,error),error);
             std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
         }
-        std::string error;
         Foam::fileName restart;
         if(time.controlDict().found("restartDirectory")){
             restart=chmt::io::text(time.controlDict(),"restartDirectory");
@@ -68,17 +78,6 @@ int main(int argc,char** argv) {
             for(auto& particle:input.state.particles)
                 ugkp::thermal::normalizeParticleContactMechanicalEnergy(particle);
         }
-        chmt::GasExecutionOptions options;
-        options.adjustTimeStep=input.gasTime.adjustTimeStep;
-        options.transport=input.gasTime.transport;
-        options.fixedDeltaT=time.controlDict().lookup<Foam::scalar>("deltaT");
-        options.fluxScheme=input.gasNumerics.gasFluxScheme;options.reconstruction=input.gasNumerics.gasReconstruction;
-        options.limiter=input.gasNumerics.gasLimiter;options.timeIntegrator=input.gasNumerics.gasTimeIntegrator;
-        options.turbulenceModel=input.model.physics.enableSst?3:0;
-        options.courantUpdateInterval=input.gasTime.courantUpdateInterval;
-        options.maximumTimeStepGrowth=input.gasTime.maximumTimeStepGrowth;
-        chmt::io::require(options.courantUpdateInterval>0&&std::isfinite(options.maximumTimeStepGrowth)
-            &&options.maximumTimeStepGrowth>=1,"invalid gas Courant scheduling");
         std::unique_ptr<chmt::Backend,void(*)(chmt::Backend*)> backend(
             chmt::createBackend(input.model,input.gasModel,input.gasMechanism,options,input.state,error),chmt::destroyBackend);
         chmt::io::require(bool(backend),error);

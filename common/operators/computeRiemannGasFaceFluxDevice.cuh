@@ -375,8 +375,7 @@ __device__ __forceinline__ bool computeRiemannGasFaceFluxDevice
         {
             if (ugkwp::faceMixture<Mode>(s))
             {
-                if(!ugkwp::mixtureGasFluxImplemented(s.gasFluxScheme)
-                    || (reconstruction!=0 && reconstruction!=1))
+                if(!ugkwp::mixtureGasOperatorImplemented(s.gasFluxScheme,reconstruction))
                 {
                     using namespace ugkp::diagnostics;
                     recordFatal(s.diagnostics,makeRecord(Code::MissingOperator,10042,26,0,
