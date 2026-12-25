@@ -27,9 +27,11 @@ __device__ inline GPU_OPERATOR_REAL gasDiffusiveConductance
             eddy=ugkwp::transport::interpolateEddy<R>(w,s.rho[owner]*s.nut[owner],
                 s.rho[right]*s.nut[right],cpL,cpR,s.turbulentPrandtl);
         }else if constexpr(AlgebraicWall){
-            const auto wall=evaluateCompressibleSstWallFace(s,f,owner,mu);
-            if(!wall.valid)return ugkwp::gasThermoDetail::invalidValue<R>();
-            eddy={wall.dynamicViscosity,fmax(wall.excessConductivity,R(0))};
+            if(ugkwp::gaswall::algebraicFace(s,f)) {
+                const auto wall=evaluateCompressibleSstWallFace(s,f,owner,mu);
+                if(!wall.valid)return ugkwp::gasThermoDetail::invalidValue<R>();
+                eddy={wall.dynamicViscosity,fmax(wall.excessConductivity,R(0))};
+            }
         }
         const auto& p=s.sstCoefficients;
         sigma=fmax(fmax(p.alphaK1,p.alphaK2),fmax(p.alphaOmega1,p.alphaOmega2));

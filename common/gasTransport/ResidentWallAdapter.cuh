@@ -26,7 +26,7 @@ try
     }
     if(!faces || !qOffsets || !mOffsets || !mCells || !geometry || !mWeight || !speciesFlux
         || (a.quadratureCount&&(!qDistance||!qWeight)) || !s->faceOwner || !s->magSf
-        || (!singleOde&&!s->gasSpecies.diffusivity&&!ugkwp::gasVariableDiffusivity(*s)))
+        || !ugkwp::gasWallDiffusivityReady(*s))
     {setLastErrorText("missing consumed boundaryLayer arrays or species values");return 1;}
     if(a.wallCount&&a.model==0&&(ugkwp::gasVariableViscosity(*s)||ugkwp::gasVariableDiffusivity(*s)||s->gasViscosity.prandtlSpecies>=0))
     {setLastErrorText("constantTransport wall is an analytic constant-transport limit; select equilibriumOde or reactingSst for variable transport");return 1;}

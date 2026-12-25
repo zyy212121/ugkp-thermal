@@ -24,7 +24,8 @@ extern "C" int ugkwpGpuResidentStrictConfigureSst(void* handle,const ugkwp::SstC
     if (validateState(s,"configure SST")) return 1;
     if (!input || !input->k || !input->omega || !input->wallDistance
         || !input->boundaryKMode || !input->boundaryOmegaMode
-        || !input->boundaryK || !input->boundaryOmega)
+        || !input->boundaryK || !input->boundaryOmega || !input->wallOwnerFace
+        || (s->nFaces>s->nInternalFaces && !input->boundaryTreatment))
     {
         setLastErrorText("null SST configuration array");
         return 1;
@@ -78,6 +79,9 @@ extern "C" int ugkwpGpuResidentStrictConfigureSst(void* handle,const ugkwp::SstC
         rc |= copyToDevice(s->omega,c.omega,nc,"cudaMemcpy SST omega");
     }
     rc |= copyToDevice(s->sstWallDistance,c.wallDistance,nc,"cudaMemcpy SST wallDistance");
+    rc |= copyToDevice(s->sstWallOwnerFace,c.wallOwnerFace,nc,"cudaMemcpy SST wall owners");
+    if(nf>size_t(s->nInternalFaces))
+        rc |= copyToDevice(s->sstBoundaryTreatment,c.boundaryTreatment,nf-s->nInternalFaces,"cudaMemcpy SST face treatment");
     rc |= copyToDevice(s->sstBoundaryKMode,c.boundaryKMode,nf,"cudaMemcpy SST boundaryKMode");
     rc |= copyToDevice(s->sstBoundaryOmegaMode,c.boundaryOmegaMode,nf,"cudaMemcpy SST boundaryOmegaMode");
     rc |= copyToDevice(s->sstBoundaryK,c.boundaryK,nf,"cudaMemcpy SST boundaryK");

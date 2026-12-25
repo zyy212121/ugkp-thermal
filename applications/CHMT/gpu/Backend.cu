@@ -295,7 +295,7 @@ namespace chmt {
 
 bool archiveCoupledRecord(Backend& b){
     const int count=int(b.interfaceRecords.size());
-    if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.gasBoundaryLayer.enabled,&b.historyTransfers);
+    if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.model.physics.hasCoupledLayer(),&b.historyTransfers);
     const auto frame=b.historyArchive->next(b.gasCaptureStream);auto* records=frame.surface;auto* walls=frame.wall;
     archiveMaterialDriveInterval<<<1,1,0,b.gasCaptureStream>>>(b.coupledInterval.data(),frame.interval);
     enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
@@ -530,8 +530,10 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     b->gasCaptureStream=b->executionStream.get();b->storage.bindStream(b->gasCaptureStream);
     b->transportPolicy=options.transport;
     if(options.transport.limitSstOutflow) {
-        if(!model.physics.enableSst || model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe) {
-            error="limitSstOutflow requires lowRe SST";return nullptr;
+        const auto& wall=model.physics.wallModel;
+        if(!ugkwp::transport::Regime{model.physics.enableSst,wall.family,false,1,
+            wall.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde}.donorSupported()) {
+            error="limitSstOutflow requires SST with lowRe, wallFunction or equilibriumOde";return nullptr;
         }
         if(!b->sstOutflowCounts.resize(2,b->executionFault)
             || !b->sstOutflowCounts.zero(b->gasCaptureStream)) {
@@ -564,6 +566,7 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         ||!b->interfaceProgress.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceStageWall.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceWallChanged.resize(b->storage.hostView().gasBoundaryLayer.count,b->surfaceTransferFault)
+        ||(b->storage.hostView().gasBoundaryLayer.count && !b->interfaceWallChanged.zero(b->gasCaptureStream))
         ||!b->interfaceFaces.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->storage.write(b->interfaceFaces.data(),state.surface.gasFace)
         ||!b->interfaceInputs.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
@@ -792,10 +795,10 @@ __global__ void packGasWindowCells(const SharedGasDeviceView* state,const int* c
 static bool publishMaterialGasState(Backend& b,HostState& state,std::string& error){
     std::vector<int> cells;
     for(int face:state.surface.gasFace)if(face>=0)cells.push_back(state.gasMesh.owner[face]);
-    if(b.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
+    if(b.model.physics.hasCoupledLayer()){
         if(!b.hostWallGeometry)b.hostWallGeometry.reset(new WallClosureHost);
         auto config=b.model.physics.wallModel;config.enableSst=b.model.physics.enableSst;
-        if(!b.hostWallGeometry->prepareGeometry(state.gasMesh,state.surface.gasFace,error,config,b.model.physics.diagnostics))return false;
+        if(!b.hostWallGeometry->prepareSurfaceGeometry(state.gasMesh,state.surface,error,config,b.model.physics.diagnostics))return false;
         for(const auto& descriptor:b.hostWallGeometry->descriptors()){
             cells.push_back(descriptor.ownerCell);
             cells.insert(cells.end(),descriptor.matchingCells.begin(),descriptor.matchingCells.end());
@@ -844,7 +847,7 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
     }
     b.hostEndpointCurrent=full;
     if(publishHistory){
-        const auto archive=b.historyArchive;const bool particles=b.particles.active(),matching=b.gasBoundaryLayer.enabled;
+        const auto archive=b.historyArchive;const bool particles=b.particles.active(),matching=b.model.physics.hasCoupledLayer();
         b.history.setPayloadReader([archive,faces,particles,matching](std::size_t frame,GasIntervalRecord& record){
             const auto chunk=archive->chunk(frame);const auto offset=(frame-chunk->first)*faces;
             populateCoupledHostRecord(particles,matching,faces?chunk->surface.data()+offset:nullptr,

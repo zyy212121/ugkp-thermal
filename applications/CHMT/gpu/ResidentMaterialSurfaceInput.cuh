@@ -19,6 +19,7 @@ struct MaterialSurfaceInputBinding {
     const ugkp::gpu::geometry::SurfaceFaceGeometry* surface=nullptr;
     const int *gasFaces=nullptr,*solidFaces=nullptr,*solidCells=nullptr;
     const unsigned char* ablating=nullptr;
+    const int* wallTreatment=nullptr;
     const PhysicalVec3* baseVelocity=nullptr;
 
     const PhysicalReal* baseGasVoidFraction=nullptr;
@@ -52,8 +53,10 @@ __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding 
         const int gf=binding.gasFaces[f];if(gf<0){binding.inputs[i]=in;continue;}
         const auto record=binding.history.record(binding.records[request]);
         GasWallClosureContext context;
-        if(binding.matching){
-            if(!record.wall){error=MaterialSurfaceInputError::MissingMatching;continue;}
+        context.treatment=binding.wallTreatment?binding.wallTreatment[f]:int(physics->wallModel.family);
+        const bool layer=context.family(*physics)==ugkwp::gaswall::WallFamily::BoundaryLayer;
+        if(layer){
+            if(!binding.matching||!record.wall){error=MaterialSurfaceInputError::MissingMatching;continue;}
             const auto& sample=record.wall[f].matching;
             if(!finite(sample.mechanicalPressure)||sample.mechanicalPressure<=0){error=MaterialSurfaceInputError::MechanicalPressure;continue;}
             context.mechanism=binding.mechanism;context.matching=sample.state;
@@ -68,7 +71,8 @@ __global__ void prepareResidentMaterialSurfaceInput(MaterialSurfaceInputBinding 
         const PhysicalReal share=ugkwp::gaswall::faceAreaShare(mag(toPhysical(gas.areaVectors[gf])),binding.donorArea[gc]);
         setMaterialSurfaceGasDrive(in,record.bulk(f),&record.gradient(f),phaseVolume,share,
             binding.acceptedFlux?&record.surface[f].acceptedWall:nullptr,*physics);
-        if(binding.matching)setMaterialSurfaceMatching(in,context);
+        if(layer)setMaterialSurfaceMatching(in,context);
+        else in.wallContext.treatment=context.treatment;
         const auto metric=binding.surface[f];
         setMaterialSurfaceGasGeometry(in,metric.area,{metric.normal.x,metric.normal.y,metric.normal.z},gas.areaVectors[gf],metric.gasDistance,
             binding.baseVelocity?binding.baseVelocity[f]:PhysicalVec3{},step->dt);

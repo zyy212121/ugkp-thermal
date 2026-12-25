@@ -269,7 +269,7 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
             }
         }
         if(s->transportPolicy.parabolicCorrection) {
-            if(layer) {setLastErrorText("parabolic correction does not support boundary layer flux ledgers");return 1;}
+            if(!ugkwp::gasVolumeSstTransport(*s)) {setLastErrorText("parabolic correction does not support boundary layer flux ledgers");return 1;}
             err=parabolic::correct(s,dt,gradientsReady);
             if(err!=cudaSuccess){setLastError("parabolic transport correction",err);return 1;}
         }

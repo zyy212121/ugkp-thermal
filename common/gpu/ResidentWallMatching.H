@@ -6,6 +6,7 @@ struct WallMatchingDefinition {
     int cells=0;
     std::vector<int> faceOffsets,owner,neighbour,walls;
     std::vector<unsigned char> physicalWall,constrained,gasCell;
+    bool meanFlowOnly=false;
 };
 struct WallMatchingDeviceView {
     int rows=0;

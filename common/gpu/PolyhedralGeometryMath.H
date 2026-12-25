@@ -40,17 +40,39 @@ template<class T> UGKP_GEOMETRY_HD inline TriangleWeights<T> closestTriangleWeig
 struct TopologyView {
     const int *faceOffsets,*facePoints,*cellOffsets,*cellFaces,*cellSigns,*vertexOffsets,*vertices;
 };
+// A warped quad has two inequivalent diagonals. Integrating its four
+// triangles about the vertex mean is independent of vertex numbering and
+// gives the FV projected-centroid pyramid volume. The anchor moves linearly
+// with its vertices, so one fan also defines the sweep and its derivative.
+// Keep the original vertex fan for triangles and general polygons.
+struct FaceFan {
+    const int* indices;
+    int count;
+    UGKP_GEOMETRY_HD FaceFan(const int* offsets,const int* vertices,int face)
+        :indices(vertices+offsets[face]),count(offsets[face+1]-offsets[face]){}
+    UGKP_GEOMETRY_HD FaceFan(TopologyView t,int face):FaceFan(t.faceOffsets,t.facePoints,face){}
+    template<class Vec> UGKP_GEOMETRY_HD Vec anchor(const Vec* points)const{
+        if(count!=4)return points[indices[0]];
+        return ((points[indices[0]]+points[indices[2]])+(points[indices[1]]+points[indices[3]]))*.25;
+    }
+    UGKP_GEOMETRY_HD int first()const{return count==4?0:1;}
+    UGKP_GEOMETRY_HD int stop()const{return count==4?4:count-1;}
+    UGKP_GEOMETRY_HD int left(int edge)const{return indices[edge];}
+    UGKP_GEOMETRY_HD int right(int edge)const{return indices[edge+1==count?0:edge+1];}
+};
 struct FaceResult {Point area,centre;int invalid=0;};
 struct CellResult {Point centre,closure;double volume=0,areaSum=0;int invalid=0;};
 struct SweepResult {Point area;double volume=0;int invalid=0;};
 UGKP_GEOMETRY_HD inline FaceResult faceGeometry(int face,TopologyView t,const Point* points){
-    FaceResult r;const int begin=t.faceOffsets[face],end=t.faceOffsets[face+1];const Point a=points[t.facePoints[begin]];
-    for(int j=begin+1;j+1<end;++j)r.area+=triangleArea(a,points[t.facePoints[j]],points[t.facePoints[j+1]]);
+    FaceResult r;const FaceFan fan(t,face);const Point a=fan.anchor(points);
+    if(fan.count==4)r.area=cross(points[fan.left(2)]-points[fan.left(0)],points[fan.left(3)]-points[fan.left(1)])*.5;
+    else for(int j=fan.first();j<fan.stop();++j)r.area+=triangleArea(a,points[fan.left(j)],points[fan.right(j)]);
     const double area=magnitude(r.area);if(!(area>0)||!std::isfinite(area)){r.invalid=1;return r;}
     const Point normal=r.area/area;double weight=0;
-    for(int j=begin+1;j+1<end;++j){const Point b=points[t.facePoints[j]],c=points[t.facePoints[j+1]];
-        const double w=dot(triangleArea(a,b,c),normal);r.centre+=(a+b+c)*(w/3);weight+=w;}
-    r.centre=r.centre/weight;return r;
+    for(int j=fan.first();j<fan.stop();++j){
+        const Point b=points[fan.left(j)]-a,c=points[fan.right(j)]-a;
+        const double w=dot(cross(b,c),normal);r.centre+=(b+c)*w;weight+=w;}
+    r.centre=a+r.centre/(3*weight);return r;
 }
 UGKP_GEOMETRY_HD inline CellResult cellGeometry(int cell,TopologyView t,const Point* points,const Point* area){
     CellResult r;Point reference;
@@ -58,17 +80,18 @@ UGKP_GEOMETRY_HD inline CellResult cellGeometry(int cell,TopologyView t,const Po
     reference=reference/double(t.vertexOffsets[cell+1]-t.vertexOffsets[cell]);Point moment;
     for(int k=t.cellOffsets[cell];k<t.cellOffsets[cell+1];++k){const int face=t.cellFaces[k],sign=t.cellSigns[k];
         r.closure+=area[face]*sign;r.areaSum+=magnitude(area[face]);
-        const int begin=t.faceOffsets[face],end=t.faceOffsets[face+1];const Point a=points[t.facePoints[begin]];
-        for(int j=begin+1;j+1<end;++j){const Point b=points[t.facePoints[j]],d=points[t.facePoints[j+1]];
+        const FaceFan fan(t,face);const Point a=fan.anchor(points);
+        for(int j=fan.first();j<fan.stop();++j){const Point b=points[fan.left(j)],d=points[fan.right(j)];
             const double tetra=sign*dot(a-reference,cross(b-reference,d-reference))/6;
             r.volume+=tetra;moment+=(reference+a+b+d)*(tetra/4);}}
     if(!std::isfinite(r.volume)||r.volume<=0){r.invalid=1;return r;}
     r.centre=moment/r.volume;if(!finite(r.centre))r.invalid=2;return r;
 }
 UGKP_GEOMETRY_HD inline SweepResult faceSweep(int face,TopologyView t,const Point* old,const Point* endpoint){
-    SweepResult r;const int begin=t.faceOffsets[face],end=t.faceOffsets[face+1],ia=t.facePoints[begin];
-    for(int j=begin+1;j+1<end;++j){const int ib=t.facePoints[j],ic=t.facePoints[j+1];
-        const Point a=old[ia],b=old[ib],c=old[ic],da=endpoint[ia]-a,db=endpoint[ib]-b,dc=endpoint[ic]-c;
+    SweepResult r;const FaceFan fan(t,face);
+    const Point a=fan.anchor(old),da=fan.anchor(endpoint)-a;
+    for(int j=fan.first();j<fan.stop();++j){const int ib=fan.left(j),ic=fan.right(j);
+        const Point b=old[ib],c=old[ic],db=endpoint[ib]-b,dc=endpoint[ic]-c;
         const Point average=(triangleArea(a,b,c)+triangleArea(a+da*.5,b+db*.5,c+dc*.5)*4+triangleArea(a+da,b+db,c+dc))/6;
         r.area+=average;r.volume+=dot((da+db+dc)/3,average);}
     if(!finite(r.area)||!std::isfinite(r.volume))r.invalid=1;
@@ -81,10 +104,11 @@ UGKP_GEOMETRY_HD inline double tripleDerivative(Point a,Point b,Point c,Point da
     return triple(da,b,c)+triple(a,db,c)+triple(a,b,dc);
 }
 UGKP_GEOMETRY_HD inline double sweepDerivative(TopologyView t,const Point* old,const Point* end,const Point* mode,int f){
-    double result=0;const int begin=t.faceOffsets[f],stop=t.faceOffsets[f+1],ia=t.facePoints[begin];
-    for(int k=begin+1;k+1<stop;++k){const int ib=t.facePoints[k],ic=t.facePoints[k+1];
-        const Point a=old[ia],b=old[ib],c=old[ic],da=end[ia]-a,db=end[ib]-b,dc=end[ic]-c;
-        const Point ea=mode[ia],eb=mode[ib],ec=mode[ic];
+    double result=0;const FaceFan fan(t,f);
+    const Point a=fan.anchor(old),da=fan.anchor(end)-a,ea=fan.anchor(mode);
+    for(int k=fan.first();k<fan.stop();++k){const int ib=fan.left(k),ic=fan.right(k);
+        const Point b=old[ib],c=old[ic],db=end[ib]-b,dc=end[ic]-c;
+        const Point eb=mode[ib],ec=mode[ic];
         const Point u=b-a,v=c-a,du=db-da,dv=dc-da,eu=eb-ea,ev=ec-ea;
         const Point area=cross(u,v)*.5+(cross(du,v)+cross(u,dv))*.25+cross(du,dv)/6;
         const Point derivative=(cross(eu,v)+cross(u,ev))*.25+(cross(eu,dv)+cross(du,ev))/6;

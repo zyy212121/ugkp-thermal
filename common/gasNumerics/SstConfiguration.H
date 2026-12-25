@@ -12,6 +12,7 @@ struct SstConfiguration
     const double *k,*omega,*wallDistance;
     const int *boundaryKMode,*boundaryOmegaMode;
     const double *boundaryK,*boundaryOmega;
+    const int *boundaryTreatment,*wallOwnerFace;
 };
 
 }

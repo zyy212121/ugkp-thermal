@@ -60,6 +60,7 @@ template<class Real> struct GasBoundaryLayerState
 
 
     bool useMacroSstInventory=false;
+    bool equilibriumOde=false;
     int count=0;
     bool preparedFirstStage=false;
     unsigned long long preparedGeneration=0;
@@ -90,6 +91,13 @@ template<class State> UGKWP_GAS_HD inline bool gasBoundaryLayerUsesMacroSst(cons
     if constexpr(GasBoundaryLayerCapability<State>::value)
         return s.gasBoundaryLayer.enabled && s.gasBoundaryLayer.useMacroSstInventory;
     return false;
+}
+// Only the local SST layer owns an independent k-flux ledger.
+template<class State> UGKWP_GAS_HD inline bool gasVolumeSstTransport(const State& s)
+{
+    if constexpr(GasBoundaryLayerCapability<State>::value)
+        return !s.gasBoundaryLayer.enabled || s.gasBoundaryLayer.equilibriumOde;
+    return true;
 }
 template<class State> UGKWP_GAS_HD inline int gasBoundaryLayerFaceSlot(const State& s,int face)
 {
@@ -137,6 +145,7 @@ template<class State,class R> UGKWP_GAS_HD inline R gasBoundaryLayerWallKFlux(
 
 template<class Wall,class Model> inline void configureEquilibriumOdeMacroSst(Wall& wall,Model& model){
     if(model.config.model!=gaswall::BoundaryLayerModel::EquilibriumOde)return;
+    wall.equilibriumOde=true;
     wall.useMacroSstInventory=true;
     model.volumeSstClosure=false;
     model.config.enableSst=false;

@@ -24,6 +24,8 @@ inline void visitSstArrays(State& state,Operation apply)
     apply(state.gradOmegaZ,nc,"cudaMalloc SST gradOmegaZ");
     apply(state.sstPhiRhoK,nf,"cudaMalloc SST phiRhoK");
     apply(state.sstPhiRhoOmega,nf,"cudaMalloc SST phiRhoOmega");
+    apply(state.sstWallOwnerFace,nc,"cudaMalloc SST wall owners");
+    apply(state.sstBoundaryTreatment,nf-state.nInternalFaces,"cudaMalloc SST face treatment");
     apply(state.sstBoundaryKMode,nf,"cudaMalloc SST boundaryKMode");
     apply(state.sstBoundaryOmegaMode,nf,"cudaMalloc SST boundaryOmegaMode");
     apply(state.sstBoundaryK,nf,"cudaMalloc SST boundaryK");

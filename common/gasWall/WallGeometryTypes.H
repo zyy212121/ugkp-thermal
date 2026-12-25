@@ -21,6 +21,7 @@ struct WallMatchingTopology {
 
     const int *cellOffsets=nullptr,*cellFaces=nullptr,*owner=nullptr,*neighbour=nullptr;
     const unsigned char *physicalWall=nullptr,*constrained=nullptr,*gasCell=nullptr;
+    bool meanFlowOnly=false;
 };
 struct WallMatchingGeometry {
     int wallFace=-1,ownerCell=-1,donor=-1,failureFace=-1;

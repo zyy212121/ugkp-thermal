@@ -396,6 +396,8 @@ struct DeviceState
     GpuReal* gradOmegaZ = nullptr;
     GpuReal* sstPhiRhoK = nullptr;
     GpuReal* sstPhiRhoOmega = nullptr;
+    int* sstWallOwnerFace = nullptr;
+    int* sstBoundaryTreatment = nullptr;
     int* sstBoundaryKMode = nullptr;
     int* sstBoundaryOmegaMode = nullptr;
     GpuReal* sstBoundaryK = nullptr;

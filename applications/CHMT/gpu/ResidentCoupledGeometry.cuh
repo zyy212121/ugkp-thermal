@@ -82,7 +82,8 @@ public:
         surface_.reset(new ResidentSurfaceGeometry(faces,seams_->view().capacity,state.solidMesh.points.size(),solid.empty()));
         if(storage.hostView().gasBoundaryLayer.enabled){
             WallMatchingDefinition d;const auto& m=state.gasMesh;d.cells=m.volumes.size();d.faceOffsets=m.faceOffsets;
-            d.owner=m.owner;d.neighbour=m.neighbour;d.walls=state.surface.gasFace;d.physicalWall.resize(m.owner.size());
+            d.meanFlowOnly=storage.hostView().gasBoundaryLayer.equilibriumOde;
+            d.owner=m.owner;d.neighbour=m.neighbour;d.walls=storage.layerFaces();d.physicalWall.resize(m.owner.size());
             for(std::size_t f=0;f<m.owner.size();++f)d.physicalWall[f]=m.boundaryKind[f]==BoundaryKind::NoSlip||m.boundaryKind[f]==BoundaryKind::Interface;
             wall_.reset(new ResidentWallMatching(d,gas.view().endpointGeometry.topology,false));
         }

@@ -32,10 +32,12 @@ struct Regime
     gaswall::WallFamily wall;
     bool adaptive;
     int refresh;
+    bool equilibriumOde=false;
 
     bool volumeClosure() const
     {
-        return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall));
+        return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall))
+            || (wall==gaswall::WallFamily::BoundaryLayer && equilibriumOde);
     }
     bool donorSupported() const { return sst && volumeClosure(); }
     bool diffusionSupported() const { return volumeClosure() && adaptive && refresh==1; }
@@ -53,11 +55,11 @@ struct Regime
         if (donor != 0 && donor != 1)
             return "gasTimeStep.limitSstOutflow must be 0 or 1";
         if (donor && !donorSupported())
-            return "gasTimeStep.limitSstOutflow needs SST with lowRe or wallFunction";
+            return "gasTimeStep.limitSstOutflow needs SST with lowRe, wallFunction or equilibriumOde";
         if (!std::isfinite(diffusion) || diffusion < 0)
             return "gasTimeStep.maxDiffusionNumber must be finite and nonnegative";
         if (diffusion > 0 && !diffusionSupported())
-            return "diffusion control needs lowRe or wallFunction, adjustTimeStep yes and courantUpdateInterval 1";
+            return "diffusion control needs lowRe, wallFunction or equilibriumOde, adjustTimeStep yes and courantUpdateInterval 1";
         const double weight = diffusion > 0 ? co / diffusion : 0.;
         if (diffusion > 0 && (!(weight > 0) || !std::isfinite(weight)))
             return "invalid ratio of maxCo to maxDiffusionNumber";

@@ -99,24 +99,7 @@ else if (gasTurbulenceModelName == "Smagorinsky")
 else if (gasTurbulenceModelName == "kOmegaSST")
 {
     gasTurbulenceModel = 3;
-    if (sstWallTreatmentName == "lowRe")
-    {
-        sstWallTreatment = 0;
-    }
-    else if (sstWallTreatmentName == "wallFunction"
-        || sstWallTreatmentName == "compressibleWallFunction")
-    {
-        sstWallTreatment = int(ugkwp::gaswall::WallFamily::WallFunction);
-    }
-    else if(sstWallTreatmentName=="boundaryLayer")sstWallTreatment=2;
-    else
-    {
-        FatalErrorInFunction
-            << "Unsupported kOmegaSST wallTreatment '"
-            << sstWallTreatmentName
-            << "'. Valid values are lowRe, wallFunction, compressibleWallFunction and boundaryLayer."
-            << exit(FatalError);
-    }
+    sstWallTreatment=int(readWallFamily(sstWallTreatmentName));
 }
 else
 {

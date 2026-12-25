@@ -2,6 +2,7 @@
 #define UGKWP_BOUNDARY_LAYER_INPUT_H
 
 #include "FoamGasDictionary.H"
+#include "../gasBoundary/FoamWallTreatments.H"
 #include "../FoamWallSolverControls.H"
 #include "wallPolyPatch.H"
 #include "GpuBackendApi.H"
@@ -22,6 +23,7 @@ namespace Foam
 
 class BoundaryLayerInput
 {
+    ugkwp::gaswall::WallSelection walls_;
     bool active_=false,prepared_=false,hasLocalSst_=false;
     ugkwpGpu::BoundaryLayerConfigV1 config_;
     ugkp::diagnostics::DeviceContext geometryDiagnostics_{};
@@ -117,11 +119,12 @@ class BoundaryLayerInput
     }
 public:
     BoundaryLayerInput(const dictionary& turbulence,const ugkwp::GasModelConfiguration& gasModel,
-        label turbulenceModel,bool,scalar turbulentPrandtl)
+        label turbulenceModel,bool,scalar turbulentPrandtl,const fvMesh& mesh)
     {
         const dictionary controls=turbulenceModel==3
             ? turbulence.subDict("RAS").subOrEmptyDict("kOmegaSSTCoeffs") : turbulence;
-        active_=controls.lookupOrDefault<word>("wallTreatment","lowRe")=="boundaryLayer";
+        walls_=readWallTreatments(controls,mesh,turbulenceModel==3);
+        active_=!walls_.layerFaces.empty();
         if(!active_) return;
         const dictionary& d=controls.subDict("boundaryLayer");
         const word model=d.lookupOrDefault<word>("model","finiteRate");
@@ -146,6 +149,7 @@ public:
         const label slots=d.lookupOrDefault<label>("workspaceSlots",0);
         config_.nodes=nodes;config_.workspaceSlots=slots;
         geometryOptions_.reconstructMatching=true;
+        geometryOptions_.meanFlowOnly=config_.model==2;
         geometryOptions_.constructQuadrature=turbulenceModel==3&&config_.model==1;
         geometryOptions_.profileNodes=nodes;
 
@@ -165,6 +169,7 @@ public:
         geometryOptions_.profileNodes=config_.nodes;
         geometryOptions_.profileStretch=config_.stretch;
     }
+    const auto& wallSelection() const {return walls_;}
     bool active() const {return active_;}
     label model() const {return config_.model;}
 
@@ -199,9 +204,10 @@ public:
             forAll(patch,localFace)
             {
                 const label face=patch.start()+localFace;
-                geometryMesh.physicalWall[face]=1;faces_.push_back(face);
+                geometryMesh.physicalWall[face]=1;
             }
         }
+        faces_=walls_.layerFaces;
         ugkwp::gaswall::WallStatus status;
         ugkp::diagnostics::reset(geometryDiagnostics_,0,0,time.timeIndex(),time.value());
         geometryOptions_.diagnostics=&geometryDiagnostics_;

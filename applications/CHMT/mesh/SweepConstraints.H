@@ -3,7 +3,7 @@
 #include "mesh/Motion.H"
 #include "core/NumericalControls.H"
 #include "mesh/GeometryDiagnostics.H"
-namespace ugkp::gpu::geometry {struct Point;}
+#include "../../../common/gpu/PolyhedralGeometryMath.H"
 namespace chmt {
 
 
@@ -67,12 +67,13 @@ inline bool materialSweepResidualLimits(const HostMesh& mesh,const std::vector<i
 
 
 
-        const int f=faces[i],begin=mesh.faceOffsets[f],end=mesh.faceOffsets[f+1];
+        const ugkp::gpu::geometry::FaceFan fan(mesh.faceOffsets.data(),mesh.facePoints.data(),faces[i]);
         Real representation=0;
         auto ulp=[](Real x){return maxValue(absValue(std::nextafter(x,std::numeric_limits<Real>::infinity())-x),
             absValue(std::nextafter(x,-std::numeric_limits<Real>::infinity())-x));};
-        for(int k=begin+1;k+1<end;++k){
-            const Vec3 a=mesh.points[mesh.facePoints[begin]],b=mesh.points[mesh.facePoints[k]],c=mesh.points[mesh.facePoints[k+1]];
+        const Vec3 a=fan.anchor(mesh.points.data());
+        for(int k=fan.first();k<fan.stop();++k){
+            const Vec3 b=mesh.points[fan.left(k)],c=mesh.points[fan.right(k)];
             const Vec3 area=cross(b-a,c-a)*.5;
             for(Vec3 v:{a,b,c})representation+=(absValue(area.x)*ulp(v.x)+absValue(area.y)*ulp(v.y)+absValue(area.z)*ulp(v.z))/3;
         }

@@ -53,7 +53,7 @@ __global__ void rebuildResidentWallMatchingKernel(int count,const int* walls,Wal
     if(valid){
         initializeWallRayOrigin<double>(mesh,context,result.wallFace,result);
         initializeWallRayFrame<double>(mesh,context,result);
-        result.donor=locateWallRayDonor<double>(mesh,context,result,reconstructMatching,result.failureFace);
+        result.donor=locateWallRayDonor<double>(mesh,context,result,reconstructMatching,result.failureFace,topology.meanFlowOnly);
         valid=result.donor>=0;
     }else result.failureFace=result.wallFace;
     if(valid){

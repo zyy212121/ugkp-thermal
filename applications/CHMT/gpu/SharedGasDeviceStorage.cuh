@@ -19,6 +19,7 @@
 #include "../../../common/gasTransport/GasModelIO.H"
 #include "../../../common/gasTransport/GasMechanismIO.H"
 #include "../../../common/gasNumerics/GpuSstAlgebra.cuh"
+#include "../../../common/gasNumerics/OpenFoamWallFunctions.cuh"
 #include <cstring>
 #include "../../../common/gasTransport/GasModelCast.H"
 #include "../../../common/gasTransport/GasWallCast.H"
@@ -84,7 +85,7 @@ class SharedGasDeviceStorage {
     Tolerances geometryTolerances_;
     int activeSpecies_=-1;
     std::unique_ptr<WallClosureHost> wallGeometry_;
-    std::vector<int> wallFaces_;
+    std::vector<int> wallFaces_,wallSurfaces_;
     std::vector<ugkwp::gaswall::WallInput<GpuReal,Ns>> wallHostInput_;
     bool wallGeometryReady_=false,wallModelFailed_=false,wallInputDirty_=false;
     Buffer<int> wallFaceSlot_,wallOwnerSlot_,wallStatus_,wallFaceList_,wallMatchOffsets_,wallMatchCells_;
@@ -99,7 +100,8 @@ class SharedGasDeviceStorage {
     Buffer<GpuReal> wallAcceptedHistory_,wallCandidateHistory_;
     Buffer<ugkwp::gaswall::WallHistoryFrame<Ns>> wallAcceptedFrame_,wallCandidateFrame_;
     Buffer<unsigned char> wallWorkspace_;
-    static std::size_t count(const char* name,std::size_t cells,std::size_t faces,std::size_t addressing){
+    std::size_t count(const char* name,std::size_t cells,std::size_t faces,std::size_t addressing){
+        if(!std::strcmp(name,"sstBoundaryTreatment"))return faces-view_.nInternalFaces;
         if(!std::strcmp(name,"cellFaceId"))return addressing;
         if(!std::strncmp(name,"pressureSchedule",16))return 0;
         if(!std::strncmp(name,"face",4)||!std::strncmp(name,"gasBoundary",11)
@@ -226,7 +228,7 @@ class SharedGasDeviceStorage {
             wallModelStatus_.swap(other.wallModelStatus_);
             wallAcceptedHistory_.swap(other.wallAcceptedHistory_);wallCandidateHistory_.swap(other.wallCandidateHistory_);
             wallAcceptedFrame_.swap(other.wallAcceptedFrame_);wallCandidateFrame_.swap(other.wallCandidateFrame_);
-            wallGeometry_.swap(other.wallGeometry_);wallFaces_.swap(other.wallFaces_);wallHostInput_.swap(other.wallHostInput_);
+            wallGeometry_.swap(other.wallGeometry_);wallFaces_.swap(other.wallFaces_);wallSurfaces_.swap(other.wallSurfaces_);wallHostInput_.swap(other.wallHostInput_);
             std::swap(wallGeometryReady_,other.wallGeometryReady_);std::swap(wallModelFailed_,other.wallModelFailed_);std::swap(wallInputDirty_,other.wallInputDirty_);
         }
         rebindOwners();other.rebindOwners();
@@ -379,6 +381,7 @@ public:
         output=std::move(candidate);return true;
     }
     template<class D,class S>bool write(D* pointer,const std::vector<S>& values){return upload(pointer,values);}
+    const std::vector<int>& layerFaces()const{return wallFaces_;}
     const WallClosureHost* wallGeometry()const{return wallGeometry_.get();}
     bool runtimeFailure()const{return fault_.runtimeFailure;}
     void beginOperation(){fault_.message.clear();fault_.runtimeFailure=false;}
@@ -417,7 +420,7 @@ public:
         const bool importSst=retain&&model.physics.enableSst&&!sstInitialized_;
         const bool track=model.physics.enableParticles&&!std::is_same_v<GpuReal,GpuGeometry>;
         const bool sameMesh=retain&&geometryVersion_==state.gasMesh.geometryVersion&&track==trackingMetrics_;
-        const bool sameWall=sameMesh&&wallFaces_==state.surface.gasFace;
+        const bool sameWall=sameMesh&&wallFaces_==model.gasWalls.layerFaces&&wallSurfaces_==model.layerSurfaces;
         std::unique_ptr<SharedGasDeviceStorage> next(new SharedGasDeviceStorage);
         next->trackingMetrics_=track;
         next->bindStream(transfers_.stream());
@@ -461,12 +464,12 @@ private:
         geometryTolerances_=model.physics.tolerances;
         if(model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
             if(!wallGeometry_)wallGeometry_.reset(new WallClosureHost);
-            if(wallFaces_.empty())wallFaces_=state.surface.gasFace;
-            if(wallFaces_.empty()){error="boundaryLayer requires coupled physical wall faces";return false;}
+            if(wallFaces_.empty()){wallFaces_=model.gasWalls.layerFaces;wallSurfaces_=model.layerSurfaces;}
+            if(wallFaces_.empty()){error="boundaryLayer requires selected physical wall faces";return false;}
             view_.gasBoundaryLayer.enabled=true;view_.gasBoundaryLayer.count=int(wallFaces_.size());
             auto& layer=view_.gasBoundaryLayerModel;layer.config=ugkwp::castWallModelConfig<GpuReal>(model.physics.wallModel);
             layer.config.enableSst=model.physics.enableSst;layer.config.turbulentPrandtl=model.physics.sst.turbulentPrandtl;
-            layer.config.turbulentSchmidt=model.physics.sst.turbulentSchmidt;layer.useSuppliedWallState=true;
+            layer.config.turbulentSchmidt=model.physics.sst.turbulentSchmidt;layer.suppliedWallCount=int(wallSurfaces_.size());
             ugkwp::configureEquilibriumOdeMacroSst(view_.gasBoundaryLayer,layer);
         }else view_.gasBoundaryLayer.enabled=false;
         const std::size_t nc=state.gas.size(),nf=state.gasMesh.owner.size();
@@ -502,7 +505,7 @@ private:
         sp.diffusivity=nullptr;sp.mechanism={};
         if(!uploadBuffer(thermoData_,gas.species)||!uploadBuffer(thermoCoeff_,gas.coefficients)||!uploadBuffer(elements_,gas.elementComposition)){error=fault_.message;return false;}
         sp.thermo=ugkwp::castSpeciesThermoViewMetadata<GpuReal>(gas.thermoView<Ns>());sp.thermo.species=thermoData_.data();sp.thermo.coefficients=thermoCoeff_.data();sp.thermo.elementComposition=elements_.data();
-        if(gas.diffusionModel==ugkwp::GasDiffusionModel::Constant||view_.gasBoundaryLayer.enabled){if(!uploadBuffer(diffusivity_,gas.diffusionCoefficients)){error=fault_.message;return false;}sp.diffusivity=diffusivity_.data();}
+        if(gas.diffusionModel==ugkwp::GasDiffusionModel::Constant || (Ns>1 && view_.gasBoundaryLayer.enabled)){if(!uploadBuffer(diffusivity_,gas.diffusionCoefficients)){error=fault_.message;return false;}sp.diffusivity=diffusivity_.data();}
         if(gas.mode==ugkwp::GasMode::MixtureChemistry){
             if(!uploadBuffer(reactions_,mechanism.reactions)||!uploadBuffer(reactants_,mechanism.reactants)||!uploadBuffer(products_,mechanism.products)
                 ||!uploadBuffer(efficiencies_,mechanism.efficiencies)||!uploadBuffer(basis_,mechanism.stoichiometricBasis)){error=fault_.message;return false;}
@@ -535,7 +538,24 @@ private:
         ugkwp::configureSstModel(view_.sstCoefficients,st);
         view_.sstKMin=maxValue(st.minimumK,PhysicalReal(1e-12));view_.sstOmegaMin=maxValue(st.minimumOmega,PhysicalReal(1e-12));
         view_.turbulenceModel=model.physics.enableSst?3:0;view_.sstConfigured=model.physics.enableSst;view_.sstWallTreatment=int(model.physics.wallModel.family);
-        view_.sstWallKappa=.41;view_.sstWallE=9.8;view_.sstWallCmu=.09;view_.lesDeltaCoeff=1;view_.waleCw=.325;view_.smagorinskyCs=.17;
+        if(model.physics.enableSst) {
+            const auto& walls=model.gasWalls;
+            if(walls.internal!=view_.nInternalFaces || walls.boundary.size()!=nf-walls.internal
+                || walls.ownerFace.size()!=nc){error="inconsistent gas wall addressing";return false;}
+            if(!upload(view_.sstWallOwnerFace,walls.ownerFace)||!upload(view_.sstBoundaryTreatment,walls.boundary)){
+                error=fault_.message;return false;}
+        }
+        view_.sstWallKappa=model.physics.sst.wallKappa;
+        view_.sstWallE=model.physics.sst.wallE;
+        view_.sstWallCmu=model.physics.sst.wallCmu;
+        if(view_.sstConfigured && view_.sstWallTreatment!=0) {
+            const GpuReal ratio=view_.gasPrClamped/view_.turbulentPrandtl;
+            view_.sstJayatillekeP=ugkpwall::jayatillekeSmoothP(ratio);
+            view_.sstThermalYPlus=ugkpwall::jayatillekeThermalYPlus(ratio,view_.sstWallKappa,view_.sstWallE,
+                model.physics.diagnostics,-1,view_.gasScalarSolvers.thermalMaximumIterations,
+                view_.gasScalarSolvers.thermalRelativeTolerance);
+        }
+        view_.lesDeltaCoeff=1;view_.waleCw=.325;view_.smagorinskyCs=.17;
         if(geometry&&!uploadGeometry(state.gasMesh,false)){error=fault_.message;return false;}
         if(!geometry&&!prepareWallGeometry(state.gasMesh)){error=fault_.message;return false;}
         if(view_.gasBoundaryLayer.enabled&&wallFaceArea_.empty()){
@@ -582,7 +602,7 @@ public:
         layer.workspaceCount=sizing.slots;layer.workspace=wallWorkspace_.data();
         if(!wallEvaluationOutput_.resize(sizing.slots,fault_))return false;
         layer.evaluationOutput=wallEvaluationOutput_.data();
-        std::fprintf(stderr,"CHMT boundaryLayer workspace requested=%d resolved=%d capacity=%d bytes=%zu\n",
+        std::fprintf(stdout,"CHMT boundaryLayer workspace requested=%d resolved=%d capacity=%d bytes=%zu\n",
             physics.wallWorkspaceSlots,layer.workspaceCount,layer.workspaceCapacity,sizing.bytes);
         return true;
     }
@@ -630,12 +650,12 @@ public:
     }
     bool prepareWallBoundary(const WallKnot& knot,const SurfaceMesh& surface,std::string& error){
         if(!view_.gasBoundaryLayer.enabled){error.clear();return true;}
-        if(!wallHostInput_.empty()&&(knot.faces.empty()||surface.area.empty())){
+        if(!wallSurfaces_.empty()&&(knot.faces.size()!=surface.gasFace.size()||surface.area.size()!=surface.gasFace.size())){
             error="boundaryLayer material wall layout mismatch";return false;}
         auto supply=[&](GpuReal& destination,GpuReal value){
             if(std::memcmp(&destination,&value,sizeof(GpuReal))){destination=value;wallInputDirty_=true;}
         };
-        for(std::size_t i=0;i<wallHostInput_.size();++i){auto& in=wallHostInput_[i];const auto& w=knot.faces[i];
+        for(std::size_t i=0;i<wallSurfaces_.size();++i){auto& in=wallHostInput_[i];const auto& w=knot.faces[wallSurfaces_[i]];
             const auto& d=wallGeometry_->descriptors()[i];
             if(wallFaceArea_.empty()){error="boundaryLayer physical area storage missing";return false;}
             const GpuReal area=GpuReal(wallFaceArea_[d.wallFace]);
@@ -643,7 +663,7 @@ public:
             const GpuReal u[3]={GpuReal(w.velocity.x),GpuReal(w.velocity.y),GpuReal(w.velocity.z)};
             const GpuReal un=u[0]*in.normal[0]+u[1]*in.normal[1]+u[2]*in.normal[2];
             for(int k=0;k<3;++k)supply(in.velocity[k],u[k]+in.normal[k]*(GpuReal(w.normalVelocity)-un));
-            const GpuReal ratio=GpuReal(surface.area[i])/area;
+            const GpuReal ratio=GpuReal(surface.area[wallSurfaces_[i]])/area;
             for(int s=0;s<Ns;++s)supply(in.massFlux[s],(GpuReal(w.speciesRate[s])+GpuReal(w.poreRate[s]))*ratio);
         }
         if(wallInputDirty_&&!uploadBuffer(wallInput_,wallHostInput_)){error=fault_.message;return false;}

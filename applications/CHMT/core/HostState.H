@@ -25,6 +25,7 @@ struct SurfaceMesh {
     std::vector<PhysicalVec3> prescribedTopTraction{},prescribedPressureGradient{};
     std::vector<Vec3> edgeOwnerOffset{},edgeNeighbourOffset{};
     std::vector<Real> gasDistance{},solidDistance{};
+    std::vector<int> wallTreatment; // derived from the current gas patch selection
     std::vector<int> gasFace{},solidFace{},solidCell{},edgeOwner{},edgeNeighbour{};
     std::vector<std::uint64_t> persistentId{};
     std::vector<Real> edgeLength{},area{},oldArea{},sweptEdgeArea{};

@@ -31,12 +31,10 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
     const PhysicalReal ratio=in.area/in.gasArea;
     PhysicalReal species[Ns]{};
     for(int s=0;s<Ns;++s)species[s]=(in.speciesRate[s]+in.poreRate[s])*ratio;
-    if(p.wallModel.family==ugkwp::gaswall::WallFamily::WallFunction){
-        for(int s=0;s<Ns;++s)if(in.speciesRate[s]!=0||in.poreRate[s]!=0||in.poreSweepRate[s]!=0)return false;
-    }
+    const auto family=in.wallContext.family(p);
     GasWallResult result;InterfaceGasClosure closure;
     auto same=[](EnergyReal a,EnergyReal b){return a==b||(a!=a&&b!=b);};
-    bool reuse=in.preparedLayer&&p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
+    bool reuse=in.preparedLayer&&family==ugkwp::gaswall::WallFamily::BoundaryLayer;
     if(reuse){
         const auto& layer=*in.preparedLayer;
 
@@ -82,7 +80,7 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
         if(!evaluated)return false;
     }
     result.trace=closure.trace;result.traction=closure.traction;
-    const PhysicalReal mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+    const PhysicalReal mechanicalPressure=family==ugkwp::gaswall::WallFamily::BoundaryLayer
         ?in.wallContext.mechanicalPressure:result.trace.pressure;
     const PhysicalReal scale=in.area*PhysicalReal(in.dt),gasScale=in.gasArea*PhysicalReal(in.dt);
     const EnergyReal energyScale=EnergyReal(in.area)*EnergyReal(in.dt);
@@ -91,7 +89,7 @@ CHMT_HD inline bool evaluateGasWall(const GasWallInput& in,const SurfacePacketId
     const EnergyReal kinetic=EnergyReal(.5)*surfaceEnergyDot(result.trace.velocity,result.trace.velocity);
     for(int s=0;s<Ns;++s){
         const GasThermoAdapter<1> thermo(&p.species[s]);
-        const EnergyReal h=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+        const EnergyReal h=family==ugkwp::gaswall::WallFamily::BoundaryLayer
             ?ugkwp::gaswall::detail::wallProperty<true>(0,EnergyReal(in.temperature),thermo.view())
             :speciesH(p.species[s],in.temperature);
         result.primary.species[s]=scale*in.speciesRate[s];result.primary.mass+=result.primary.species[s];

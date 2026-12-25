@@ -124,7 +124,8 @@ UGKP_TRANSPORT_HD Real correctedSnGrad
     const Vector3T<Real>& ownerGradient,
     const Vector3T<Real>& neighbourGradient,
     const Real ownerWeight,
-    const SnGradGeometryT<Geometry>& geometry
+    const SnGradGeometryT<Geometry>& geometry,
+    const bool boundCorrection = false
 )
 {
     const Vector3T<Real> interpolatedGradient = linearInterpolate
@@ -133,9 +134,14 @@ UGKP_TRANSPORT_HD Real correctedSnGrad
         neighbourGradient,
         ownerWeight
     );
-    return
-        Real(geometry.delta)*(Real(neighbourValue) - Real(ownerValue))
-      + dot(Vector3T<Real>{geometry.correction.x,geometry.correction.y,geometry.correction.z}, interpolatedGradient);
+    const Real twoPoint = Real(geometry.delta)*(Real(neighbourValue) - Real(ownerValue));
+    const Real correction = dot(Vector3T<Real>{geometry.correction.x,geometry.correction.y,geometry.correction.z}, interpolatedGradient);
+    // For positive transported scalars, project the explicit correction onto
+    // [-|twoPoint|, |twoPoint|]. The resulting face contribution is dissipative
+    // for either orientation. Leave invalid data visible to the flux diagnostic.
+    if (!boundCorrection || !std::isfinite(correction)) return twoPoint + correction;
+    const Real bound = std::abs(twoPoint);
+    return twoPoint + (correction > bound ? bound : correction < -bound ? -bound : correction);
 }
 
 template<class Real>

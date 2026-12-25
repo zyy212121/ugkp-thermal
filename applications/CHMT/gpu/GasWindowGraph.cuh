@@ -416,7 +416,7 @@ bool prepareGasWindow(Backend& b,Real cap,std::string& error,bool retainDriveHis
         if(b.movingWindow){b.residentGeometry->bind(b.storage);b.gasGeometry=b.storage.hostView().gasGeometry;}
         else if(prepareCoupledGeometry(&b)){error=b.error;return false;}
         const auto count=b.interfaceRecords.size();
-        if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.gasBoundaryLayer.enabled,&b.historyTransfers,retainDriveHistory);
+        if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.model.physics.hasCoupledLayer(),&b.historyTransfers,retainDriveHistory);
         GasWindowControls controls;
         controls.cap=cap;controls.maximum=b.model.physics.maxDt;controls.fixedDt=Real(b.options.fixedDeltaT);
         controls.cfl=b.model.physics.cfl;controls.growth=Real(b.options.maximumTimeStepGrowth);

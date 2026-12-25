@@ -296,7 +296,7 @@ struct CpuMaterialDriver::Implementation {
     ThermalExpansionStage expansion;
     Implementation(const ModelConfig& m,Foam::fvMesh* region,const ugkwp::GasMechanismConfiguration* canonical)
     :model(m),mesh(region),expansion(model){
-        if(m.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){wall.reset(new WallClosureHost);if(canonical)mechanism=*canonical;}
+        if(m.physics.hasCoupledLayer()){wall.reset(new WallClosureHost);if(canonical)mechanism=*canonical;}
     }
     bool begin(const HostState& state,const PhysicsConfig& p,std::string& error){
         if(!gpu){
@@ -316,7 +316,7 @@ struct CpuMaterialDriver::Implementation {
         if(wall){
             terminalWallFailure=true;
             auto config=p.wallModel;config.enableSst=p.enableSst;
-            if(!wall->prepareGeometry(state.gasMesh,state.surface.gasFace,error,config,p.diagnostics))return false;
+            if(!wall->prepareSurfaceGeometry(state.gasMesh,state.surface,error,config,p.diagnostics))return false;
             std::vector<GasWallMatchingSample> fresh;
             if(!recorded){if(!wall->sample(state,p,fresh,error))return false;recorded=&fresh;}
             ugkwp::GasMechanismView<PhysicalReal,Ns> view;

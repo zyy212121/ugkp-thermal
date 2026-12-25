@@ -34,10 +34,18 @@ int main(int argc,char** argv) {
         chmt::io::CoupledCaseInput input;chmt::io::readCoupledCase(time,properties,input);
         ugkp::solverControls::resolveGasTransport(time,input.gasMesh->name(),input.gasTime,
             input.model.physics.enableSst,
-            input.model.physics.wallModel.family);
+            input.model.physics.wallModel.family,
+            input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde);
+        std::cout<<"CHMT gas transport limitSstOutflow="<<input.gasTime.transport.limitSstOutflow
+            <<" diffusionWeight="<<input.gasTime.transport.diffusionWeight
+            <<" parabolicCorrection="<<input.gasTime.transport.parabolicCorrection<<'\n';
         std::cout<<"CHMT gas wall treatment="
-            <<(input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":"lowRe")
-            <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
+            <<(input.model.gasWalls.mixed?"mixed":
+                input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":
+                input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::WallFunction?"wallFunction":"lowRe")
+            <<'\n';
+        if(!input.model.gasWalls.layerFaces.empty())
+            std::cout<<"CHMT layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
                 input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde?"equilibriumOde":"reactingSst")
             <<" equilibrium stress="<<(input.model.physics.wallModel.localStressCorrection?"localStress":"wallStress")<<'\n';
         const auto& dynamics=input.model.particlePhase.dynamics;
@@ -54,6 +62,7 @@ int main(int argc,char** argv) {
             restart=chmt::io::text(time.controlDict(),"restartDirectory");
             if(!restart.isAbsolute())restart=time.path()/restart;
             chmt::io::require(chmt::readCheckpoint(restart,input.model,input.state,error),error);
+            chmt::io::bindWallSurfaces(input.model,input.state);
             chmt::io::require(chmt::validateRuntimeState(input.model,input.state,error),error);
 
             for(auto& particle:input.state.particles)
