@@ -82,9 +82,11 @@ public:
         surface_.reset(new ResidentSurfaceGeometry(faces,seams_->view().capacity,state.solidMesh.points.size(),solid.empty()));
         if(storage.hostView().gasBoundaryLayer.enabled){
             WallMatchingDefinition d;const auto& m=state.gasMesh;d.cells=m.volumes.size();d.faceOffsets=m.faceOffsets;
-            d.owner=m.owner;d.neighbour=m.neighbour;d.walls=state.surface.gasFace;d.physicalWall.resize(m.owner.size());
+            d.meanFlowOnly=storage.hostView().gasBoundaryLayer.equilibriumOde;
+            d.owner=m.owner;d.neighbour=m.neighbour;d.walls=storage.layerFaces();d.physicalWall.resize(m.owner.size());
             for(std::size_t f=0;f<m.owner.size();++f)d.physicalWall[f]=m.boundaryKind[f]==BoundaryKind::NoSlip||m.boundaryKind[f]==BoundaryKind::Interface;
-            wall_.reset(new ResidentWallMatching(d,gas.view().endpointGeometry.topology,false));
+            wall_.reset(new ResidentWallMatching(d,gas.view().endpointGeometry.topology,
+                storage.hostView().gasBoundaryLayerModel.config.firstLayerInterface));
         }
         return true;
     }
@@ -144,7 +146,7 @@ public:
             consumeWallStatus<<<1,1,0,stream>>>(w.rows,w.status,diagnostics);
             if(w.rows){auto& layer=host.gasBoundaryLayerModel;
                 ugkwp::gaswall::publishCellAverageWallGeometryKernel<<<(w.rows+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(w.rows,w.geometry,w.status,
-                    layer.input,const_cast<int*>(layer.matchingCells),const_cast<PhysicalReal*>(layer.matchingWeights),diagnostics);
+                    layer.input,layer.matchingOffsets,const_cast<int*>(layer.matchingCells),const_cast<PhysicalReal*>(layer.matchingWeights),diagnostics);
             }
         }
         if(mesh.cells)ugkwp::publishGasCellGeometryKernel<<<(mesh.cells+ugkp::gpu::workPlan().faceBlockThreads-1)/ugkp::gpu::workPlan().faceBlockThreads,ugkp::gpu::workPlan().faceBlockThreads,0,stream>>>(state,mesh,gas.view().status);

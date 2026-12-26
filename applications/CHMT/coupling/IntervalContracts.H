@@ -15,6 +15,13 @@
 
 namespace chmt {
 
+// Geometry and mechanical load work for one accepted material correction.
+// Face sweeps have gas-owner orientation. Optional normal work is positive
+// into the solid, in surface slot order. Neither is a thermal source.
+struct GasMeshCorrection {
+    std::vector<Real> sweep,normalWork;
+};
+
 struct WallFaceSample {
     PhysicalReal temperature=0,temperatureLow=0; PhysicalVec3 velocity{};
     ExchangeKind primaryKind=ExchangeKind::GasSolid;

@@ -15,8 +15,10 @@ class WallClosureHost {
     std::unique_ptr<ugkwp::gaswall::WallWorkspace<EnergyReal,Ns,128>> largeWorkspace_;
     ugkwp::gaswall::WallStatus failureStatus_;
     ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions_;
-    static ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions(const ugkwp::gaswall::WallModelConfig<PhysicalReal>&){
+    static ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions(const ugkwp::gaswall::WallModelConfig<PhysicalReal>& model){
         ugkwp::gaswall::WallGeometryOptions<Real> options;options.constructQuadrature=false;
+        options.meanFlowOnly=model.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde;
+        options.firstLayerInterface=model.firstLayerInterface;
         return options;
     }
     std::vector<std::vector<EnergyReal>> physicalDistance_,physicalWeight_;
@@ -46,7 +48,8 @@ class WallClosureHost {
             return view;
         }
     }
-    std::vector<int> faces_;
+    std::vector<int> faces_,surfaceSlots_;
+    std::size_t surfaceSize_=0;
     MeshGeometryCache geometry_;
     bool ready_=false;
 public:
@@ -57,9 +60,23 @@ public:
         const auto options=geometryOptions(config);
         return ready_&&faces_==faces&&geometry_.matches(mesh)
             &&geometryOptions_.relativeTolerance==options.relativeTolerance&&geometryOptions_.maxRayCells==options.maxRayCells
+            &&geometryOptions_.meanFlowOnly==options.meanFlowOnly
+            &&geometryOptions_.firstLayerInterface==options.firstLayerInterface
             &&geometryOptions_.constructQuadrature==options.constructQuadrature
             &&geometryOptions_.quadratureRefinement==options.quadratureRefinement&&geometryOptions_.profileNodes==options.profileNodes
             &&geometryOptions_.profileStretch==options.profileStretch&&geometryOptions_.firstSegmentGaussOrder==options.firstSegmentGaussOrder;
+    }
+    bool prepareSurfaceGeometry(const HostMesh& mesh,const SurfaceMesh& surface,std::string& error,
+        const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config,
+        ugkp::diagnostics::DeviceContext* diagnostics){
+        std::vector<int> layers;
+        surfaceSlots_.clear();surfaceSize_=surface.gasFace.size();
+        for(std::size_t f=0;f<surfaceSize_;++f){
+            if(surface.gasFace[f]<0 || (!surface.wallTreatment.empty()
+                && surface.wallTreatment[f]!=int(ugkwp::gaswall::WallFamily::BoundaryLayer)))continue;
+            surfaceSlots_.push_back(int(f));layers.push_back(surface.gasFace[f]);
+        }
+        return prepareGeometry(mesh,layers,error,config,diagnostics);
     }
     bool prepareGeometry(const HostMesh& mesh,const std::vector<int>& faces,std::string& error,
         const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config=defaultWallModel(),
@@ -88,8 +105,9 @@ public:
     }
     template<class Read> bool sampleWith(Read read,bool sst,std::vector<GasWallMatchingSample>& output,std::string& error)const{
         if(!ready_){error="wall geometry is not prepared";return false;}
-        std::vector<GasWallMatchingSample> result(cache_.descriptors.size());
-        for(std::size_t f=0;f<result.size();++f){auto& sample=result[f];const auto& d=cache_.descriptors[f];
+        std::vector<GasWallMatchingSample> result(surfaceSize_?surfaceSize_:cache_.descriptors.size());
+        for(std::size_t f=0;f<cache_.descriptors.size();++f){
+            auto& sample=result[surfaceSize_?surfaceSlots_[f]:f];const auto& d=cache_.descriptors[f];
             GasPrimitive owner;SstPrimitive ownerTurbulence;
             if(!read(d.ownerCell,owner,ownerTurbulence)){
                 error="wall mechanical owner pressure is unavailable at actual stage";return false;}
@@ -107,11 +125,45 @@ public:
     }
     bool sample(const std::vector<GasPrimitive>& gas,const std::vector<SstPrimitive>& turbulence,bool sst,
         std::vector<GasWallMatchingSample>& output,std::string& error)const{
+        if(ready_&&geometryOptions_.firstLayerInterface){
+            error="interface wall matching requires conserved gas states";return false;
+        }
         return sampleWith([&](int c,GasPrimitive& w,SstPrimitive& t){
             if(c<0||std::size_t(c)>=gas.size()||(sst&&std::size_t(c)>=turbulence.size()))return false;
             w=gas[c];if(sst)t=turbulence[c];return true;},sst,output,error);
     }
     bool sample(const HostState& state,const PhysicsConfig& p,std::vector<GasWallMatchingSample>& output,std::string& error)const{
+        // The material predictor may not have a recorded gas stage yet.
+        // Interpolate FV densities, not separately averaged pressure and
+        // temperature. Mechanical pressure stays on the owner.
+        if(ready_&&geometryOptions_.firstLayerInterface){
+            std::vector<GasWallMatchingSample> result(surfaceSize_?surfaceSize_:cache_.descriptors.size());
+            for(std::size_t i=0;i<cache_.descriptors.size();++i){
+                const auto& d=cache_.descriptors[i];
+                auto& sample=result[surfaceSize_?surfaceSlots_[i]:i];
+                GasQ mean{};
+                for(std::size_t j=0;j<d.matchingCells.size();++j){
+                    const int c=d.matchingCells[j];
+                    if(c<0||std::size_t(c)>=state.gas.size()||std::size_t(c)>=state.gasMesh.volumes.size()){
+                        error="interface gas sample unavailable";return false;
+                    }
+                    const Real volume=gasPhaseVolume(state,c);
+                    if(!(volume>0)){error="invalid interface gas volume";return false;}
+                    mean+=state.gas[c]*PhysicalReal(d.matchingWeights[j]/volume);
+                }
+                GasPrimitive owner,gas;
+                if(!recoverGas(state.gas[d.ownerCell],gasPhaseVolume(state,d.ownerCell),p,owner)
+                    ||!recoverGas(mean,Real(1),p,gas)){
+                    error="cannot recover interface gas state";return false;
+                }
+                sample.mechanicalPressure=owner.pressure;
+                sample.pressure=gas.pressure;sample.state.temperature=gas.temperature;
+                sample.state.velocity[0]=gas.velocity.x;sample.state.velocity[1]=gas.velocity.y;
+                sample.state.velocity[2]=gas.velocity.z;
+                for(int s=0;s<Ns;++s)sample.state.massFraction[s]=gas.Y[s];
+            }
+            output=std::move(result);error.clear();return true;
+        }
         return sampleWith([&](int c,GasPrimitive& w,SstPrimitive& t){
             if(state.gas.empty()||state.gasMesh.volumes.empty())return false;
             if(!recoverGas(state.gas[c],gasPhaseVolume(state,c),p,w,nullptr,c))return false;
@@ -122,8 +174,9 @@ public:
     template<class SourceReal> bool contexts(const std::vector<GasWallMatchingSample>& samples,const ugkwp::GasMechanismView<SourceReal,Ns>& mechanism,
         const ugkwp::gaswall::WallModelConfig<PhysicalReal>& config,std::vector<GasWallClosureContext>& output,std::string& error,bool* numericalFailure=nullptr){
         if(numericalFailure)*numericalFailure=true;
-        if((!ready_)||(samples.size()!=cache_.descriptors.size())){
-            if(numericalFailure)*numericalFailure=samples.size()<=cache_.descriptors.size();
+        const auto expected=surfaceSize_?surfaceSize_:cache_.descriptors.size();
+        if(!ready_ || samples.size()!=expected){
+            if(numericalFailure)*numericalFailure=samples.size()<=expected;
             error="wall matching snapshot/geometry count mismatch";return false;
         }
         failureStatus_={};
@@ -136,11 +189,13 @@ public:
         }
         const auto physical=physicalMechanism(mechanism);
         std::vector<GasWallClosureContext> result(samples.size());
-        for(std::size_t f=0;f<samples.size();++f){auto& c=result[f];const auto& d=cache_.descriptors[f];
+        for(std::size_t slot=0;slot<cache_.descriptors.size();++slot){
+            const std::size_t f=surfaceSize_?surfaceSlots_[slot]:slot;
+            auto& c=result[f];const auto& d=cache_.descriptors[slot];
             if((!finite(samples[f].mechanicalPressure)||samples[f].mechanicalPressure<=0)){error="wall mechanical pressure snapshot is invalid";return false;}
             c.workspace=workspace;c.workspaceCapacity=capacity;c.failureStatus=&failureStatus_;c.mechanism=physical;c.matching=samples[f].state;c.matchingPressure=samples[f].pressure;c.mechanicalPressure=samples[f].mechanicalPressure;
-            c.matchingDistance=d.matchingDistance;c.ownerDistance=d.ownerDistance;c.quadrature.distance=physicalDistance_[f].data();c.quadrature.volumeWeight=physicalWeight_[f].data();
-            c.quadrature.count=static_cast<int>(physicalDistance_[f].size());c.quadrature.volume=EnergyReal(d.volume);c.quadrature.firstMoment=EnergyReal(d.firstMoment);}
+            c.matchingDistance=d.matchingDistance;c.ownerDistance=d.ownerDistance;c.quadrature.distance=physicalDistance_[slot].data();c.quadrature.volumeWeight=physicalWeight_[slot].data();
+            c.quadrature.count=static_cast<int>(physicalDistance_[slot].size());c.quadrature.volume=EnergyReal(d.volume);c.quadrature.firstMoment=EnergyReal(d.firstMoment);}
         output=std::move(result);error.clear();return true;
     }
 };

@@ -15,6 +15,7 @@ d.turbulentSchmidt=s.turbulentSchmidt;
 d.equilibriumKappa=s.equilibriumKappa;
 d.equilibriumAPlus=s.equilibriumAPlus;
 d.localStressCorrection=s.localStressCorrection;
+d.firstLayerInterface=s.firstLayerInterface;
 d.enableSst=s.enableSst;
 return d;}
 template<class D,class S,int N> inline void copyWallExchange(const gaswall::WallExchangeOutput<S,N>& s,gaswall::WallExchangeOutput<D,N>& d){

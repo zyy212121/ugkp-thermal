@@ -9,11 +9,11 @@ __global__ void sumVolumeCurve(TopologyView mesh,const int* faces,int count,cons
     VolumeCurve sum{};
     int body=0;
     if(i<count){
-        const int f=faces[i],lo=mesh.faceOffsets[f],hi=mesh.faceOffsets[f+1],u=mesh.facePoints[lo];
-        if(group)body=group[u];
-        const Point a=old[u],da=end[u]-a;
-        for(int j=lo+1;j+1<hi;++j){
-            const int v=mesh.facePoints[j],w=mesh.facePoints[j+1];
+        const FaceFan fan(mesh,faces[i]);
+        if(group)body=group[fan.left(0)];
+        const Point a=fan.anchor(old),da=fan.anchor(end)-a;
+        for(int j=fan.first();j<fan.stop();++j){
+            const int v=fan.left(j),w=fan.right(j);
             const Point b=old[v],c=old[w],db=end[v]-b,dc=end[w]-c;
             const Point x=b-a,y=c-a,dx=db-da,dy=dc-da,q=da+db+dc;
             sum.a+=dot(q,cross(x,y))/6;

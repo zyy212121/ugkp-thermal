@@ -24,6 +24,8 @@ struct GasExecutionOptions {int fluxScheme=1,reconstruction=0,limiter=0,timeInte
     ugkwp::transport::Policy transport;
 };
 bool readSstOutflowCounts(Backend&,unsigned long long (&)[2],std::string&);
+bool validateGasExecution(const ModelConfig&,const ugkwp::GasModelConfiguration&,
+    const GasExecutionOptions&,std::string&);
 Backend* createBackend(const ModelConfig&,const ugkwp::GasModelConfiguration&,
     const ugkwp::GasMechanismConfiguration&,const GasExecutionOptions&,const HostState&,std::string&);
 void destroyBackend(Backend*) noexcept;
@@ -63,7 +65,8 @@ bool publishGasWindow(Backend&,HostState&,std::string&);
 bool publishAcceptedState(Backend&,HostState&,std::string&);
 
 bool commitGasWindow(Backend&,HostState&,std::string&,bool preservePublishedEndpoint=false);
-bool acceptCoupledWindow(Backend&,HostState&,const MaterialWindowCommit&,Real nextDt,std::string&);
+bool acceptCoupledWindow(Backend&,HostState&,const MaterialWindowCommit&,Real nextDt,std::string&,
+    const GasMeshCorrection& correction);
 bool downloadState(const Backend&,HostState&,std::string&);
 struct ParticleRadiationState {ugkp::gpu::RadiationParticleDeviceView resident{};std::vector<EnergyReal> mass,temperature,diameter,occupiedArea;ugkp::gpu::ParticleRadiationResponseView response{};};
 bool downloadRadiationState(Backend&,ParticleRadiationState&,std::string&);

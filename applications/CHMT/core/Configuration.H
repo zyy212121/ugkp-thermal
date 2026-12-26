@@ -13,6 +13,7 @@
 #include "../../../common/gasTransport/GasModel.H"
 #include "../../../common/chemistry/ChemistryTypes.H"
 #include "../../../common/gasWall/WallModelTypes.H"
+#include "../../../common/gasWall/WallSelection.H"
 #include <array>
 #include <string>
 
@@ -20,6 +21,7 @@ namespace chmt {
 struct SstConfig : ugkwp::SstModelInput<PhysicalReal> {
     PhysicalReal turbulentPrandtl=0.9,turbulentSchmidt=0.7;
     PhysicalReal minimumK=0,minimumOmega=0;
+    PhysicalReal wallKappa=.41,wallE=9.8,wallCmu=.09;
 };
 struct MaterialPolicyConfig {
     PhysicalReal minimumPorosity=0,maximumPorosity=1;
@@ -42,6 +44,10 @@ inline ugkwp::gaswall::WallModelConfig<PhysicalReal> defaultWallModel() {
 struct PhysicsConfig {
     ugkp::diagnostics::DeviceContext* diagnostics=nullptr;
     ugkwp::gaswall::WallModelConfig<PhysicalReal> wallModel=defaultWallModel();
+    bool coupleLayer=true;
+    CHMT_HD bool hasCoupledLayer() const {
+        return coupleLayer && wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
+    }
     int wallWorkspaceSlots=0;
     bool enableGas=true;
     ugkwp::GasMode gasMode=ugkwp::GasMode::SingleLegacy;
@@ -100,8 +106,9 @@ CHMT_HD inline PhysicalReal gasMolecularViscosity(const PhysicsConfig& p,Physica
 inline bool validateWallModelConfig(const PhysicsConfig& p,std::string& error) {
     const auto& w=p.wallModel;using namespace ugkwp::gaswall;
     if(w.family==WallFamily::LowRe){error.clear();return true;}
-    if(w.family!=WallFamily::BoundaryLayer){error="CHMT ordinary wallFunction coupling is not enabled";return false;}
-    if(p.material.gasContactResistance!=0){error="boundaryLayer requires zero gas contact resistance";return false;}
+    if(w.family==WallFamily::WallFunction && p.enableSst){error.clear();return true;}
+    if(w.family!=WallFamily::BoundaryLayer){error="invalid CHMT wall family or turbulence model";return false;}
+    if(p.hasCoupledLayer()&&p.material.gasContactResistance!=0){error="boundaryLayer requires zero gas contact resistance";return false;}
     if(p.gasMode==ugkwp::GasMode::SingleLegacy||(p.gasViscosityModel==ugkwp::MolecularViscosityModel::Constant&&!(p.gasViscosity>0))||(!(p.gasConductivity>0)&&p.gasTransportCoefficients.prandtlSpecies<0)){
         error="boundaryLayer requires shared mixture thermo and positive molecular transport";return false;}
     if(p.wallWorkspaceSlots<0||w.nodes<4||w.nodes>128||w.maxIterations<=0
@@ -115,6 +122,8 @@ inline bool validateWallModelConfig(const PhysicsConfig& p,std::string& error) {
     error.clear();return true;
 }
 struct ModelConfig {
+    ugkwp::gaswall::WallSelection gasWalls;
+    std::vector<int> layerSurfaces;
     SolidMechanicsOptions solidMechanics{};
     PhysicsConfig physics{};
     ugkp::thermal::ParticlePhaseConfiguration particlePhase{};

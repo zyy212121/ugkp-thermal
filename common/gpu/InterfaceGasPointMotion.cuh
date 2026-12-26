@@ -63,7 +63,7 @@ struct InterfaceGasPointMotion::Implementation {
         displacement.reset(new ResidentInterfacePointDisplacement(d.solidTopology,solidPoints,points,d.solidFaces,d.solidToGas));
         auto gas=d.gas;for(int g:d.solidToGas)if(g>=0)gas.fixed[g]=1;
         std::vector<int> lengths(points);for(int p=0;p<points;++p){lengths[p]=gas.offsets[p+1]-gas.offsets[p];anchored=anchored||gas.fixed[p];}
-        motion.reset(new HarmonicPointMotion(gas.points,gas.offsets,gas.neighbours,gas.fixed,gas.geometricTolerance,gas.harmonicMaximumIterations,gas.slide,gas.wallStiffness));
+        motion.reset(new HarmonicPointMotion(gas.points,gas.offsets,gas.neighbours,gas.fixed,gas.geometricTolerance,gas.harmonicMaximumIterations,gas.slide,gas.wallEdgeStiffness));
         checked(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));transfer.bind(stream);PinnedTransferQueue::Operation pending(transfer);
         oldSolid.upload(d.oldSolid,transfer);
         mate.upload(d.emptyMate,transfer);valence.upload(lengths,transfer);endpoint.reserve(solidPoints);result.reserve(points);

@@ -143,7 +143,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
     if (boundaryKind == 2)
     {
         nutFace = GPU_OPERATOR_R(0.0);
-        if (ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
+        if (ugkwp::gaswall::algebraicFace(s,f))
         {
             if (!sstWallMomentumFromGasFlux(s,f,own,molecularViscosity,rhoFace,nutFace)) return;
         }
@@ -186,6 +186,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
                     s.Sfz[f]/area
                 }
             );
+        const bool boundCorrection=ugkwp::gasVolumeSstTransport(s);
         snGradK = ugkptransport::correctedSnGrad
         (
             s.k[own],
@@ -199,7 +200,8 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
                 s.gradKX[nei], s.gradKY[nei], s.gradKZ[nei]
             },
             ownerWeight,
-            geometry
+            geometry,
+            boundCorrection
         );
         snGradOmega = ugkptransport::correctedSnGrad
         (
@@ -214,7 +216,8 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
                 s.gradOmegaX[nei], s.gradOmegaY[nei], s.gradOmegaZ[nei]
             },
             ownerWeight,
-            geometry
+            geometry,
+            boundCorrection
         );
     }
     else
@@ -222,7 +225,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
         const int kMode = s.sstBoundaryKMode[f];
         const int omegaMode = s.sstBoundaryOmegaMode[f];
         const bool kFixed =
-            (boundaryKind == 2 && !ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
+            (boundaryKind == 2 && !ugkwp::gaswall::algebraicFace(s,f))
           || kMode == 1
           || (kMode == 2 && massFlux < GPU_OPERATOR_R(0.0));
         const bool omegaFixed = boundaryKind == 2 || omegaMode == 1
@@ -246,7 +249,7 @@ __global__ void computeSstFaceFluxKernel(GasState* sp,GPU_OPERATOR_REAL* edge=nu
     if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
     {
 
-        if(nei>=0&&ugkwp::gasBoundaryLayerEnabled(s)
+        if(nei>=0&&!ugkwp::gasVolumeSstTransport(s)
             &&(ugkwp::gasBoundaryLayerOwnerSlot(s,own)>=0||ugkwp::gasBoundaryLayerOwnerSlot(s,nei)>=0)){
             const GPU_OPERATOR_REAL unit[3]={s.Sfx[f]/area,s.Sfy[f]/area,s.Sfz[f]/area};
             GPU_OPERATOR_REAL grad[3]={ownerWeight*s.gradKX[own]+(GPU_OPERATOR_R(1)-ownerWeight)*s.gradKX[nei],
@@ -305,78 +308,9 @@ __device__ GPU_OPERATOR_REAL sstKProductionForCell
     const GPU_OPERATOR_REAL production = s.nut[c]*gByNu;
     const GPU_OPERATOR_REAL productionLimit =
         ugkwp::sstKProductionLimit(s.k[c],s.omega[c],s.sstCoefficients);
-    if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
-    {
-        const int slot=ugkwp::gasBoundaryLayerOwnerSlot(s,c);
-        if(slot>=0 && ugkwp::gasBoundaryLayerSlotReady(s,slot))
-        {
-
-            const auto& closure=s.gasBoundaryLayer.sst[slot];
-            if(closure.kFluxCount>0)return fmin(production,productionLimit);
-
-            const GPU_OPERATOR_REAL wallProduction=closure.wallShearStress/s.rho[c]
-                *sqrt(sqrt(s.sstWallCmu))*sqrt(s.k[c])/(s.sstWallKappa*closure.ownerDistance);
-            return fmin(wallProduction,productionLimit);
-        }
-    }
-    if (!ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
-    {
-        return fmin(production, productionLimit);
-    }
-
-    GPU_OPERATOR_REAL wallProductionSum = GPU_OPERATOR_R(0.0);
-    int wallCount = 0;
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-    if(!gasStencilRangeValid(s,c,start,count))return GPU_OPERATOR_REAL(NAN);
-    for (int i = 0; i < count; ++i)
-    {
-        const int f = s.cellFaceId[start + i];
-        if(!gasStencilFaceIndexValid(s,c,f))return GPU_OPERATOR_REAL(NAN);
-        if
-        (
-            f < s.nInternalFaces
-         || f >= s.nFaces
-         || s.riemannBoundaryKind[f] != 2
-        )
-        {
-            continue;
-        }
-        const GPU_OPERATOR_REAL wallUx = s.riemannBoundaryUFix[f] != 0
-          ? s.riemannBoundaryUx[f] : GPU_OPERATOR_R(0.0);
-        const GPU_OPERATOR_REAL wallUy = s.riemannBoundaryUFix[f] != 0
-          ? s.riemannBoundaryUy[f] : GPU_OPERATOR_R(0.0);
-        const GPU_OPERATOR_REAL wallUz = s.riemannBoundaryUFix[f] != 0
-          ? s.riemannBoundaryUz[f] : GPU_OPERATOR_R(0.0);
-        const GPU_OPERATOR_REAL dux = s.Ux[c] - wallUx;
-        const GPU_OPERATOR_REAL duy = s.Uy[c] - wallUy;
-        const GPU_OPERATOR_REAL duz = s.Uz[c] - wallUz;
-        const GPU_OPERATOR_REAL y = clampMin(GPU_OPERATOR_R(s.sstWallDistance[c]), OfVSmall);
-        const GPU_OPERATOR_REAL magGradU = sqrt(dux*dux + duy*duy + duz*duz)*s.deltaCoeffs[f];
-        wallProductionSum += ugkpwall::omegaWallFunctionState
-        (
-            s.k[c],
-            magGradU,
-            y,
-            ugkwp::gasFaceMolecularViscosity(s,f,c,-1)/clampMin(riemannFacePrimitiveForGradient(s, c, f).rho, s.rhoMin),
-            s.sstCoefficients.beta1,
-            s.sstWallCmu,
-            s.sstWallKappa,
-            s.sstWallE,
-            production, s.diagnostics, f,
-            s.gasScalarSolvers.laminarMaximumIterations, s.gasScalarSolvers.laminarRelativeTolerance
-        ).production;
-        ++wallCount;
-    }
-    const GPU_OPERATOR_REAL wallBlendedProduction = wallCount > 0
-      ? wallProductionSum/GPU_OPERATOR_REAL(wallCount)
-      : production;
-
-    return fmin
-    (
-        wallBlendedProduction,
-        productionLimit
-    );
+    const auto target=s.sstWallTreatment==0
+        ? production : sstWallTarget<true>(s,c,production);
+    return fmin(target,productionLimit);
 }
 
 #include "SstSourceAdvance.inc"
@@ -556,7 +490,14 @@ __global__ void applyGasFluxDivergenceByCellKernel(GasState* sp, const GPU_OPERA
         energyAfter=s.rhoE[c]+energyScale*dRhoE;
     }
     const GPU_OPERATOR_REAL rhoBefore = s.rho[c];
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns> fluxRoundoff(s,c,dt!=0);
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns> fluxRoundoff(s,c,dt!=0);
+    if constexpr(ugkwp::HasWindowFluxRoundoff<GasState>::value) {
+        if(ugkwp::gasMovingGeometry(s)){
+            const auto& vol=s.gasGeometry;
+            fluxRoundoff.relativeVolumeChange(
+                GPU_OPERATOR_R(vol.oldVolume[c]-vol.newVolume[c])/GPU_OPERATOR_R(vol.newVolume[c]));
+        }
+    }
     const GPU_OPERATOR_REAL rhoAfter=fluxRoundoff.advance(0,rhoBefore,densityRatio,scale,dRho,
         rhoBefore*densityRatio+scale*dRho);
     energyAfter=fluxRoundoff.advance(4,s.rhoE[c],Energy(densityRatio),Energy(scale),dRhoE,energyAfter);
@@ -658,7 +599,7 @@ __global__ void saveGasConservativeStateKernel(GasState* sp)
         return;
     }
     constexpr int Ns=ugkwp::GasStateTraits<GasState>::speciesCount;
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns>(s,c,true)
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+Ns>(s,c,true)
         .saveInitial(5+(ugkwp::mixtureGasActive(s)?Ns:0));
     s.rhoNext[c] = s.rho[c];
     s.rhoUxNext[c] = s.rhoUx[c];
@@ -696,7 +637,7 @@ __global__ void blendGasConservativeStateKernel
     using ugkwp::transport::stageBlend;
     using Energy = ugkwp::GasEnergyScalar<GasState>;
     constexpr int reviewNs=ugkwp::GasStateTraits<GasState>::speciesCount;
-    ugkwp::SteadyFluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
+    ugkwp::FluxRoundoff<GasState,GPU_OPERATOR_REAL,5+reviewNs> fluxRoundoff(s,c,true);
     const GPU_OPERATOR_REAL blendedDensity=fluxRoundoff.blend(0,s.rhoNext[c],s.rho[c],stageWeight);
     GPU_OPERATOR_REAL blendedSpecies[reviewNs>0?reviewNs:1]{};
     if constexpr(reviewNs>0) if(ugkwp::mixtureGasActive(s))

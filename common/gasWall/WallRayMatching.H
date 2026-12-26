@@ -10,6 +10,19 @@
 #define UGKP_WALL_RAY_CONTAINER_CHECK
 #endif
 namespace ugkwp { namespace gaswall { namespace wallGeometryDetail {
+// A two-point normal interpolation is exact for a linear normal field. The
+// envelope can lie beyond the donor centre in a skew cell. Never extrapolate
+// there. Preserve the one-cell gap rule with two identical indices.
+template<class R,class Descriptor>
+UGKP_WALL_RAY_HD bool interfaceDonorWeight(const Descriptor& d,int donor,
+    const Vec<R>& centre,R& weight){
+    if(donor==d.ownerCell){weight=R(1);return true;}
+    const R y=dot(sub(centre,d.origin),d.normal);
+    if(!(gasFinite(y)&&d.ownerDistance<d.matchingDistance&&d.matchingDistance<=y))return false;
+    weight=(d.matchingDistance-d.ownerDistance)/(y-d.ownerDistance);
+    return gasFinite(weight)&&weight>=R(0)&&weight<=R(1);
+}
+
 template<class R> UGKP_WALL_RAY_HD bool rayTriangle(const Vec<R>&o,const Vec<R>&n,const Vec<R>&a,const Vec<R>&b,const Vec<R>&c,R&time){
     const Vec<R> e1=sub(b,a),e2=sub(c,a),p=cross(n,e2);const R det=dot(e1,p);
     const R eps=R(256)*std::numeric_limits<R>::epsilon();
@@ -60,8 +73,8 @@ UGKP_WALL_RAY_HD void initializeWallRayFrame(const Mesh& m,const Context& ctx,De
 UGKP_WALL_RAY_CONTAINER_CHECK
 template<class R,class Mesh,class Context,class Descriptor>
 UGKP_WALL_RAY_HD int locateWallRayDonor(const Mesh& m,const Context& ctx,Descriptor& d,
-    bool reconstructMatching,int& failureFace){
-    R entry=0;int cell=d.ownerCell;
+    bool reconstructMatching,int& failureFace,bool meanFlowOnly=false){
+    R entry=0,ownerExit=0;int cell=d.ownerCell;
 
 
 
@@ -80,8 +93,12 @@ UGKP_WALL_RAY_HD int locateWallRayDonor(const Mesh& m,const Context& ctx,Descrip
             else if(hit==exit&&f!=exitFace){ambiguous=true;}
         }
         if(exitFace<0||ambiguous){failureFace=d.wallFace;return -1;}
+        if(cell==d.ownerCell)ownerExit=exit;
         const R lower=std::max(entry,d.maximumOwnerDistance);
-        if(cell!=d.ownerCell&&!ctx.constrained[cell]&&exit>lower){
+        // Equilibrium ODE consumes mean velocity, enthalpy and composition,
+        // never a prescribed near-wall omega. A neighbouring corner cell is
+        // thus a valid donor. The local SST layer still requires free omega.
+        if(cell!=d.ownerCell&&(meanFlowOnly||!ctx.constrained[cell])&&exit>lower){
 
 
 
@@ -89,9 +106,21 @@ UGKP_WALL_RAY_HD int locateWallRayDonor(const Mesh& m,const Context& ctx,Descrip
             d.matchingDonorDistance=norm(sub(m.cellCentres[cell],d.matchingPoint));
             return cell;
         }
-        if(m.physicalWall[exitFace]){failureFace=exitFace;return -1;}
-        int next=m.owner[exitFace]==cell?m.neighbour[exitFace]:m.owner[exitFace];
-        if(next<0){failureFace=exitFace;return -1;}
+        const int next=m.owner[exitFace]==cell?m.neighbour[exitFace]:m.owner[exitFace];
+        if(m.physicalWall[exitFace] || next<0){
+            // A resolved ray across a one-cell gap has no outer mean-flow
+            // sample. Use the projected FV centre when it lies on the
+            // owner's ray segment. In a skew corner the projection can lie
+            // outside that segment. Its midpoint is then the in-cell sample.
+            if(meanFlowOnly && gasFinite(d.ownerDistance) && d.ownerDistance>R(0)
+              && ownerExit>R(0)){
+                d.matchingDistance=d.ownerDistance<ownerExit?d.ownerDistance:ownerExit/R(2);
+                d.matchingPoint=add(d.origin,mul(d.normal,d.matchingDistance));
+                d.matchingDonorDistance=norm(sub(m.cellCentres[d.ownerCell],d.matchingPoint));
+                return d.ownerCell;
+            }
+            failureFace=exitFace;return -1;
+        }
         entry=exit;cell=next;
     }
 }

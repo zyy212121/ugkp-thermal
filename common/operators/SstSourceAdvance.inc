@@ -26,7 +26,7 @@ __device__ bool sstSourceTermsForCell
     );
     const GPU_OPERATOR_REAL kProduction = sstKProductionForCell(s, c, gByNu);
     if(!gasProducerScalarValid(s,c,kProduction,30025))return false;
-    if (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
+    if (ugkwp::gasVolumeSstTransport(s))
     {
         const auto terms = ugkwp::sstSplitSources(
             s.rho[c], s.k[c], s.omega[c], divU, kProduction, gByNu, s2, s.sstF1[c], s.sstF2[c], cd,
@@ -183,8 +183,7 @@ __global__ void applySstFluxAndSourceKernel
         }
         constrainedOmega = constrainedOmega ||
         (
-            (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment) || s.sstWallTreatment == 2)
-         && f >= s.nInternalFaces
+            f >= s.nInternalFaces
          && s.riemannBoundaryKind[f] == 2
         );
     }
@@ -224,7 +223,7 @@ __global__ void applySstFluxAndSourceKernel
     }
     const R productionK=sourceK;
     const bool damped = implicitDestruction &&
-        (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment));
+        (ugkwp::gasVolumeSstTransport(s));
     if (!damped)
     {
         sourceK -= decayK*s.rhoK[c];

@@ -21,7 +21,10 @@ public:
     ugkp::gpu::geometry::Point* recessionEndpoint(std::size_t points);
     void enqueue(const HostState& base,bool receded,
         const ModelConfig&,MechanicalInput,Real dt,std::vector<SolidQ>* inventory=nullptr);
-    bool collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport&,std::string&);
+    // Optional signed work on the solid [J] in surface.solidFace order. Empty
+    // unless thermal expansion uses the elastic solve with gas loading.
+    bool collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport&,std::string&,
+        std::vector<Real>* normalWork=nullptr);
     const ugkp::gpu::geometry::Point* residentEndpoint()const;
     void snapshot(const HostState&,const ModelConfig&,std::vector<MechanicalField>&);
 };

@@ -21,7 +21,7 @@ template<class Real,int Ns,int MaxNodes=48> struct GasBoundaryLayerModelState
     SpeciesThermoData<Real> singleThermo;
     Real singleCoefficients[3]{};
     bool volumeSstClosure=false;
-    bool useSuppliedWallState=false;
+    int suppliedWallCount=0;
     gaswall::WallInput<Real,Ns>* input=nullptr;
     gaswall::WallResidentOutput<Real,Ns>* output=nullptr;
     gaswall::WallOutput<Real,Ns>* evaluationOutput=nullptr;
@@ -164,7 +164,7 @@ UGKWP_GAS_HD inline bool evaluateGasBoundaryLayerHistory(State&state,int slot,in
  if(historyOwned){
    bool valid=false;if(team.leader())valid=gaswall::detail::prepareReactingWallInput<Capacity>(in,m.config,m.status[slot],gaswall::detail::SerialWallTeam{});
    if(!team.broadcast(valid))return false;
-   if(!team.all(gaswall::detail::makeContext(in,m.config,ctx)))return false;
+   if(!team.all(gaswall::detail::makeLayerFrame(in,ctx)))return false;
    frame=gaswall::historyFrame(in,m.config,ctx);
    if(team.leader())m.candidateFrame[slot].valid=false;
    if(gaswall::compatibleHistory(m.acceptedFrame[slot],frame)){
@@ -205,6 +205,7 @@ template<class State,class SweepReal> UGKWP_GAS_HD inline bool prepareGasBoundar
     wall.status[slot]=int(GasTransportCode::InvalidStorage);
     if(!model.faces)return false;
     const int face=model.faces[slot];
+    const bool supplied=slot<model.suppliedWallCount;
     auto fail=[&](GasTransportCode code)
     {
         wall.status[slot]=int(code);
@@ -223,7 +224,7 @@ template<class State,class SweepReal> UGKWP_GAS_HD inline bool prepareGasBoundar
         || (!singleOde&&!state.gasSpecies.rho) || !state.magSf
         || (model.config.enableSst&&(!state.rhoK||!state.rhoOmega)))
         return fail(GasTransportCode::InvalidStorage);
-    if((!singleOde&&!state.gasSpecies.diffusivity&&!gasVariableDiffusivity(state)) || (!model.useSuppliedWallState &&
+    if(!gasWallDiffusivityReady(state) || (!supplied &&
         (!state.riemannBoundaryT || !state.riemannBoundaryUFix
          || (state.riemannBoundaryUFix[face] && (!state.riemannBoundaryUx
              || !state.riemannBoundaryUy || !state.riemannBoundaryUz)))))
@@ -255,9 +256,9 @@ template<class State,class SweepReal> UGKWP_GAS_HD inline bool prepareGasBoundar
             in.sstTangentialGradient[i][j]=value;
         }
     }
-    in.adiabatic=!model.useSuppliedWallState&&state.riemannBoundaryTFix
+    in.adiabatic=!supplied&&state.riemannBoundaryTFix
         &&!state.riemannBoundaryTFix[face];
-    if(!model.useSuppliedWallState)
+    if(!supplied)
     {
     in.temperature=state.riemannBoundaryT[face];
     in.velocity[0]=state.riemannBoundaryUFix[face]?state.riemannBoundaryUx[face]:Real(0);

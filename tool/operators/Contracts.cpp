@@ -113,9 +113,10 @@ static void policy() {
     using ugkwp::gaswall::WallFamily;
     for(auto family:{WallFamily::LowRe,WallFamily::WallFunction,WallFamily::BoundaryLayer,
                      WallFamily::CompressibleWallFunction})
+    for (bool ode:{false,true})
     for (int mask=0;mask<8;++mask) {
-        const Regime r{bool(mask&1),family,bool(mask&2),mask&4?1:37};
-        const bool volume=family!=WallFamily::BoundaryLayer;
+        const Regime r{bool(mask&1),family,bool(mask&2),mask&4?1:37,ode};
+        const bool volume=family!=WallFamily::BoundaryLayer || ode;
         Policy p{};
         CHECK(!r.resolve(.45,r.defaultDiffusionNumber(),r.donorSupported(),p));
         CHECK(p.limitSstOutflow==(volume&&r.sst));
@@ -129,12 +130,32 @@ static void policy() {
         CHECK(r.resolve(.3,-.1,0,p));
         CHECK(r.resolve(.3,std::numeric_limits<double>::quiet_NaN(),0,p));
     }
+    const int families[]={0,1,2};
+    struct Selection {int nInternalFaces;const int* sstBoundaryTreatment;};
+    const Selection mixed{19,families};
+    CHECK(ugkwp::gaswall::faceTreatment(mixed,19)==WallFamily::LowRe);
+    CHECK(ugkwp::gaswall::algebraicFace(mixed,20));
+    CHECK(ugkwp::gaswall::faceTreatment(mixed,21)==WallFamily::BoundaryLayer);
+    CHECK(!ugkwp::gaswall::algebraicFace(mixed,21));
 }
 
 static void viscousTransfer()
 {
     using namespace ugkptransport;
     using V=Vector3T<R>;
+    // Diffusion of an SST scalar must not export it from a local minimum.
+    for(R jump:{R(-1),R(0),R(1)}) for(R transverse:{R(-4),R(-1),R(0),R(1),R(4)}) {
+        const SnGradGeometryT<R> geom{R(2),V{0,1,0}};
+        const SnGradGeometryT<R> reversed{R(2),V{0,-1,0}};
+        const V grad{0,transverse,0};
+        const R a=R(2),b=a+jump;
+        const R raw=correctedSnGrad(a,b,grad,grad,R(.25),geom);
+        const R bounded=correctedSnGrad(a,b,grad,grad,R(.25),geom,true);
+        CHECK(raw==R(2)*jump+transverse);
+        CHECK(bounded==-correctedSnGrad(b,a,grad,grad,R(.75),reversed,true));
+        CHECK(bounded*jump>=0 && std::abs(bounded)<=R(4)*std::abs(jump));
+        CHECK(std::abs(transverse)>R(2)*std::abs(jump) || bounded==raw);
+    }
     std::mt19937 rng(714);
     std::uniform_real_distribution<R> uniform(-1,1);
     auto sample=[&](){return uniform(rng);};
@@ -203,6 +224,18 @@ static void viscousTransfer()
 }
 
 static void stageInterpolation() {
+    // Tiny finite-volume fluxes and mesh increments can be lost separately.
+    for(R direction:{R(-1),R(1)}){
+        const R step=R(eps)/R(32);
+        ugkp::gpu::CompensatedValue<R> q{R(1),R(0)};
+        L volume=1;
+        for(int n=0;n<4096;++n){
+            const L next=volume+L(direction)*step;
+            q=ugkwp::transport::windowIncrement(q.high,q.low,R((volume-next)/next),R(L(step)/next),R(2));
+            volume=next;
+        }
+        CHECK(std::abs((L(q.high)+q.low)*volume-(L(1)+L(8192)*step))<=eps);
+    }
     using ugkwp::transport::stageBlend;
     std::mt19937 gen(91267);
     std::uniform_real_distribution<R> mantissa(R(.5),R(1));

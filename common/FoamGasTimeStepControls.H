@@ -12,10 +12,10 @@ struct GasTimeStepControls {
     Foam::scalar maximumTimeStepGrowth=Foam::GpuSchedulingConfiguration{}.maxDeltaTGrowth;
 };
 inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region,
-    GasTimeStepControls& controls, bool sst, ugkwp::gaswall::WallFamily wall)
+    GasTimeStepControls& controls, bool sst, ugkwp::gaswall::WallFamily wall, bool equilibriumOde=false)
 {
     const ugkwp::transport::Regime regime{sst,wall,
-        controls.adjustTimeStep,int(controls.courantUpdateInterval)};
+        controls.adjustTimeStep,int(controls.courantUpdateInterval),equilibriumOde};
     const auto& scheme=startupScheme(time);
     Foam::scalar diffusion=regime.defaultDiffusionNumber();
     Foam::label donor=regime.donorSupported() ? 1 : 0;
@@ -30,7 +30,7 @@ inline void resolveGasTransport(const Foam::Time& time, const Foam::word& region
         FatalErrorInFunction<<"unknown gasTimeStep.diffusionIntegration "<<integration<<Foam::exit(Foam::FatalError);
     controls.transport.parabolicCorrection=integration=="semiImplicit";
     if(controls.transport.parabolicCorrection && (explicitNumber || !eligible))
-        FatalErrorInFunction<<"semiImplicit needs lowRe or wallFunction SST and a fixed clock or adaptive stepping with per-step Courant, "
+        FatalErrorInFunction<<"semiImplicit needs lowRe, wallFunction or equilibriumOde SST and a fixed clock or adaptive stepping with per-step Courant, "
             <<"without an explicit maxDiffusionNumber"<<Foam::exit(Foam::FatalError);
     if (ugkp::precision::compiledBits==32 && diffusion>0
         && (!(float(controls.transport.diffusionWeight)>0)
@@ -55,14 +55,14 @@ inline GasTimeStepControls readGasTimeStepControls(const Foam::Time& time,
     return c;
 }
 inline GasTimeStepControls physicalGasTimeControls(const Foam::Time& time,
-    const Foam::word& region,bool sst,int wallTreatment)
+    const Foam::word& region,bool sst,int wallTreatment,bool equilibriumOde=false)
 {
     GasTimeStepControls c;
     const auto wall=ugkwp::gaswall::WallFamily(wallTreatment);
-    const ugkwp::transport::Regime defaults{sst,wall,readAdaptiveSwitch(time.controlDict(),false),1};
+    const ugkwp::transport::Regime defaults{sst,wall,readAdaptiveSwitch(time.controlDict(),false),1,equilibriumOde};
     if (defaults.defaultDiffusionNumber()>0) c.courantUpdateInterval=1;
     c=readGasTimeStepControls(time,region,c);
-    resolveGasTransport(time,region,c,sst,wall);
+    resolveGasTransport(time,region,c,sst,wall,equilibriumOde);
     return c;
 }
 }}

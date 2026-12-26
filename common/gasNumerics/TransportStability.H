@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../gasWall/WallFamily.H"
+#include "../gpu/CompensatedArithmetic.H"
 #include <cmath>
 #include <limits>
 
@@ -32,10 +33,12 @@ struct Regime
     gaswall::WallFamily wall;
     bool adaptive;
     int refresh;
+    bool equilibriumOde=false;
 
     bool volumeClosure() const
     {
-        return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall));
+        return wall==gaswall::WallFamily::LowRe || gaswall::usesAlgebraicWallFunction(int(wall))
+            || (wall==gaswall::WallFamily::BoundaryLayer && equilibriumOde);
     }
     bool donorSupported() const { return sst && volumeClosure(); }
     bool diffusionSupported() const { return volumeClosure() && adaptive && refresh==1; }
@@ -53,11 +56,11 @@ struct Regime
         if (donor != 0 && donor != 1)
             return "gasTimeStep.limitSstOutflow must be 0 or 1";
         if (donor && !donorSupported())
-            return "gasTimeStep.limitSstOutflow needs SST with lowRe or wallFunction";
+            return "gasTimeStep.limitSstOutflow needs SST with lowRe, wallFunction or equilibriumOde";
         if (!std::isfinite(diffusion) || diffusion < 0)
             return "gasTimeStep.maxDiffusionNumber must be finite and nonnegative";
         if (diffusion > 0 && !diffusionSupported())
-            return "diffusion control needs lowRe or wallFunction, adjustTimeStep yes and courantUpdateInterval 1";
+            return "diffusion control needs lowRe, wallFunction or equilibriumOde, adjustTimeStep yes and courantUpdateInterval 1";
         const double weight = diffusion > 0 ? co / diffusion : 0.;
         if (diffusion > 0 && (!(weight > 0) || !std::isfinite(weight)))
             return "invalid ratio of maxCo to maxDiffusionNumber";
@@ -72,6 +75,17 @@ UGKP_STABILITY_HD inline R stageBlend(R initial,R stage,R weight)
     const R increment=stage-initial;
     return std::isfinite(increment) ? std::fma(weight,increment,initial)
         : std::fma(weight,stage,std::fma(-weight,initial,initial));
+}
+
+// Q1 = Q0 + Q0*(V0-V1)/V1 + dt*F/V1. Keeping the small relative
+// change separate avoids rounding V0/V1 to unity before accumulating it.
+template<class R>
+UGKP_STABILITY_HD inline ugkp::gpu::CompensatedValue<R> windowIncrement(
+    R previous,R carry,R relativeChange,R scale,R flux)
+{
+    ugkp::gpu::CompensatedValue<R> q{previous,std::fma(relativeChange,carry,carry)};
+    q.add(std::fma(relativeChange,previous,scale*flux));
+    return q;
 }
 
 template<class R> struct EddyTransport { R viscosity, conductivity; };

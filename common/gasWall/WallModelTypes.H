@@ -26,6 +26,7 @@ template<class R> struct WallModelConfig {
     R turbulentPrandtl=R(.9),turbulentSchmidt=R(.7);
     R equilibriumKappa=R(.41),equilibriumAPlus=R(17);
     bool localStressCorrection=true;
+    bool firstLayerInterface=false;
     bool enableSst=false;
 
 

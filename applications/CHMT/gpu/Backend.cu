@@ -1,4 +1,5 @@
 #include "gpu/GasTimeStepControl.H"
+#include "../../../common/gpu/WarpReduction.cuh"
 #include "gpu/GasWindowHostStates.H"
 #include "../../../common/thermal/ParticleRadiationApi.H"
 #include "../../../common/gpu/WorkPlan.H"
@@ -45,6 +46,7 @@
 namespace chmt {
 #include "CoupledWindowCommit.cuh"
 struct HostGasPublication {GasQ gas;SstQ sst;};
+struct CorrectionWork { Real boundary,mechanical,distributed,roundoff,carried,deferred; };
 struct Backend {
     CudaFault executionFault;
     DeviceStream executionStream;
@@ -59,12 +61,17 @@ struct Backend {
     ugkwp::transport::DefectView<GpuReal> transportScratch{};
     unsigned long long* transportCounts=nullptr;
     Buffer<unsigned long long> sstOutflowCounts;
+    Buffer<GpuReal> windowFluxRoundoff;
+    bool hasAcceptedEnergyLow=false;
+    Real acceptedEnergyLow=0,trialEnergyLow=0;
     Buffer<HostGasPublication> hostGasValues;
     std::vector<int> hostGasCellAddressing;
     std::vector<HostGasPublication> hostGasStaging;
     std::unique_ptr<WallClosureHost> hostWallGeometry;
     std::vector<GpuReal> hostGasFraction;
-    Buffer<Real> acceptedOldPhaseVolume,acceptedNewPhaseVolume;
+    Buffer<Real> acceptedOldPhaseVolume,acceptedNewPhaseVolume,correctionSweep,normalWork;
+    Buffer<CorrectionWork> correctionWork;
+    std::vector<CorrectionWork> workStaging;
     Buffer<WindowReceipt> coupledSlot;
     Buffer<WindowReceipt> coupledReceipt;
     bool hasCoupledReceipt=false;
@@ -295,7 +302,7 @@ namespace chmt {
 
 bool archiveCoupledRecord(Backend& b){
     const int count=int(b.interfaceRecords.size());
-    if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.gasBoundaryLayer.enabled,&b.historyTransfers);
+    if(!b.historyArchive)b.historyArchive=std::make_shared<CoupledHistoryArchive>(count,b.model.physics.hasCoupledLayer(),&b.historyTransfers);
     const auto frame=b.historyArchive->next(b.gasCaptureStream);auto* records=frame.surface;auto* walls=frame.wall;
     archiveMaterialDriveInterval<<<1,1,0,b.gasCaptureStream>>>(b.coupledInterval.data(),frame.interval);
     enqueueCoupledSurfaceArchive(b.interfaceRecords.data(),count,b.interfaceFaces.data(),b.particles.wallExchange(),
@@ -404,14 +411,32 @@ int prepareCoupledBoundaryLayer(Backend* b,Real dt,Real stageTime){
     if(prepareResidentSurface(b,dt,false))return 1;
     return evaluateResidentSurfaceLayer(b,dt,stageTime);
 }
+// Constant Cp removes dependence on a second nonlinear thermo iteration.
+// A moving stage or a transported particle/source can invalidate this state.
+static bool reuseFrozenWallStage(const Backend& b){
+    const auto& p=b.model.physics;
+    return Ns==1 && p.species[0].model==ugkwp::SpeciesThermoModel::LinearCp
+        && p.species[0].cp1==0 && b.gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
+        && b.gasBoundaryLayer.enabled && b.gasBoundaryLayer.equilibriumOde
+        && b.hostGasTimeIntegrator==1 && b.options.adjustTimeStep && b.options.courantUpdateInterval==1
+        && !b.movingWindow && !p.enableParticles && !p.material.enableSurfaceReactions
+        && !p.material.enablePoreOutflow;
+}
 int applyCoupledFaces(Backend* b,Real dt,Real stageTime){
     const int count=int(b->interfaceFaces.size());if(!count)return 0;
 
     const bool reactive=b->model.physics.material.enableSurfaceReactions||b->model.physics.material.enablePoreOutflow;
     const bool staged=reactive||b->gasBoundaryLayer.enabled;
-    if(staged&&prepareResidentSurface(b,dt,true))return 1;
+    // With no response to transport and the same prepared wall, the general face
+    // kernel has already used this stage's exchange. Keep the coupling ledger below.
+    const auto& wall=b->gasBoundaryLayer;
+    const bool sameWall=b->windowBatchPrepared && reuseFrozenWallStage(*b)
+        && !b->particles.active() && b->gasStageIndex==0
+        && wall.preparedGeneration==wall.generation && wall.preparedTime==stageTime && wall.preparedInterval==dt
+        && b->preparedWallReady && b->preparedWallTime==stageTime && b->preparedWallDt==dt;
+    if(staged&&!sameWall&&prepareResidentSurface(b,dt,true))return 1;
     if(!staged)b->stageWallPosition={};
-    if(b->gasBoundaryLayer.enabled){
+    if(b->gasBoundaryLayer.enabled&&!sameWall){
         if((reactive||!b->preparedWallReady||b->preparedWallTime!=stageTime||b->preparedWallDt!=dt)
             &&evaluateResidentSurfaceLayer(b,dt,stageTime,b->preparedWallReady
                 &&b->preparedWallTime==stageTime&&b->preparedWallDt==dt))return 1;
@@ -439,24 +464,98 @@ int accountCoupledFaces(Backend* b,Real ledgerDt){
     ++b->gasStageIndex;return 0;
 }
 
-__global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real* oldVolume,const Real* newVolume){
-    auto& s=*state;const int c=blockIdx.x*blockDim.x+threadIdx.x;if(c>=s.nCells)return;
-    using Field=typename std::remove_reference<decltype(s.rho[c])>::type;
-    using Energy=typename std::remove_reference<decltype(s.rhoE[c])>::type;
-    const Field oldV=Field(oldVolume[c]),newV=Field(newVolume[c]);
-    const Field previous=s.rho[c];
-    s.rho[c]=(previous*oldV)/newV;
-    s.rhoUx[c]=(s.rhoUx[c]*oldV)/newV;s.rhoUy[c]=(s.rhoUy[c]*oldV)/newV;s.rhoUz[c]=(s.rhoUz[c]*oldV)/newV;
-    s.rhoE[c]=(s.rhoE[c]*Energy(oldVolume[c]))/Energy(newVolume[c]);
-    if(s.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy){
-        auto* partial=s.gasSpecies.rho+c;
-        ugkwp::rescaleSpeciesInventory<Ns>(previous,s.rho[c],partial,s.nCells,partial,s.nCells,
-            [=](Field value){return (value*oldV)/newV;});
+// Keep extensive mass and momentum. Integrate -p dV on every face because
+// a boundary may cross several old cell heights during one coupling interval.
+__device__ CorrectionWork correctionPressureWork(const SharedGasDeviceView& s,int c,const Real* sweep,
+    const int* slots,const Real* normalWork){
+    CorrectionWork w{};
+    for(int i=s.cellPlaneStart[c],end=i+s.cellPlaneCount[c];i<end;++i){
+        const int face=s.cellFaceId[i];
+        int f=face;int peer=-1;
+        if(f>=s.nInternalFaces&&s.facePeriodicPair)peer=s.facePeriodicPair[f];
+        const bool paired=peer>=s.nInternalFaces&&peer<s.nFaces;
+        if(paired&&peer<f){f=peer;peer=face;}
+        const int a=s.faceOwner[f],b=paired?s.faceOwner[peer]:s.faceNeighbour[f];
+        const bool boundary=b<0||b>=s.nCells;
+        // Use the solid's discrete force-displacement pair on loaded faces.
+        // Never deduct a second owner-pressure term on the same boundary.
+        const int slot=boundary&&normalWork?slots[f]:-1;
+        Real work;
+        if(slot>=0){
+            work=normalWork[slot];
+            w.mechanical+=work;
+        }else{
+            const Real p=boundary?Real(s.p[a]):Real(s.p[b])+Real(s.faceWeight[f])*(Real(s.p[a])-Real(s.p[b]));
+            work=p*Real(ugkwp::gasFaceAperture(s,f))*sweep[f];
+        }
+        w.distributed+=((paired?face==f:c==a)?work:-work);
+        if(boundary)w.boundary+=work;
     }
-    if(s.sstConfigured){s.rhoK[c]=(s.rhoK[c]*Energy(oldVolume[c]))/Energy(newVolume[c]);s.rhoOmega[c]=(s.rhoOmega[c]*oldV)/newV;}
+    return w;
+}
+__global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real* oldVolume,const Real* newVolume,
+    const Real* sweep,const int* slots,const Real* normalWork,CorrectionWork* partial){
+    auto& s=*state;const int c=blockIdx.x*blockDim.x+threadIdx.x;
+    CorrectionWork w{};
+    if(c<s.nCells){
+        using Field=typename std::remove_reference<decltype(s.rho[c])>::type;
+        using Energy=typename std::remove_reference<decltype(s.rhoE[c])>::type;
+        const Field oldV=Field(oldVolume[c]),newV=Field(newVolume[c]);
+        const Field previous=s.rho[c];
+        s.rho[c]=(previous*oldV)/newV;
+        s.rhoUx[c]=(s.rhoUx[c]*oldV)/newV;s.rhoUy[c]=(s.rhoUy[c]*oldV)/newV;s.rhoUz[c]=(s.rhoUz[c]*oldV)/newV;
+        const Energy e=s.rhoE[c];
+        if(sweep){
+            w=correctionPressureWork(s,c,sweep,slots,normalWork);
+            // Finish the current microstep accumulator before rounding the
+            // geometric increment. No extra low part crosses a window boundary.
+            if(s.windowFluxRoundoff)w.carried=Real(s.windowFluxRoundoff[4*s.nCells+c])*oldVolume[c];
+            const Real before=Real(e)*oldVolume[c]+w.carried;
+            s.rhoE[c]=Energy((before-w.distributed)/newVolume[c]);
+            w.roundoff=Real(s.rhoE[c])*newVolume[c]-before+w.distributed;
+            // Keep the unrepresented increment with the corresponding density.
+            // Its unit here is J/m^3, while the work ledger is extensive (J).
+            if(s.windowFluxRoundoff){
+                const auto low=GpuReal(-w.roundoff/newVolume[c]);
+                s.windowFluxRoundoff[4*s.nCells+c]=low;
+                w.deferred=Real(low)*newVolume[c];
+            }
+        }else s.rhoE[c]=(e*Energy(oldVolume[c]))/Energy(newVolume[c]);
+        if(s.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy){
+            auto* partial=s.gasSpecies.rho+c;
+            ugkwp::rescaleSpeciesInventory<Ns>(previous,s.rho[c],partial,s.nCells,partial,s.nCells,
+                [=](Field value){return (value*oldV)/newV;});
+        }
+        if(s.sstConfigured){s.rhoK[c]=(s.rhoK[c]*Energy(oldVolume[c]))/Energy(newVolume[c]);s.rhoOmega[c]=(s.rhoOmega[c]*oldV)/newV;}
+    }
+    if(partial){
+        using ugkp::gpu::fullWarpSum;
+        w.boundary=fullWarpSum(w.boundary);
+        w.mechanical=fullWarpSum(w.mechanical);
+        w.carried=fullWarpSum(w.carried);
+        w.deferred=fullWarpSum(w.deferred);
+        w.distributed=fullWarpSum(w.distributed);
+        w.roundoff=fullWarpSum(w.roundoff);
+        if(!(c%32)&&c<s.nCells)partial[c/32]=w;
+    }
 }
 bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error){
     if(b.windowBatchPending){error="gas window still owns active device buffers";return false;}
+    // Only the next trial that actually borrows this accepted device state
+    // may consume its low energy part. Uploads and restarts start from GasQ.
+    const bool inherit=b.residentAcceptedEndpoint&&b.hasAcceptedEnergyLow;
+    b.trialEnergyLow=inherit?b.acceptedEnergyLow:Real(0);
+    b.hasAcceptedEnergyLow=false;
+    if(inherit){
+        const std::size_t n=b.nCells,tail=b.windowFluxRoundoff.size()-5*n;
+        auto* fields=b.windowFluxRoundoff.data();
+        if(!b.executionFault.check(cudaMemsetAsync(fields,0,4*n*sizeof(GpuReal),b.gasCaptureStream),"clear mass and momentum low parts")
+           ||(tail&&!b.executionFault.check(cudaMemsetAsync(fields+5*n,0,tail*sizeof(GpuReal),b.gasCaptureStream),"clear species and stage low parts"))){
+            error=b.executionFault.message;return false;
+        }
+    }else if(b.windowFluxRoundoff.size()&&!b.windowFluxRoundoff.zero(b.gasCaptureStream)){
+        error=b.executionFault.message;return false;
+    }
     for(auto& graph:b.windowGraph)graph.storage=nullptr;
     b.windowTransport=nullptr;b.windowRadiationMaterial=nullptr;b.windowMaterial=nullptr;
     b.windowImplicit=nullptr;b.windowImplicitSolve=false;
@@ -496,24 +595,35 @@ bool readSstOutflowCounts(Backend& b,unsigned long long (&counts)[2],std::string
     if(code==cudaSuccess)return true;
     error=std::string("read SST limiter counts: ")+cudaGetErrorString(code);return false;
 }
-Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
- const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
+bool validateGasExecution(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
+ const GasExecutionOptions& options,std::string& error){
     if(options.courantUpdateInterval<1||!std::isfinite(options.maximumTimeStepGrowth)||options.maximumTimeStepGrowth<1){
-        error="invalid Courant update interval or time-step growth factor";return nullptr;
+        error="invalid Courant update interval or time-step growth factor";return false;
     }
-    if(mag(model.physics.gravity)!=0){error="coupled gas gravity source/work ledger is not enabled";return nullptr;}
+    if(mag(model.physics.gravity)!=0){error="coupled gas gravity source/work ledger is not enabled";return false;}
     if(options.turbulenceModel!=(model.physics.enableSst?3:0))
         std::fprintf(stderr,"CHMT requested physics SST=%d execution turbulence=%d; effective SST=%d\n",
             int(model.physics.enableSst),options.turbulenceModel,int(options.turbulenceModel==3));
-    ugkwp::GasCapabilityRequest request;request.mode=gas.mode;request.fluxScheme=options.fluxScheme;request.reconstruction=options.reconstruction;request.limiter=options.limiter;request.timeIntegrator=options.timeIntegrator;request.turbulenceModel=options.turbulenceModel;request.sstWallTreatment=int(model.physics.wallModel.family);request.boundaryLayerModel=int(model.physics.wallModel.model);request.movingGeometry=model.physics.meshMotion.policy!=MeshMotionPolicy::Static;request.particleCoupling=model.physics.enableParticles;
+    ugkwp::GasCapabilityRequest request;
+    request.mode=gas.mode;request.fluxScheme=options.fluxScheme;
+    request.reconstruction=options.reconstruction;request.limiter=options.limiter;
+    request.timeIntegrator=options.timeIntegrator;request.turbulenceModel=options.turbulenceModel;
+    request.sstWallTreatment=int(model.physics.wallModel.family);
+    request.boundaryLayerModel=int(model.physics.wallModel.model);
+    request.movingGeometry=model.physics.meshMotion.policy!=MeshMotionPolicy::Static;
+    request.particleCoupling=model.physics.enableParticles;
     request.pairedMixtureParticleCoupling=true;
     request.residentParticleGeometry=true;request.residentParticleWallCoupling=true;
-    const auto supported=ugkwp::validateGasCapabilities(request);if(!supported){error=supported.message;return nullptr;}
+    const auto supported=ugkwp::validateGasCapabilities(request);if(!supported){error=supported.message;return false;}
     if(gas.mode!=ugkwp::GasMode::SingleLegacy
-        && (!ugkwp::mixtureGasFluxImplemented(options.fluxScheme)||(options.reconstruction!=0&&options.reconstruction!=1))) {
-        error="selected mixture gas operator is unavailable";return nullptr;
+        && !ugkwp::mixtureGasOperatorImplemented(options.fluxScheme,options.reconstruction)) {
+        error=ugkwp::unavailableMixtureOperator;return false;
     }
-
+    return true;
+}
+Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfiguration& gas,
+ const ugkwp::GasMechanismConfiguration& mechanism,const GasExecutionOptions& options,const HostState& state,std::string& error){
+    if(!validateGasExecution(model,gas,options,error))return nullptr;
     if(const char* requested=std::getenv("CHMT_CUDA_STACK_BYTES")){
         char* end=nullptr;errno=0;
         const auto bytes=std::strtoull(requested,&end,10);
@@ -530,8 +640,10 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
     b->gasCaptureStream=b->executionStream.get();b->storage.bindStream(b->gasCaptureStream);
     b->transportPolicy=options.transport;
     if(options.transport.limitSstOutflow) {
-        if(!model.physics.enableSst || model.physics.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe) {
-            error="limitSstOutflow requires lowRe SST";return nullptr;
+        const auto& wall=model.physics.wallModel;
+        if(!ugkwp::transport::Regime{model.physics.enableSst,wall.family,false,1,
+            wall.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde}.donorSupported()) {
+            error="limitSstOutflow requires SST with lowRe, wallFunction or equilibriumOde";return nullptr;
         }
         if(!b->sstOutflowCounts.resize(2,b->executionFault)
             || !b->sstOutflowCounts.zero(b->gasCaptureStream)) {
@@ -564,6 +676,7 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         ||!b->interfaceProgress.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceStageWall.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->interfaceWallChanged.resize(b->storage.hostView().gasBoundaryLayer.count,b->surfaceTransferFault)
+        ||(b->storage.hostView().gasBoundaryLayer.count && !b->interfaceWallChanged.zero(b->gasCaptureStream))
         ||!b->interfaceFaces.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
         ||!b->storage.write(b->interfaceFaces.data(),state.surface.gasFace)
         ||!b->interfaceInputs.resize(state.surface.gasFace.size(),b->surfaceTransferFault)
@@ -579,6 +692,15 @@ Backend* createBackend(const ModelConfig& model,const ugkwp::GasModelConfigurati
         error=b->storage.error();return nullptr;
     }
     auto& v=b->storage.hostView();v.gasFluxScheme=options.fluxScheme;v.gasReconstruction=options.reconstruction;v.gasLimiter=options.limiter;v.turbulenceModel=options.turbulenceModel;v.sstConfigured=options.turbulenceModel==3;
+    if(!model.physics.enableParticles){
+        const std::size_t span=std::size_t(v.nCells)*(5+(gas.mode==ugkwp::GasMode::SingleLegacy?0:Ns));
+        const bool multistage=options.timeIntegrator!=1;
+        if(!b->windowFluxRoundoff.resize(span*(multistage?2:1),b->executionFault)){
+            error=b->executionFault.message;return nullptr;
+        }
+        v.windowFluxRoundoff=b->windowFluxRoundoff.data();
+        if(multistage&&span)v.windowInitialFluxRoundoff=v.windowFluxRoundoff+span;
+    }
     if(!b->storage.refreshView()){error=b->storage.error();return nullptr;}
     bindSharedGasStorage(*b);
     if(!b->particles.create(b->model,state,b->storage,b->gasCaptureStream,error))return nullptr;
@@ -792,10 +914,10 @@ __global__ void packGasWindowCells(const SharedGasDeviceView* state,const int* c
 static bool publishMaterialGasState(Backend& b,HostState& state,std::string& error){
     std::vector<int> cells;
     for(int face:state.surface.gasFace)if(face>=0)cells.push_back(state.gasMesh.owner[face]);
-    if(b.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
+    if(b.model.physics.hasCoupledLayer()){
         if(!b.hostWallGeometry)b.hostWallGeometry.reset(new WallClosureHost);
         auto config=b.model.physics.wallModel;config.enableSst=b.model.physics.enableSst;
-        if(!b.hostWallGeometry->prepareGeometry(state.gasMesh,state.surface.gasFace,error,config,b.model.physics.diagnostics))return false;
+        if(!b.hostWallGeometry->prepareSurfaceGeometry(state.gasMesh,state.surface,error,config,b.model.physics.diagnostics))return false;
         for(const auto& descriptor:b.hostWallGeometry->descriptors()){
             cells.push_back(descriptor.ownerCell);
             cells.insert(cells.end(),descriptor.matchingCells.begin(),descriptor.matchingCells.end());
@@ -844,7 +966,7 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
     }
     b.hostEndpointCurrent=full;
     if(publishHistory){
-        const auto archive=b.historyArchive;const bool particles=b.particles.active(),matching=b.gasBoundaryLayer.enabled;
+        const auto archive=b.historyArchive;const bool particles=b.particles.active(),matching=b.model.physics.hasCoupledLayer();
         b.history.setPayloadReader([archive,faces,particles,matching](std::size_t frame,GasIntervalRecord& record){
             const auto chunk=archive->chunk(frame);const auto offset=(frame-chunk->first)*faces;
             populateCoupledHostRecord(particles,matching,faces?chunk->surface.data()+offset:nullptr,
@@ -859,7 +981,7 @@ static bool publishGasWindowImpl(Backend& b,HostState& out,std::string& error,bo
 bool downloadGasWindow(Backend& b,HostState& out,std::string& error){return publishGasWindowImpl(b,out,error,true);}
 bool publishGasWindow(Backend& b,HostState& out,std::string& error){return publishGasWindowImpl(b,out,error,false);}
 static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& error,bool preservePublishedEndpoint,
-    const MaterialWindowCommit* material=nullptr,Real nextDt=0){
+    const MaterialWindowCommit* material=nullptr,Real nextDt=0,const GasMeshCorrection* correction=nullptr){
     if(b.poisoned){error="gas backend is unusable after a failed device operation";return false;}
 
     if(!publishWindowGeometry(b,error))return false;
@@ -895,6 +1017,12 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
         candidate.particleSampling=std::move(endpoint.particleSampling);
         candidate.gasMesh.boundaryPrimitive=std::move(endpoint.gasMesh.boundaryPrimitive);b.hostEndpointCurrent=true;
     }
+    const bool accountMotion=corrected&&material&&!b.movingWindow;
+    if(accountMotion&&(!correction||correction->sweep.size()!=candidate.gasMesh.owner.size()
+        ||(!correction->normalWork.empty()&&correction->normalWork.size()!=b.interfaceFaces.size())
+        ||!b.residentAcceptedEndpoint)){
+        error="missing same-topology gas sweep for coupled geometry correction";return false;
+    }
     if(b.residentAcceptedEndpoint&&corrected){
         std::vector<Real> oldVolume(candidate.gas.size()),newVolume(candidate.gas.size());
         for(std::size_t c=0;c<oldVolume.size();++c){
@@ -906,11 +1034,37 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
             ||!b.storage.write(b.acceptedNewPhaseVolume.data(),newVolume)){
             error=b.surfaceTransferFault.message.empty()?b.storage.error():b.surfaceTransferFault.message;return false;
         }
-        if(!oldVolume.empty())rebaseAcceptedGasInventory<<<(oldVolume.size()+ugkp::gpu::workPlan().cellBlockThreads-1)/ugkp::gpu::workPlan().cellBlockThreads,ugkp::gpu::workPlan().cellBlockThreads,0,b.gasCaptureStream>>>(
-            b.storage.deviceView(),b.acceptedOldPhaseVolume.data(),b.acceptedNewPhaseVolume.data());
+        if(accountMotion){
+            b.workStaging.resize((oldVolume.size()+31)/32);
+            if(!b.correctionSweep.resize(correction->sweep.size(),b.surfaceTransferFault)
+                ||(!correction->normalWork.empty()&&(!b.normalWork.resize(correction->normalWork.size(),b.surfaceTransferFault)
+                    ||!b.storage.write(b.normalWork.data(),correction->normalWork)))
+                ||!b.correctionWork.resize(b.workStaging.size(),b.surfaceTransferFault)
+                ||!b.storage.write(b.correctionSweep.data(),correction->sweep)){
+                error=b.surfaceTransferFault.message.empty()?b.storage.error():b.surfaceTransferFault.message;return false;
+            }
+        }
+        const int threads=32*((ugkp::gpu::workPlan().cellBlockThreads+31)/32);
+        if(!oldVolume.empty())rebaseAcceptedGasInventory<<<(oldVolume.size()+threads-1)/threads,threads,0,b.gasCaptureStream>>>(
+            b.storage.deviceView(),b.acceptedOldPhaseVolume.data(),b.acceptedNewPhaseVolume.data(),
+            accountMotion?b.correctionSweep.data():nullptr,b.interfaceFaceSlots.data(),
+            accountMotion&&!correction->normalWork.empty()?b.normalWork.data():nullptr,
+            accountMotion?b.correctionWork.data():nullptr);
+        // All reads of the pre-correction pressure stencil must finish before
+        // the new primitive state is published or validated.
+        if(accountMotion&&!oldVolume.empty())
+            transport::recoverGasPrimitivesKernel<<<(oldVolume.size()+threads-1)/threads,threads,0,b.gasCaptureStream>>>(
+                b.storage.deviceView());
         if(!b.surfaceTransferFault.check(cudaGetLastError(),"rebase accepted gas inventories")){
             error=b.surfaceTransferFault.message;return false;
         }
+    }
+    if(accountMotion){
+        if(!b.surfaceTransferFault.check(cudaMemcpyAsync(b.workStaging.data(),b.correctionWork.data(),
+            b.workStaging.size()*sizeof(CorrectionWork),cudaMemcpyDeviceToHost,b.gasCaptureStream),"read correction work")){
+            error=b.surfaceTransferFault.message;return false;
+        }
+        if(b.hostEndpointCurrent&&!b.storage.downloadState(candidate,error))return false;
     }
     if(!b.hostEndpointCurrent&&b.residentAcceptedEndpoint&&corrected){
         if(!publishMaterialGasState(b,candidate,error))return false;
@@ -937,6 +1091,35 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
             error=b.surfaceTransferFault.message;return false;
         }
         if(!completed.window.committed){b.storage.observeDiagnostics();error="coupled endpoint could not be committed";return false;}
+        // A window without an endpoint correction also consumes its initial low
+        // part, but must not pass an ordinary flux tail to the next window.
+        if(!accountMotion&&b.trialEnergyLow!=0){
+            candidate.budget.numericalEnergyResidual+=EnergyReal(b.trialEnergyLow);
+            std::cout<<"CHMT_ENERGY_LOW window="<<completed.window.acceptedStep
+                <<" inheritedJ="<<b.trialEnergyLow<<" deferredJ=0"<<std::endl;
+        }
+        if(accountMotion){
+            CorrectionWork sum{};
+            for(const auto& w:b.workStaging){
+                sum.boundary+=w.boundary;sum.distributed+=w.distributed;sum.roundoff+=w.roundoff;
+                sum.mechanical+=w.mechanical;sum.carried+=w.carried;sum.deferred+=w.deferred;
+            }
+            if(!finite(sum.boundary)||!finite(sum.distributed)||!finite(sum.roundoff)||!finite(sum.mechanical)||!finite(sum.carried)||!finite(sum.deferred)){
+                error="nonfinite pressure work at corrected gas endpoint";return false;
+            }
+            // Positive work by the gas exits its thermal/kinetic inventory.
+            // Mechanics is quasistatic. This is not a heat source in the solid.
+            candidate.budget.supportWork-=EnergyReal(sum.boundary);
+            b.acceptedEnergyLow=sum.deferred;
+            b.hasAcceptedEnergyLow=b.windowFluxRoundoff.size()!=0;
+            // The visible high part includes the preceding accepted low part.
+            candidate.budget.numericalEnergyResidual+=EnergyReal(sum.roundoff+b.trialEnergyLow);
+            std::cout<<"CHMT_CORRECTION_WORK window="<<completed.window.acceptedStep
+                <<" outwardJ="<<sum.boundary<<" distributedJ="<<sum.distributed
+                <<" coupledNormalJ="<<sum.mechanical<<" otherBoundaryJ="<<sum.boundary-sum.mechanical
+                <<" carriedJ="<<sum.carried<<" storageRoundoffJ="<<sum.roundoff
+                <<" inheritedJ="<<b.trialEnergyLow<<" deferredJ="<<sum.deferred<<std::endl;
+        }
         b.hasCoupledReceipt=true;
         candidate.time=completed.window.time;candidate.commitSequence=completed.window.sequence;
         candidate.acceptedSteps=completed.window.acceptedStep;
@@ -954,8 +1137,8 @@ bool commitGasWindow(Backend& b,HostState& candidate,std::string& error,bool pre
     return success&&healthy;
 }
 bool acceptCoupledWindow(Backend& b,HostState& candidate,const MaterialWindowCommit& material,
-    Real nextDt,std::string& error){
-    const bool success=commitGasWindowImpl(b,candidate,error,true,&material,nextDt);
+    Real nextDt,std::string& error,const GasMeshCorrection& correction){
+    const bool success=commitGasWindowImpl(b,candidate,error,true,&material,nextDt,&correction);
     const bool healthy=dispatchHostDiagnostics(b);
     if(!success||!healthy)b.poisoned=true;
     return success&&healthy;

@@ -6,6 +6,7 @@
 #include "../gasTransport/MixtureParticleDirectory.cuh"
 #include "../GpuPackingMassGrid.cuh"
 #include "../GpuHardwareReductionTile.cuh"
+#include "../GpuTaskDispatch.cuh"
 
 namespace packingCg = cooperative_groups;
 
@@ -325,7 +326,7 @@ __device__ inline void queuePackingPressureImpulse
     r.bedRemaining[i]=limit;
     // Mark partial braking until the single pressure sweep consumes it.
     // This trial did not buy even a change on the braking plane.
-    r.bucket[1+atomicAdd(r.bedActive,1)]=changed ? i : ~i;
+    r.bucket[1+GpuTaskCursor{r.bedActive}.reserve()]=changed ? i : ~i;
     addPackingMassGroup(&r.bed[target].incoming,target,s.pm[i]);
 }
 
@@ -360,7 +361,7 @@ __device__ __noinline__ void queueJointPackingPressure
     if (local) atomicAdd(&r.bed[c].incoming,m);
     r.crossings[1+i]=slot;
     r.bedRemaining[i]=-double(gain);
-    r.bucket[1+atomicAdd(r.bedActive,1)]=i;
+    r.bucket[1+GpuTaskCursor{r.bedActive}.reserve()]=i;
 }
 
 __device__ bool applyMobilePackingCorrectionToParticleDevice
@@ -502,8 +503,7 @@ __device__ __forceinline__ int packingSideRange
 
 __device__ __forceinline__ int reservePackingWarpTasks(DeviceState& s, int* cursor, const int tasks)
 {
-    const int slot = threadIdx.x%warpSize == 0 ? atomicAdd(cursor, tasks) : 0;
-    const int first = __shfl_sync(0xffffffffu, slot, 0);
+    const int first = GpuTaskCursor{cursor}.reserveWarp(tasks);
     if (first < 0 || tasks > s.packingTaskCapacity - first) asm("trap;");
     return first;
 }
@@ -770,6 +770,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         const bool split = directory == PackingKickDirectory::split;
         appendPackingCellTiles(s, correctionCount, directory, globalThread, globalStride);
         grid.sync();
+        if (globalThread == 0) s.packingWorkCounts[3] = 0;
         for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
         {
             const PackingTileTask task = s.packingTasks[t];
@@ -787,7 +788,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
                 const unsigned active = __ballot_sync(0xffffffffu, kept);
                 if (kept)
                 {
-                    const int slot = reservePackingWarpSlot(&s.packingCellCount[c], active);
+                    const int slot = GpuTaskCursor{&s.packingCellCount[c]}.reserveLane(active);
                     s.packingParcelKicks[begin + slot] = kick;
                 }
             }
@@ -795,11 +796,18 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    if (globalThread == 0) s.packingWorkCounts[2] = s.packingWorkCounts[0];
+    const int faceBase = s.packingTaskCapacity - s.packingSectionCapacity;
+    const bool retile = directory != PackingKickDirectory::scan;
+    if (globalThread == 0)
+    {
+        s.packingWorkCounts[2] = faceBase;
+        if (retile) s.packingWorkCounts[0] = 0;
+    }
     for (int a = globalThread/warpSize; a < correctionCount; a += globalStride/warpSize)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
         if (s.packingCellCount[c] == 0) continue;
+        if (retile && threadIdx.x%warpSize == 0) atomicAdd(s.packingWorkCounts + 3, s.packingCellCount[c]);
         const int begin = s.cellPlaneStart[c];
         for (int j = int(threadIdx.x)%warpSize; j < s.cellPlaneCount[c]; j+=warpSize)
         {
@@ -821,6 +829,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
+    if (retile)
+        appendPackingCellTiles(s, correctionCount, PackingKickDirectory::scan, globalThread, globalStride);
     const int faceCount = s.packingWorkCounts[1];
     {
         const int sections=s.packingSectionCapacity-2*faceCount;
@@ -838,7 +848,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             const int tiles0 = reductionTileCount(count0, tile);
             const int tasks = tiles0 + reductionTileCount(count1, tile);
             const int first = reservePackingWarpTasks(s, s.packingWorkCounts + 2, tasks);
-            if (tasks > s.packingSectionCapacity - (first - s.packingWorkCounts[0])) asm("trap;");
+            if (tasks > s.packingSectionCapacity - (first - faceBase)) asm("trap;");
             if (threadIdx.x%warpSize == 0)
             {
                 w.taskCount = tasks;
@@ -852,7 +862,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    const int cellTaskEnd = s.packingWorkCounts[0];
+    const int cellTaskEnd = faceBase;
     const int faceTaskEnd = s.packingWorkCounts[2];
     for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
     {
@@ -940,7 +950,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         s.packingFaceResponse[s.packingFaceWork[q].face] = s.packingFaceWork[q].lower;
     grid.sync();
 
-    for (int t = blockIdx.x; t < cellTaskEnd; t += gridDim.x)
+    for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
     {
         const PackingTileTask task = s.packingTasks[t];
         const int c=task.workIndex;
@@ -964,8 +974,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
                 {
                     // The tile flags are dead after the face folds. Overflow
                     // stays on the warp and completes the same exact search.
-                    int q=lane==0 ? atomicAdd(s.packingWorkCounts+7,1) : 0;
-                    q=__shfl_sync(0xffffffffu,q,0);
+                    const int q=GpuTaskCursor{s.packingWorkCounts+7}.reserveWarp();
                     if (q<s.packingTaskCapacity)
                     {
                         if (lane==0) s.packingTaskFlag[q]=slot;

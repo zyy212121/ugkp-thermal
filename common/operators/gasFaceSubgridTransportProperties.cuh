@@ -97,7 +97,7 @@ __device__ void gasFaceSubgridTransportProperties
         const GPU_OPERATOR_REAL muWall=ugkwp::gasFaceMolecularViscosity(s,f,own,nei);
         if (s.turbulenceModel == 3)
         {
-            if (ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment))
+            if (ugkwp::gaswall::algebraicFace(s,f))
             {
                 const auto wall = evaluateCompressibleSstWallFace(s, f, own, muWall);
                 if (!wall.valid) return;

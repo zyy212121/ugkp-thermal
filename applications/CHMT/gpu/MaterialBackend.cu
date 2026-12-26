@@ -871,7 +871,7 @@ bool prepareStreamedMaterialLocalWindow(MaterialBackend& b,const HostState& stat
     const ResidentMaterialDriveHistory complete{nullptr,nullptr,b.streamedIntervals.data(),metadata.size(),faces,b.stream.get()};
     if(!prepareMaterialLocalWindow(b,state,physics,history,complete,program,controls,error,true))return false;
     b.localPrepared=false;
-    const bool matching=physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
+    const bool matching=physics.hasCoupledLayer();
     for(auto& slot:b.streamedChunks){
         if(!b.allocate(slot.surface,CoupledHistoryArchive::slabFrames*faces)
             ||!b.allocate(slot.wall,matching?CoupledHistoryArchive::slabFrames*faces:0)
@@ -1058,7 +1058,7 @@ bool prepareResidentMaterialEndpointSurface(MaterialBackend& b,const HostState& 
         b.endpointGasCells.data(),b.endpointGasVolume.data(),b.endpointDonorShare.data(),
         geometry.gasVoidFraction.empty()?nullptr:b.endpointHostFraction.data(),
         b.localConduction?b.localStage.data():nullptr,b.endpointComplete.data(),b.localWindowEnd-b.time,
-        b.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer};
+        b.physics.hasCoupledLayer()};
     b.localEndpoint=true;error.clear();return true;
 }
 bool bindResidentMaterialEndpointGasFraction(MaterialBackend& b,const GpuReal* fraction,void* producer,std::string& error){
@@ -1484,7 +1484,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
     }
     const auto& s=h.surface;const std::size_t nf=s.area.size();
     const auto& p=b.physics;
-    const bool boundaryLayer=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer;
+    const bool boundaryLayer=p.hasCoupledLayer();
     const std::size_t count=nf*requests.size();
     std::vector<PhysicalReal> donorShares;
     if(!surfaceGasDonorShares(h,donorShares,error))return false;
@@ -1514,7 +1514,8 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
             numerical=contexts&&contexts->size()>=nf;
             error="CPU boundaryLayer requires current matching snapshot and certified stage geometry";return false;
         }
-        if(contexts)for(std::size_t f=0;f<nf;++f)if(s.gasFace[f]>=0){
+        if(contexts)for(std::size_t f=0;f<nf;++f)if(s.gasFace[f]>=0 && (s.wallTreatment.empty()
+            || s.wallTreatment[f]==int(ugkwp::gaswall::WallFamily::BoundaryLayer))){
             if(!b.configureMechanism((*contexts)[f].mechanism,error))return false;
             break;
         }
@@ -1528,7 +1529,8 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
             auto& in=inputs[index];in.ablating=s.ablating.empty()||s.ablating.at(f);
             setMaterialSurfaceGasDrive(in,bulk[f],gradients.empty()?nullptr:&gradients[f],PhysicalReal(gasPhaseVolume(h,gc)),donorShares[f],
                 accepted&&!accepted->empty()?&(*accepted)[f]:nullptr,p);
-            if(contexts){
+            const int treatment=s.wallTreatment.empty()?int(p.wallModel.family):s.wallTreatment[f];
+            if(contexts && treatment==int(ugkwp::gaswall::WallFamily::BoundaryLayer)){
                 setMaterialSurfaceMatching(in,(*contexts)[f]);
                 in.wallContext.mechanism=b.deviceMechanism;in.wallContext.workspace=nullptr;in.wallContext.failureStatus=nullptr;
                 in.wallContext.teamOutput=nullptr;in.wallContext.teamDiagnostics=nullptr;in.wallContext.quietPhysics=nullptr;
@@ -1536,6 +1538,7 @@ bool evaluateResidentMaterialSurfaces(MaterialBackend& b,const HostState& h,
                 quadratureOffsets[index]=int(distances.size());
                 for(int j=0;j<q.count;++j){distances.push_back(q.distance[j]);weights.push_back(q.volumeWeight[j]);}
             }
+            in.wallContext.treatment=treatment;
             setMaterialSurfaceGasGeometry(in,s.area[f],s.normal[f],h.gasMesh.areaVectors[gf],s.gasDistance[f],
                 s.baseVelocity.empty()?PhysicalVec3{}:s.baseVelocity[f],dt);
             const int sc=s.solidCell.empty()?-1:s.solidCell[f];solidCells[index]=sc;in.hasSolid=sc>=0;

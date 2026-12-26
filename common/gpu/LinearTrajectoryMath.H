@@ -50,11 +50,12 @@ UGKP_LINEAR_TRAJECTORY_HD inline TrajectoryFailure certifyLinearCell(
     Wide solidAngle{};int triangles=0;
     for(int k=topology.cellOffsets[cell];k<topology.cellOffsets[cell+1];++k){
         const int face=topology.cellFaces[k],sign=topology.cellSigns[k];
-        const int begin=topology.faceOffsets[face],end=topology.faceOffsets[face+1],ia=topology.facePoints[begin];
-        for(int j=begin+1;j+1<end;++j){
-            const int ib=topology.facePoints[j],ic=topology.facePoints[j+1];
-            const Vec r=points[ia]-centre,u=points[ib]-centre,v=points[ic]-centre;
-            const Vec R=endpoint[ia]-endCentre,U=endpoint[ib]-endCentre,V=endpoint[ic]-endCentre;
+        const FaceFan fan(topology,face);
+        const Vec r=fan.anchor(points)-centre,R=fan.anchor(endpoint)-endCentre;
+        for(int j=fan.first();j<fan.stop();++j){
+            const int ib=fan.left(j),ic=fan.right(j);
+            const Vec u=points[ib]-centre,v=points[ic]-centre;
+            const Vec U=endpoint[ib]-endCentre,V=endpoint[ic]-endCentre;
             Wide unit[3][3]={{Wide(r.x),Wide(r.y),Wide(r.z)},{Wide(u.x),Wide(u.y),Wide(u.z)},{Wide(v.x),Wide(v.y),Wide(v.z)}};
             for(auto& w:unit){
                 const Wide norm=trajectoryDetail::norm(w[0]*w[0]+w[1]*w[1]+w[2]*w[2]);

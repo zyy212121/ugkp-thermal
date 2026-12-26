@@ -51,8 +51,9 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     const PhysicsConfig& p, const MaterialPrimitive& material, EnergyReal topT,
     bool birth, SurfacePhysicsResult& out,bool* numericalFailure=nullptr,const Team& team=Team{},EnergyReal temperatureLow=0) {
     if(numericalFailure)*numericalFailure=true;
-    if((p.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe&&p.wallModel.family!=ugkwp::gaswall::WallFamily::BoundaryLayer))return false;
-    const EnergyReal mechanicalPressure=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+    const auto family=in.wallContext.family(p);
+    const bool useClosure=family!=ugkwp::gaswall::WallFamily::LowRe || p.gasTransportCoefficients.prandtlSpecies>=0;
+    const EnergyReal mechanicalPressure=family==ugkwp::gaswall::WallFamily::BoundaryLayer
         ?in.wallContext.mechanicalPressure:in.bulk.pressure;
     if((!finite(mechanicalPressure)||mechanicalPressure<=0))return surfacePressureFailure(p,mechanicalPressure);
     SurfacePhysicsResult result;
@@ -179,7 +180,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
 
 
 
-        if(!in.useAcceptedFlux&&p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+        if(!in.useAcceptedFlux&&family==ugkwp::gaswall::WallFamily::BoundaryLayer
             &&in.wallContext.mechanism.reactionCount==0){
             for(int s=0;s<Ns;++s)if(trial.gasSpecies[s]+trial.poreSpecies[s]<0
                 &&in.wallContext.matching.massFraction[s]==0)factor=0;
@@ -210,11 +211,11 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
             ? in.solidSweptRate-Real(in.solidArea*trial.solidSpeed) : 0;
         for (int species=0; species<Ns; ++species) allSpecies[species]/=gasRatio;
         PhysicalReal nextY[Ns]{};
-        const bool suction=J<0&&!in.useAcceptedFlux&&p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+        const bool suction=J<0&&!in.useAcceptedFlux&&family==ugkwp::gaswall::WallFamily::BoundaryLayer
             &&p.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde;
         const PhysicalReal fluxTolerance=in.dt>0
             ? p.tolerances.absoluteMass/(PhysicalReal(in.dt)*in.gasArea) : p.tolerances.absoluteMass;
-        if(p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
+        if(useClosure){
             PhysicalVec3 velocity=in.baseVelocity;
             bool sameClosure=wallClosureReady && trial.gasWallSpeed==wallClosureSpeed
                 && velocity.x==wallClosureVelocity.x && velocity.y==wallClosureVelocity.y
@@ -259,7 +260,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     }
     GasGradient gradient=surfaceVelocityGradient(in.gradient,in.bulk.velocity,result.gasState.velocity,gasNormal,EnergyReal(in.gasDistance));
 
-    result.traction=p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
+    result.traction=useClosure
         ?result.traction:viscousTraction(gradient,gasNormal,gasMolecularViscosity(p,result.gasState.temperature,result.gasState.Y));
     result.gasShear=result.traction-gasNormal*dot(result.traction,gasNormal);
     result.shear=(result.gasShear-normal*dot(result.gasShear,normal))*gasRatio;
@@ -275,7 +276,7 @@ CHMT_HD inline bool evaluateDrySurfaceTemperature(const SurfacePhysicsInput& in,
     const EnergyReal gasKE=EnergyReal(.5)*surfaceEnergyDot(result.gasState.velocity,result.gasState.velocity);
     result.gasAdvective+=primaryJ*gasKE;
     result.poreEnergy+=poreJ*gasKE;
-    result.gasConductive=gasRatio*((p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer||p.gasTransportCoefficients.prandtlSpecies>=0)
+    result.gasConductive=gasRatio*(useClosure
         ?result.gasConductive:gasConductance*((topT-EnergyReal(in.bulk.temperature))+temperatureLow));
     result.gasPressureWork=gasRatio*mechanicalPressure*EnergyReal(result.gasWallSpeed);
     result.gasViscousWork=-gasRatio*surfaceEnergyDot(result.traction,result.gasState.velocity);
@@ -296,11 +297,7 @@ struct DrySurfaceEvaluationWithTeam {
         SurfacePhysicsResult& out,bool* numericalFailure) {
         return evaluateDrySurfaceTemperature(in,p,material,topT,birth,out,numericalFailure,Team{});
     }
-    CHMT_HD static bool supportsOffset(const PhysicsConfig& p){
-        return p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer
-            ||(p.wallModel.family==ugkwp::gaswall::WallFamily::LowRe
-                &&p.gasTransportCoefficients.prandtlSpecies<0);
-    }
+    CHMT_HD static bool supportsOffset(const PhysicsConfig&){return true;}
     CHMT_HD static bool evaluateOffset(const SurfacePhysicsInput& in,const PhysicsConfig& p,
         const MaterialPrimitive& material,ugkp::gpu::CompensatedValue<EnergyReal> temperature,
         SurfacePhysicsResult& out,bool* numericalFailure){

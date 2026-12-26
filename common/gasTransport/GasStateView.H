@@ -143,6 +143,12 @@ template<class State> UGKWP_GAS_HD inline bool gasVariableDiffusivity(const Stat
     if constexpr(GasViscosityCapability<State>::value)return s.gasViscosity.diffusion!=nullptr;
     return false;
 }
+// With one constituent there is no independent species gradient. A named
+// pure gas still uses its mixture thermodynamics, unlike SingleLegacy.
+template<class State> UGKWP_GAS_HD inline bool gasWallDiffusivityReady(const State& s){
+    if constexpr(GasStateTraits<State>::speciesCount==1)return true;
+    else return s.gasSpecies.diffusivity || gasVariableDiffusivity(s);
+}
 template<class State,class R> UGKWP_GAS_HD inline R gasLocalMolecularDiffusivity(const State& s,int j,R T,R p){
     const R constant=s.gasSpecies.diffusivity?R(s.gasSpecies.diffusivity[j]):R(0);
     if constexpr(GasViscosityCapability<State>::value)return molecularDiffusivity(s.gasViscosity,j,constant,T,p);

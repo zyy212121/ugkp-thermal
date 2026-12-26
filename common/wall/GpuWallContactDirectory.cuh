@@ -1,4 +1,5 @@
 #include "GpuPrecisionTypes.H"
+#include "../GpuTaskDispatch.cuh"
 #ifndef UGKP_UNIFIED_WALL_CONTACT_DIRECTORY_CUH
 #define UGKP_UNIFIED_WALL_CONTACT_DIRECTORY_CUH
 
@@ -18,17 +19,8 @@ __device__ inline void publishWallBoundParticleIndex
     const int particleIndex
 )
 {
-    const int slot = atomicAdd(state.wallBoundParticleCountDevice, 1);
-    if
-    (
-        slot < 0
-     || slot >= state.particleCapacity
-     || particleIndex < 0
-     || particleIndex >= state.particleCapacity
-    )
-    {
-        asm("trap;");
-    }
+    const int slot = GpuTaskCursor{state.wallBoundParticleCountDevice}.reserveChecked(
+        state.particleCapacity, particleIndex >= 0 && particleIndex < state.particleCapacity);
     state.wallBoundParticleIndex[slot] = particleIndex;
 }
 

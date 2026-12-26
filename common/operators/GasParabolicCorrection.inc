@@ -92,6 +92,9 @@ __global__ void prepare(Cell* sp,Work w,Weight step) {
         }
         b=ugkwp::transport::specificRhs<R>(b,dm,s.Ux[c],s.Uy[c],s.Uz[c],
             s.rhoE[c]/s.rho[c],s.k[c],s.omega[c],w.weight[c].dtOverMass);
+        // Wall omega is prescribed. Its specific increment is zero throughout
+        // the polynomial iteration, including the halo of the active graph.
+        if(s.sstWallOwnerFace[c]!=-1)b.q[5]=R(0);
         w.rhs[c]=b;
         #pragma unroll
         for(int j=0;j<6;++j)b.q[j]*=coefficient;
@@ -126,6 +129,7 @@ __global__ void sweep(Cell* sp,Work w,const Increment* previous,Increment* next,
         #pragma unroll
         for(int j=0;j<6;++j)action.q[j]=Scheme::sweep(x.q[j],rhs.q[j],
             weight.dtOverMass*action.q[j],coefficient);
+        if(s.sstWallOwnerFace[c]!=-1)action.q[5]=R(0);
         next[c]=action;
     }
 }

@@ -34,31 +34,30 @@ int main(int argc,char** argv) {
         chmt::io::CoupledCaseInput input;chmt::io::readCoupledCase(time,properties,input);
         ugkp::solverControls::resolveGasTransport(time,input.gasMesh->name(),input.gasTime,
             input.model.physics.enableSst,
-            input.model.physics.wallModel.family);
+            input.model.physics.wallModel.family,
+            input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde);
+        std::cout<<"CHMT gas transport limitSstOutflow="<<input.gasTime.transport.limitSstOutflow
+            <<" diffusionWeight="<<input.gasTime.transport.diffusionWeight
+            <<" parabolicCorrection="<<input.gasTime.transport.parabolicCorrection<<'\n';
         std::cout<<"CHMT gas wall treatment="
-            <<(input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":"lowRe")
-            <<" layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
+            <<(input.model.gasWalls.mixed?"mixed":
+                input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer?"boundaryLayer":
+                input.model.physics.wallModel.family==ugkwp::gaswall::WallFamily::WallFunction?"wallFunction":"lowRe")
+            <<'\n';
+        if(!input.model.gasWalls.layerFaces.empty())
+            std::cout<<"CHMT layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
                 input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde?"equilibriumOde":"reactingSst")
             <<" equilibrium stress="<<(input.model.physics.wallModel.localStressCorrection?"localStress":"wallStress")<<'\n';
+        if(!input.model.gasWalls.layerFaces.empty()
+            &&input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde)
+            std::cout<<"CHMT equilibriumMatching="
+                <<(input.model.physics.wallModel.firstLayerInterface?"firstLayerInterface":"rayMidpoint")<<'\n';
         const auto& dynamics=input.model.particlePhase.dynamics;
         if(input.model.physics.enableParticles)
             std::cout<<"Particle near-wall gas: model="<<dynamics.wallName()<<" drag="<<dynamics.wallDrag
                 <<" turbulentDispersion="<<dynamics.dispersionName()
                 <<" timeScaleConstant="<<dynamics.dispersionTimeScale<<" lift="<<dynamics.liftName()<<'\n';
-        if(args.optionFound("check-input")) {
-            std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
-        }
         std::string error;
-        Foam::fileName restart;
-        if(time.controlDict().found("restartDirectory")){
-            restart=chmt::io::text(time.controlDict(),"restartDirectory");
-            if(!restart.isAbsolute())restart=time.path()/restart;
-            chmt::io::require(chmt::readCheckpoint(restart,input.model,input.state,error),error);
-            chmt::io::require(chmt::validateRuntimeState(input.model,input.state,error),error);
-
-            for(auto& particle:input.state.particles)
-                ugkp::thermal::normalizeParticleContactMechanicalEnergy(particle);
-        }
         chmt::GasExecutionOptions options;
         options.adjustTimeStep=input.gasTime.adjustTimeStep;
         options.transport=input.gasTime.transport;
@@ -68,8 +67,21 @@ int main(int argc,char** argv) {
         options.turbulenceModel=input.model.physics.enableSst?3:0;
         options.courantUpdateInterval=input.gasTime.courantUpdateInterval;
         options.maximumTimeStepGrowth=input.gasTime.maximumTimeStepGrowth;
-        chmt::io::require(options.courantUpdateInterval>0&&std::isfinite(options.maximumTimeStepGrowth)
-            &&options.maximumTimeStepGrowth>=1,"invalid gas Courant scheduling");
+        if(args.optionFound("check-input")) {
+            chmt::io::require(chmt::validateGasExecution(input.model,input.gasModel,options,error),error);
+            std::cout<<"CHMT coupled input valid; shared GPU evolution was not executed.\n";return 0;
+        }
+        Foam::fileName restart;
+        if(time.controlDict().found("restartDirectory")){
+            restart=chmt::io::text(time.controlDict(),"restartDirectory");
+            if(!restart.isAbsolute())restart=time.path()/restart;
+            chmt::io::require(chmt::readCheckpoint(restart,input.model,input.state,error),error);
+            chmt::io::bindWallSurfaces(input.model,input.state);
+            chmt::io::require(chmt::validateRuntimeState(input.model,input.state,error),error);
+
+            for(auto& particle:input.state.particles)
+                ugkp::thermal::normalizeParticleContactMechanicalEnergy(particle);
+        }
         std::unique_ptr<chmt::Backend,void(*)(chmt::Backend*)> backend(
             chmt::createBackend(input.model,input.gasModel,input.gasMechanism,options,input.state,error),chmt::destroyBackend);
         chmt::io::require(bool(backend),error);

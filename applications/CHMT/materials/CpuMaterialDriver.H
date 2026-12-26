@@ -45,6 +45,8 @@ struct CpuMaterialReport {
     Real sweepPhysicalErrorPeak=0,sweepPhysicalErrorL1=0;
     Real massResidual=0,thermalResidual=0,recessionVolume=0,thermalExpansionVolume=0,netSweptVolume=0,gclResidual=0;
     bool recoverable=false,geometryCorrection=false;Real eventTime=0,eventDuration=0;
+    // Transient same-window geometry, not saved with the accepted state.
+    GasMeshCorrection gasCorrection;
     MaterialDonorPlan donorPlan{};
     WallProgramComparison wallComparison{};
     bool streamedWallComparison=false;MaterialWindowCommit deviceCommit{};

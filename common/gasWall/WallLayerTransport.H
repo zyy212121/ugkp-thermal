@@ -829,14 +829,21 @@ template<class R,int N,int M,bool AllowSst> UGKWP_GAS_HD inline bool solveLayerN
 
 #include "WallLayerNewtonSteps.inc"
 #include "WallLayerNewtonAssembly.inc"
-template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool makeContext(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,LayerContext<R,N,AllowSst>& ctx){
+// A history transform needs only the moving tangent frame and the independent
+// species order. Thermodynamic properties and scales belong to the solve.
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool makeLayerFrame(const WallInput<R,N,TableReal>& in,LayerContext<R,N,AllowSst>& ctx){
     if(!wallTangentBasis(in.normal,ctx.tangent))return wallFatal(in,ugkp::diagnostics::Code::ZeroDenominator,10013);
-    R relative[3];for(int a=0;a<3;++a)relative[a]=in.matching.velocity[a]-in.velocity[a];
-    for(int d=0;d<2;++d){ctx.wallU[d]=dot(in.velocity,ctx.tangent[d]);ctx.edgeU[d]=dot(relative,ctx.tangent[d]);}
-    ctx.wallNormal=dot(in.velocity,in.normal);
+    for(int d=0;d<2;++d)ctx.wallU[d]=dot(in.velocity,ctx.tangent[d]);
     ctx.dependent=wallDependentSpecies(in.matching);
-    for(int j=0;j<N;++j)ctx.mass+=in.massFlux[j];
     for(int j=0,k=0;j<N;++j)if(j!=ctx.dependent)ctx.independent[k++]=j;
+    return true;
+}
+template<class R,int N,class TableReal,bool AllowSst> UGKWP_GAS_HD inline bool makeContext(const WallInput<R,N,TableReal>& in,const WallModelConfig<R>& c,LayerContext<R,N,AllowSst>& ctx){
+    if(!makeLayerFrame(in,ctx))return false;
+    R relative[3];for(int a=0;a<3;++a)relative[a]=in.matching.velocity[a]-in.velocity[a];
+    for(int d=0;d<2;++d)ctx.edgeU[d]=dot(relative,ctx.tangent[d]);
+    ctx.wallNormal=dot(in.velocity,in.normal);
+    for(int j=0;j<N;++j)ctx.mass+=in.massFlux[j];
     for(int j=0;j<N;++j){ctx.enthalpyJump[j]=speciesEnthalpyBranchJumpAs<R>(j,in.model.thermo);bool available=false;ctx.wallEnthalpy[j]=wallProperty<true>(j,in.temperature,in.model.thermo,&available);if(!available)return wallFatal(in,ugkp::diagnostics::Code::NonFinite,10014);ctx.energyReference+=in.matching.massFraction[j]*ctx.wallEnthalpy[j];}
     R gasR=0,cp=0,wallCp=0,maxD=0,maxWallD=0;
     for(int j=0;j<N;++j){

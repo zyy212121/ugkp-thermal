@@ -114,7 +114,7 @@ int main(int argc, char *argv[])
     const ResidentSstInput sstInput
     (
         k,omega,gasTurbulenceModel==3,sstCoefficients,sstWallTreatment,
-        sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu
+        sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu,boundaryLayerInput.wallSelection()
     );
 
 #ifdef UGKWP_USE_CUDA
@@ -175,7 +175,7 @@ int main(int argc, char *argv[])
         const label gpuResidentMaxFaceWalkHops =
             gpuScheduling.maxFaceWalkHops;
         const auto gasTimeStepControls=ugkp::solverControls::physicalGasTimeControls(
-            runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment);
+            runTime,mesh.name(),gasTurbulenceModel==3,sstWallTreatment,boundaryLayerInput.model()==2);
 
         const scalar epsSMinStrict =
             ugkwpProps.lookupOrDefault<scalar>("epsSMin", 1.0e-12);

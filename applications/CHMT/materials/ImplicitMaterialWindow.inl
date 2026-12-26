@@ -227,6 +227,7 @@ bool CpuMaterialDriver::finishImplicitParent(const HostState& base,HostState nex
         report.failureOrigin=MaterialFailureOrigin::GeometryNumerical;
         if(!prepareWindowRecession(base,removal,physics,dt,next,swept,report,error,
             data_->expansion.recessionOutput(recession,base.solidMesh.points.size()),data_->recessionBodies))return false;
+        report.gasCorrection.sweep=std::move(swept.gas);
         report.failureOrigin=MaterialFailureOrigin::ConductionNumerical;
         if(!inParent){
             if(!data_->conduction)data_->conduction=std::make_unique<ugkp::gpu::SparseConjugateGradient>();

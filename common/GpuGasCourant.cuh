@@ -53,7 +53,7 @@ int computeGasCurrentCourantField
     }
     if (faceGrid > 0)
     {
-        if(weight>0 && ugkwp::gaswall::usesAlgebraicWallFunction(s->sstWallTreatment))
+        if(weight>0 && s->sstWallTreatment!=0)
             computeGasCourantFieldKernel<Cell,true,true><<<faceGrid,faceBlock,0,stream>>>(
                 s->deviceState,dt,false,scratch.edge,pureSpecies);
         else if(weight>0)

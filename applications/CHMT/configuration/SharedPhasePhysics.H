@@ -3,9 +3,10 @@
 #include "FoamParticleMaterial.H"
 #include "FoamParticleGasDynamics.H"
 #include "FoamMomentumTransportInput.H"
+#include "../../../common/gasBoundary/FoamWallTreatments.H"
 namespace chmt { namespace io {
 inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& momentum,
-    const Foam::dictionary& particles,bool particlesEnabled) {
+    const Foam::dictionary& particles,bool particlesEnabled,const Foam::fvMesh& mesh) {
     auto& p=m.physics;p.enableParticles=particlesEnabled;
     p.enableSst=text(momentum,"simulationType","laminar")=="RAS"
         && ugkp::solverControls::rasModel(momentum.subOrEmptyDict("RAS"),"kOmegaSST")=="kOmegaSST";
@@ -14,9 +15,12 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                 const auto a=ras.subOrEmptyDict("kOmegaSSTCoeffs");
                 p.sst.turbulentPrandtl=readPhysical(ras,"turbulentPrandtl",p.sst.turbulentPrandtl);
                 p.sst.turbulentSchmidt=readPhysical(ras,"turbulentSchmidt",p.sst.turbulentSchmidt);
-                const auto family=text(a,"wallTreatment","lowRe");
-                require(family=="boundaryLayer"||family=="lowRe","unsupported CHMT sst.wallTreatment: "+family);
-                p.wallModel.family=family=="boundaryLayer"?ugkwp::gaswall::WallFamily::BoundaryLayer:ugkwp::gaswall::WallFamily::LowRe;
+                m.gasWalls=Foam::readWallTreatments(a,mesh,p.enableSst);
+                p.wallModel.family=m.gasWalls.aggregate;
+                p.sst.wallKappa=readPhysical(a,"wallKappa",p.sst.wallKappa);
+                p.sst.wallE=readPhysical(a,"wallE",p.sst.wallE);
+                p.sst.wallCmu=readPhysical(a,"wallCmu",p.sst.wallCmu);
+                require(p.sst.wallKappa>0 && p.sst.wallE>0 && p.sst.wallCmu>0,"invalid SST wall coefficients");
                 if(a.found("boundaryLayer")){
 
                     const auto& layer=a.subDict("boundaryLayer");auto& wall=p.wallModel;
@@ -28,6 +32,12 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     const auto stress=text(layer,"equilibriumStressClosure","localStress");
                     require(stress=="wallStress"||stress=="localStress","unknown equilibriumStressClosure: "+stress);
                     wall.localStressCorrection=stress=="localStress";
+                    const auto matching=text(layer,"equilibriumMatching","rayMidpoint");
+                    require(matching=="rayMidpoint"||matching=="firstLayerInterface",
+                        "unknown equilibriumMatching: "+matching);
+                    require(!layer.found("equilibriumMatching")||model=="equilibriumOde",
+                        "equilibriumMatching requires equilibriumOde");
+                    wall.firstLayerInterface=matching=="firstLayerInterface";
                     p.wallWorkspaceSlots=layer.lookupOrDefault<Foam::label>("workspaceSlots",p.wallWorkspaceSlots);
                 }
                 auto& t = p.sst;

@@ -85,14 +85,10 @@ if (momentumTransportProperties.lookupOrDefault<word>("simulationType","laminar"
 BoundaryLayerInput boundaryLayerInput
 (
     momentumTransportProperties, sharedGasModel.model(), gasTurbulenceModel,
-    gpuScheduling.pureGasOnly, turbulentPrandtl
+    gpuScheduling.pureGasOnly, turbulentPrandtl,mesh
 );
 boundaryLayerInput.configureSolverControls(runTime,mesh.name());
-if (boundaryLayerInput.active())
-{
-    sstWallTreatment = 2;
-    sstWallTreatmentName = "boundaryLayer";
-}
+sstWallTreatment=int(boundaryLayerInput.wallSelection().aggregate);
 
 sharedGasModel.validateNumerics
 (
@@ -212,7 +208,7 @@ volScalarField omega
 const ResidentSstInput sstInput
 (
     k,omega,gasTurbulenceModel==3,sstCoefficients,sstWallTreatment,
-    sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu
+    sstWallTreatmentName,sstWallKappa,sstWallE,sstWallCmu,boundaryLayerInput.wallSelection()
 );
 
 const scalar rhoMinStrict = rhoMinG.value();

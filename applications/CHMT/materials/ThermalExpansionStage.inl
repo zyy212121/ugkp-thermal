@@ -43,9 +43,10 @@ bool ThermalExpansionStage::publish(MaterialBackend& device,const HostState& bas
     std::vector<Real> targets;
     const bool elastic=mechanics!=nullptr;
     std::vector<Vec3> endpoint,updatedReference;
+    report.gasCorrection.normalWork.clear();
     if(elastic){
         MechanicalReport solved;
-        if(!mechanics->collect(endpoint,receded?&updatedReference:nullptr,solved,error))return false;
+        if(!mechanics->collect(endpoint,receded?&updatedReference:nullptr,solved,error,&report.gasCorrection.normalWork))return false;
         report.mechanicalIterations=solved.iterations;report.mechanicalResidual=solved.relativeResidual;
         nextCarry.clear();
         if(!receded&&identicalPoints(endpoint,base.solidMesh.points))return true;
@@ -119,6 +120,8 @@ bool ThermalExpansionStage::publish(MaterialBackend& device,const HostState& bas
     report.gclResidual=std::max(maximumGclResidual(base.solidMesh,next.solidMesh,swept.solid),
         maximumGclResidual(base.gasMesh,next.gasMesh,swept.gas));
     if(!finite(report.gclResidual)){error="nonfinite thermal expansion geometric conservation residual";return false;}
+    // This trajectory already includes any recession. Replace the earlier sweep.
+    report.gasCorrection.sweep=std::move(swept.gas);
     next.budget.gclResidual=std::max(next.budget.gclResidual,report.gclResidual);
     return true;
 }

@@ -37,6 +37,36 @@ struct CoupledCaseInput {
     std::unique_ptr<Foam::fvMesh> gasMesh,solidMesh;
 };
 
+// Layer slots [0,n) are driven by the material surface. Remaining layer
+// slots use the gas patch state (including adiabatic and moving walls).
+inline void bindWallSurfaces(ModelConfig& model,HostState& state)
+{
+    using ugkwp::gaswall::WallFamily;
+    auto& selection=model.gasWalls;
+    auto& surface=state.surface;
+    model.layerSurfaces.clear();
+    surface.wallTreatment.assign(surface.gasFace.size(),int(WallFamily::LowRe));
+    std::vector<int> layers;
+    for(std::size_t i=0;i<surface.gasFace.size();++i) {
+        const int face=surface.gasFace[i];
+        if(face<0 || selection.boundary.empty())continue;
+        const auto family=selection.at(face);
+        require(int(family)>=0,"coupling requires a physical gas wall");
+        surface.wallTreatment[i]=int(family);
+        if(family!=WallFamily::BoundaryLayer)continue;
+        layers.push_back(face);
+        model.layerSurfaces.push_back(int(i));
+    }
+    model.physics.coupleLayer=!layers.empty();
+    for(int face:selection.layerFaces)
+        if(state.gasMesh.boundaryKind.at(face)!=BoundaryKind::Interface)layers.push_back(face);
+    require(layers.size()==selection.layerFaces.size(),"incomplete gas wall to material surface map");
+    selection.layerFaces.swap(layers);
+    Foam::Info<<"GAS_WALL layerFaces="<<int(selection.layerFaces.size())
+        <<" coupledLayerFaces="<<int(model.layerSurfaces.size())
+        <<" couplingFaces="<<int(surface.gasFace.size())<<Foam::nl;
+}
+
 inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCaseInput& out) {
     CoupledCaseInput candidate;
     Foam::IOdictionary gasProperties(Foam::IOobject("gasModelProperties",time.constant(),time,
@@ -106,7 +136,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
         Foam::IOobject::NO_WRITE,false));
     normalizeParticleInput(particlePhysics);
     const auto momentumInput=ugkp::solverControls::readMomentumTransport(time,*candidate.gasMesh,fluidProperties,&d);
-    readSharedPhasePhysics(candidate.model,momentumInput,particlePhysics,!plan.pureGasOnly);
+    readSharedPhasePhysics(candidate.model,momentumInput,particlePhysics,!plan.pureGasOnly,*candidate.gasMesh);
     if(candidate.model.physics.enableGas)fitGasWindowBlocks(work,candidate.model.physics.enableSst);
     ugkp::gpu::fitGeometryBlocks(work);
 
@@ -168,6 +198,7 @@ inline void readCoupledCase(Foam::Time& time,const Foam::dictionary& d,CoupledCa
     state.surface=importSurface(*candidate.solidMesh,state.solidMesh,surface,solidPatchIds);
     initializeDryInterfaceAux(state);
     attachCoupledSurface(*candidate.gasMesh,interfaces.fluidPatchIds,solidPatchIds,state);
+    bindWallSurfaces(candidate.model,state);
     if(candidate.model.physics.enableParticles){
         auto& config=candidate.model.particleInlet;
         const auto& boundary=*state.gasMesh.gasBoundary;

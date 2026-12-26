@@ -51,7 +51,8 @@ __global__ void prepare(MaterialEndpointBindings b){
         const Real phaseVolume=b.gasVolume[f]*(b.gasFraction?Real(b.gasFraction[cell]):Real(1));
         setMaterialSurfaceGasDrive(input,record.bulk(f),&record.gradient(f),phaseVolume,b.donorShare[f],
             &record.surface[f].acceptedWall,*b.local.physics);
-        if(b.matching){const auto& sample=record.wall[f].matching;
+        if(b.matching && input.wallContext.family(*b.local.physics)==ugkwp::gaswall::WallFamily::BoundaryLayer){
+            const auto& sample=record.wall[f].matching;
             if(!finite(sample.mechanicalPressure)||sample.mechanicalPressure<=0){fail(b,2,b.local.gasFaces[f],sample.mechanicalPressure);continue;}
             auto& context=input.wallContext;context.matching=sample.state;
             context.matchingPressure=sample.pressure;context.mechanicalPressure=sample.mechanicalPressure;

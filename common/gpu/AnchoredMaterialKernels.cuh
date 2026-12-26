@@ -4,7 +4,7 @@
 #include "AnchoredRadiationLinearization.H"
 #include "RadiationMaximum.cuh"
 #include "../Diagnostics.H"
-#include "../CsrPersistentQueue.cuh"
+#include "../GpuTaskDispatch.cuh"
 #include "../GpuHardwareReductionTile.cuh"
 #include <type_traits>
 namespace ugkp { namespace gpu { namespace {
@@ -49,7 +49,7 @@ __device__ ResidentAnchorEntries residentAnchorEntries(const AnchorWindowDescrip
 // Fill from both ends so the longest rows start first without a sort or scan.
 struct AnchorQueue {
     static constexpr int counters=3;
-    int *csrHeavyTaskCursor,*regularCount,*priorityCount,*cells;
+    int *cursor,*regularCount,*priorityCount,*cells;
     int workers;
 };
 struct AnchorDispatch : SerialAnchorSum {
@@ -58,8 +58,8 @@ struct AnchorDispatch : SerialAnchorSum {
     __device__ bool defer(int c,int count)const {
         if(count<int(blockDim.x))return false;
         const int tile=hardwareReductionTile(window.offsets[window.cells],int(blockDim.x),queue.workers,1);
-        const int slot=count>tile ? window.cells-1-atomicAdd(queue.priorityCount,1)
-                                  : atomicAdd(queue.regularCount,1);
+        const int slot=count>tile ? window.cells-1-GpuTaskCursor{queue.priorityCount}.reserve()
+                                  : GpuTaskCursor{queue.regularCount}.reserve();
         queue.cells[slot]=c;
         return true;
     }
@@ -288,7 +288,7 @@ __global__ void anchorWorkers(const AnchorWindowDescriptor* w,View v,AnchorQueue
     const int count=priority+*queue.regularCount;
     if(int(blockIdx.x)>=count)return;
     AnchorOperation<View> operation{w,v,priority,&cell};
-    runCsrPersistentQueue(queue,count,operation);
+    runGpuBlockQueue({queue.cursor},count,queue,operation);
 }
 
 }}}

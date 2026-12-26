@@ -154,27 +154,32 @@ __global__ void computeGasPrimitiveGradientsKernel
     }
 }
 
-template<class GasState>
-__device__ GPU_OPERATOR_REAL sstDynamicOmegaWallValue
-(
-    const GasState& s,
-    const int f,
-    const int owner
-)
+// Compute one face contribution. Split wall polygons must not change the
+// constraint when their areas add back to the original wall area.
+template<bool Production,class GasState>
+__device__ GPU_OPERATOR_REAL sstWallFaceTarget(const GasState& s,int f,int owner,GPU_OPERATOR_REAL production)
 {
-    const GPU_OPERATOR_REAL rhoSafe = clampMin(riemannFacePrimitiveForGradient(s, owner, f).rho, s.rhoMin);
-    const GPU_OPERATOR_REAL nu = ugkwp::gasFaceMolecularViscosity(s,f,owner,-1)/rhoSafe;
-    if (!ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment)
-        && !(ugkwp::gasBoundaryLayerUsesMacroSst(s)
-            && ugkwp::gasBoundaryLayerOwnerSlot(s,owner)>=0))
+    const int slot=ugkwp::gasBoundaryLayerFaceSlot(s,f);
+    if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
     {
-
-
-        return ugkwp::sstLowReWallOmega
-        (
-            nu, GPU_OPERATOR_R(s.sstWallDistance[owner]), s.sstCoefficients
-        );
+        if(slot>=0 && ugkwp::gasBoundaryLayerSlotReady(s,slot))
+        {
+            const auto& closure=s.gasBoundaryLayer.sst[slot];
+            if constexpr(Production)
+            {
+                if(closure.kFluxCount>0)return production;
+                return closure.wallShearStress/s.rho[owner]
+                    *sqrt(sqrt(s.sstWallCmu))*sqrt(s.k[owner])/(s.sstWallKappa*closure.ownerDistance);
+            }
+            else if(!ugkwp::gasBoundaryLayerUsesMacroSst(s))return closure.ownerOmega;
+        }
     }
+    const bool lowRe=!ugkwp::gaswall::algebraicFace(s,f)
+        && !(slot>=0 && ugkwp::gasBoundaryLayerUsesMacroSst(s));
+    if constexpr(Production)if(lowRe)return production;
+    const GPU_OPERATOR_REAL rhoSafe=clampMin(riemannFacePrimitiveForGradient(s,owner,f).rho,s.rhoMin);
+    const GPU_OPERATOR_REAL nu=ugkwp::gasFaceMolecularViscosity(s,f,owner,-1)/rhoSafe;
+    if(lowRe)return ugkwp::sstLowReWallOmega(nu,GPU_OPERATOR_R(s.sstWallDistance[owner]),s.sstCoefficients);
     const GPU_OPERATOR_REAL wallUx = s.riemannBoundaryUFix[f] != 0
       ? s.riemannBoundaryUx[f] : GPU_OPERATOR_R(0.0);
     const GPU_OPERATOR_REAL wallUy = s.riemannBoundaryUFix[f] != 0
@@ -186,7 +191,7 @@ __device__ GPU_OPERATOR_REAL sstDynamicOmegaWallValue
     const GPU_OPERATOR_REAL duz = s.Uz[owner] - wallUz;
     const GPU_OPERATOR_REAL y = clampMin(GPU_OPERATOR_R(s.sstWallDistance[owner]), OfVSmall);
     const GPU_OPERATOR_REAL magGradU = sqrt(dux*dux + duy*duy + duz*duz)*s.deltaCoeffs[f];
-    return ugkpwall::omegaWallFunctionState
+    const auto target=ugkpwall::omegaWallFunctionState
     (
         s.k[owner],
         magGradU,
@@ -195,9 +200,31 @@ __device__ GPU_OPERATOR_REAL sstDynamicOmegaWallValue
         s.sstCoefficients.beta1,
         s.sstWallCmu,
         s.sstWallKappa,
-        s.sstWallE, GPU_OPERATOR_R(0), s.diagnostics, f,
+        s.sstWallE, production, s.diagnostics, f,
         s.gasScalarSolvers.laminarMaximumIterations, s.gasScalarSolvers.laminarRelativeTolerance
-    ).omega;
+    );
+    return Production ? target.production : target.omega;
+}
+
+template<bool Production,class GasState>
+__device__ GPU_OPERATOR_REAL sstWallTarget(const GasState& s,int c,GPU_OPERATOR_REAL value)
+{
+    const int one=s.sstWallOwnerFace[c];
+    if(one==-1)return value;
+    if(one>=0)return sstWallFaceTarget<Production>(s,one,c,value);
+    const int start=s.cellPlaneStart[c],count=s.cellPlaneCount[c];
+    if(!gasStencilRangeValid(s,c,start,count))return GPU_OPERATOR_REAL(NAN);
+    GPU_OPERATOR_REAL sum=0,area=0;
+    for(int i=start;i<start+count;++i)
+    {
+        const int f=s.cellFaceId[i];
+        if(!gasStencilFaceIndexValid(s,c,f))return GPU_OPERATOR_REAL(NAN);
+        if(f<s.nInternalFaces || s.riemannBoundaryKind[f]!=2)continue;
+        const GPU_OPERATOR_REAL a=s.magSf[f];
+        sum+=a*sstWallFaceTarget<Production>(s,f,c,value);
+        area+=a;
+    }
+    return area>0 ? sum/area : GPU_OPERATOR_REAL(NAN);
 }
 
 template<class GasState>
@@ -217,7 +244,7 @@ __device__ GPU_OPERATOR_REAL sstBoundaryValue
         {
 
 
-            return !ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment) && ugkwp::gasBoundaryLayerFaceSlot(s,f)<0
+            return !ugkwp::gaswall::algebraicFace(s,f) && ugkwp::gasBoundaryLayerFaceSlot(s,f)<0
               ? GPU_OPERATOR_R(0.0) : centre;
         }
 
@@ -279,62 +306,24 @@ __device__ void applySstWallFunctionStateCell(GasState& s, const int c, const bo
         return;
     }
 
-    if constexpr(ugkwp::GasBoundaryLayerCapability<GasState>::value)
+    if(s.sstWallOwnerFace[c]==-1)return;
+    const int slot=ugkwp::gasBoundaryLayerOwnerSlot(s,c);
+    if(slot>=0 && !ugkwp::gasBoundaryLayerSlotReady(s,slot))
     {
-        const int slot=ugkwp::gasBoundaryLayerOwnerSlot(s,c);
-        if(slot>=0)
-        {
-            if(!ugkwp::gasBoundaryLayerSlotReady(s,slot))
-            {if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");return;}
-            if(!ugkwp::gasBoundaryLayerUsesMacroSst(s))
-            {
-            const GPU_OPERATOR_REAL target=s.gasBoundaryLayer.sst[slot].ownerOmega;
-            if(!ugkwp::gasFinite(target) || (nativeRefinement && !(target>GPU_OPERATOR_R(0))))
-            {
-                const bool recorded=ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState);
-                if(nativeRefinement){if(!recorded)asm("trap;");return;}
-            }
-            s.omega[c]=clampMin(target,s.sstOmegaMin);
-            s.rhoOmega[c]=clampMin(s.rho[c],s.rhoMin)*s.omega[c];
-            return;
-            }
-
-
-
-        }
+        if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::InvalidStorage))asm("trap;");
+        return;
     }
-    GPU_OPERATOR_REAL omegaSum = GPU_OPERATOR_R(0.0);
-    int wallCount = 0;
-    const int start = s.cellPlaneStart[c];
-    const int count = s.cellPlaneCount[c];
-    if(!gasStencilRangeValid(s,c,start,count))return;
-    for (int i = 0; i < count; ++i)
-    {
-        const int f = s.cellFaceId[start + i];
-        if(!gasStencilFaceIndexValid(s,c,f))return;
-        if
-        (
-            f >= s.nInternalFaces
-         && f < s.nFaces
-         && s.riemannBoundaryKind[f] == 2
-        )
-        {
-            omegaSum += sstDynamicOmegaWallValue(s, f, c);
-            ++wallCount;
-        }
+    const auto target=sstWallTarget<false>(s,c,s.omega[c]);
+    if(!gasProducerScalarValid(s,c,target,30050))return;
+    if(nativeRefinement && !(target>GPU_OPERATOR_R(0))){
+        if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState))asm("trap;");
+        return;
     }
-    if (wallCount > 0)
-    {
-        if(!gasProducerScalarValid(s,c,omegaSum,30050))return;
-        const GPU_OPERATOR_REAL rhoSafe = clampMin(s.rho[c], s.rhoMin);
-        const GPU_OPERATOR_REAL omegaTarget = clampMin
-        (
-            omegaSum/GPU_OPERATOR_REAL(wallCount),
-            s.sstOmegaMin
-        );
-        s.omega[c] = omegaTarget;
-        s.rhoOmega[c] = rhoSafe*omegaTarget;
-    }
+    const auto wallOmega=clampMin(target,s.sstOmegaMin);
+    const auto wallRhoOmega=clampMin(s.rho[c],s.rhoMin)*wallOmega;
+    if(!gasProducerScalarValid(s,c,wallRhoOmega,30131))return;
+    s.omega[c]=wallOmega;
+    s.rhoOmega[c]=wallRhoOmega;
 }
 
 template<class GasState>
@@ -406,9 +395,8 @@ __device__ void recoverSstPrimitiveCell(GasState& s, const int c, const bool nat
         clampMin(s.rhoOmega[c], rhoOmegaFloor);
     s.k[c] = s.rhoK[c]/rhoSafe;
     s.omega[c] = s.rhoOmega[c]/rhoSafe;
-    if (s.sstWallTreatment == 0 || ugkwp::gaswall::usesAlgebraicWallFunction(s.sstWallTreatment)
-        || (s.sstWallTreatment == 2 && (ugkwp::gasBoundaryLayerOwnerSlot(s,c)<0
-            || ugkwp::gasBoundaryLayerSlotReady(s,ugkwp::gasBoundaryLayerOwnerSlot(s,c)))))
+    if (ugkwp::gasBoundaryLayerOwnerSlot(s,c)<0
+        || ugkwp::gasBoundaryLayerSlotReady(s,ugkwp::gasBoundaryLayerOwnerSlot(s,c)))
     {
 
 

@@ -3,6 +3,7 @@
 #include "materials/Reaction.H"
 #include "coupling/ExchangeLedger.H"
 #include "gpu/CommonGasTraction.H"
+#include "../../../common/gasNumerics/CompressibleWallFunction.H"
 #include "../../../common/gasWall/WallModel.H"
 #include "ablation/SurfaceRootOffset.H"
 namespace chmt {
@@ -220,6 +221,10 @@ CHMT_HD inline bool makeInterfacePrimitive(const FractionReal* suppliedY, Energy
 
 
 struct GasWallClosureContext {
+    int treatment=-1;
+    CHMT_HD ugkwp::gaswall::WallFamily family(const PhysicsConfig& p)const{
+        return treatment<0?p.wallModel.family:ugkwp::gaswall::WallFamily(treatment);
+    }
     ugkwp::GasMechanismView<EnergyReal,Ns> mechanism{};
     ugkwp::gaswall::WallMatchingState<EnergyReal,Ns> matching{};
     ugkwp::gaswall::WallOwnerQuadrature<EnergyReal> quadrature{};
@@ -249,7 +254,8 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
     const Team& team=Team{},EnergyReal temperatureLow=0,const PhysicalReal* suctionReference=nullptr,
     bool thermalTrial=false,EnergyReal suctionDiffusiveLoss=0) {
     InterfaceGasClosure result;
-    if(p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
+    const auto family=context.family(p);
+    if(family==ugkwp::gaswall::WallFamily::BoundaryLayer){
         if((p.material.gasContactResistance!=0))return false;
         const GasThermoAdapter<Ns> thermo(p.species);
         ugkwp::gaswall::WallInput<EnergyReal,Ns> input;
@@ -301,15 +307,36 @@ CHMT_HD inline bool evaluateInterfaceGasClosure(const GasPrimitive& bulk,const G
     }else{
 
 
-        if((p.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe))return false;
+        if(family!=ugkwp::gaswall::WallFamily::LowRe&&family!=ugkwp::gaswall::WallFamily::WallFunction)return false;
         PhysicalReal Y[Ns]{},mass=0;for(int s=0;s<Ns;++s)mass+=species[s];
         if(!interfaceComposition(species,bulk.Y,bulk.pressure,temperature,distance,p,fluxTolerance,Y)
             ||!makeInterfacePrimitive(Y,temperature,bulk.pressure,velocity,normal,normalSpeed,mass,p,result.trace,numericalFailure))return false;
         GasGradient gradient=surfaceVelocityGradient(inputGradient,bulk.velocity,result.trace.velocity,normal,distance);
-        result.traction=viscousTraction(gradient,normal,gasMolecularViscosity(p,result.trace.temperature,result.trace.Y));
+        const auto mu=gasMolecularViscosity(p,result.trace.temperature,result.trace.Y);
         const EnergyReal conductivity=gasMolecularConductivity(p,temperature,Y);
-        const EnergyReal conductance=conductivity>0?EnergyReal(1)/(distance/conductivity+EnergyReal(p.material.gasContactResistance)):0;
-        result.conductiveHeatFlux=conductance*((temperature-EnergyReal(bulk.temperature))+temperatureLow);
+        if(family==ugkwp::gaswall::WallFamily::WallFunction){
+            // Same compressible Spalding/Jayatilleke law as an ordinary gas
+            // wall. The material ledger uses positive heat INTO the gas.
+            const auto slip=bulk.velocity-result.trace.velocity;
+            const auto speed=mag(slip-normal*dot(slip,normal));
+            PhysicalReal cp=0;
+            for(int j=0;j<Ns;++j)cp+=Y[j]*speciesCp(p.species[j],temperature);
+            if(!(distance>0 && conductivity>0 && cp>0 && mu>0 && p.sst.turbulentPrandtl>0))return false;
+            const auto& ctl=p.gasScalarSolvers;
+            const auto yT=ugkpwall::jayatillekeThermalYPlus(mu*cp/(conductivity*p.sst.turbulentPrandtl),
+                p.sst.wallKappa,p.sst.wallE,p.diagnostics,-1,ctl.thermalMaximumIterations,ctl.thermalRelativeTolerance);
+            const auto law=CompressibleWallFunction::evaluate({GpuReal(speed),GpuReal(1/distance),
+                result.trace.rho,mu,GpuReal(conductivity),cp,p.sst.turbulentPrandtl,p.sst.wallKappa,p.sst.wallE,
+                GpuReal(temperature),bulk.temperature,yT,true},ctl.spaldingMaximumIterations,ctl.spaldingTolerance);
+            if(!law.thermal.valid)return false;
+            result.traction=viscousTraction(gradient,normal,mu+result.trace.rho*law.momentum.nut);
+            const auto h=law.thermal.conductivity/distance;
+            result.conductiveHeatFlux=(-law.thermal.heatFlux+h*temperatureLow)/(1+h*p.material.gasContactResistance);
+        }else{
+            result.traction=viscousTraction(gradient,normal,mu);
+            const EnergyReal conductance=conductivity>0?EnergyReal(1)/(distance/conductivity+EnergyReal(p.material.gasContactResistance)):0;
+            result.conductiveHeatFlux=conductance*((temperature-EnergyReal(bulk.temperature))+temperatureLow);
+        }
     }
     output=result;team.sync();return true;
 }
@@ -363,9 +390,11 @@ struct SurfaceRootTrace {
 CHMT_HD inline bool surfaceTemperatureConfiguration(const SurfacePhysicsInput& in,const PhysicsConfig& p) {
     for(int species=0;species<Ns;++species)if(!finite(p.species[species].R)||!(p.species[species].R>0)||!validSpecies(p.species[species]))
         return interfaceSpeciesModelFailure(p,(!finite(p.species[species].R)||p.species[species].R<=0)?p.species[species].R:static_cast<PhysicalReal>(p.species[species].model),species,(!finite(p.species[species].R)||p.species[species].R<=0)?p.species[species].R:PhysicalReal(0));
-    if(p.wallModel.family!=ugkwp::gaswall::WallFamily::LowRe&&p.wallModel.family!=ugkwp::gaswall::WallFamily::BoundaryLayer)
-        return interfaceFailure(p,3862,static_cast<PhysicalReal>(p.wallModel.family),-1,ugkp::diagnostics::Code::MissingOperator);
-    if(p.wallModel.family==ugkwp::gaswall::WallFamily::BoundaryLayer){
+    const auto family=in.wallContext.family(p);
+    if(family!=ugkwp::gaswall::WallFamily::LowRe && family!=ugkwp::gaswall::WallFamily::BoundaryLayer
+        && !(family==ugkwp::gaswall::WallFamily::WallFunction && p.enableSst))
+        return interfaceFailure(p,3862,static_cast<PhysicalReal>(family),-1,ugkp::diagnostics::Code::MissingOperator);
+    if(family==ugkwp::gaswall::WallFamily::BoundaryLayer){
         const auto& config=p.wallModel;const auto& context=in.wallContext;
         if(p.material.gasContactResistance!=0)
             return interfaceFailure(p,3868,p.material.gasContactResistance,-1,ugkp::diagnostics::Code::MissingOperator);

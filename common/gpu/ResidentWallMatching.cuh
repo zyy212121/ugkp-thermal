@@ -6,7 +6,7 @@ __global__ void combineWallConstraints(int count,const unsigned char* explicitMa
 }
 }
 struct ResidentWallMatching::Implementation {
-    int cells=0,faces=0,rows=0;bool reconstruct=false;
+    int cells=0,faces=0,rows=0;bool reconstruct=false,meanFlowOnly=false;
     TopologyView topology{};
     Array<int> owner,neighbour,cellOffsets,cellFaces,triangleOffsets,walls,ring,polygonFailure;
     Array<unsigned char> physicalWall,physicalOwner,defaultConstrained,defaultGas,constrained;
@@ -19,7 +19,7 @@ struct ResidentWallMatching::Implementation {
     }
 };
 ResidentWallMatching::ResidentWallMatching(const WallMatchingDefinition& definition,TopologyView topology,bool reconstruct):data_(new Implementation){
-    auto& d=*data_;d.cells=definition.cells;d.faces=definition.owner.size();d.rows=definition.walls.size();d.reconstruct=reconstruct;d.topology=topology;
+    auto& d=*data_;d.cells=definition.cells;d.faces=definition.owner.size();d.rows=definition.walls.size();d.reconstruct=reconstruct;d.meanFlowOnly=definition.meanFlowOnly;d.topology=topology;
     if(d.cells<0||definition.faceOffsets.size()!=std::size_t(d.faces)+1||definition.neighbour.size()!=std::size_t(d.faces)
         ||definition.physicalWall.size()!=std::size_t(d.faces)||(!definition.constrained.empty()&&definition.constrained.size()!=std::size_t(d.cells))
         ||(!definition.gasCell.empty()&&definition.gasCell.size()!=std::size_t(d.cells)))throw std::invalid_argument("resident wall topology shape mismatch");
@@ -54,7 +54,7 @@ void ResidentWallMatching::prepare(const Point* points,const CellResult* cells,c
     if(d.cells){combineWallConstraints<<<(d.cells+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.cells,suppliedConstraints?suppliedConstraints:d.defaultConstrained.pointer,d.physicalOwner.pointer,d.constrained.pointer);checked(cudaGetLastError());}
     resetResidentWallMatchingStatusKernel<<<1,1,0,stream>>>(d.rows,d.polygonFailure.pointer,d.faces,d.status.pointer);checked(cudaGetLastError());
     const WallMatchingTopology topology{polygons,d.cells,d.cellOffsets.pointer,d.cellFaces.pointer,d.owner.pointer,d.neighbour.pointer,
-        d.physicalWall.pointer,d.constrained.pointer,suppliedGas?suppliedGas:d.defaultGas.pointer};
+        d.physicalWall.pointer,d.constrained.pointer,suppliedGas?suppliedGas:d.defaultGas.pointer,d.meanFlowOnly};
     if(d.rows){rebuildResidentWallMatchingKernel<<<(d.rows+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(d.rows,d.walls.pointer,topology,points,cells,workspace,d.reconstruct,d.result.pointer,d.status.pointer);checked(cudaGetLastError());}
     finishResidentWallMatchingStatusKernel<<<1,1,0,stream>>>(d.rows,d.result.pointer,d.status.pointer);checked(cudaGetLastError());
 }

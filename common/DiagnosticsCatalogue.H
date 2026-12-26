@@ -10,8 +10,8 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
     static const std::vector<SourceDescriptor> catalogue{
         {39616,"common/GpuParticleTransport.cuh","invalidParticleFlight",83,"invalid particle flight connectivity or no admissible point in the destination cell; observed plane and starting cell"},
         {39615,"common/operators/injectBoundaryParticlesKernel.cuh","injectBoundaryParticlesKernel",118,"particle injection sequence exhausted for this inlet face"},
-        {39613,"common/GpuPackingReception.cuh","addPackingInventory",1045,"invalid mass of a live parcel entering the receiving-cell inventory"},
-        {39614,"common/GpuPackingReception.cuh","sealPackingInventory",1201,"nonfinite sum of parcel masses in the receiving-cell inventory"},
+        {39613,"common/GpuPackingReception.cuh","addPackingInventory",123,"invalid mass of a live parcel entering the receiving-cell inventory"},
+        {39614,"common/GpuPackingReception.cuh","sealPackingInventory",279,"nonfinite sum of parcel masses in the receiving-cell inventory"},
         {39612,"common/GpuParticleTransport.cuh","trackOneParticleLocalFaceWalk",272,"a blocked transfer could not locate an interior point in its donor cell"},
         {39610,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",14,"invalid pore volume in a cell carrying intrinsic gas; observed new and reference previous gas fractions"},
         {39611,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",23,"adiabatic pore work cannot publish an admissible gas state"},
@@ -370,6 +370,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {30128,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",105,"nonfinite primitive gradient input velocity z"},
         {30129,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",106,"nonfinite primitive gradient input pressure"},
         {30130,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",107,"nonfinite or negative primitive gradient temperature"},
+        {30131,"common/operators/computeGasPrimitiveGradientsKernel.cuh","applySstWallFunctionStateCell",324,"nonfinite wall rhoOmega before publication"},
         {30300,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",31,"nonfinite velocity gradient input"},
         {30301,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",37,"missing SST input storage"},
         {30302,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",43,"nonfinite SST input"},

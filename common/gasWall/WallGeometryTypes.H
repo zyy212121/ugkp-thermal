@@ -21,12 +21,14 @@ struct WallMatchingTopology {
 
     const int *cellOffsets=nullptr,*cellFaces=nullptr,*owner=nullptr,*neighbour=nullptr;
     const unsigned char *physicalWall=nullptr,*constrained=nullptr,*gasCell=nullptr;
+    bool meanFlowOnly=false;
 };
 struct WallMatchingGeometry {
     int wallFace=-1,ownerCell=-1,donor=-1,failureFace=-1;
     std::array<double,3> origin{},normal{},tangent1{},tangent2{},matchingPoint{},firstMomentVector{};
     double ownerDistance=0,matchingDistance=0,maximumOwnerDistance=0,matchingDonorDistance=0;
     double volume=0,geometryVolume=0,firstMoment=0;
+    double donorWeight=1;
 };
 struct WallMatchingStatus {int firstInvalidRow=-1,invalidFace=-1;};
 }}

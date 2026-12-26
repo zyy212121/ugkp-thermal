@@ -112,9 +112,10 @@ __global__ void applyCoupledSurfaceKernel(SharedGasDeviceView* state,const int* 
     PhysicalReal massFlux=0;
     for(int s=0;s<Ns;++s){input.speciesRate[s]=w.speciesRate[s];input.poreRate[s]=w.poreRate[s];input.poreSweepRate[s]=w.poreSweepRate[s];
         massFlux+=(w.speciesRate[s]+w.poreRate[s])*(input.area/input.gasArea);}
-    if(v.gasBoundaryLayer.enabled){
-        const int wallSlot=v.gasBoundaryLayer.faceSlot[face];
-        if(wallSlot<0){record.failed=1;return;}
+    const int wallSlot=ugkwp::gasBoundaryLayerFaceSlot(v,face);
+    input.wallContext.treatment=v.sstConfigured?int(ugkwp::gaswall::faceTreatment(v,face))
+        :int(wallSlot>=0?ugkwp::gaswall::WallFamily::BoundaryLayer:ugkwp::gaswall::WallFamily::LowRe);
+    if(wallSlot>=0){
         if(!v.gasBoundaryLayer.exchange[wallSlot].ready){
             record.failed=2;record.wallTransportCode=v.gasBoundaryLayer.status[wallSlot];
             record.wallStatus=v.gasBoundaryLayerModel.status[wallSlot];return;

@@ -10,7 +10,7 @@
         if(wall){
             terminalWallFailure=true;
             auto config=p.wallModel;config.enableSst=p.enableSst;
-            if(!wall->prepareGeometry(state.gasMesh,state.surface.gasFace,error,config,p.diagnostics))return false;
+            if(!wall->prepareSurfaceGeometry(state.gasMesh,state.surface,error,config,p.diagnostics))return false;
             ugkwp::GasMechanismView<PhysicalReal,Ns> view;
             if(p.gasMode==ugkwp::GasMode::MixtureChemistry)view=mechanism.mechanismView<Ns>();
             for(std::size_t i=0;i<records.size();++i)
