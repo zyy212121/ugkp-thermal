@@ -46,7 +46,7 @@
 namespace chmt {
 #include "CoupledWindowCommit.cuh"
 struct HostGasPublication {GasQ gas;SstQ sst;};
-struct CorrectionWork { Real boundary,mechanical,distributed,roundoff,carried; };
+struct CorrectionWork { Real boundary,mechanical,distributed,roundoff,carried,deferred; };
 struct Backend {
     CudaFault executionFault;
     DeviceStream executionStream;
@@ -62,6 +62,8 @@ struct Backend {
     unsigned long long* transportCounts=nullptr;
     Buffer<unsigned long long> sstOutflowCounts;
     Buffer<GpuReal> windowFluxRoundoff;
+    bool hasAcceptedEnergyLow=false;
+    Real acceptedEnergyLow=0,trialEnergyLow=0;
     Buffer<HostGasPublication> hostGasValues;
     std::vector<int> hostGasCellAddressing;
     std::vector<HostGasPublication> hostGasStaging;
@@ -511,6 +513,13 @@ __global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real
             const Real before=Real(e)*oldVolume[c]+w.carried;
             s.rhoE[c]=Energy((before-w.distributed)/newVolume[c]);
             w.roundoff=Real(s.rhoE[c])*newVolume[c]-before+w.distributed;
+            // Keep the unrepresented increment with the corresponding density.
+            // Its unit here is J/m^3, while the work ledger is extensive (J).
+            if(s.windowFluxRoundoff){
+                const auto low=GpuReal(-w.roundoff/newVolume[c]);
+                s.windowFluxRoundoff[4*s.nCells+c]=low;
+                w.deferred=Real(low)*newVolume[c];
+            }
         }else s.rhoE[c]=(e*Energy(oldVolume[c]))/Energy(newVolume[c]);
         if(s.gasSpecies.mode!=ugkwp::GasMode::SingleLegacy){
             auto* partial=s.gasSpecies.rho+c;
@@ -524,6 +533,7 @@ __global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real
         w.boundary=fullWarpSum(w.boundary);
         w.mechanical=fullWarpSum(w.mechanical);
         w.carried=fullWarpSum(w.carried);
+        w.deferred=fullWarpSum(w.deferred);
         w.distributed=fullWarpSum(w.distributed);
         w.roundoff=fullWarpSum(w.roundoff);
         if(!(c%32)&&c<s.nCells)partial[c/32]=w;
@@ -531,9 +541,19 @@ __global__ void rebaseAcceptedGasInventory(SharedGasDeviceView* state,const Real
 }
 bool loadGasWindowState(Backend& b,const HostState& snapshot,std::string& error){
     if(b.windowBatchPending){error="gas window still owns active device buffers";return false;}
-    // A rejected window, cold start and replay all begin from exactly the
-    // same published endpoint. No carry is part of the checkpoint format.
-    if(b.windowFluxRoundoff.size()&&!b.windowFluxRoundoff.zero(b.gasCaptureStream)){
+    // Only the next trial that actually borrows this accepted device state
+    // may consume its low energy part. Uploads and restarts start from GasQ.
+    const bool inherit=b.residentAcceptedEndpoint&&b.hasAcceptedEnergyLow;
+    b.trialEnergyLow=inherit?b.acceptedEnergyLow:Real(0);
+    b.hasAcceptedEnergyLow=false;
+    if(inherit){
+        const std::size_t n=b.nCells,tail=b.windowFluxRoundoff.size()-5*n;
+        auto* fields=b.windowFluxRoundoff.data();
+        if(!b.executionFault.check(cudaMemsetAsync(fields,0,4*n*sizeof(GpuReal),b.gasCaptureStream),"clear mass and momentum low parts")
+           ||(tail&&!b.executionFault.check(cudaMemsetAsync(fields+5*n,0,tail*sizeof(GpuReal),b.gasCaptureStream),"clear species and stage low parts"))){
+            error=b.executionFault.message;return false;
+        }
+    }else if(b.windowFluxRoundoff.size()&&!b.windowFluxRoundoff.zero(b.gasCaptureStream)){
         error=b.executionFault.message;return false;
     }
     for(auto& graph:b.windowGraph)graph.storage=nullptr;
@@ -1071,23 +1091,34 @@ static bool commitGasWindowImpl(Backend& b,HostState& candidate,std::string& err
             error=b.surfaceTransferFault.message;return false;
         }
         if(!completed.window.committed){b.storage.observeDiagnostics();error="coupled endpoint could not be committed";return false;}
+        // A window without an endpoint correction also consumes its initial low
+        // part, but must not pass an ordinary flux tail to the next window.
+        if(!accountMotion&&b.trialEnergyLow!=0){
+            candidate.budget.numericalEnergyResidual+=EnergyReal(b.trialEnergyLow);
+            std::cout<<"CHMT_ENERGY_LOW window="<<completed.window.acceptedStep
+                <<" inheritedJ="<<b.trialEnergyLow<<" deferredJ=0"<<std::endl;
+        }
         if(accountMotion){
             CorrectionWork sum{};
             for(const auto& w:b.workStaging){
                 sum.boundary+=w.boundary;sum.distributed+=w.distributed;sum.roundoff+=w.roundoff;
-                sum.mechanical+=w.mechanical;sum.carried+=w.carried;
+                sum.mechanical+=w.mechanical;sum.carried+=w.carried;sum.deferred+=w.deferred;
             }
-            if(!finite(sum.boundary)||!finite(sum.distributed)||!finite(sum.roundoff)||!finite(sum.mechanical)||!finite(sum.carried)){
+            if(!finite(sum.boundary)||!finite(sum.distributed)||!finite(sum.roundoff)||!finite(sum.mechanical)||!finite(sum.carried)||!finite(sum.deferred)){
                 error="nonfinite pressure work at corrected gas endpoint";return false;
             }
             // Positive work by the gas exits its thermal/kinetic inventory.
             // Mechanics is quasistatic. This is not a heat source in the solid.
             candidate.budget.supportWork-=EnergyReal(sum.boundary);
-            candidate.budget.numericalEnergyResidual+=EnergyReal(sum.roundoff);
+            b.acceptedEnergyLow=sum.deferred;
+            b.hasAcceptedEnergyLow=b.windowFluxRoundoff.size()!=0;
+            // The visible high part includes the preceding accepted low part.
+            candidate.budget.numericalEnergyResidual+=EnergyReal(sum.roundoff+b.trialEnergyLow);
             std::cout<<"CHMT_CORRECTION_WORK window="<<completed.window.acceptedStep
                 <<" outwardJ="<<sum.boundary<<" distributedJ="<<sum.distributed
                 <<" coupledNormalJ="<<sum.mechanical<<" otherBoundaryJ="<<sum.boundary-sum.mechanical
-                <<" carriedJ="<<sum.carried<<" storageRoundoffJ="<<sum.roundoff<<std::endl;
+                <<" carriedJ="<<sum.carried<<" storageRoundoffJ="<<sum.roundoff
+                <<" inheritedJ="<<b.trialEnergyLow<<" deferredJ="<<sum.deferred<<std::endl;
         }
         b.hasCoupledReceipt=true;
         candidate.time=completed.window.time;candidate.commitSequence=completed.window.sequence;
