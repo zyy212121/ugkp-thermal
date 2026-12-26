@@ -47,7 +47,7 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
     for (int sweep=0;sweep<maxSweeps;++sweep)
     {
         bool changed=false;
-        int localCount=0;
+        bool someJoint=false,someSingle=false;
         for (long long base=0;base<count;base+=stride)
         {
             ++tag;
@@ -141,19 +141,20 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
             bool corners=false,isolated=false;
             if constexpr (Pressure)
             {
-                localCount+=__syncthreads_count(joint);
                 if (count<=int(blockDim.x))
                 {
-                    corners=localCount>0;
-                    isolated=localCount==1;
+                    const int contacts=__syncthreads_count(joint);
+                    corners=contacts>0;
+                    isolated=contacts==1;
+                    someSingle=contacts!=count;
                 }
                 else
                 {
-                    const bool last=base+stride>=count;
-                    if (last && !threadIdx.x && localCount) atomicAdd(&r.bedWave,localCount);
-                    wave.sync();
-                    if (last) localCount=r.bedWave;
-                    corners=last && localCount>0;
+                    // Multi-batch solves only need the two presence flags.
+                    someJoint|=joint;
+                    someSingle|=k<count && !joint;
+                    if (base+stride>=count) corners=wave.any(someJoint,r.bedWave,tag);
+                    else wave.sync();
                 }
             }
             else
@@ -296,8 +297,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                 else
                 {
                     if (tid==0) *jointPackingScratch(r).count=r.bedWave=0;
-                    wave.sync();
-                    const bool mixed=localCount!=count;
+                    // Vote at the scratch reset barrier. Retry passes use positive tags.
+                    const bool mixed=wave.any(someSingle,r.bedSweep,-1);
                     int* active=r.bucket+1;
                     int size=count;
                     if (mixed && count>int(blockDim.x))
