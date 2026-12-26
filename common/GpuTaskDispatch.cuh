@@ -1,5 +1,6 @@
 #pragma once
 #include <cooperative_groups.h>
+#include "GpuHardwareReductionTile.cuh"
 
 // The caller owns storage, capacity and reset. A reservation does not publish
 // the payload. Consumers start after a kernel boundary or a grid barrier.
@@ -94,3 +95,14 @@ struct GpuCooperativeWave
         return word==tag;
     }
 };
+
+template<class F>
+__device__ __forceinline__ void visitParticleReductionTiles(int count,int tile,F visit)
+{
+    const int tasks=reductionTileCount(count,tile);
+    for(int j=blockIdx.x;j<tasks;j+=gridDim.x)
+    {
+        const auto span=reductionTileRange(0,count,j,tile);
+        for(int k=span.begin+threadIdx.x;k<span.end;k+=blockDim.x) visit(k);
+    }
+}

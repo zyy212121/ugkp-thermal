@@ -12,6 +12,7 @@
 #include <array>
 #include "PackingReception.H"
 #include "GpuTaskDispatch.cuh"
+#include "GpuParticleTasks.cuh"
 #include "GpuPackingParcelKick.H"
 #include "GpuParticleCellReduction.cuh"
 #include "ParticleResidentInterval.H"
@@ -25,6 +26,9 @@ constexpr int packingBedThreads = 256, N = 1032, C = 4, F = 8;
 struct DeviceState
 {
     ugkp::PackingReception reception;
+    int multiprocessorCount = 1, packingTaskFlag[F];
+    alignas(8) PackingTileTask packingTasks[F];
+    alignas(8) GpuReal packingSectionMass[F * packingSectionNodes];
     unsigned char *compactPStatus = nullptr;
     int *particleSlotScratch;
     ugkwp::ParticleResidentInterval particleResidentInterval{};
@@ -457,9 +461,8 @@ bool checkRejectedChain(World *dev, int n, bool fixed, bool split = false)
     double a = .75, b = 1, c = 0;
     for (int step = 0; step < 16; step++)
     {
-        const double factor = split && !step ? .5 : 1.;
-        const double ab = factor * .5 * std::max(0., a - b);
-        const double bc = factor * (fixed ? 1. : .5) * std::max(0., b - c);
+        const double ab = .5 * std::max(0., a - b);
+        const double bc = (fixed ? 1. : .5) * std::max(0., b - c);
         a -= ab;
         b += ab - bc;
         if (!fixed) c += bc;
@@ -501,7 +504,8 @@ bool checkOpposingPair(World *dev, int n, double ratio)
         }
     }
     add(w, 3, n, {});
-    settleRejected(dev, w);
+    if (n > 1) std::shuffle(w.bucket + 1, w.bucket + 1 + w.active, std::mt19937(42));
+    settleRejected(dev, w, n > 1 ? 2 : 4);
     double error = 0, energy[2] = {}, momentum[2] = {};
     for (int i = 0; i < w.n; ++i)
     {
@@ -518,6 +522,55 @@ bool checkOpposingPair(World *dev, int n, double ratio)
     const double tol = FP_BITS == 32 ? 2e-6 : 1e-12;
     printf("opposing + independent n=%d ratio=%.1f velocity=%.3g momentum=%.3g energy=%.3g\n", n, ratio, error, dp, de);
     return error < tol && dp < tol && de < tol;
+}
+
+bool checkRejectionOrder(World *dev)
+{
+    World w{};
+    auto &s = w.s;
+    s.nCells = 4;
+    s.particleCapacity = N;
+    const double grazing = 64 * std::numeric_limits<GpuReal>::epsilon();
+    for (int c = 0; c < 3; ++c)
+    {
+        const int target = c == 1 ? 0 : c + 1;
+        s.cellFaceNeighbor[c] = target;
+        s.planeNx[c] = c == 1 ? -1 : 1;
+        for (int j = 0; j < 257; ++j)
+        {
+            const int i = w.n;
+            const double mass = 1 + j % 3;
+            const V v = c == 2 ? V{grazing, 1000, 0} : V{s.planeNx[c] * (1 + (j % 7) * .125), 0, 0};
+            add(w, c, mass, v);
+            w.bucket[++w.active] = i;
+            w.next[i] = c;
+            w.beds[target].incoming += mass;
+        }
+    }
+    add(w, 3, 512., {});
+    const auto input = w;
+    settleRejected(dev, w, 4);
+    double error = 0;
+    for (int blocks : {1, 2, 4})
+    {
+        auto test = input;
+        auto &out = test.s;
+        std::shuffle(test.bucket + 1, test.bucket + 1 + test.active, std::mt19937(37 + blocks));
+        const auto order = test;
+        settleRejected(dev, test, blocks);
+        for (int i = 0; i < w.n; ++i)
+        {
+            if (!std::isfinite(out.pux[i] + out.pTheta[i]) || out.pTheta[i] < 0) return false;
+            if (i < w.active && (test.bucket[i + 1] != order.bucket[i + 1] || test.next[i] != input.next[i]))
+                return false;
+            if (out.pCellId[i] == 2 && (out.pux[i] != grazing || out.puy[i] != 1000 || out.pTheta[i] != 0))
+                return false;
+            error = std::max(error, std::abs(double(out.pux[i] - s.pux[i])));
+            error = std::max(error, std::abs(double(out.pTheta[i] - s.pTheta[i])));
+        }
+    }
+    printf("rejection shuffled + grazing n=%d velocity/theta=%.3g\n", w.active, error);
+    return error < (FP_BITS == 32 ? 2e-6 : 1e-12);
 }
 
 int main()
@@ -570,11 +623,13 @@ int main()
     for (int n : {1, 257})
         for (bool fixed : {false, true})
             failed |= !checkRejectedChain(dev, n, fixed);
-    for (bool fixed : {false, true})
-        failed |= !checkRejectedChain(dev, 256, fixed, true);
+    for (int n : {128, 256})
+        for (bool fixed : {false, true})
+            failed |= !checkRejectedChain(dev, n, fixed, true);
     for (int n : {1, 257})
         for (double ratio : {1., 3.})
             failed |= !checkOpposingPair(dev, n, ratio);
+    failed |= !checkRejectionOrder(dev);
     checkCuda(cudaFree(dev));
     return failed ? 1 : 0;
 }

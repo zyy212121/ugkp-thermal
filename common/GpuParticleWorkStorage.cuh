@@ -43,7 +43,8 @@ inline int allocatePackingTasks(DeviceState* s, size_t nc, size_t nf)
 {
     const size_t residentGrid = static_cast<size_t>(s->multiprocessorCount)
         *static_cast<size_t>(s->reception.maxThreadsPerMultiprocessor/s->reductionBlockThreads);
-    const size_t sectionCapacity = residentGrid + 2u*nf;
+    const size_t planes = static_cast<size_t>(s->nCellPlanes);
+    const size_t sectionCapacity = residentGrid + (planes > 2u*nf ? planes : 2u*nf);
     const size_t taskCapacity = residentGrid + nc + sectionCapacity;
     if (residentGrid == 0 || taskCapacity > 2147483647u)
     {

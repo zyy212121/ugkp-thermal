@@ -1,5 +1,6 @@
 #pragma once
 #include "GpuPackingBedJoint.cuh"
+#include "GpuPackingRejectedQueue.cuh"
 #include "ParticleBaseSlot.H"
 
 __global__ void measurePackingBedKernel(DeviceState* sp)
@@ -38,11 +39,14 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
     auto& r=s.reception;
     const int count=*r.bedActive;
     if (!count) return;
-    const auto wave=GpuCooperativeWave::select(count,(Pressure ? 1 : 2)*packingBedThreads);
+    const auto wave=GpuCooperativeWave::select(count,packingBedThreads);
     if (!wave.participates()) return;
     const int stride=wave.stride();
     const int tid=blockIdx.x*blockDim.x+threadIdx.x;
-    constexpr int maxSweeps=Pressure ? 1 : 16;
+    const bool tiled=!Pressure && count>stride;
+    if constexpr (!Pressure)
+        if (tiled) settleRejectionQueue(s,wave,count,tid,stride);
+    const int maxSweeps=Pressure ? 1 : (tiled ? 0 : rejectionSweeps);
     int tag=0;
     for (int sweep=0;sweep<maxSweeps;++sweep)
     {
@@ -188,8 +192,7 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     }
                 }
                 wave.sync();
-                const bool initialSplit=coupled && sweep==0 && count>stride;
-                if (coupled && !initialSplit)
+                if (coupled)
                 {
                     if (outgoing>0 && r.bed[donor].incoming>0)
                     {
@@ -208,15 +211,13 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     auto& b=r.bed[target];
                     const double total=b.mobile+b.fixed;
                     const auto* j=b.trial;
-                    const double net2=j[0]*j[0]+j[1]*j[1]+j[2]*j[2];
-                    const double norm=b.trialNorm+net2*b.mobile/(total*total);
-                    const double damping=initialSplit || b.opposingWave==tag ? 0.5 : 1.;
-                    const double scale=norm>0 ? fmin(1.,b.trialWork/norm)*damping : 0.;
+                    const auto bound=rejectionLimit(b,tag);
+                    const double scale=bound.scale;
                     impulse*=scale;
                     outgoing*=scale;
                     if(resetTrial)
                     {
-                        atomicAdd(&b.fluctuationEnergy,scale*(b.trialWork-0.5*scale*norm));
+                        atomicAdd(&b.fluctuationEnergy,scale*(b.trialWork-0.5*scale*bound.norm));
                         for(int a=0;a<3;++a)
                         {
                             const double added=scale*j[a];
@@ -273,13 +274,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
             if constexpr (Pressure) wave.sync();
             else
             {
-                if (base+stride>=count) changed=wave.any(changed,r.bedSweep,sweep+1);
-                else wave.sync();
-                if(resetTrial)
-                {
-                    auto& b=r.bed[target];
-                    b.trial[0]=b.trial[1]=b.trial[2]=b.trialNorm=b.trialWork=0;
-                }
+                changed=wave.any(changed,r.bedSweep,sweep+1);
+                if (resetTrial) clearRejectionTrial(r.bed[target]);
             }
             if (impulse>0)
             {
