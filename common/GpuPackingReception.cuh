@@ -401,8 +401,8 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
     }
     if (!r.queue[0]) return;
     const int singleLimit=2*int(blockDim.x);
-    const PackingWave team{gridDim.x>1 && r.largestReceiver>singleLimit};
-    if (!team.wide && blockIdx.x) return;
+    const auto team=GpuCooperativeWave::select(r.largestReceiver,singleLimit);
+    if (!team.participates()) return;
     int* pending=r.queue+1;
     int* onQueue=pending+s.nCells;
     constexpr int top=packingPriorityBits-packingSelectBits;
@@ -443,10 +443,10 @@ __global__ void resolvePackingReceivers(DeviceState* sp)
             team.sync();
             continue;
         }
-        const PackingWave wave{team.wide && end-begin>singleLimit};
-        if (wave.wide || !blockIdx.x)
+        const GpuCooperativeWave wave{team.wide && end-begin>singleLimit};
+        if (wave.participates())
         {
-            const int stride=wave.wide ? int(gridDim.x*blockDim.x) : int(blockDim.x);
+            const int stride=wave.stride();
             auto& q=wave.wide ? requests : single;
             auto* bins=wave.wide ? r.credit : local;
             const int scale=ilogb(mass)-61;

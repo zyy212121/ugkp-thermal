@@ -1,4 +1,5 @@
 #pragma once
+#include <cooperative_groups.h>
 
 // The caller owns storage, capacity and reset. A reservation does not publish
 // the payload. Consumers start after a kernel boundary or a grid barrier.
@@ -58,3 +59,38 @@ __device__ __forceinline__ void runGpuBlockQueue
         __syncthreads();
     }
 }
+
+struct GpuCooperativeWave
+{
+    bool wide;
+
+    __device__ __forceinline__ static GpuCooperativeWave select(int count,int localLimit)
+    {
+        return {gridDim.x>1 && count>localLimit};
+    }
+
+    __device__ __forceinline__ bool participates() const
+    {
+        return wide || !blockIdx.x;
+    }
+
+    __device__ __forceinline__ int stride() const
+    {
+        return int(blockDim.x)*(wide ? int(gridDim.x) : 1);
+    }
+
+    __device__ __forceinline__ void sync() const
+    {
+        if (wide) cooperative_groups::this_grid().sync();
+        else __syncthreads();
+    }
+
+    __device__ __forceinline__ bool any(bool condition,int& word,int tag) const
+    {
+        const int flag=__syncthreads_or(condition);
+        if(!wide) return flag!=0;
+        if(flag && threadIdx.x==0) atomicExch(&word,tag);
+        sync();
+        return word==tag;
+    }
+};

@@ -406,6 +406,64 @@ void checkAdmission(World *dev, World &state, const std::vector<int> &id, std::v
         z.bad++;
 }
 
+bool checkRejectedChain(World *dev, int n, bool fixed)
+{
+    World w{};
+    auto &s = w.s;
+    s.nCells = 3;
+    s.particleCapacity = N;
+    for (int c = 0; c < 2; c++)
+    {
+        s.cellFaceNeighbor[c] = c + 1;
+        s.planeNx[c] = 1;
+        for (int j = 0; j < n; j++)
+        {
+            const int i = w.n;
+            add(w, c, .75, {c ? 1. : .75, 0, 0});
+            s.puxOld[i] += .125;
+            w.bucket[++w.active] = i;
+            w.next[i] = c;
+            w.beds[c + 1].incoming += s.pm[i];
+        }
+    }
+    add(w, 2, n * .75, {}, fixed);
+    checkCuda(cudaMemcpy(dev, &w, sizeof(w), cudaMemcpyHostToDevice));
+    initialize<<<1, 256>>>(dev, 0);
+    measurePackingBedKernel<<<2, 256>>>(&dev->s);
+    double dt = 1.;
+    auto sp = &dev->s;
+    void *args[] = {&sp, &dt};
+    checkCuda(cudaLaunchCooperativeKernel(reinterpret_cast<void *>(solvePackingBedKernel<false>),
+                                          dim3(3), dim3(256), args));
+    applyPackingBedKernel<false><<<2, 256>>>(&dev->s);
+    clearPackingBedKernel<<<1, 32>>>(&dev->s);
+    checkCuda(cudaMemcpy(&w, dev, sizeof(w), cudaMemcpyDeviceToHost));
+
+    double a = .75, b = 1, c = 0;
+    for (int step = 0; step < 16; step++)
+    {
+        const double ab = .25 * std::max(0., a - b);
+        const double bc = (fixed ? .5 : .25) * (b - c);
+        a -= ab;
+        b += ab - bc;
+        if (!fixed) c += bc;
+    }
+    double p = w.support[6], e = 0, error = 0;
+    for (int i = 0; i < w.n; i++)
+    {
+        const double u = s.pux[i], ref = i < n ? a : i < 2 * n ? b : c;
+        if (!std::isfinite(u + s.puxOld[i] + s.pTheta[i]) || s.pTheta[i] < 0) return false;
+        error = std::max(error, std::abs(u - ref));
+        error = std::max(error, std::abs(s.puxOld[i] - ref - (i < 2 * n ? .125 : 0.)));
+        p += s.pm[i] * u;
+        e += s.pm[i] * (.5 * u * u + 1.5 * s.pTheta[i]);
+    }
+    const double dp = std::abs(p / (.75 * n) - 1.75), de = std::abs(e / (.75 * n) - .78125);
+    const double tol = FP_BITS == 32 ? 2e-6 : 1e-12;
+    printf("rejected chain n=%d fixed=%d velocity=%.3g momentum=%.3g energy=%.3g\n", n, fixed, error, dp, de);
+    return error < tol && dp < tol && de < tol;
+}
+
 int main()
 {
     World *dev = nullptr;
@@ -453,6 +511,9 @@ int main()
         failed |= z.bad || z.maxP > tol || z.maxE > tol || z.minTheta < -tol || z.unpaid || z.maxCap > tol ||
                   z.maxSym > tol || z.maxPerm > tol || z.maxThermal > tol || z.active != z.all;
     }
+    for (int n : {1, 257})
+        for (bool fixed : {false, true})
+            failed |= !checkRejectedChain(dev, n, fixed);
     checkCuda(cudaFree(dev));
     return failed ? 1 : 0;
 }

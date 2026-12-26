@@ -38,9 +38,9 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
     auto& r=s.reception;
     const int count=*r.bedActive;
     if (!count) return;
-    const PackingWave wave{count>(Pressure ? 1 : 2)*packingBedThreads && gridDim.x>1};
-    if (!wave.wide && blockIdx.x) return;
-    const int stride=wave.wide ? int(blockDim.x*gridDim.x) : packingBedThreads;
+    const auto wave=GpuCooperativeWave::select(count,(Pressure ? 1 : 2)*packingBedThreads);
+    if (!wave.participates()) return;
+    const int stride=wave.stride();
     const int tid=blockIdx.x*blockDim.x+threadIdx.x;
     constexpr int maxSweeps=Pressure ? 1 : 16;
     int tag=0;
@@ -62,6 +62,9 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
             double priorBed=0, priorSource=0;
             bool resetTrial=false;
             double direct=1., outgoing=0.;
+            double invOwn=0,invMass=0,kick=0;
+            GpuReal oldX=0,oldY=0,oldZ=0;
+            constexpr bool wideMass=sizeof(*s.pm)>sizeof(float);
             if (k<count && !joint)
             {
                 face=Pressure ? r.crossings[1+i] : r.next[i];
@@ -78,9 +81,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     normal[0]=sign*s.planeNx[p]; normal[1]=sign*s.planeNy[p]; normal[2]=sign*s.planeNz[p];
                     const double u[3]={double(s.pux[i]),double(s.puy[i]),double(s.puz[i])};
                     const double own=source.mobile+source.fixed;
-                    const double invOwn=own>0 ? 1./own : 0.;
+                    invOwn=own>0 ? 1./own : 0.;
                     const double invTotal=1./total;
-                    constexpr bool wideMass=sizeof(*s.pm)>sizeof(float);
                     const bool divideSource=Pressure || (wideMass && !isfinite(invOwn));
                     const bool divideBed=Pressure || (wideMass && !isfinite(invTotal));
                     double scale=1;
@@ -126,6 +128,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                         }
                         else
                         {
+                            invMass=1./m;
+                            oldX=s.puxOld[i]; oldY=s.puyOld[i]; oldZ=s.puzOld[i];
                             auto& b=r.bed[target];
                             double x[1]={impulse};
                             if(!wave.wide || reducePackingRecipients(face,x))
@@ -172,7 +176,9 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                 if (impulse>0)
                 {
                     auto& b=r.bed[target];
-                    double x[3]={impulse,impulse*impulse/m,impulse*approach};
+                    const double squared=impulse*impulse;
+                    const double norm=wideMass && !isfinite(invMass) ? squared/m : squared*invMass;
+                    double x[3]={impulse,norm,impulse*approach};
                     if(!wave.wide || reducePackingRecipients(face,x))
                     {
                         outgoing=x[0];
@@ -238,9 +244,14 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     if (target==donor && bed.incoming==m) packingOwnRecoil(bed,i,normal,impulse);
                     invalidatePackingPrediction(s,i,donor);
                 }
-                const double dv=impulse/m*direct;
-                s.pux[i]-=dv*normal[0]; s.puy[i]-=dv*normal[1]; s.puz[i]-=dv*normal[2];
-                s.puxOld[i]-=dv*normal[0]; s.puyOld[i]-=dv*normal[1]; s.puzOld[i]-=dv*normal[2];
+                if constexpr (Pressure)
+                {
+                    oldX=s.puxOld[i]; oldY=s.puyOld[i]; oldZ=s.puzOld[i];
+                    kick=impulse/m*direct;
+                }
+                else kick=wideMass && !isfinite(invMass) ? impulse/m : impulse*invMass;
+                s.pux[i]-=kick*normal[0]; s.puy[i]-=kick*normal[1]; s.puz[i]-=kick*normal[2];
+                s.puxOld[i]=oldX-kick*normal[0]; s.puyOld[i]=oldY-kick*normal[1]; s.puzOld[i]=oldZ-kick*normal[2];
                 changed=true;
             }
             if constexpr (Pressure) wave.sync();
@@ -259,11 +270,13 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                 auto& bed=r.bed[target];
                 auto& source=r.bed[donor];
                 const double total=bed.mobile+bed.fixed;
-                const double halfKick=0.5*impulse/m;
+                const double halfKick=Pressure ? 0.5*impulse/m : 0.5*kick;
                 double shift=0,shared=0;
                 if (source.incoming>0)
                 {
-                    shift=(packingNormalImpulse(source,normal)-priorSource)/(source.mobile+source.fixed);
+                    const double delta=packingNormalImpulse(source,normal)-priorSource;
+                    shift=Pressure || (wideMass && !isfinite(invOwn))
+                        ? delta/(source.mobile+source.fixed) : delta*invOwn;
                     shared=fmin(0.,shift+halfKick);
                     if (shared<0)
                     {
@@ -315,8 +328,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                         wave.sync();
                         size=r.bedWave;
                     }
-                    const PackingWave work{wave.wide && size>int(blockDim.x)};
-                    if (work.wide || !blockIdx.x)
+                    const GpuCooperativeWave work{wave.wide && size>int(blockDim.x)};
+                    if (work.participates())
                         solveJointPackingComponents(s,active,size,requestedDt,work,mixed && count<=int(blockDim.x));
                 }
             }

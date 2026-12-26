@@ -225,24 +225,6 @@ __device__ __forceinline__ JointPackingScratch jointPackingScratch(const ugkp::P
     return {r.arrivals,r.bucketEnd,r.queue,r.queue+1,r.credit};
 }
 
-struct PackingWave
-{
-    bool wide;
-    __device__ __forceinline__ void sync() const
-    {
-        if (wide) packingCg::this_grid().sync();
-        else __syncthreads();
-    }
-    __device__ __forceinline__ bool any(bool condition,int& word,int tag) const
-    {
-        const int flag=__syncthreads_or(condition);
-        if(!wide) return flag!=0;
-        if(flag && threadIdx.x==0) atomicExch(&word,tag);
-        sync();
-        return word==tag;
-    }
-};
-
 __device__ __forceinline__ void joinPackingBeds(int* parent,int a,int b)
 {
     while (a!=b)
@@ -290,11 +272,11 @@ __device__ __noinline__ JointPackingTask predictJointPressure(const DeviceState&
 }
 
 __device__ __noinline__ void solveJointPackingComponents
-(DeviceState& s,int* __restrict__ active,int count,GpuTime requestedDt,PackingWave wave,bool filter)
+(DeviceState& s,int* __restrict__ active,int count,GpuTime requestedDt,GpuCooperativeWave wave,bool filter)
 {
     auto& r=s.reception;
     const int tid=blockIdx.x*blockDim.x+threadIdx.x;
-    const int stride=wave.wide ? int(blockDim.x*gridDim.x) : int(blockDim.x);
+    const int stride=wave.stride();
     const auto dt=ugkwp::particleResidentStepDt(s,requestedDt);
     const auto scratch=jointPackingScratch(r);
     auto* parent=scratch.parent;
