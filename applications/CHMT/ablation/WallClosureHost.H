@@ -18,6 +18,7 @@ class WallClosureHost {
     static ugkwp::gaswall::WallGeometryOptions<Real> geometryOptions(const ugkwp::gaswall::WallModelConfig<PhysicalReal>& model){
         ugkwp::gaswall::WallGeometryOptions<Real> options;options.constructQuadrature=false;
         options.meanFlowOnly=model.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde;
+        options.firstLayerInterface=model.firstLayerInterface;
         return options;
     }
     std::vector<std::vector<EnergyReal>> physicalDistance_,physicalWeight_;
@@ -60,6 +61,7 @@ public:
         return ready_&&faces_==faces&&geometry_.matches(mesh)
             &&geometryOptions_.relativeTolerance==options.relativeTolerance&&geometryOptions_.maxRayCells==options.maxRayCells
             &&geometryOptions_.meanFlowOnly==options.meanFlowOnly
+            &&geometryOptions_.firstLayerInterface==options.firstLayerInterface
             &&geometryOptions_.constructQuadrature==options.constructQuadrature
             &&geometryOptions_.quadratureRefinement==options.quadratureRefinement&&geometryOptions_.profileNodes==options.profileNodes
             &&geometryOptions_.profileStretch==options.profileStretch&&geometryOptions_.firstSegmentGaussOrder==options.firstSegmentGaussOrder;
@@ -123,11 +125,45 @@ public:
     }
     bool sample(const std::vector<GasPrimitive>& gas,const std::vector<SstPrimitive>& turbulence,bool sst,
         std::vector<GasWallMatchingSample>& output,std::string& error)const{
+        if(ready_&&geometryOptions_.firstLayerInterface){
+            error="interface wall matching requires conserved gas states";return false;
+        }
         return sampleWith([&](int c,GasPrimitive& w,SstPrimitive& t){
             if(c<0||std::size_t(c)>=gas.size()||(sst&&std::size_t(c)>=turbulence.size()))return false;
             w=gas[c];if(sst)t=turbulence[c];return true;},sst,output,error);
     }
     bool sample(const HostState& state,const PhysicsConfig& p,std::vector<GasWallMatchingSample>& output,std::string& error)const{
+        // The material predictor may not have a recorded gas stage yet.
+        // Interpolate FV densities, not separately averaged pressure and
+        // temperature. Mechanical pressure stays on the owner.
+        if(ready_&&geometryOptions_.firstLayerInterface){
+            std::vector<GasWallMatchingSample> result(surfaceSize_?surfaceSize_:cache_.descriptors.size());
+            for(std::size_t i=0;i<cache_.descriptors.size();++i){
+                const auto& d=cache_.descriptors[i];
+                auto& sample=result[surfaceSize_?surfaceSlots_[i]:i];
+                GasQ mean{};
+                for(std::size_t j=0;j<d.matchingCells.size();++j){
+                    const int c=d.matchingCells[j];
+                    if(c<0||std::size_t(c)>=state.gas.size()||std::size_t(c)>=state.gasMesh.volumes.size()){
+                        error="interface gas sample unavailable";return false;
+                    }
+                    const Real volume=gasPhaseVolume(state,c);
+                    if(!(volume>0)){error="invalid interface gas volume";return false;}
+                    mean+=state.gas[c]*PhysicalReal(d.matchingWeights[j]/volume);
+                }
+                GasPrimitive owner,gas;
+                if(!recoverGas(state.gas[d.ownerCell],gasPhaseVolume(state,d.ownerCell),p,owner)
+                    ||!recoverGas(mean,Real(1),p,gas)){
+                    error="cannot recover interface gas state";return false;
+                }
+                sample.mechanicalPressure=owner.pressure;
+                sample.pressure=gas.pressure;sample.state.temperature=gas.temperature;
+                sample.state.velocity[0]=gas.velocity.x;sample.state.velocity[1]=gas.velocity.y;
+                sample.state.velocity[2]=gas.velocity.z;
+                for(int s=0;s<Ns;++s)sample.state.massFraction[s]=gas.Y[s];
+            }
+            output=std::move(result);error.clear();return true;
+        }
         return sampleWith([&](int c,GasPrimitive& w,SstPrimitive& t){
             if(state.gas.empty()||state.gasMesh.volumes.empty())return false;
             if(!recoverGas(state.gas[c],gasPhaseVolume(state,c),p,w,nullptr,c))return false;

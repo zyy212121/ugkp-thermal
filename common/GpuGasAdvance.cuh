@@ -5,7 +5,7 @@
 #include "gasTransport/GasBoundaryLayerHost.H"
 #include "operators/advanceGasChemistryKernel.cuh"
 
-enum class GasStageInputs { Conservative, Primitive, Courant, CourantSst };
+enum class GasStageInputs { Conservative, Primitive, Courant, CourantSst, WallCourant, WallPreflight };
 
 template<class Host>
 GasStageInputs gasCourantInputs(const Host& state)
@@ -78,7 +78,10 @@ int advanceGasEulerSubstage(GasHostState* s, const GasHostPolicy::Time dt,
         return 0;
     };
     if(!layer && !mirrorsReady && updateMirrors())return 1;
-    if (s->hostTurbulenceModel == 3 && !gradientsReady)
+    // Preflight has recovered rhoK/rhoOmega and imposed this stage's owner omega.
+    // Eddy viscosity and SST face quantities still require the current wall.
+    const bool currentSst=firstStage && preparedBoundaryLayer && inputs==GasStageInputs::WallPreflight;
+    if (s->hostTurbulenceModel == 3 && !gradientsReady && !currentSst)
     {
         recoverSstPrimitivesKernel<<<cellGrid, cellBlock, 0, s->gasCaptureStream>>>(s->deviceState,nativeRefinement);
         err = cudaGetLastError();
@@ -393,7 +396,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
         }
     }
     const bool mirrored=inputs==GasStageInputs::Courant || inputs==GasStageInputs::CourantSst;
-    const auto firstInputs=mirrored ? inputs : GasStageInputs::Primitive;
+    const auto firstInputs=(mirrored || inputs==GasStageInputs::WallPreflight) ? inputs : GasStageInputs::Primitive;
     if (preparationFaceGrid > 0 && !mirrored
         && !ugkwp::gasBoundaryLayerPreparationReusable(*s,dt,simulationTime))
     {
@@ -459,7 +462,7 @@ int advanceGasFluxStage(GasHostState* s, const GasHostPolicy::Time dt,
 }
 
 template<class GasHostState>
-int finaliseGasBoundaryStage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time requestedTime)
+int finaliseGasBoundaryStage(GasHostState* s, const GasHostPolicy::Time dt, const GasHostPolicy::Time requestedTime, bool wave=true)
 {
     const GasHostPolicy::Time simulationTime = ugkwp::gasStageTime(*s, requestedTime);
     const int block = s->fixedFaceBlockThreads;
@@ -478,6 +481,7 @@ int finaliseGasBoundaryStage(GasHostState* s, const GasHostPolicy::Time dt, cons
         return 1;
     }
 
+    if(!wave)return 0;
     updateWaveTransmissivePressureBoundaryKernel<<<allFaceGrid, block, 0, s->gasCaptureStream>>>
     (
         s->deviceState,
@@ -724,7 +728,11 @@ int advancePreparedGasTransport(State* state,GasHostPolicy::Time dt,GasHostPolic
     if(prepareGasTrialTransport<TrialPolicy>(state,dt,time,nativeRefinement,
         available!=GasStageInputs::Conservative))return 1;
     const bool retained=ugkwp::GasStateTraits<State>::speciesCount>0&&!ugkwp::gasBoundaryLayerEnabled(*state);
-    const auto inputs=retained && available==GasStageInputs::Conservative
+    const bool wallReady=available==GasStageInputs::WallCourant && !nativeRefinement
+        && ugkwp::GasStateTraits<State>::speciesCount>0
+        && ugkwp::gasBoundaryLayerPreparationReusable(*state,dt,ugkwp::gasStageTime(*state,time));
+    const auto inputs=wallReady ? GasStageInputs::WallPreflight
+        : retained && available==GasStageInputs::Conservative
         ? GasStageInputs::Primitive : available;
     return advanceGasFluxScheduled(state,dt,time,nativeRefinement,inputs);
 }

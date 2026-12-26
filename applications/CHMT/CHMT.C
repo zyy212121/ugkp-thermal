@@ -48,6 +48,10 @@ int main(int argc,char** argv) {
             std::cout<<"CHMT layer model="<<(input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::ConstantTransport?"constantTransport":
                 input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde?"equilibriumOde":"reactingSst")
             <<" equilibrium stress="<<(input.model.physics.wallModel.localStressCorrection?"localStress":"wallStress")<<'\n';
+        if(!input.model.gasWalls.layerFaces.empty()
+            &&input.model.physics.wallModel.model==ugkwp::gaswall::BoundaryLayerModel::EquilibriumOde)
+            std::cout<<"CHMT equilibriumMatching="
+                <<(input.model.physics.wallModel.firstLayerInterface?"firstLayerInterface":"rayMidpoint")<<'\n';
         const auto& dynamics=input.model.particlePhase.dynamics;
         if(input.model.physics.enableParticles)
             std::cout<<"Particle near-wall gas: model="<<dynamics.wallName()<<" drag="<<dynamics.wallDrag

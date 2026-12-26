@@ -319,8 +319,11 @@ __device__ void applySstWallFunctionStateCell(GasState& s, const int c, const bo
         if(!ugkwp::gasRecordCellFailure(s,c,ugkwp::GasTransportCode::NonFiniteState))asm("trap;");
         return;
     }
-    s.omega[c]=clampMin(target,s.sstOmegaMin);
-    s.rhoOmega[c]=clampMin(s.rho[c],s.rhoMin)*s.omega[c];
+    const auto wallOmega=clampMin(target,s.sstOmegaMin);
+    const auto wallRhoOmega=clampMin(s.rho[c],s.rhoMin)*wallOmega;
+    if(!gasProducerScalarValid(s,c,wallRhoOmega,30131))return;
+    s.omega[c]=wallOmega;
+    s.rhoOmega[c]=wallRhoOmega;
 }
 
 template<class GasState>

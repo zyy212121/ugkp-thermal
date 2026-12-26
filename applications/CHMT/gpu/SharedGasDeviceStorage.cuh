@@ -421,7 +421,8 @@ public:
         const bool importSst=retain&&model.physics.enableSst&&!sstInitialized_;
         const bool track=model.physics.enableParticles&&!std::is_same_v<GpuReal,GpuGeometry>;
         const bool sameMesh=retain&&geometryVersion_==state.gasMesh.geometryVersion&&track==trackingMetrics_;
-        const bool sameWall=sameMesh&&wallFaces_==model.gasWalls.layerFaces&&wallSurfaces_==model.layerSurfaces;
+        const bool sameWall=sameMesh&&wallFaces_==model.gasWalls.layerFaces&&wallSurfaces_==model.layerSurfaces
+            &&view_.gasBoundaryLayerModel.config.firstLayerInterface==model.physics.wallModel.firstLayerInterface;
         std::unique_ptr<SharedGasDeviceStorage> next(new SharedGasDeviceStorage);
         next->trackingMetrics_=track;
         next->bindStream(transfers_.stream());

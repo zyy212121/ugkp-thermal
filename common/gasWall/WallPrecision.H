@@ -27,6 +27,7 @@ template<class R=WallReal,class S> UGKWP_GAS_HD inline WallModelConfig<R> wallCo
     WallModelConfig<R> dst;dst.numerics=castWallIterationControls<R>(src.numerics);dst.family=src.family;dst.model=src.model;dst.nodes=src.nodes;dst.maxIterations=src.maxIterations;
     dst.relativeTolerance=src.relativeTolerance;dst.absoluteTolerance=src.absoluteTolerance;dst.stretch=src.stretch;
     dst.localStressCorrection=src.localStressCorrection;
+    dst.firstLayerInterface=src.firstLayerInterface;
     dst.equilibriumKappa=src.equilibriumKappa;dst.equilibriumAPlus=src.equilibriumAPlus;
     dst.turbulentPrandtl=src.turbulentPrandtl;dst.turbulentSchmidt=src.turbulentSchmidt;dst.enableSst=src.enableSst;return dst;
 }

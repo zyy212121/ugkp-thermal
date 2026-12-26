@@ -370,6 +370,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {30128,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",105,"nonfinite primitive gradient input velocity z"},
         {30129,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",106,"nonfinite primitive gradient input pressure"},
         {30130,"common/operators/computeGasPrimitiveGradientsKernel.cuh","computeGasPrimitiveGradientsKernel",107,"nonfinite or negative primitive gradient temperature"},
+        {30131,"common/operators/computeGasPrimitiveGradientsKernel.cuh","applySstWallFunctionStateCell",324,"nonfinite wall rhoOmega before publication"},
         {30300,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",31,"nonfinite velocity gradient input"},
         {30301,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",37,"missing SST input storage"},
         {30302,"common/operators/computeGasEddyViscosityKernel.cuh","computeGasEddyViscosityKernel",43,"nonfinite SST input"},

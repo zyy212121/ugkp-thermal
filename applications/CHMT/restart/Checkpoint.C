@@ -390,7 +390,7 @@ template<class Archive> void visit(Archive& a,ugkwp::ChemistryControls<PhysicalR
 template<class Archive> void visit(Archive& a,const ugkwp::ChemistryControls<PhysicalReal>& x){visitChemistryControlsFields(a,x);}
 template<class Archive,class Value> void visitWallModelConfigFields(Archive& a,Value& x){
     a(x.family);a(x.model);a(x.nodes);a(x.maxIterations);a(x.relativeTolerance);a(x.absoluteTolerance);
-    a(x.stretch);a(x.turbulentPrandtl);a(x.turbulentSchmidt);a(x.enableSst);
+    a(x.stretch);a(x.turbulentPrandtl);a(x.turbulentSchmidt);a(x.enableSst);a(x.firstLayerInterface);
 }
 template<class Archive> void visit(Archive& a,ugkwp::gaswall::WallModelConfig<PhysicalReal>& x){visitWallModelConfigFields(a,x);}
 template<class Archive> void visit(Archive& a,const ugkwp::gaswall::WallModelConfig<PhysicalReal>& x){visitWallModelConfigFields(a,x);}

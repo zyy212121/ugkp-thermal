@@ -405,14 +405,32 @@ int prepareCoupledBoundaryLayer(Backend* b,Real dt,Real stageTime){
     if(prepareResidentSurface(b,dt,false))return 1;
     return evaluateResidentSurfaceLayer(b,dt,stageTime);
 }
+// Constant Cp removes dependence on a second nonlinear thermo iteration.
+// A moving stage or a transported particle/source can invalidate this state.
+static bool reuseFrozenWallStage(const Backend& b){
+    const auto& p=b.model.physics;
+    return Ns==1 && p.species[0].model==ugkwp::SpeciesThermoModel::LinearCp
+        && p.species[0].cp1==0 && b.gasSpecies.mode==ugkwp::GasMode::MixtureFrozen
+        && b.gasBoundaryLayer.enabled && b.gasBoundaryLayer.equilibriumOde
+        && b.hostGasTimeIntegrator==1 && b.options.adjustTimeStep && b.options.courantUpdateInterval==1
+        && !b.movingWindow && !p.enableParticles && !p.material.enableSurfaceReactions
+        && !p.material.enablePoreOutflow;
+}
 int applyCoupledFaces(Backend* b,Real dt,Real stageTime){
     const int count=int(b->interfaceFaces.size());if(!count)return 0;
 
     const bool reactive=b->model.physics.material.enableSurfaceReactions||b->model.physics.material.enablePoreOutflow;
     const bool staged=reactive||b->gasBoundaryLayer.enabled;
-    if(staged&&prepareResidentSurface(b,dt,true))return 1;
+    // With no response to transport and the same prepared wall, the general face
+    // kernel has already used this stage's exchange. Keep the coupling ledger below.
+    const auto& wall=b->gasBoundaryLayer;
+    const bool sameWall=b->windowBatchPrepared && reuseFrozenWallStage(*b)
+        && !b->particles.active() && b->gasStageIndex==0
+        && wall.preparedGeneration==wall.generation && wall.preparedTime==stageTime && wall.preparedInterval==dt
+        && b->preparedWallReady && b->preparedWallTime==stageTime && b->preparedWallDt==dt;
+    if(staged&&!sameWall&&prepareResidentSurface(b,dt,true))return 1;
     if(!staged)b->stageWallPosition={};
-    if(b->gasBoundaryLayer.enabled){
+    if(b->gasBoundaryLayer.enabled&&!sameWall){
         if((reactive||!b->preparedWallReady||b->preparedWallTime!=stageTime||b->preparedWallDt!=dt)
             &&evaluateResidentSurfaceLayer(b,dt,stageTime,b->preparedWallReady
                 &&b->preparedWallTime==stageTime&&b->preparedWallDt==dt))return 1;

@@ -25,6 +25,7 @@ template<class R> struct WallGeometryOptions {
     R relativeTolerance=R(1e-9);
     int maxRayCells=32,quadratureRefinement=1;
     bool reconstructMatching=false;
+    bool firstLayerInterface=false;
     bool meanFlowOnly=false;
     bool constructQuadrature=true;
 
@@ -438,9 +439,17 @@ template<class R> void compressProjectionQuadrature(WallGeometryDescriptor<R>&d,
 
 template<class R> bool matching(const WallGeometryMesh<R>&m,const Context<R>&ctx,WallGeometryDescriptor<R>&d,WallStatus&s,const WallGeometryOptions<R>&opt,R scale){
     (void)scale;
-    int failureFace=-1;const int cell=locateWallRayDonor<R>(m,ctx,d,opt.reconstructMatching,failureFace,opt.meanFlowOnly);
+    if(opt.firstLayerInterface&&(!opt.meanFlowOnly||opt.reconstructMatching))return invalid(s,d.wallFace);
+    int failureFace=-1;
+    const int cell=locateWallRayDonor<R>(m,ctx,d,opt.reconstructMatching||opt.firstLayerInterface,failureFace,opt.meanFlowOnly);
     if(cell<0)return invalid(s,failureFace);
-    if(opt.reconstructMatching && cell!=d.ownerCell)matchingReconstruction(m,ctx,cell,d);
+    if(opt.firstLayerInterface){
+        R w;
+        if(!interfaceDonorWeight(d,cell,m.cellCentres[cell],w))return invalid(s,d.wallFace);
+        d.matchingCells={cell,d.ownerCell};
+        d.matchingWeights={w,R(1)-w};
+        d.samplingOrder=cell==d.ownerCell?0:1;
+    }else if(opt.reconstructMatching && cell!=d.ownerCell)matchingReconstruction(m,ctx,cell,d);
     else {d.matchingCells.push_back(cell);d.matchingWeights.push_back(R(1));}
     return true;
 }
@@ -514,6 +523,7 @@ public:
         status=WallStatus{};
         if(ready_&&version_==mesh.geometryVersion&&wallFaces_==wallFaces
             &&options_.reconstructMatching==options.reconstructMatching
+            &&options_.firstLayerInterface==options.firstLayerInterface
             &&options_.meanFlowOnly==options.meanFlowOnly
             &&options_.constructQuadrature==options.constructQuadrature
             &&(!options.constructQuadrature || (options_.profileNodes==options.profileNodes

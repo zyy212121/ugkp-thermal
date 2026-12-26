@@ -10,6 +10,19 @@
 #define UGKP_WALL_RAY_CONTAINER_CHECK
 #endif
 namespace ugkwp { namespace gaswall { namespace wallGeometryDetail {
+// A two-point normal interpolation is exact for a linear normal field. The
+// envelope can lie beyond the donor centre in a skew cell. Never extrapolate
+// there. Preserve the one-cell gap rule with two identical indices.
+template<class R,class Descriptor>
+UGKP_WALL_RAY_HD bool interfaceDonorWeight(const Descriptor& d,int donor,
+    const Vec<R>& centre,R& weight){
+    if(donor==d.ownerCell){weight=R(1);return true;}
+    const R y=dot(sub(centre,d.origin),d.normal);
+    if(!(gasFinite(y)&&d.ownerDistance<d.matchingDistance&&d.matchingDistance<=y))return false;
+    weight=(d.matchingDistance-d.ownerDistance)/(y-d.ownerDistance);
+    return gasFinite(weight)&&weight>=R(0)&&weight<=R(1);
+}
+
 template<class R> UGKP_WALL_RAY_HD bool rayTriangle(const Vec<R>&o,const Vec<R>&n,const Vec<R>&a,const Vec<R>&b,const Vec<R>&c,R&time){
     const Vec<R> e1=sub(b,a),e2=sub(c,a),p=cross(n,e2);const R det=dot(e1,p);
     const R eps=R(256)*std::numeric_limits<R>::epsilon();

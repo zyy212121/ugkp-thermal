@@ -8,7 +8,7 @@ namespace ugkwp { namespace gaswall {
 
 template<class R,int Ns>
 __global__ void publishCellAverageWallGeometryKernel(int count,const WallMatchingGeometry* geometry,
-    const WallMatchingStatus* status,WallInput<R,Ns>* input,int* matchingCells,R* matchingWeights,
+    const WallMatchingStatus* status,WallInput<R,Ns>* input,const int* offsets,int* matchingCells,R* matchingWeights,
     ugkp::diagnostics::DeviceContext* diagnostics)
 {
     const int row=blockIdx.x*blockDim.x+threadIdx.x;
@@ -21,6 +21,15 @@ __global__ void publishCellAverageWallGeometryKernel(int count,const WallMatchin
 
     next.quadrature.volume=g.volume;next.quadrature.firstMoment=g.firstMoment;
     next.diagnostics=diagnostics;
-    input[row]=next;matchingCells[row]=g.donor;matchingWeights[row]=R(1);
+    // Rows are allocated at configuration time. The donor and weight may
+    // change on every geometric commit, including transitions into a gap.
+    input[row]=next;
+    const int j=offsets[row];
+    matchingCells[j]=g.donor;
+    matchingWeights[j]=R(g.donorWeight);
+    if(offsets[row+1]==j+2){
+        matchingCells[j+1]=g.ownerCell;
+        matchingWeights[j+1]=R(1.0-g.donorWeight);
+    }
 }
 }}

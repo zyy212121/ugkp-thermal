@@ -32,6 +32,12 @@ inline void readSharedPhasePhysics(ModelConfig& m,const Foam::dictionary& moment
                     const auto stress=text(layer,"equilibriumStressClosure","localStress");
                     require(stress=="wallStress"||stress=="localStress","unknown equilibriumStressClosure: "+stress);
                     wall.localStressCorrection=stress=="localStress";
+                    const auto matching=text(layer,"equilibriumMatching","rayMidpoint");
+                    require(matching=="rayMidpoint"||matching=="firstLayerInterface",
+                        "unknown equilibriumMatching: "+matching);
+                    require(!layer.found("equilibriumMatching")||model=="equilibriumOde",
+                        "equilibriumMatching requires equilibriumOde");
+                    wall.firstLayerInterface=matching=="firstLayerInterface";
                     p.wallWorkspaceSlots=layer.lookupOrDefault<Foam::label>("workspaceSlots",p.wallWorkspaceSlots);
                 }
                 auto& t = p.sst;

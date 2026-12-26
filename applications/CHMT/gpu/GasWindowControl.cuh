@@ -81,7 +81,7 @@ __global__ void select(State* physics,GasWindowProgress* progress,const GasWindo
     *interval=prepareCoupledWallInterval(*clock,knots,count,p.dt,c.gasGeometry+(c.moving?p.microSteps+1:0));
     const Real time=ugkp::absoluteTime(clock->origin,p.elapsed);
     setClock(physics->gasResidentInterval,time,p.dt);
-    *particles={double(p.dt),double(Real(ugkp::absoluteTime(clock->origin,interval->localEnd))),true};
+    if(particles)*particles={double(p.dt),double(Real(ugkp::absoluteTime(clock->origin,interval->localEnd))),true};
     cudaGraphSetConditional(physical,1);
 }
 template<class State>
