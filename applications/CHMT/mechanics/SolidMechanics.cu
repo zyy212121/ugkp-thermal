@@ -242,12 +242,15 @@ __global__ void strain(Mesh m,const Step* step){
         if(!isfinite(m.isotropicSource[c]))fail(m.report,4);
     }
 }
+__device__ inline V gasImpulse(const Step* step,int slot){
+    return *reinterpret_cast<const V*>(step->impulse+slot*step->stride);
+}
 __global__ void load(Mesh m,System s,const Step* step){
     int i=index();if(i>=m.nr)return;
     V f=m.supportForce[i];
     if(step->impulse)for(int k=m.cornerStart[i];k<m.cornerStart[i+1];++k){
         Corner e=m.corners[k];int slot=m.faces[e.face].load;
-        if(slot>=0)f+=*reinterpret_cast<const V*>(step->impulse+slot*step->stride)*(step->inverseTime*m.weight[e.vertex]);
+        if(slot>=0)f+=gasImpulse(step,slot)*(step->inverseTime*m.weight[e.vertex]);
     }
     s.z[i]=f;V thermal{};
     for(int k=m.incStart[i];k<m.incStart[i+1];++k){
@@ -319,9 +322,31 @@ __global__ void initialStrain(Mesh m,const SolidQ* solid,const PhysicsConfig* p,
     if(evolvesMechanically(p->constitutive))materialSource(m,c,solid[c],*p,volumes,dT);
     else m.isotropicSource[c]=a.volumetricExpansionCoefficient*dT/3;
 }
+__device__ inline V endpointPosition(Mesh m,System s,int i){
+    return m.reference[i]+s.x[m.row[i]];
+}
+// Run before endpoints overwrites the accepted coordinates. Use the same
+// face impulse and corner weights as load(). The force is the window mean,
+// the normal is frozen with the gas stage. No tangential work or heat.
+__global__ void normalLoadWork(Mesh m,System s,const Step* step,const int* faces,int count,Real* work){
+    const int slot=index();if(slot>=count)return;
+    const int f=faces[slot];
+    const ugkp::gpu::geometry::TopologyView t{m.faceStart,m.facePoint};
+    const auto old=ugkp::gpu::geometry::faceGeometry(f,t,m.endpoint);
+    if(old.invalid){work[slot]=0;fail(m.report,1);return;}
+    const V n=normalized(vector(old.area));
+    V du{};
+    for(int k=m.faceStart[f];k<m.faceStart[f+1];++k){
+        const int i=m.facePoint[k];
+        du+=(endpointPosition(m,s,i)-vector(m.endpoint[i]))*m.weight[k];
+    }
+    const V force=gasImpulse(step,slot)*step->inverseTime;
+    work[slot]=dot(force,n)*dot(du,n);
+    if(!isfinite(work[slot]))fail(m.report,12);
+}
 __global__ void endpoints(Mesh m,System s){
     int i=index();if(i>=m.nv)return;
-    const V u=s.x[m.row[i]],x=m.reference[i]+u;
+    const V u=s.x[m.row[i]],x=endpointPosition(m,s,i);
     if(!finite(x))fail(m.report,10);
     m.elasticU[i]=u;m.endpoint[i]={x.x,x.y,x.z};
 }
@@ -341,7 +366,7 @@ inline void verify(MechanicalReport r){
         "invalid elastic deformation","invalid solid temperature","nonpositive stiffness diagonal",
         "degenerate rigid modes","unbalanced force or torque on a free rigid mode; specify solid supports",
         "nonpositive curvature or nonfinite residual","iteration limit reached","nonfinite displacement or stress",
-        "invalid constitutive modulus, eigenstrain or pore pressure"};
+        "invalid constitutive modulus, eigenstrain or pore pressure","nonfinite normal gas-load work"};
     if(r.failure)throw std::runtime_error(std::string("GPU solid mechanics: ")+errors[r.failure]+
         " (iterations="+std::to_string(r.iterations)+")");
 }
@@ -360,6 +385,9 @@ struct SolidMechanics::Implementation {
     Mesh m{};System s{};
     int entries=0,threads=128;
     Step* step=nullptr;
+    int workCount=0;
+    int* workFaces=nullptr;
+    Real* faceWork=nullptr;
     cudaGraphExec_t exec[2]{};
     MechanicalReport report{};
     std::vector<Vec3> output,reference;
@@ -380,7 +408,7 @@ struct SolidMechanics::Implementation {
         stream=raw?static_cast<cudaStream_t>(raw):initial.get();transfer.bind(stream);
     }
     int blocks(int n)const{return 1+(n-1)/threads;}
-    void prepare(const HostMesh& mesh,const std::vector<Vec3>& x,const SolidMechanicsOptions& o,const std::vector<int>& loaded,const ConstitutiveLaw& law){
+    void prepare(const HostMesh& mesh,const std::vector<Vec3>& x,const SolidMechanicsOptions& o,const std::vector<int>& loaded,const PhysicsConfig& physics){
         if(prepared)return;
         if(x.empty()||x.size()!=mesh.points.size()||mesh.volumes.empty()||!(o.youngModulus>0))
             throw std::runtime_error("invalid GPU solid mechanics input");
@@ -406,6 +434,13 @@ struct SolidMechanics::Implementation {
         m.endpoint=allocate<Point>(m.nv);
         transfer.upload(m.endpoint,mesh.points.data(),m.nv*sizeof(Point));
         m.volume=allocate<double>(m.nc);m.weight=allocate<double>(mesh.facePoints.size());m.isotropicSource=allocate<double>(m.nc);
+        const auto& motion=physics.meshMotion;
+        if(motion.elastic&&motion.gasLoads&&motion.policy==MeshMotionPolicy::ThermalExpansion&&!loaded.empty()){
+            workCount=int(loaded.size());
+            workFaces=upload(loaded);
+            faceWork=allocate<Real>(workCount);
+        }
+        const auto& law=physics.constitutive;
         evolving=evolvesMechanically(law);
         if(evolving&&law.variableStiffness())m.stiffnessRatio=allocate<double>(m.nc);
         m.project=allocate<M>(m.nr);m.tensor=allocate<M>(m.np);m.pullback=allocate<M>(m.nc);
@@ -460,6 +495,7 @@ struct SolidMechanics::Implementation {
             load<<<blocks(m.nr),threads,0,stream>>>(m,s,step);
             if(m.nb)rigidProjection<false><<<m.nb,128,0,stream>>>(m,s);
         },[&]{
+            if(workCount)normalLoadWork<<<blocks(workCount),threads,0,stream>>>(m,s,step,workFaces,workCount,faceWork);
             endpoints<<<blocks(m.nv),threads,0,stream>>>(m,s);
             if(m.nb)rigidProjection<true><<<m.nb,128,0,stream>>>(m,s);
             stress<<<blocks(m.nc),threads,0,stream>>>(m);
@@ -490,7 +526,7 @@ void SolidMechanics::enqueue(const HostState& base,bool receded,
     const ModelConfig& model,MechanicalInput window,Real dt,std::vector<SolidQ>* inventory){
     if(!data_)data_=std::make_unique<Implementation>();
     auto& d=*data_;d.bind(window.stream);
-    d.prepare(base.solidMesh,base.solidMesh.referencePoints,model.solidMechanics,base.surface.solidFace,model.physics.constitutive);
+    d.prepare(base.solidMesh,base.solidMesh.referencePoints,model.solidMechanics,base.surface.solidFace,model.physics);
     const auto& motion=model.physics.meshMotion;
     if(window.cells!=std::size_t(d.m.nc)||!window.offsets||(inventory&&!window.inventory)||d.topology!=base.solidMesh.topologyHash||
         (d.evolving&&(!window.inventory||!window.volumes||!window.physics))||
@@ -505,9 +541,15 @@ void SolidMechanics::enqueue(const HostState& base,bool receded,
         d.transfer.download(inventory->data(),window.inventory,window.cells*sizeof(SolidQ));
     }
 }
-bool SolidMechanics::collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport& report,std::string& error){
+bool SolidMechanics::collect(std::vector<Vec3>& endpoint,std::vector<Vec3>* reference,MechanicalReport& report,
+    std::string& error,std::vector<Real>* normalWork){
     try{
-        auto& d=*data_;d.transfer.finish();report=d.report;verify(report);
+        auto& d=*data_;
+        if(normalWork){
+            normalWork->resize(d.workCount);
+            if(d.workCount)d.transfer.download(normalWork->data(),d.faceWork,d.workCount*sizeof(Real));
+        }
+        d.transfer.finish();report=d.report;verify(report);
         endpoint.swap(d.output);if(reference)reference->swap(d.reference);
         return true;
     }catch(const std::exception& e){error=e.what();return false;}
@@ -521,7 +563,7 @@ void SolidMechanics::snapshot(const HostState& state,const ModelConfig& model,st
     Buffer<Real> initialVolumes;
     if(!d.active){
         d.bind(nullptr);
-        d.prepare(state.solidMesh,state.solidMesh.referencePoints,model.solidMechanics,state.surface.solidFace,model.physics.constitutive);
+        d.prepare(state.solidMesh,state.solidMesh.referencePoints,model.solidMechanics,state.surface.solidFace,model.physics);
         checked(cudaMemsetAsync(d.m.report,0,sizeof(MechanicalReport),d.stream));
         d.geometry(false);
         auto p=model.physics;p.diagnostics=nullptr;p.tolerances.diagnostics=nullptr;

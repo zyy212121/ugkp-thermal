@@ -65,7 +65,8 @@ bool publishGasWindow(Backend&,HostState&,std::string&);
 bool publishAcceptedState(Backend&,HostState&,std::string&);
 
 bool commitGasWindow(Backend&,HostState&,std::string&,bool preservePublishedEndpoint=false);
-bool acceptCoupledWindow(Backend&,HostState&,const MaterialWindowCommit&,Real nextDt,std::string&);
+bool acceptCoupledWindow(Backend&,HostState&,const MaterialWindowCommit&,Real nextDt,std::string&,
+    const GasMeshCorrection& correction);
 bool downloadState(const Backend&,HostState&,std::string&);
 struct ParticleRadiationState {ugkp::gpu::RadiationParticleDeviceView resident{};std::vector<EnergyReal> mass,temperature,diameter,occupiedArea;ugkp::gpu::ParticleRadiationResponseView response{};};
 bool downloadRadiationState(Backend&,ParticleRadiationState&,std::string&);

@@ -92,7 +92,7 @@ bool advanceCoupledWindow(Backend& backend,CpuMaterialDriver& material,const Mod
                 <<" minSolidVolumeRatio="<<minVolumeRatio<<std::endl;
         }
         releaseGasWindowHistory(backend);
-        if(!acceptCoupledWindow(backend,candidate,cpu.deviceCommit,report.nextGasDt,error)
+        if(!acceptCoupledWindow(backend,candidate,cpu.deviceCommit,report.nextGasDt,error,cpu.gasCorrection)
             ||!material.commitImplicitInventory(candidate,error))return false;
         const auto printRemoval=[&](const char* name,const MechanicalRemoval& removed){
             std::cout<<name<<" window="<<interval.identity.sequence
