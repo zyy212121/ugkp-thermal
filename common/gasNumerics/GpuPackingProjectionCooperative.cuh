@@ -770,6 +770,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         const bool split = directory == PackingKickDirectory::split;
         appendPackingCellTiles(s, correctionCount, directory, globalThread, globalStride);
         grid.sync();
+        if (globalThread == 0) s.packingWorkCounts[3] = 0;
         for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
         {
             const PackingTileTask task = s.packingTasks[t];
@@ -795,11 +796,18 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    if (globalThread == 0) s.packingWorkCounts[2] = s.packingWorkCounts[0];
+    const int faceBase = s.packingTaskCapacity - s.packingSectionCapacity;
+    const bool retile = directory != PackingKickDirectory::scan;
+    if (globalThread == 0)
+    {
+        s.packingWorkCounts[2] = faceBase;
+        if (retile) s.packingWorkCounts[0] = 0;
+    }
     for (int a = globalThread/warpSize; a < correctionCount; a += globalStride/warpSize)
     {
         const int c = s.mobilePackingCorrectionCellList[a];
         if (s.packingCellCount[c] == 0) continue;
+        if (retile && threadIdx.x%warpSize == 0) atomicAdd(s.packingWorkCounts + 3, s.packingCellCount[c]);
         const int begin = s.cellPlaneStart[c];
         for (int j = int(threadIdx.x)%warpSize; j < s.cellPlaneCount[c]; j+=warpSize)
         {
@@ -821,6 +829,8 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
+    if (retile)
+        appendPackingCellTiles(s, correctionCount, PackingKickDirectory::scan, globalThread, globalStride);
     const int faceCount = s.packingWorkCounts[1];
     {
         const int sections=s.packingSectionCapacity-2*faceCount;
@@ -838,7 +848,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
             const int tiles0 = reductionTileCount(count0, tile);
             const int tasks = tiles0 + reductionTileCount(count1, tile);
             const int first = reservePackingWarpTasks(s, s.packingWorkCounts + 2, tasks);
-            if (tasks > s.packingSectionCapacity - (first - s.packingWorkCounts[0])) asm("trap;");
+            if (tasks > s.packingSectionCapacity - (first - faceBase)) asm("trap;");
             if (threadIdx.x%warpSize == 0)
             {
                 w.taskCount = tasks;
@@ -852,7 +862,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
     }
     grid.sync();
 
-    const int cellTaskEnd = s.packingWorkCounts[0];
+    const int cellTaskEnd = faceBase;
     const int faceTaskEnd = s.packingWorkCounts[2];
     for (int t = cellTaskEnd + blockIdx.x; t < faceTaskEnd; t += gridDim.x)
     {
@@ -940,7 +950,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
         s.packingFaceResponse[s.packingFaceWork[q].face] = s.packingFaceWork[q].lower;
     grid.sync();
 
-    for (int t = blockIdx.x; t < cellTaskEnd; t += gridDim.x)
+    for (int t = blockIdx.x; t < s.packingWorkCounts[0]; t += gridDim.x)
     {
         const PackingTileTask task = s.packingTasks[t];
         const int c=task.workIndex;

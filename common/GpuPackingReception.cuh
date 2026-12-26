@@ -442,22 +442,13 @@ __device__ __noinline__ bool solveJointPairRun
     return false;
 }
 
-__device__ __noinline__ void solveJointChain(DeviceState& s,int first,GpuTime dt)
+__device__ __noinline__ void solveJointChain(DeviceState& s,const int* order,int size,GpuTime dt)
 {
     const int lane=threadIdx.x%warpSize;
-    int next=first;
-    while (next>=0)
+    for (int base=0;base<size;base+=warpSize)
     {
-        int i=-1,slot=-1,count=0;
-        while (next>=0 && count<warpSize)
-        {
-            const int parcel=s.packingParcelKicks[next].particle;
-            if (lane==count) {i=parcel;slot=next;}
-            next=s.reception.crossings[1+parcel];
-            ++count;
-        }
-        __syncwarp();
-        if (i>=0) s.reception.crossings[1+i]=slot;
+        const int count=min(warpSize,size-base);
+        const int i=lane<count ? order[base+lane] : -1;
         const int c=i<0 ? -1 : s.pCellId[i];
         const auto stencil=i<0 ? JointPackingStencil{-1} : jointPackingStencil(s,i,dt);
         const int t=stencil.peer;
@@ -517,7 +508,7 @@ __device__ __forceinline__ void joinPackingBeds(int* parent,int a,int b)
 }
 
 __device__ __noinline__ void solveJointPackingComponents
-(DeviceState& s,int i,bool pending,GpuTime requestedDt,PackingWave wave)
+(DeviceState& s,int i,bool pending,GpuTime requestedDt,PackingWave wave,int* order)
 {
     auto& r=s.reception;
     auto* parent=r.arrivals;
@@ -540,7 +531,6 @@ __device__ __noinline__ void solveJointPackingComponents
             if (!pass)
             {
                 atomicExch(parent+t,t);
-                atomicExch(head+t,-1);
                 atomicExch(length+t,0);
             }
             else joinPackingBeds(parent,c,t);
@@ -548,37 +538,27 @@ __device__ __noinline__ void solveJointPackingComponents
         wave.sync();
     }
     int root=c;
-    bool leader=false;
+    int rank=-1;
     if (pending)
     {
         while (parent[root]!=root) root=parent[root];
-        atomicAdd(length+root,1);
-        const int next=atomicExch(head+root,slot);
-        r.crossings[1+i]=next;
-        leader=next<0;
+        rank=atomicAdd(length+root,1);
     }
     wave.sync();
-    // Different components cannot share a bed. Keep each linked list in
-    // order and lend the leader its warp only when the chain fills it.
-    const bool bulk=leader && length[root]>=warpSize;
-    unsigned owners=__ballot_sync(0xffffffffu,bulk);
-    const int first=leader ? head[root] : -1;
-    while(owners)
+    if (rank==0)
     {
-        const int j=__shfl_sync(0xffffffffu,first,__ffs(owners)-1);
-        solveJointChain(s,j,dt);
-        owners&=owners-1;
+        head[root]=atomicAdd(&r.bedSweep,length[root]);
+        parent[atomicAdd(r.queue,1)]=root;
     }
-    if (leader && !bulk)
+    wave.sync();
+    if (pending) order[head[root]+length[root]-1-rank]=i;
+    wave.sync();
+    const int warp=(blockIdx.x*blockDim.x+threadIdx.x)/warpSize;
+    const int warps=(wave.wide ? gridDim.x : 1)*blockDim.x/warpSize;
+    for (int j=warp;j<r.queue[0];j+=warps)
     {
-        for (int j=first;j>=0;)
-        {
-            const int parcel=s.packingParcelKicks[j].particle;
-            const int next=r.crossings[1+parcel];
-            r.crossings[1+parcel]=j;
-            solveJointPackingPressure(s,parcel,dt);
-            j=next;
-        }
+        const int component=parent[j];
+        solveJointChain(s,order+head[component],length[component],dt);
     }
 }
 
@@ -823,13 +803,19 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
             }
             if constexpr (Pressure) if(corners)
             {
-                wave.sync();
                 if (count==1)
                 {
                     if (joint) solveJointPackingPressure(s,i,ugkwp::particleResidentStepDt(s,requestedDt));
                 }
-                else solveJointPackingComponents(s,i,joint,requestedDt,wave);
-                wave.sync();
+                else
+                {
+                    const int saved=k<count ? r.bucket[1+k] : 0;
+                    if (tid==0) r.bedSweep=r.queue[0]=0;
+                    wave.sync();
+                    solveJointPackingComponents(s,i,joint,requestedDt,wave,r.bucket+1+base);
+                    wave.sync();
+                    if (k<count) r.bucket[1+k]=saved;
+                }
             }
         }
         if constexpr (!Pressure) { if (!changed) break; }
