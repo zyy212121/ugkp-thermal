@@ -2,6 +2,7 @@
 #include "../../../common/gasTransport/ParcelGasStages.cuh"
 #include "../../../common/GpuCollisionStep.cuh"
 #include "../../../common/GpuParticleCompaction.cuh"
+#include "../../../common/GpuPackedParticleTransport.cuh"
 
 extern "C" int ugkwpGpuResidentStrictAdvance
 (
@@ -187,30 +188,11 @@ extern "C" int ugkwpGpuResidentStrictAdvance
     if (particleGrid>0 && launchParticleGasExchange(s,grid,block,particleGrid,stream,GpuTime(dt))) return 1;
     UGKP_DEV_PROBE_LEAVE(ProbeRelax);
 
-    UGKP_DEV_PROBE_ENTER(ProbePressurePre);
-    if (particleGrid > 0 && applyMobilePackingProjection(s, dt, block) != 0)
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbePressurePre);
-
-    UGKP_DEV_PROBE_ENTER(ProbeTrack);
-    if (particleGrid > 0)
-    {
-        err = launchParticleTracking(s, dt);
-        if (err != cudaSuccess)
-        {
-            setLastError("trackParticlesLocalFaceWalkKernel launch", err);
-            return 1;
-        }
-        err = settlePackingBed(s, ugkp::gpu::particleRecordingStream(s));
-        if (err != cudaSuccess)
-        {
-            setLastError("packed-bed momentum settlement launch", err);
-            return 1;
-        }
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbeTrack);
+    if (submitPackedParticleTransport(s, dt, block, particleGrid
+#ifdef UGKP_DEVELOPMENT_PROBES
+        , &developmentAdvanceProbe
+#endif
+    ) != 0) return 1;
 
     UGKP_DEV_PROBE_ENTER(ProbeBinPost);
     const bool runBinPost =

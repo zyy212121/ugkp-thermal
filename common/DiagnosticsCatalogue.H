@@ -27,7 +27,7 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
         {38528,"applications/CHMT/gpu/ImplicitMaterialIteration.cuh","finishIteration",452,"implicit material iteration budget exhausted, accepted bounded iterate"},
         {38529,"applications/CHMT/materials/MaterialThermalOffset.H","recoverCaloricOffset",98,"finite material temperature-offset inversion residual"},
         {42004,"common/GpuBoundarySourceApi.cuh","ugkwpGpuResidentStrictDownloadSourceResidualMass",95,"particle source residual download needs a count and enough destination storage"},
-        {36006,"common/thermal/GpuResidentStrict.cu","ugkwpGpuResidentStrictUploadParticleRestartMirror",5240,"selected contact model requires actual cold-profile enthalpy; particle and node identify missing/invalid input"},
+        {36006,"common/thermal/GpuResidentStrict.cu","ugkwpGpuResidentStrictUploadParticleRestartMirror",5224,"selected contact model requires actual cold-profile enthalpy; particle and node identify missing/invalid input"},
         {36031,"common/wall/GpuParticleSolidContact.cuh","exchangeParticleHeatWithSolidKernel",69,"solid or particle contact response could not be evaluated; stage identifies the failed thermal operation"},
         {36032,"common/wall/GpuParticleSolidContact.cuh","exchangeParticleHeatWithSolidKernel",69,"solid owner temperature inversion behind the explicit particle contact exhausted its iteration budget"},
         {36010,"common/gpu/SparseConjugateGradient.cu","publishPreparedPreconditioner",1066,"AMG construction unavailable; diagonal Jacobi used within the same bounded linear solve; observed is affected block count"},

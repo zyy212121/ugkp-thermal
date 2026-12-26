@@ -3579,6 +3579,7 @@ namespace { int refreshParticleGeometryMoments(DeviceState*); }
 
 #include "../GpuCollisionStep.cuh"
 #include "../GpuParticleCompaction.cuh"
+#include "../GpuPackedParticleTransport.cuh"
 
 int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTime
 #ifdef UGKP_DEVELOPMENT_PROBES
@@ -3811,30 +3812,11 @@ int submitResidentThermalParticles(DeviceState* s,double dt,double simulationTim
         if (err != cudaSuccess) { setLastError("paired particle heat settlement launch", err); return 1; }
     }
 
-    UGKP_DEV_PROBE_ENTER(ProbePressurePre);
-    if (particleGrid > 0 && applyMobilePackingProjection(s, dt, block) != 0)
-    {
-        return 1;
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbePressurePre);
-
-    UGKP_DEV_PROBE_ENTER(ProbeTrack);
-    if (particleGrid > 0)
-    {
-        err = launchParticleTracking(s, dt);
-        if (err != cudaSuccess)
-        {
-            setLastError("trackParticlesLocalFaceWalkKernel launch", err);
-            return 1;
-        }
-        err = settlePackingBed(s, ugkp::gpu::particleRecordingStream(s));
-        if (err != cudaSuccess)
-        {
-            setLastError("packed-bed momentum settlement launch", err);
-            return 1;
-        }
-    }
-    UGKP_DEV_PROBE_LEAVE(ProbeTrack);
+    if (submitPackedParticleTransport(s, dt, block, particleGrid
+#ifdef UGKP_DEVELOPMENT_PROBES
+        , probe
+#endif
+    ) != 0) return 1;
 
     const bool exactSurvivorDirectory =
         particleGrid > 0 && s->csrCellLocalPathEnabled != 0;
