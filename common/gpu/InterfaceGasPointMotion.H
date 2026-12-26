@@ -17,7 +17,8 @@ struct InterfaceGasMeshDefinition {
     std::vector<Point> points;
     std::vector<unsigned char> fixed;
     std::vector<PointSlide> slide;
-    std::vector<double> wallStiffness;
+    // Optional multiplier per adjacency entry, used only for Dirichlet neighbours.
+    std::vector<double> wallEdgeStiffness;
     double geometricTolerance=0;
     int harmonicMaximumIterations=20000;
 };

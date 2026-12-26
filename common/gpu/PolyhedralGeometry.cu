@@ -83,7 +83,7 @@ __global__ void boundaryMotionKernel(int count,Input input,
 struct MotionControl {double residual=0,tolerance=0;int iterations=0,maximumIterations=0,active=0,errorPoint=INT_MAX;};
 template<class Points>
 __global__ void weightsKernel(int count,Points inputPoints,const int* offsets,const int* neighbours,const unsigned char* fixed,
-    const PointSlide* slide,double* weights,double* total,int* errors,const double* wallStiffness){
+    const PointSlide* slide,double* weights,double* total,int* errors,const double* wallEdgeStiffness){
     const Point* points=inputPoints;
     const int p=blockIdx.x*blockDim.x+threadIdx.x;if(p>=count)return;
     total[p]=0;errors[p]=0;if(fixed[p])return;
@@ -92,7 +92,7 @@ __global__ void weightsKernel(int count,Points inputPoints,const int* offsets,co
         if(neighbours[k]==mate){weights[k]=0;continue;}
         const double length=magnitude(points[p]-points[neighbours[k]]);
         if(!(length>0)){weights[k]=0;errors[p]=1;continue;}
-        const double stiffness=wallStiffness&&fixed[neighbours[k]]?wallStiffness[neighbours[k]]:1;
+        const double stiffness=wallEdgeStiffness&&fixed[neighbours[k]]?wallEdgeStiffness[k]:1;
         weights[k]=stiffness/(length*length);total[p]+=weights[k];}
     total[std::size_t(count)+p]=total[p]>0?1/total[p]:0;
 }
@@ -651,7 +651,7 @@ struct HarmonicPointMotion::Implementation {
     Array<int> remaining;
     cudaStream_t stream=nullptr;PinnedTransferQueue transfer;
     Array<Point> points,boundary,displacement,residual,direction,product,result;Array<int> offsets,neighbours,preErrors,errors;Array<unsigned char> fixed;Array<PointSlide> slide;
-    Array<double> weights,total,partial,wallStiffness;Array<MotionControl> control;Array<HarmonicDeviceStatus> status;
+    Array<double> weights,total,partial,wallEdgeStiffness;Array<MotionControl> control;Array<HarmonicDeviceStatus> status;
     Implementation(int n,double tol,int limit):count(n),
         blocks(cooperativeBlocks(solveMotion,std::max(1,(n+workPlan().reductionBlockThreads-1)/workPlan().reductionBlockThreads),workPlan().reductionBlockThreads,motionSharedBytes(workPlan().reductionBlockThreads))),
         maximumIterations(limit),tolerance(tol){
@@ -660,7 +660,7 @@ struct HarmonicPointMotion::Implementation {
     void initialize(const std::vector<Point>& p,const std::vector<int>& row,const std::vector<int>& adjacent,
         const std::vector<unsigned char>& mask,const std::vector<PointSlide>& constraints,const std::vector<double>& stiffness,
         int columns=1){
-        if(!stiffness.empty()&&stiffness.size()!=p.size())throw std::invalid_argument("wall stiffness shape mismatch");
+        if(!stiffness.empty()&&stiffness.size()!=adjacent.size())throw std::invalid_argument("wall edge stiffness CSR shape mismatch");
         if(mask.size()!=p.size()||row.size()!=p.size()+1||row.front()!=0||std::size_t(row.back())!=adjacent.size())
             throw std::invalid_argument("harmonic motion CSR shape mismatch");
         if(!constraints.empty()&&constraints.size()!=p.size())throw std::invalid_argument("harmonic motion slide shape mismatch");
@@ -676,7 +676,7 @@ struct HarmonicPointMotion::Implementation {
             if(batch>width){blocks=balanced;width=batch;}
         }
         PinnedTransferQueue::Operation operation(transfer);
-        slide.upload(constraints,transfer);wallStiffness.upload(stiffness,transfer);
+        slide.upload(constraints,transfer);wallEdgeStiffness.upload(stiffness,transfer);
         points.upload(p,transfer);offsets.upload(row,transfer);neighbours.upload(adjacent,transfer);fixed.upload(mask,transfer);
         if(columns==1)boundary.reserve(count);
         if(width>1)remaining.reserve(1);
@@ -684,7 +684,7 @@ struct HarmonicPointMotion::Implementation {
         result.reserve(count);preErrors.reserve(count);errors.reserve(count*width);
         total.reserve(std::size_t(count)*2);weights.reserve(adjacent.size());partial.reserve(std::size_t(4)*blocks*width);
         control.reserve(width);status.reserve(1);
-        if(count)weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(count,points.pointer,offsets.pointer,neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallStiffness.pointer);
+        if(count)weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,stream>>>(count,points.pointer,offsets.pointer,neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallEdgeStiffness.pointer);
         transfer.finish();
 
     }
@@ -711,7 +711,7 @@ struct HarmonicPointMotion::Implementation {
         if(!destination)destination=result.pointer;
         if(refreshWeights&&count){
             weightsKernel<<<(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads,workPlan().faceBlockThreads,0,callerStream>>>(count,inputPoints,offsets.pointer,
-                neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallStiffness.pointer);
+                neighbours.pointer,fixed.pointer,slide.pointer,weights.pointer,total.pointer,preErrors.pointer,wallEdgeStiffness.pointer);
             checked(cudaGetLastError());
         }
         initializeMotion<<<std::max(1,(count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads),workPlan().faceBlockThreads,0,callerStream>>>(count,inputBoundary,
@@ -733,8 +733,8 @@ struct HarmonicPointMotion::Implementation {
 };
 HarmonicPointMotion::HarmonicPointMotion(const std::vector<Point>& points,const std::vector<int>& offsets,const std::vector<int>& neighbours,
     const std::vector<unsigned char>& fixed,double tolerance,int maximumIterations,const std::vector<PointSlide>& slide,
-    const std::vector<double>& wallStiffness):data_(new Implementation(points.size(),tolerance,maximumIterations)){
-    data_->initialize(points,offsets,neighbours,fixed,slide,wallStiffness);
+    const std::vector<double>& wallEdgeStiffness):data_(new Implementation(points.size(),tolerance,maximumIterations)){
+    data_->initialize(points,offsets,neighbours,fixed,slide,wallEdgeStiffness);
 }
 HarmonicPointMotion::HarmonicPointMotion(const HarmonicSweepDefinition& problem)
     :data_(new Implementation(problem.points.size(),problem.harmonicTolerance,problem.harmonicMaximumIterations)){
@@ -749,7 +749,7 @@ HarmonicDeviceView HarmonicPointMotion::solveDevice(const Point* points,const Po
 void HarmonicPointMotion::prepareDeviceGeometry(const Point* points,void* rawStream){
     auto& d=*data_;d.externalGeometryUsed=true;const auto stream=static_cast<cudaStream_t>(rawStream);
     if(d.count)weightsKernel<<<(d.count-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(d.count,points,d.offsets.pointer,
-        d.neighbours.pointer,d.fixed.pointer,d.slide.pointer,d.weights.pointer,d.total.pointer,d.preErrors.pointer,d.wallStiffness.pointer);
+        d.neighbours.pointer,d.fixed.pointer,d.slide.pointer,d.weights.pointer,d.total.pointer,d.preErrors.pointer,d.wallEdgeStiffness.pointer);
     checked(cudaGetLastError());
 }
 HarmonicDeviceView HarmonicPointMotion::solvePreparedDevice(const Point* points,const Point* boundary,
@@ -764,7 +764,7 @@ HarmonicDeviceView HarmonicPointMotion::solveSelectedDevice(const HarmonicMotion
     DeviceValue<const Point*> points{&input->points},boundary{&input->boundary};
     DeviceValue<const double*> tolerance{&input->tolerance};
     if(d.count)weightsKernel<<<(d.count-1)/workPlan().faceBlockThreads+1,workPlan().faceBlockThreads,0,stream>>>(d.count,points,d.offsets.pointer,d.neighbours.pointer,
-        d.fixed.pointer,d.slide.pointer,d.weights.pointer,d.total.pointer,d.preErrors.pointer,d.wallStiffness.pointer);
+        d.fixed.pointer,d.slide.pointer,d.weights.pointer,d.total.pointer,d.preErrors.pointer,d.wallEdgeStiffness.pointer);
     initializeMotion<<<std::max(1,(d.count+workPlan().faceBlockThreads-1)/workPlan().faceBlockThreads),workPlan().faceBlockThreads,0,stream>>>(d.count,boundary,d.fixed.pointer,
         d.displacement.pointer,d.preErrors.pointer,d.errors.pointer,d.control.pointer,d.tolerance,d.maximumIterations,tolerance);
     void* arguments[]={&d.count,&d.offsets.pointer,&d.neighbours.pointer,&d.weights.pointer,&d.total.pointer,

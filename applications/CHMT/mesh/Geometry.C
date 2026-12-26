@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <queue>
 namespace chmt {
     namespace {
         bool errorAt(std::string& e, const char* what, int index) {
@@ -800,9 +801,56 @@ namespace chmt {
                 }
             }
         }
+        // Release only ordinary gas wall normals over a local surface neighbourhood.
+        // Its radius is the span of the touching interface facet, measured along
+        // reference wall edges. It is independent of the wall angle and remains
+        // unchanged when the current mesh slides. The harmonic energy interpolates
+        // between the prescribed trace and the original sliding constraints.
+        std::vector<Real> wallTransition(const HostMesh& mesh,const std::vector<int>& movingFaces,
+            const std::vector<std::vector<int>>& incident,int emptyAxis) {
+            const auto& x=mesh.referencePoints.size()==mesh.points.size()?mesh.referencePoints:mesh.points;
+            // An Empty extrusion has no physical scale along its suppressed axis.
+            const auto distance=[&](int a,int b){
+                Vec3 edge=x[b]-x[a];
+                if(emptyAxis>=0)(emptyAxis==0?edge.x:emptyAxis==1?edge.y:edge.z)=0;
+                return mag(edge);
+            };
+            std::vector<Real> reach(x.size(),0);
+            std::priority_queue<std::pair<Real,int>> queue;
+            const auto offer=[&](int p,Real radius){
+                if(radius>reach[p]){reach[p]=radius;queue.emplace(radius,p);}
+            };
+            const auto wall=[&](int f){return mesh.boundaryKind[f]==BoundaryKind::NoSlip;};
+            for(int f:movingFaces){
+                const int lo=mesh.faceOffsets[f],hi=mesh.faceOffsets[f+1];
+                Real span=0;
+                for(int k=lo;k<hi;++k){
+                    const int a=mesh.facePoints[k],b=mesh.facePoints[k+1==hi?lo:k+1];
+                    span=std::max(span,distance(a,b));
+                }
+                for(int k=lo;k<hi;++k){
+                    const int p=mesh.facePoints[k];
+                    if(std::any_of(incident[p].begin(),incident[p].end(),wall))offer(p,span);
+                }
+            }
+            while(!queue.empty()){
+                const auto [radius,p]=queue.top();queue.pop();
+                if(radius<reach[p])continue;
+                for(int f:incident[p])if(wall(f)){
+                    const int lo=mesh.faceOffsets[f],hi=mesh.faceOffsets[f+1];
+                    for(int k=lo;k<hi;++k)if(mesh.facePoints[k]==p){
+                        for(int j:{k==lo?hi-1:k-1,k+1==hi?lo:k+1}){
+                            const int q=mesh.facePoints[j];
+                            offer(q,radius-distance(p,q));
+                        }
+                    }
+                }
+            }
+            return reach;
+        }
         bool slidingBoundaries(const HostMesh& mesh,const std::vector<int>& movingFaces,std::vector<unsigned char>& fixed,
             std::vector<ugkp::gpu::geometry::PointSlide>& slide,std::vector<int>& sideFaces,
-            const empty_detail::Extrusion* extrusion,std::string& error) {
+            const empty_detail::Extrusion* extrusion,std::string& error,bool gasWalls=false) {
             const std::size_t np=mesh.points.size(),nf=mesh.owner.size();
             slide.assign(np,{});sideFaces.clear();
             if(mesh.boundaryPatch.size()!=nf||fixed.size()!=np)return errorAt(error,"boundary patch identity missing",-1);
@@ -830,6 +878,7 @@ namespace chmt {
                 for(int k=mesh.faceOffsets[f];k<mesh.faceOffsets[f+1];++k)incident[mesh.facePoints[k]].push_back(int(f));
                 if(slidable(f)&&patches.count(mesh.boundaryPatch[f]))sideFaces.push_back(int(f));
             }
+            const auto transition=gasWalls?wallTransition(mesh,movingFaces,incident,emptyAxis):std::vector<Real>{};
             for(std::size_t p=0;p<np;++p){
                 if(interfacePoint[p]||incident[p].empty())continue;
                 bool free=true;
@@ -839,6 +888,7 @@ namespace chmt {
                 if(emptyAxis>=0){Vec3 e{};(emptyAxis==0?e.x:emptyAxis==1?e.y:e.z)=1;basis.push_back(e);}
                 for(std::size_t i=0;i<incident[p].size();++i){
                     if(empty(incident[p][i]))continue;
+                    if(gasWalls&&transition[p]>0&&mesh.boundaryKind[incident[p][i]]==BoundaryKind::NoSlip)continue;
                     const int patch=mesh.boundaryPatch[incident[p][i]];bool seen=false;
                     for(std::size_t j=0;j<i;++j)seen=seen||mesh.boundaryPatch[incident[p][j]]==patch;
                     if(seen)continue;
@@ -849,6 +899,7 @@ namespace chmt {
                     for(const auto& b:basis)q-=b*dot(q,b);
                     if(mag(q)>1e-10)basis.push_back(normalized(q));
                 }
+                if(basis.empty()){fixed[p]=0;continue;}
                 if(basis.size()>=3)continue;
                 const Vec3 axis=basis.size()==1?basis[0]:normalized(cross(basis[0],basis[1]));
                 slide[p]={{axis.x,axis.y,axis.z},int(basis.size())};fixed[p]=0;
@@ -1309,12 +1360,17 @@ namespace chmt {
                 gasDefinition.topology=std::move(gasTopology.topology);gasDefinition.points=geometry_device::pack(oldGas.points);
                 gasDefinition.fixed=fixedGas;gasDefinition.geometricTolerance=controls.harmonicRelativeTolerance*meshScale(oldGas.points);
                 std::vector<int> gasSideFaces;
-                if(!slidingBoundaries(oldGas,movingGasFaces,gasDefinition.fixed,gasDefinition.slide,gasSideFaces,gasHasEmpty?&gasExtrusion:nullptr,failure))return false;
+                if(!slidingBoundaries(oldGas,movingGasFaces,gasDefinition.fixed,gasDefinition.slide,gasSideFaces,gasHasEmpty?&gasExtrusion:nullptr,failure,controls.solidEndpoint!=nullptr))return false;
+                geometry_device::adjacency(gasPointAdjacency,gasDefinition.offsets,gasDefinition.neighbours);
                 if(controls.solidEndpoint){
-                    // Increase Dirichlet edge stiffness in proportion to normal motion
-                    // relative to the local owner height. Never clip the coupled vertices.
-                    auto& stiffness=gasDefinition.wallStiffness;
-                    stiffness.assign(oldGas.points.size(),1);
+                    // Penalise predicted normal strain along each edge to a prescribed
+                    // vertex. For a normal edge the half-edge is the first-layer
+                    // centre distance. A tangential edge carries no normal penalty.
+                    constexpr Real strainScale=0.01;
+                    auto& stiffness=gasDefinition.wallEdgeStiffness;
+                    const auto& row=gasDefinition.offsets;
+                    const auto& col=gasDefinition.neighbours;
+                    stiffness.assign(col.size(),1);
                     for(int i=0;i<ns;++i){
                         const int f=reference.gasFace[i],s=reference.solidFace[i];
                         if(f<0)continue;
@@ -1325,13 +1381,26 @@ namespace chmt {
                             const int p=oldSolid.facePoints[k],g=solidToGas[p];
                             if(g<0)continue;
                             const Vec3 dx=(*controls.solidEndpoint)[p]-oldSolid.points[p];
-                            // Aim for at most 1% normal strain per window at the first layer.
-                            stiffness[g]=std::max(stiffness[g],1+100*absValue(dot(dx,normal))/height);
+                            const Real drive=2*absValue(dot(dx,normal))/strainScale;
+                            if(drive==0)continue;
+                            // The projected harmonic solve visits free rows only.
+                            // Max over incident faces avoids averaging away a corner.
+                            for(int j=row[g];j<row[g+1];++j){
+                                const int q=col[j];
+                                if(gasDefinition.fixed[q])continue;
+                                const Vec3 e=oldGas.points[q]-oldGas.points[g];
+                                const Real length2=dot(e,e);
+                                if(!(length2>0))return errorAt(failure,"zero-length motion edge",q);
+                                const auto end=col.begin()+row[q+1];
+                                const auto jt=std::lower_bound(col.begin()+row[q],end,g);
+                                if(jt==end||*jt!=g)return errorAt(failure,"asymmetric motion adjacency",q);
+                                auto& scale=stiffness[jt-col.begin()];
+                                scale=std::max(scale,1+drive*absValue(dot(e,normal))/length2);
+                            }
                         }
                     }
                 }
                 gasDefinition.harmonicMaximumIterations=controls.harmonicMaximumIterations;
-                geometry_device::adjacency(gasPointAdjacency,gasDefinition.offsets,gasDefinition.neighbours);
                 definition.solidTopology=geometry_device::faceTopology(oldSolid);definition.oldSolid=geometry_device::pack(oldSolid.points);
                 definition.solidFaces=reference.solidFace;definition.solidToGas=solidToGas;
                 if(gasHasEmpty){definition.emptyAxis=gasExtrusion.axis;definition.emptyMate=gasExtrusion.mate;}
