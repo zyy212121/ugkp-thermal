@@ -6,6 +6,7 @@
 #include "../gasTransport/MixtureParticleDirectory.cuh"
 #include "../GpuPackingMassGrid.cuh"
 #include "../GpuHardwareReductionTile.cuh"
+#include "../GpuTaskDispatch.cuh"
 
 namespace packingCg = cooperative_groups;
 
@@ -325,7 +326,7 @@ __device__ inline void queuePackingPressureImpulse
     r.bedRemaining[i]=limit;
     // Mark partial braking until the single pressure sweep consumes it.
     // This trial did not buy even a change on the braking plane.
-    r.bucket[1+atomicAdd(r.bedActive,1)]=changed ? i : ~i;
+    r.bucket[1+GpuTaskCursor{r.bedActive}.reserve()]=changed ? i : ~i;
     addPackingMassGroup(&r.bed[target].incoming,target,s.pm[i]);
 }
 
@@ -360,7 +361,7 @@ __device__ __noinline__ void queueJointPackingPressure
     if (local) atomicAdd(&r.bed[c].incoming,m);
     r.crossings[1+i]=slot;
     r.bedRemaining[i]=-double(gain);
-    r.bucket[1+atomicAdd(r.bedActive,1)]=i;
+    r.bucket[1+GpuTaskCursor{r.bedActive}.reserve()]=i;
 }
 
 __device__ bool applyMobilePackingCorrectionToParticleDevice
@@ -502,8 +503,7 @@ __device__ __forceinline__ int packingSideRange
 
 __device__ __forceinline__ int reservePackingWarpTasks(DeviceState& s, int* cursor, const int tasks)
 {
-    const int slot = threadIdx.x%warpSize == 0 ? atomicAdd(cursor, tasks) : 0;
-    const int first = __shfl_sync(0xffffffffu, slot, 0);
+    const int first = GpuTaskCursor{cursor}.reserveWarp(tasks);
     if (first < 0 || tasks > s.packingTaskCapacity - first) asm("trap;");
     return first;
 }
@@ -788,7 +788,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
                 const unsigned active = __ballot_sync(0xffffffffu, kept);
                 if (kept)
                 {
-                    const int slot = reservePackingWarpSlot(&s.packingCellCount[c], active);
+                    const int slot = GpuTaskCursor{&s.packingCellCount[c]}.reserveLane(active);
                     s.packingParcelKicks[begin + slot] = kick;
                 }
             }
@@ -974,8 +974,7 @@ __global__ void completeMobilePackingProjectionCooperativeKernel
                 {
                     // The tile flags are dead after the face folds. Overflow
                     // stays on the warp and completes the same exact search.
-                    int q=lane==0 ? atomicAdd(s.packingWorkCounts+7,1) : 0;
-                    q=__shfl_sync(0xffffffffu,q,0);
+                    const int q=GpuTaskCursor{s.packingWorkCounts+7}.reserveWarp();
                     if (q<s.packingTaskCapacity)
                     {
                         if (lane==0) s.packingTaskFlag[q]=slot;

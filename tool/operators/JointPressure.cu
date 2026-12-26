@@ -11,6 +11,7 @@
 #include <numeric>
 #include <array>
 #include "PackingReception.H"
+#include "GpuTaskDispatch.cuh"
 #include "GpuPackingParcelKick.H"
 #include "GpuParticleCellReduction.cuh"
 #include "ParticleResidentInterval.H"

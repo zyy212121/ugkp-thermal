@@ -1,4 +1,5 @@
 #pragma once
+#include "GpuTaskDispatch.cuh"
 __global__ void materializeCsrReductionTasksKernel
 (
     DeviceState* sp,
@@ -12,8 +13,7 @@ __global__ void materializeCsrReductionTasksKernel
     if(thread==0)*s.csrHeavyTaskCount=total;
 
     for(int c=thread;c<s.nCells;c+=stride)if(s.csrCellTaskCount[c]>1){
-        const int index=atomicAdd(s.csrHeavyCellCount,1);
-        if(index<0||index>=s.nCells)asm("trap;");
+        const int index=GpuTaskCursor{s.csrHeavyCellCount}.reserveChecked(s.nCells);
         s.csrMultiTaskCellList[index]=c;
     }
 
