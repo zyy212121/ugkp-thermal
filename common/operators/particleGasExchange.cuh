@@ -422,8 +422,9 @@ __device__ __forceinline__ ParticleFlightVector advanceMobileExchange
     ParticleFlightVector shift{};
     if (particleFluxFlight(s))
     {
-        shift=mobileFlightShift(s,i,c,p,scale,
-            GpuReal(0.5)*(ux+vx),GpuReal(0.5)*(uy+vy),GpuReal(0.5)*(uz+vz),from);
+        if (!Cached || !particleUsesWallDragProfile(s,i,c))
+            shift=mobileFlightShift(s,i,c,p,scale,
+                GpuReal(0.5)*(ux+vx),GpuReal(0.5)*(uy+vy),GpuReal(0.5)*(uz+vz),from);
         saveFlightShift(s,i,shift);
     }
     return {

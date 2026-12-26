@@ -77,7 +77,7 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     const int face,
     const GpuReal gap,
     const GpuReal dt,
-    const GpuReal wallTemperature
+    const GpuReal contactTemperature
 )
 {
     const int c = s.pCellId[i];
@@ -93,6 +93,24 @@ __device__ __noinline__ GpuReal particleWallLensHeatDevice
     const auto& work=s.particleSolidContact;
     const auto& port=work.port;
     const int row=port.groups ? work.rowForFace[face] : -1;
+    GpuReal wallTemperature=contactTemperature;
+    if constexpr (conservativelyAccounted)
+    {
+        // Preserve the last interface-to-cell jump while the pending heat
+        // updates the owner's temperature between solid solves.
+        if(row>=0){
+            const int owner=port.owners[port.boundaryFaces[row]];
+            wallTemperature=GpuReal(ugkwp::particleWallTemperature(s,face))
+                +(contactTemperature-port.cellTemperature[owner]);
+        }
+    }
+    if (!(wallTemperature>0) || !std::isfinite(wallTemperature))
+    {
+        using namespace ugkp::diagnostics;
+        recordFatal(s.diagnostics,makeRecord(Code::InvalidPhysicalState,36031,0,1,
+            EntityKind::Face,face,0,wallTemperature,contactTemperature));
+        return GpuReal(0);
+    }
     const GpuReal projected=s.particleWallLensArea[face];
     if(projected>0){
         GpuReal limit=0;
