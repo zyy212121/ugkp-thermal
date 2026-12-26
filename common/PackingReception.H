@@ -9,7 +9,7 @@ struct PackingBedCell
     double incidentMass, fluctuationEnergy;
     double momentum[3], impulse[3];
     double predictor[3], trial[3], trialNorm, trialWork;
-    int leader;
+    int leader, opposingWave;
 };
 
 struct PackingSelection

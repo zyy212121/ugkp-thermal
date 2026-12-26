@@ -406,11 +406,26 @@ void checkAdmission(World *dev, World &state, const std::vector<int> &id, std::v
         z.bad++;
 }
 
-bool checkRejectedChain(World *dev, int n, bool fixed)
+void settleRejected(World *dev, World &w, int blocks = 4)
+{
+    checkCuda(cudaMemcpy(dev, &w, sizeof(w), cudaMemcpyHostToDevice));
+    initialize<<<1, 256>>>(dev, 0);
+    measurePackingBedKernel<<<2, 256>>>(&dev->s);
+    double dt = 1.;
+    auto sp = &dev->s;
+    void *args[] = {&sp, &dt};
+    checkCuda(cudaLaunchCooperativeKernel(reinterpret_cast<void *>(solvePackingBedKernel<false>),
+                                          dim3(blocks), dim3(256), args));
+    applyPackingBedKernel<false><<<2, 256>>>(&dev->s);
+    clearPackingBedKernel<<<1, 32>>>(&dev->s);
+    checkCuda(cudaMemcpy(&w, dev, sizeof(w), cudaMemcpyDeviceToHost));
+}
+
+bool checkRejectedChain(World *dev, int n, bool fixed, bool split = false)
 {
     World w{};
     auto &s = w.s;
-    s.nCells = 3;
+    s.nCells = split ? 4 : 3;
     s.particleCapacity = N;
     for (int c = 0; c < 2; c++)
     {
@@ -427,23 +442,24 @@ bool checkRejectedChain(World *dev, int n, bool fixed)
         }
     }
     add(w, 2, n * .75, {}, fixed);
-    checkCuda(cudaMemcpy(dev, &w, sizeof(w), cudaMemcpyHostToDevice));
-    initialize<<<1, 256>>>(dev, 0);
-    measurePackingBedKernel<<<2, 256>>>(&dev->s);
-    double dt = 1.;
-    auto sp = &dev->s;
-    void *args[] = {&sp, &dt};
-    checkCuda(cudaLaunchCooperativeKernel(reinterpret_cast<void *>(solvePackingBedKernel<false>),
-                                          dim3(3), dim3(256), args));
-    applyPackingBedKernel<false><<<2, 256>>>(&dev->s);
-    clearPackingBedKernel<<<1, 32>>>(&dev->s);
-    checkCuda(cudaMemcpy(&w, dev, sizeof(w), cudaMemcpyDeviceToHost));
-
+    if (split)
+    {
+        const int i = w.n;
+        add(w, 0, 1, {});
+        add(w, 3, 1, {});
+        s.cellFaceNeighbor[2] = 3;
+        s.planeNx[2] = 1;
+        w.bucket[++w.active] = i;
+        w.next[i] = 2;
+        w.beds[3].incoming = 1;
+    }
+    settleRejected(dev, w, split ? 2 : 4);
     double a = .75, b = 1, c = 0;
     for (int step = 0; step < 16; step++)
     {
-        const double ab = .25 * std::max(0., a - b);
-        const double bc = (fixed ? .5 : .25) * (b - c);
+        const double factor = split && !step ? .5 : 1.;
+        const double ab = factor * .5 * std::max(0., a - b);
+        const double bc = factor * (fixed ? 1. : .5) * std::max(0., b - c);
         a -= ab;
         b += ab - bc;
         if (!fixed) c += bc;
@@ -451,7 +467,7 @@ bool checkRejectedChain(World *dev, int n, bool fixed)
     double p = w.support[6], e = 0, error = 0;
     for (int i = 0; i < w.n; i++)
     {
-        const double u = s.pux[i], ref = i < n ? a : i < 2 * n ? b : c;
+        const double u = s.pux[i], ref = i < n ? a : i < 2 * n ? b : i == 2 * n ? c : 0.;
         if (!std::isfinite(u + s.puxOld[i] + s.pTheta[i]) || s.pTheta[i] < 0) return false;
         error = std::max(error, std::abs(u - ref));
         error = std::max(error, std::abs(s.puxOld[i] - ref - (i < 2 * n ? .125 : 0.)));
@@ -461,6 +477,46 @@ bool checkRejectedChain(World *dev, int n, bool fixed)
     const double dp = std::abs(p / (.75 * n) - 1.75), de = std::abs(e / (.75 * n) - .78125);
     const double tol = FP_BITS == 32 ? 2e-6 : 1e-12;
     printf("rejected chain n=%d fixed=%d velocity=%.3g momentum=%.3g energy=%.3g\n", n, fixed, error, dp, de);
+    return error < tol && dp < tol && de < tol;
+}
+
+bool checkOpposingPair(World *dev, int n, double ratio)
+{
+    World w{};
+    auto &s = w.s;
+    s.nCells = 4;
+    s.particleCapacity = N;
+    for (int c = 0; c < 3; ++c)
+    {
+        const int target = c == 1 ? 0 : c + 1;
+        s.cellFaceNeighbor[c] = target;
+        s.planeNx[c] = c == 1 ? -1 : 1;
+        for (int j = 0; j < n; ++j)
+        {
+            const int i = w.n;
+            add(w, c, c == 1 ? ratio : 1., {s.planeNx[c], 0, 0});
+            w.bucket[++w.active] = i;
+            w.next[i] = c;
+            w.beds[target].incoming += s.pm[i];
+        }
+    }
+    add(w, 3, n, {});
+    settleRejected(dev, w);
+    double error = 0, energy[2] = {}, momentum[2] = {};
+    for (int i = 0; i < w.n; ++i)
+    {
+        const bool independent = i >= 2 * n;
+        const double ref = independent ? .5 : (1 - ratio) / (1 + ratio);
+        const double u = s.pux[i];
+        if (!std::isfinite(u + s.pTheta[i]) || u != s.puxOld[i] || s.pTheta[i] < 0) return false;
+        error = std::max(error, std::abs(u - ref));
+        momentum[independent] += s.pm[i] * u;
+        energy[independent] += s.pm[i] * (.5 * u * u + 1.5 * s.pTheta[i]);
+    }
+    const double dp = std::max(std::abs(momentum[0] / n - (1 - ratio)), std::abs(momentum[1] / n - 1));
+    const double de = std::max(std::abs(energy[0] / n - .5 * (1 + ratio)), std::abs(energy[1] / n - .5));
+    const double tol = FP_BITS == 32 ? 2e-6 : 1e-12;
+    printf("opposing + independent n=%d ratio=%.1f velocity=%.3g momentum=%.3g energy=%.3g\n", n, ratio, error, dp, de);
     return error < tol && dp < tol && de < tol;
 }
 
@@ -514,6 +570,11 @@ int main()
     for (int n : {1, 257})
         for (bool fixed : {false, true})
             failed |= !checkRejectedChain(dev, n, fixed);
+    for (bool fixed : {false, true})
+        failed |= !checkRejectedChain(dev, 256, fixed, true);
+    for (int n : {1, 257})
+        for (double ratio : {1., 3.})
+            failed |= !checkOpposingPair(dev, n, ratio);
     checkCuda(cudaFree(dev));
     return failed ? 1 : 0;
 }

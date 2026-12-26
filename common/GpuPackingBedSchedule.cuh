@@ -163,7 +163,7 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
             }
             else
             {
-                const bool overlaps=wave.any(impulse>0 && r.bed[donor].incoming>0,r.bedWave,tag);
+                const bool coupled=wave.any(impulse>0 && r.bed[donor].incoming>0,r.bedWave,tag);
                 if (impulse>0)
                 {
                     const auto& b=r.bed[target];
@@ -188,6 +188,21 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     }
                 }
                 wave.sync();
+                const bool initialSplit=coupled && sweep==0 && count>stride;
+                if (coupled && !initialSplit)
+                {
+                    if (outgoing>0 && r.bed[donor].incoming>0)
+                    {
+                        auto& source=r.bed[donor];
+                        const auto* j=source.trial;
+                        if (normal[0]*j[0]+normal[1]*j[1]+normal[2]*j[2]<0)
+                        {
+                            atomicExch(&source.opposingWave,tag);
+                            atomicExch(&r.bed[target].opposingWave,tag);
+                        }
+                    }
+                    wave.sync();
+                }
                 if (impulse>0 || resetTrial)
                 {
                     auto& b=r.bed[target];
@@ -195,7 +210,8 @@ __global__ void solvePackingBedKernel(DeviceState* sp,GpuTime requestedDt)
                     const auto* j=b.trial;
                     const double net2=j[0]*j[0]+j[1]*j[1]+j[2]*j[2];
                     const double norm=b.trialNorm+net2*b.mobile/(total*total);
-                    const double scale=norm>0 ? fmin(1.,b.trialWork/norm)*(overlaps ? 0.5 : 1.) : 0.;
+                    const double damping=initialSplit || b.opposingWave==tag ? 0.5 : 1.;
+                    const double scale=norm>0 ? fmin(1.,b.trialWork/norm)*damping : 0.;
                     impulse*=scale;
                     outgoing*=scale;
                     if(resetTrial)
