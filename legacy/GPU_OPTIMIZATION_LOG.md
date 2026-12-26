@@ -8720,3 +8720,13 @@ S1 Q19s 首窗总外功 4.322672044 mJ，主面 2.185865614 mJ，其他边界 2.
 CHMT/gpu/Backend.cu 的 rebaseAcceptedGasInventory 在通量低位参与结算后，以 −roundoff/newVolume 覆写已有 [4N,5N) 能量槽，单位从 J 转为 J/m³。实际写入的低位乘新体积，沿用 warp 汇总。独立有效标志缺省为假，只有已提交且实际复用该驻留态时，下一次 loadGasWindowState 才一次性继承能量，其他槽与多级初值清空。冷启、检查点读回及重载不读取未初始化或试算后的低位，提交失败沿用原退出语义。普通无修正窗不发布新的几何低位。supportWork 仍为物理功负值。高位库存预算计本窗舍入加上窗实际取用量，扩展库存几何误差为本窗舍入加本窗新低位。上窗低位已由公共 windowIncrement 并入通量，窗尾不能再加一次。双精度共用数学，无新增常驻逐格数组、微步核、检查点字段或跨版本适配。
 
 生产 Backend.cu SHA256 4d377808fda649ac40508b084f90841cd68f1955deb9131732ec0919d5ad68de。WSL 的 low20b、probe20b 含临时插桩。Full19b/Full20b 由同一 #4000 独立累计实际边界质量和能量通量，核对逐面微步数、总时长和驻留能量。改后 40 窗净功 −18.8795 μJ，高位残差 +0.090973 μJ，计入末窗低位后 +0.009243 μJ。几何舍入加本窗低位累计 8.22e−14 J。剩余量含微步有限精度。启动上传及末态发布不能按每窗重复累计。详见 balance20.py、work19/review/balance19.py 和 closure20.csv。State20、Sparse20、Full20b 三者 #4040 相同（95775f89…），场和检查点输出频率不影响此例。Split20 由 #4020 重启，首窗 inheritedJ=0，末态热功率 137.993645 W 对连续 137.993622 W，最大气温差 0.00940 K，无逐位续算承诺。对旧修正 W200-L 逐面功率 L1 为 0.000209%。FP32、FP64 各冷启动四窗，首窗总外功分别 4.322672044、4.322666514 mJ。拒步路径为源码审查，未构造强制拒步。
+
+## 2026-12-26　P21　向当前开发末端移植 Bent 密床调度
+
+GitHub 与本机同指 perf/bent685-dense-bed-20261226，取 4345f101242a0dfa0a059e54f6462955322fa4cb 相对 0763fe8e 的两文件差异。44aac29e74f3eb2078b87221ba57ac3a7dbf545a 只含旧分支的试验与续算记录。origin/main 为 1d98ad99，树内容与本开发线分叉点 2b006771 一致。本次接在 719b879b。未引入旧版近壁、入口、计算控制及案例文件。当前已有 f9d70368 的有效包压紧及 b7c476f6 的长链前缀求解，新改动补齐压紧后的任务重划和短链分派。相对 4345f101，投影头文件字节一致，接收头文件仅保留当前 packingSalt，未恢复旧 positionSequence。
+
+**实现与复用。** common/gasNumerics/GpuPackingProjectionCooperative.cuh 的 full、split 目录按保留的有效 kick 总数重算单元任务，scan 复用原任务。容量由 GpuParticleWorkStorage 提供，前部 residentGrid+nc 用于单元任务，后部 residentGrid+2nf 用于面任务，沿用原段质量归约和越界保护。重置计数与使用之间保留网格屏障。common/GpuPackingReception.cuh 用原子到达秩逆序写入本批次借用的桶，原连通根数组在根查询完成后充当任务表。每个独立连通分量交给一个完整线程束，复用成对前缀求解和有序回退。短尾投票、非零起始 lane 和恢复入射标志前的同步不能省略。保持原冲量、脉动能和支承公式，不增加逐颗粒数组、主机同步或额外核。不同原子顺序不能保证逐位一致。该路径不参与纯气相时间步。
+
+**验证与适用范围。** p15/bent20 下用当前 GpuHardwareReductionTile 复跑原 test.cpp 的 25,000 组分割和 34,337,692 条有序索引。另以 bentcheck/schedule.py 验证 2,400 组目录。bent20/gpuTest 从两头文件提取实际 CUDA 调度，替代物理响应，WSL 4060 的联合接触 216 组、78,665 个事件、19,216 次标志恢复均通过，scan/full/split 各 160 组。D 盘 WSL 无法建检查工具的 FIFO，改由 S1 的 /usr/local/cuda/bin/compute-sanitizer 对同一二进制 72c4257c… 做完整 synccheck 与 memcheck，各 0 错误。该证据限于索引覆盖、任务分区、同步和内存访问。未运行或改动旧生产案例。
+
+**旧版实测。** bentcheck/audit.py 独立重算 D:/tempt/bed685/records 的 ABBA，dc 的 B1、B2 均指候选 C。S2 旧两相 Bent 2.54、2.68 s 起算窗内段耗时分别降低 9.01%、5.19%，整进程降低 6.60%、4.05%。同轮末面热流 +2.57%、−6.86%，对应列储能率 +0.26%、−2.23%。原版重复有散布，无单项消融，不能外推至当前末端或纯气相 EPDM。旧 ref 输入不全，未重放 2.68 s 全耦合密床。
