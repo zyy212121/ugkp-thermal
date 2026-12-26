@@ -10,8 +10,8 @@ inline const std::vector<SourceDescriptor>& sourceCatalogue() {
     static const std::vector<SourceDescriptor> catalogue{
         {39616,"common/GpuParticleTransport.cuh","invalidParticleFlight",83,"invalid particle flight connectivity or no admissible point in the destination cell; observed plane and starting cell"},
         {39615,"common/operators/injectBoundaryParticlesKernel.cuh","injectBoundaryParticlesKernel",118,"particle injection sequence exhausted for this inlet face"},
-        {39613,"common/GpuPackingReception.cuh","addPackingInventory",1099,"invalid mass of a live parcel entering the receiving-cell inventory"},
-        {39614,"common/GpuPackingReception.cuh","sealPackingInventory",1255,"nonfinite sum of parcel masses in the receiving-cell inventory"},
+        {39613,"common/GpuPackingReception.cuh","addPackingInventory",123,"invalid mass of a live parcel entering the receiving-cell inventory"},
+        {39614,"common/GpuPackingReception.cuh","sealPackingInventory",279,"nonfinite sum of parcel masses in the receiving-cell inventory"},
         {39612,"common/GpuParticleTransport.cuh","trackOneParticleLocalFaceWalk",272,"a blocked transfer could not locate an interior point in its donor cell"},
         {39610,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",14,"invalid pore volume in a cell carrying intrinsic gas; observed new and reference previous gas fractions"},
         {39611,"common/operators/applyGasVolumeFractionSourceKernel.cuh","applyGasVolumeFractionSourceKernel",23,"adiabatic pore work cannot publish an admissible gas state"},

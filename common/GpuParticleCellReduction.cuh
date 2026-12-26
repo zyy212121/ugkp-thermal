@@ -52,7 +52,7 @@ struct BlockKeySums
 };
 
 template<unsigned Width,class Combine>
-__device__ __forceinline__ bool combineParticleCell(int c, Combine combine)
+__device__ __forceinline__ bool combineParticleCell(int c, Combine combine, bool dense=false)
 {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
     static_assert(Width>0 && Width<=32 && (Width&(Width-1))==0);
@@ -60,6 +60,17 @@ __device__ __forceinline__ bool combineParticleCell(int c, Combine combine)
     const unsigned peers=__match_any_sync(active,c);
     const unsigned lane=threadIdx.x%warpSize;
     const unsigned self=1u<<lane;
+    if constexpr (Width==32)
+    {
+        // Full same-key warps need no per-level key masks or leader searches.
+        if (dense && peers==0xffffffffu)
+        {
+            #pragma unroll
+            for (unsigned delta=1;delta<Width;delta*=2)
+                combine(peers,lane^delta);
+            return lane==0;
+        }
+    }
     unsigned group=self;
     #pragma unroll
     for (unsigned size=2;size<=Width;size*=2)

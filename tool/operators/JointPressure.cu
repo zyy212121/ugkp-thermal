@@ -15,6 +15,7 @@
 #include "GpuPackingParcelKick.H"
 #include "GpuParticleCellReduction.cuh"
 #include "ParticleResidentInterval.H"
+#include "ParticleBaseSlot.H"
 namespace packingCg = cooperative_groups;
 using GpuReal = std::conditional_t<FP_BITS == 32, float, double>;
 using GpuTime = double;
@@ -24,6 +25,8 @@ constexpr int packingBedThreads = 256, N = 1032, C = 4, F = 8;
 struct DeviceState
 {
     ugkp::PackingReception reception;
+    unsigned char *compactPStatus = nullptr;
+    int *particleSlotScratch;
     ugkwp::ParticleResidentInterval particleResidentInterval{};
     unsigned long long rngSeed = 733, pOrigId[N];
     double rhoSolid = 1, packingFraction = .63, V[C];
@@ -37,8 +40,9 @@ struct World
 {
     DeviceState s;
     ugkp::PackingBedCell beds[C];
+    int slots[N];
     int n, active, arrivals[C], end[C], queue[2 * C + 1], next[N], crossings[N + 1], bucket[N + 1];
-    unsigned long long credit[ugkp::PackingReception::selectBins];
+    unsigned long long credit[std::max(C, ugkp::PackingReception::selectBins)];
     double remaining[N], support[C * 3], mass[C];
 };
 template <class T> __device__ T clampRange(T x, T a, T b)
@@ -73,6 +77,7 @@ __global__ void initialize(World *w, int count)
     auto &r = s.reception;
     if (!threadIdx.x)
     {
+        s.particleSlotScratch = w->slots;
         r.bed = w->beds;
         r.bedActive = &w->active;
         r.bucket = w->bucket;
@@ -173,10 +178,14 @@ enum
     COMBINED,
     PRIOR,
     PARTIAL,
-    ONESIDE
+    ONESIDE,
+    INDEPENDENT,
+    SPARSE,
+    ISOLATED
 };
 const char *names[] = {"equal",     "mixed",    "localPeer", "fixed",    "oblique", "multiPeer", "repeat",
-                       "twoGroups", "allLocal", "cascade",   "combined", "prior",   "partial",   "oneSide"};
+                       "twoGroups", "allLocal", "cascade",   "combined", "prior",   "partial",   "oneSide",
+                       "independent", "sparse", "isolated"};
 void setup(World &w, int mode, int n, const std::vector<int> &id)
 {
     auto &s = w.s;
@@ -238,7 +247,8 @@ void setup(World &w, int mode, int n, const std::vector<int> &id)
         add(w, c, m, {x, y, .01});
         const double dx = equal ? -1. : (allLocal ? .8 : -.96);
         const double dy = equal ? -.91 : (local ? .77 : -.87);
-        const bool oneFace = mode == ONESIDE || (mode == COMBINED && j % 3);
+        const bool oneFace = mode == ONESIDE || mode == INDEPENDENT || (mode == COMBINED && j % 3) ||
+                             (mode == SPARSE && j % 16) || (mode == ISOLATED && j != 0);
         s.packingParcelKicks[i] = {i, GpuReal(dx), GpuReal(oneFace ? 0. : dy), 0};
     }
     if (local)
@@ -276,6 +286,7 @@ void record(const World &in, const World &out, const std::vector<int> &id, int m
     z.all += n;
     if (out.active != n)
         z.bad++;
+    std::vector<bool> seen(n);
     for (int c = 0; c < a.nCells; c++)
         dp = dp + V{out.support[3 * c], out.support[3 * c + 1], out.support[3 * c + 2]};
     for (int i = 0; i < in.n; i++)
@@ -308,8 +319,11 @@ void record(const World &in, const World &out, const std::vector<int> &id, int m
             if (v[2] != u[2] || bed[2] != 0)
                 z.bad++;
         }
-        if (out.bucket[i + 1] < 0)
+        const int parcel = out.bucket[i + 1];
+        if (parcel < 0 || parcel >= n || seen[parcel])
             z.bad++;
+        else
+            seen[parcel] = true;
         z.active += out.next[i] == ugkp::PackingReception::retrace;
         const int c = a.pCellId[i];
         for (int f = a.cellPlaneStart[c]; f < a.cellPlaneStart[c] + a.cellPlaneCount[c]; ++f)
@@ -398,7 +412,7 @@ int main()
     checkCuda(cudaMalloc(&dev, sizeof(World)));
     std::mt19937 rng(733);
     bool failed = false;
-    for (int mode = 0; mode <= ONESIDE; mode++)
+    for (int mode = 0; mode <= ISOLATED; mode++)
     {
         Metrics z{};
         for (int n : {1, 2, 3, 7, 17, 31, 32, 33, 65, 129, 255, 256, 257, 481, 735, 1025})

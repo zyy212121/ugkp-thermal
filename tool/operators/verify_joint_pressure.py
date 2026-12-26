@@ -18,7 +18,7 @@ def section(name, first, after):
 def kernels():
     """Use the production kernels with a small device state and zero flight shift."""
     face = "gasNumerics/GpuPackingFaceResponse.cuh"
-    bed = "GpuPackingReception.cuh"
+    reception = "GpuPackingReception.cuh"
     return "\n".join([
         '#include "GpuPackingMassGrid.cuh"',
         section("operators/snapshotParticleGasCouplingStateKernel.cuh",
@@ -30,13 +30,11 @@ def kernels():
         section("gasNumerics/GpuPackingProjectionCooperative.cuh",
                 "__device__ __noinline__ void queueJointPackingPressure",
                 "__device__ bool applyMobilePackingCorrectionToParticleDevice"),
-        section(bed, "template<int N>\n__device__ __forceinline__ bool reducePackingRecipients",
-                "__global__ void advancePackingBedKernel"),
-        section(bed, "__global__ void clearPackingBedKernel", "__global__ void closePackingBedKernel"),
+        '#include "GpuPackingBedSchedule.cuh"',
         section("operators/uniform01Device.cuh", "__device__ unsigned long long mixSeed",
                 "__device__ GPU_OPERATOR_REAL uniform01Device"),
-        section(bed, "__device__ inline bool modifyPackingMass", "__device__ inline bool tryPackingTransit"),
-        section(bed, "constexpr int packingSelectBits", "template<bool Project>"),
+        section(reception, "__device__ inline bool modifyPackingMass", "__device__ inline bool tryPackingTransit"),
+        section(reception, "constexpr int packingSelectBits", "template<bool Project>"),
     ])
 
 
